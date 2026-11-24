@@ -114,6 +114,7 @@ import type { Pets } from "./gameplay/pets";
 import { createStreetBirds } from "./gameplay/birds";
 import { createWaterfowl } from "./gameplay/waterfowl";
 import { createParkInsects } from "./gameplay/insects";
+import { createZoo } from "./gameplay/zooAnimals";
 import { buildSliceCast, createNpcGroup } from "./gameplay/npcs";
 import type { NpcActorState, NpcGroup } from "./gameplay/npcs";
 import { RoadNavGraph } from "./gameplay/roadNav";
@@ -153,8 +154,10 @@ import { isCoastalWater, loadBayCoast, loadShenzhenCoast, nearestCoastalLand } f
 import { ferryPathFrom, loadRegionalHubs, nearestFerryDock, SHENZHEN_FERRY, type FerryService } from "./data/regionalHubs";
 import { applyCivicEntrances, loadCivicEntrances } from "./data/civicEntrances";
 import { applyBuildingNames, loadBuildingNames } from "./data/buildingNames";
-import { loadRegionalRail, loadShenzhenMetroAccess, metroEntryAction, metroGrade, metroStationLabel, metroTrackPlan, regionalRailDestinations, stationName, type MetroAccessData, type MetroGrade } from "./data/metroAccess";
+import { loadBusRoutes } from "./data/busRoutes";
+import { loadRegionalRail, loadShenzhenMetroAccess, metroEntryAction, metroGrade, metroStationLabel, metroTrackPlan, railService, railServiceCopy, regionalRailDestinations, stationName, type MetroAccessData, type MetroGrade } from "./data/metroAccess";
 import { METRO_LIFT_LABELS, METRO_STAFF, type MetroLiftFloor, type MetroStationZone } from "./gameplay/metroStationInterior";
+import { outsideBuildingCandidates, shouldRecoverFromShell, vehicleCoversDoor } from "./gameplay/shellClearance";
 import type { MetroBoardingStatus } from "./gameplay/metroBoarding";
 import type { PlaceSigns } from "./render/placeSigns";
 import { createNightMarket } from "./render/nightMarket";
@@ -218,25 +221,6 @@ function buildingAt(buildings: SliceBuilding[], { x, y, z }: Vec3Like, clearance
   return buildings.find(({ footprint, height }) =>
     y >= -0.1 && y < height && footprintBoundsDistance(footprint, x, z) <= clearance &&
     (ringContains(footprint, x, z) || (clearance > 0 && ringDistance(footprint, x, z) < clearance)));
-}
-
-function outsideBuildingCandidates(building: SliceBuilding, from: Vec3Like, offsets: number[]) {
-  const ring = building.footprint;
-  const winding = Math.sign(ring.reduce((area, [x, z], i) => {
-    const [nextX, nextZ] = ring[(i + 1) % ring.length]!;
-    return area + (x - from.x) * (nextZ - from.z) - (nextX - from.x) * (z - from.z);
-  }, 0));
-  return ring.flatMap(([x, z], i) => {
-    const [nextX, nextZ] = ring[(i + 1) % ring.length]!;
-    const dx = nextX - x, dz = nextZ - z, length = Math.hypot(dx, dz);
-    if (length < 0.01 || !winding) return [];
-    const along = ((from.x - x) * dx + (from.z - z) * dz) / length;
-    return offsets.flatMap((offset) => [0, -3, 3].map((shift) => {
-      const t = Math.max(0, Math.min(1, (along + shift) / length));
-      return { x: x + dx * t + winding * dz / length * offset,
-        z: z + dz * t - winding * dx / length * offset, heading: Math.atan2(dz, dx) };
-    }));
-  }).sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z));
 }
 
 function streetLineBoundsDistance(line: SliceStreetLine, x: number, z: number): number {
@@ -396,12 +380,12 @@ const SHENZHEN_TRANSIT_HALLS: EnterableDef[] = [
   { id: "shenzhen-north-hall", name: "深圳北站候车厅", role: "lobby", transit: "rail",
     door: { x: shenzhenNorthX - 1.8, y: 0, z: shenzhenNorthZ }, normal: { x: -1, z: 0 }, size: { w: 22, d: 23, h: 5.2 } },
 ];
-// Public approach at the Jordan Road frontage, projected from the mapped door
-// of OSM way 1415166820. The venue interior is a simulated mall layout.
+// Jordan Road frontage from OSM way 1415166820. Indoors uses the published
+// GF–L3 directory and five zones, at game scale rather than the official drawing.
 const HONG_KONG_ELEMENTS: EnterableDef = {
   id: "b1415166820", name: "圓方 Elements", role: "lobby", layout: "mall",
   door: { x: 21795.064, y: 0, z: 26967.485 }, normal: { x: 0.34325, z: -0.93925 },
-  size: { w: 21, d: 16, h: 5.3 },
+  size: { w: 21, d: 16, h: 12.8 },
 };
 
 function airportEntry(site: AirportSite): EnterableDef {
@@ -683,7 +667,7 @@ interface GameRef {
   startPassenger?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
   skipPassenger?(): void;
   nearbyBusStop?(): BusStop | null;
-  busDestinations?(stop: BusStop): BusStop[];
+  busDestinations?(stop: BusStop): (BusStop & { route?: string })[];
   queueBus?(from: BusStop, to: BusStop): boolean;
   boardBus?(player: Vec3Like): boolean;
   busWaiting?(): boolean;
@@ -1412,19 +1396,21 @@ export function World2App() {
           const staff = game.interiors.metroStaffAt(playerPos);
           if (staff) {
             const person = METRO_STAFF[staff];
-            setHud((h) => ({ ...h, toast: `${person.name} · ${person.line}` }));
+            const line = staff === "security" ? railServiceCopy(game.interiors.current?.railService ?? "metro").security : person.line;
+            setHud((h) => ({ ...h, toast: `${person.name} · ${line}` }));
             return;
           }
           if (game.interiors.metroBoardingStatus()) return;
           const zone = game.interiors.metroZone(playerPos);
+          const railCopy = railServiceCopy(game.interiors.current?.railService ?? "metro");
           if (zone === "gate" && game.interiors.openMetroGate()) {
-            setHud((h) => ({ ...h, toast: "已过闸 · 沿楼梯前往站台" }));
+            setHud((h) => ({ ...h, toast: railCopy.passed }));
           } else if (!zone || (zone === "platform" && game.interiors.metroGateOpen) ||
             (zone === "hall" && (game.regionalStationLines?.().length ?? 0) > 1)) {
             setMetroDestination(null);
             setMetroMapOpen(true);
           } else {
-            setHud((h) => ({ ...h, toast: game.interiors?.metroGateOpen ? "沿通道前往站台" : "沿通道前往站厅，到闸机刷卡" }));
+            setHud((h) => ({ ...h, toast: game.interiors?.metroGateOpen ? "沿通道前往站台" : railCopy.toGate }));
           }
           return;
         }
@@ -1884,7 +1870,7 @@ export function World2App() {
       gameRef.current = g;
       if (cancelled) return;
       const shore = regionId === "sz" ? loadShenzhenCoast() : loadBayCoast();
-      const [regionWorldModule, regionWorldIndex, shenzhenCityModule, shenzhenDetail, fullCityIndex, metroAccess, mappedCoast, hubs, storefront] = await Promise.all([
+      const [regionWorldModule, regionWorldIndex, shenzhenCityModule, shenzhenDetail, fullCityIndex, metroAccess, mappedCoast, hubs, storefronts] = await Promise.all([
         import("./render/regionWorld"),
         loadRegionWorldIndex(),
         regionId === "sz" ? import("./render/shenzhenCity") : Promise.resolve(null),
@@ -1896,7 +1882,7 @@ export function World2App() {
         regionId === "sz" ? loadStorefrontPilot() : undefined,
       ]);
       if (cancelled) {
-        storefront?.dispose();
+        storefronts?.forEach((geometry) => geometry.dispose());
         return;
       }
       const regionalAirport = hubs.airport ? airportEntry(hubs.airport) : null;
@@ -1927,11 +1913,11 @@ export function World2App() {
         }
       }
       if (cancelled) {
-        storefront?.dispose();
+        storefronts?.forEach((geometry) => geometry.dispose());
         return;
       }
       materials = createBuildingMaterials(city.buildings, { variantCount: 2 });
-      materials.storefront = storefront;
+      materials.storefronts = storefronts;
       // Physics first (Rapier WASM init), then nav: the pre-baked
       // navmesh (data/navmesh.b64.ts, baked by standalone/bake_navmesh.mts
       // from the same slice-city.json) loads instantly; if it is missing
@@ -2089,6 +2075,7 @@ export function World2App() {
         return position ? amenities.nearestStop(position.x, position.z) : null;
       };
       g.busDestinations = amenities.busDestinations;
+      void loadBusRoutes().then((routes) => amenities.setBusRoutes(routes));
       const elevatedRoads = createElevatedRoads(scene, w, city.roads);
       const traffic = createTraffic(scene, city.roads, streetscape.signals, {
         warmObject: scene2.warmObject,
@@ -2330,6 +2317,7 @@ export function World2App() {
       const metroDefinition = (entrance: NonNullable<ReturnType<typeof metroEntrances.nearest>>): EnterableDef => ({
         id: "active-metro-station", name: metroStationLabel(entrance.station),
         role: "lobby", transit: "metro", station: entrance.station, metroGrade: metroAccess ? entrance.grade : undefined, metroLine: entrance.line,
+        railService: railService(regionId),
         door: { x: entrance.x, y: 0, z: entrance.z },
         normal: { x: Math.sin(entrance.yaw), z: Math.cos(entrance.yaw) },
         size: { w: 16, d: 15, h: 4.8 },
@@ -2347,7 +2335,7 @@ export function World2App() {
         const level = metroAccess?.stations[current.station]?.levels[line];
         if (!level) return false;
         interiors.exit();
-        const next = interiors.enterDefinition({ ...current, metroLine: line, metroGrade: metroGrade(level[0]) });
+        const next = interiors.enterDefinition({ ...current, metroLine: line, metroGrade: metroGrade(level[0]), railService: railService(regionId) });
         if (!next) return false;
         scene2.setYaw(0, true);
         respawnPlayer(next.x, next.z, next.y);
@@ -2380,6 +2368,7 @@ export function World2App() {
       const birds = createStreetBirds(scene, roadNav ?? nav, anchors.plaza);
       const waterfowl = createWaterfowl(scene, city.greenAreas ?? []);
       const insects = createParkInsects(scene, city.greenAreas ?? []);
+      const zoo = createZoo(scene, scene2.groundHeightAt);
       const streetBuildings = () => initialParkingCity?.buildings ?? renderCity.buildings;
       const outdoorExitFloor = (x: number, z: number, floorY: number) => {
         const terrain = scene2.groundHeightAt(x, z);
@@ -2419,6 +2408,11 @@ export function World2App() {
           const approachWidths = new Map(approaches.map((road) => [road.id, roadWidth(road.kind, road.widthM)]));
           const junctions = findIntersections(approaches).filter((junction) => junction.roadIds.some((id) => (approachWidths.get(id) ?? 0) >= 8))
             .map((junction) => ({ ...junction, clearance: Math.max(...junction.roadIds.map((id) => approachWidths.get(id) ?? 0)) / 2 + 5.5 }));
+          const doors = parkingCity.buildings.flatMap((building) => {
+            if (building.height < 2.8 || footprintBoundsDistance(building.footprint, position.x, position.z) > 26) return [];
+            const door = doorPositionFor(building);
+            return Math.hypot(door.x - position.x, door.z - position.z) < 20 ? [door] : [];
+          });
           const parkingSpot = (candidate: { x: number; z: number; heading: number }) => {
             if (isCoastalWater(coastData, candidate.x, candidate.z)) return null;
             const dx = position.x - candidate.x, dz = position.z - candidate.z;
@@ -2427,12 +2421,13 @@ export function World2App() {
               && Math.abs(-dx * sin + dz * cos) < spec.width / 2 + 0.49;
             const blocksEntrance = entrances.some(({ position: [x, z] }) =>
               Math.hypot(candidate.x - x, candidate.z - z) < spec.length / 2 + 2.0);
+            const blocksDoor = doors.some((door) => vehicleCoversDoor(candidate, spec, door));
             const blocksJunction = junctions.some(({ x, z, clearance }) =>
               Math.hypot(candidate.x - x, candidate.z - z) < clearance);
             const site = { ...candidate, floorY: scene2.groundHeightAt(candidate.x, candidate.z) };
             const reachesBuilding = buildingAt(streetBuildings(), { ...site, y: site.floorY + 0.07 },
               Math.max(spec.width * 0.5, 0.45));
-            return !intersectsPlayer && !blocksEntrance && !blocksJunction && !reachesBuilding && isVehicleParkingClear(w, site, spec) ? site : null;
+            return !intersectsPlayer && !blocksEntrance && !blocksDoor && !blocksJunction && !reachesBuilding && isVehicleParkingClear(w, site, spec) ? site : null;
           };
           const curb = vehicleSpawnNear(parkingCity.roads, position, spec.width);
           const curbSpot = curb && parkingSpot(curb);
@@ -2451,7 +2446,7 @@ export function World2App() {
           }
           // A player standing in the opening may need to take a few steps
           // to the parked vehicle. Preserve the full passage in that case.
-          if (entrances.length) {
+          if (entrances.length || doors.length) {
             for (const angle of [Math.PI, Math.PI / 2, -Math.PI / 2, 0]) {
               const direction = yaw + angle;
               const site = parkingSpot({ x: position.x - Math.sin(direction) * 6.3, z: position.z - Math.cos(direction) * 6.3, heading: direction });
@@ -2482,8 +2477,14 @@ export function World2App() {
             buildingAt(buildings, { x: p.x - xOffset, y, z: p.z - zOffset });
           if (!blocked) return null;
           const clearance = spec.width / 2 + 0.5;
+          const doors = buildings.flatMap((building) => {
+            if (building.height < 2.8 || footprintBoundsDistance(building.footprint, p.x, p.z) > 30) return [];
+            const door = doorPositionFor(building);
+            return Math.hypot(door.x - p.x, door.z - p.z) < 24 ? [door] : [];
+          });
           for (const candidate of outsideBuildingCandidates(blocked, p, [clearance, clearance + 2, clearance + 6])) {
             if (isCoastalWater(coastData, candidate.x, candidate.z)) continue;
+            if (doors.some((door) => vehicleCoversDoor(candidate, spec, door))) continue;
             const floorY = scene2.groundHeightAt(candidate.x, candidate.z);
             if (buildingAt(buildings, { ...candidate, y: floorY + 0.07 }, clearance) ||
               !isVehicleParkingClear(w, { ...candidate, floorY }, spec)) continue;
@@ -2514,7 +2515,7 @@ export function World2App() {
         const nearWater = (tile.greenAreas ?? []).filter((area) =>
           /^(water|aquaculture)$/.test(area.kind) && footprintBoundsDistance(area.footprint, x, z) < 45);
         const building = buildingAt(tile.buildings, { x, y: 0.1, z });
-        const perimeter = building ? outsideBuildingCandidates(building, { x, y: 0.1, z }, [1.2, 3.5]) : [];
+        const perimeter = building ? outsideBuildingCandidates(building, { x, z }, [1.2, 3.5]) : [];
         const candidates = [{ x, z }, ...perimeter];
         for (const radius of [3, 6, 10, 17, 27, 40]) {
           for (let i = 0; i < 12; i++) {
@@ -2844,7 +2845,7 @@ export function World2App() {
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.isTrusted && !e.repeat) wakeSound();
         if (atlasVisible.current || (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable=true]"))) return;
-        if (e.key.toLowerCase() === "f") document.querySelector<HTMLInputElement>('input[aria-label="搜索地点或地铁站"]')?.focus();
+        if (e.key.toLowerCase() === "f") document.querySelector<HTMLInputElement>(`input[aria-label="${railServiceCopy(railService(regionId)).search}"]`)?.focus();
         if (e.key.toLowerCase() === "u") undergroundToggleRef.current();
         if (e.key.toLowerCase() === "v") openAtlas();
         if (e.key.toLowerCase() === "n") toggleDay();
@@ -2869,7 +2870,7 @@ export function World2App() {
       const recoverTrappedPlayer = (position: Vec3Like) => {
         const foot = position.y - PLAYER_HEIGHT / 2;
         const building = buildingAt(streetBuildings(), { ...position, y: foot + 0.12 });
-        if (!building || ringDistance(building.footprint, position.x, position.z) < 0.15) return false;
+        if (!building || !shouldRecoverFromShell(building, position.x, position.z)) return false;
         for (const point of outsideBuildingCandidates(building, position, [0.8, 1.8, 4, 8])) {
           const floor = outdoorExitFloor(point.x, point.z, 0);
           if (floor === null) continue;
@@ -3103,6 +3104,7 @@ export function World2App() {
           birds.update(dt, focus);
           waterfowl.update(dt, focus);
           insects.update(dt, focus);
+          zoo.update(dt, focus);
           aerial.update(dt, focus);
           if (!interiors.inside && !aerialView && !tunnelView && streamedPropsSource &&
             Math.hypot(focus.x - streamedPropsFocus.x, focus.z - streamedPropsFocus.z) > 260) {
@@ -3297,6 +3299,7 @@ export function World2App() {
         aerial.dispose();
         waterfowl.dispose();
         insects.dispose();
+        zoo.dispose();
         streetscape.dispose();
         mappedSigns.dispose();
         amenities.dispose();
@@ -3640,6 +3643,7 @@ export function World2App() {
     : regionId === "sz" ? BAOAN_TERMINAL : null;
   const nearAirportTerminal = airportTerminal && !hud.inside &&
     Math.hypot(livePose.x - airportTerminal.x, livePose.z - airportTerminal.z) < 8;
+  const railCopy = railServiceCopy(railService(regionId));
   const ferryService = regionId === "sz" ? SHENZHEN_FERRY : localFerry;
   const ferryDock = ferryService ? nearestFerryDock(ferryService, livePose.x, livePose.z) : 0;
   const activeDock = ferryService?.stops[ferryDock];
@@ -4360,7 +4364,7 @@ export function World2App() {
         </div>
         <div className="relative px-3 py-1.5" style={{ background: "rgba(250,247,240,.96)", pointerEvents: "auto" }}>
           <div className="flex gap-2">
-            <input aria-label="搜索地点或地铁站" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+            <input aria-label={railCopy.search} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
               onFocus={() => setSearchFocus(true)} onBlur={() => setSearchFocus(false)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") { setSearchFocus(false); return; }
@@ -4370,7 +4374,7 @@ export function World2App() {
               className="min-w-0 flex-1 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-sm outline-none focus:border-[var(--border)]" />
             <button type="button" aria-label="打开景点分布图" data-tip="景点分布图" onClick={() => setPlacesMapOpen(true)}
               className="tipbtn tip-b grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--green)] text-[17px] text-white shadow">🗺️</button>
-            <button type="button" aria-label="打开地铁线路图" data-tip="线路图" onClick={() => { setMetroDestination(null); setMetroMapOpen(true); }}
+            <button type="button" aria-label={railCopy.mapButton} data-tip="线路图" onClick={() => { setMetroDestination(null); setMetroMapOpen(true); }}
               className="tipbtn tip-b grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--accent2)] text-[17px] text-white shadow">🚇</button>
             {!fullscreen && fullscreenButton}
           </div>
@@ -4396,21 +4400,21 @@ export function World2App() {
           style={{ display: "block", pointerEvents: "auto" }} onClick={() => setMetroLiftPicker(hud.metroLift)}>直梯 ↕</button>}
         {!mapView && hud.metroHall && !metroQueueDestination && !metroLiftTravel && !hud.metroLift && (hud.metroZone === "gate" && !hud.metroGateOpen
           ? <button type="button" className="world2-current-street" style={{ display: "block", pointerEvents: "auto" }}
-              onClick={() => interactRef.current?.()}>🚇 {hud.metroHall}站 · 刷卡过闸</button>
+              onClick={() => interactRef.current?.()}>{railCopy.mark} {hud.metroHall}站 · {railCopy.gateVerb}</button>
           : hud.metroZone === "hall" && regionalStationLines.length > 1
             ? <button type="button" className="world2-current-street" style={{ display: "block", pointerEvents: "auto" }}
-                onClick={() => setMetroMapOpen(true)}>🚇 {metroStationLabel(hud.metroHall)} · 选择换乘线路</button>
+                onClick={() => setMetroMapOpen(true)}>{railCopy.mark} {metroStationLabel(hud.metroHall)} · 选择换乘线路</button>
           : !hud.metroZone || (hud.metroZone === "platform" && hud.metroGateOpen)
             ? <button type="button" className="world2-current-street" style={{ display: "block", pointerEvents: "auto" }}
-                onClick={() => { setMetroDestination(null); setMetroMapOpen(true); }}>🚇 {metroStationLabel(hud.metroHall)} · 购票乘车</button>
-            : <div className="world2-current-street">🚇 {hud.metroHall}站 · {hud.metroGateOpen ? "沿通道前往站台或出站" : "沿通道前往闸机"}</div>)}
+                onClick={() => { setMetroDestination(null); setMetroMapOpen(true); }}>{railCopy.mark} {metroStationLabel(hud.metroHall)} · 购票乘车</button>
+            : <div className="world2-current-street">{railCopy.mark} {hud.metroHall}站 · {hud.metroGateOpen ? "沿通道前往站台或出站" : railCopy.hallPending}</div>)}
         {!mapView && !nearAirportTerminal && hud.metroEntry ? <button type="button" className="world2-current-street"
           style={{ display: "block", pointerEvents: "auto", cursor: "pointer" }}
           onClick={() => {
             if (gameRef.current?.enterMetroStation?.()) return;
             setMetroDestination(null);
             setMetroMapOpen(true);
-          }}>🚇 {hud.metroEntry.name} · {metroEntryAction(hud.metroEntry.grade)}</button>
+          }}>{railCopy.mark} {hud.metroEntry.name} · {metroEntryAction(hud.metroEntry.grade)}</button>
           : !mapView && !nearAirportTerminal && hud.streetName && <div className="world2-current-street" aria-label="当前道路">{hud.streetName}</div>}
       </div>
 
@@ -4471,7 +4475,7 @@ export function World2App() {
         <section aria-label="公共交通" style={{ marginBottom: 8 }}>
           <strong style={{ display: "block", margin: "2px 0 7px", fontSize: 13 }}>公共交通</strong>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-            <button type="button" onClick={() => { setNavOpen(false); setMetroDestination(null); setRailSearch(""); setMetroMapOpen(true); }} style={navModeButtonStyle(false)}>🚇 {regionId === "sz" ? "乘坐地铁" : "轨道交通"}</button>
+            <button type="button" onClick={() => { setNavOpen(false); setMetroDestination(null); setRailSearch(""); setMetroMapOpen(true); }} style={navModeButtonStyle(false)}>{railCopy.mark} {railService(regionId) === "intercity" ? railCopy.ride : regionId === "sz" ? "乘坐地铁" : "轨道交通"}</button>
             <button type="button" aria-pressed={undergroundVisible} onClick={() => { undergroundToggleRef.current(); setNavOpen(false); }} style={navModeButtonStyle(undergroundVisible)}>查看地下设施</button>
             <button type="button" onClick={() => { setNavOpen(false); setPassengerPicker("taxi"); }} style={navModeButtonStyle(false)}>🚕 打车</button>
             <button type="button" onClick={() => { setNavOpen(false); setPassengerPicker("helicopter"); }} style={navModeButtonStyle(false)}>🚁 直升机打车</button>
@@ -4532,12 +4536,15 @@ export function World2App() {
             ))}
         </div>
       </World2Popup>}
-      {busPicker && <World2Popup title={`${busPicker.name} · 公交接驳`} onClose={() => setBusPicker(null)} mobileUi={mobileUi} width={410}>
+      {busPicker && <World2Popup title={`${busPicker.name} · ${busDestinations.some((stop) => stop.route) ? "线路站序" : "附近接驳"}`} onClose={() => setBusPicker(null)} mobileUi={mobileUi} width={410}>
         <div style={{ display: "grid", gap: 7 }}>
+          {busDestinations.some((stop) => stop.route)
+            ? <span>按已映射的公交线路站序前往下一站。</span>
+            : <span>附近站牌可以接驳。这里还没有核对到同一条线路的站序。</span>}
           {busDestinations.map((stop) =>
-            <button key={stop.id} type="button" style={legacyCardStyle}
+            <button key={`${stop.route ?? "shuttle"}:${stop.id}`} type="button" style={legacyCardStyle}
               onClick={() => { if (gameRef.current?.queueBus?.(busPicker, stop)) setBusPicker(null); }}>
-              {stop.name} · ¥2
+              {stop.route ? `${stop.route} · ${stop.name}` : stop.name} · ¥2
             </button>)}
           {!busDestinations.length && <span>附近暂无可接驳站点</span>}
         </div>
@@ -4565,13 +4572,13 @@ export function World2App() {
         }}>登船 · ¥{ferryService.fare}</button>}
         <button type="button" className="pc-btn" style={{ pointerEvents: "auto" }} onClick={() => setFerryQueue(null)}>取消候船</button>
       </section>}
-      {metroLiftPicker && <World2Popup title="地铁无障碍直梯" onClose={() => setMetroLiftPicker(null)} mobileUi={mobileUi} width={350}>
+      {metroLiftPicker && <World2Popup title={railCopy.liftTitle} onClose={() => setMetroLiftPicker(null)} mobileUi={mobileUi} width={350}>
         <div style={{ display: "grid", gap: 8 }}>
           {(Object.entries(METRO_LIFT_LABELS) as [MetroLiftFloor, string][]).map(([floor, name]) =>
             <button key={floor} type="button" style={legacyCardStyle}
               disabled={floor === metroLiftPicker || (floor === "platform" && !hud.metroGateOpen)}
               onClick={() => metroLiftRun.current(floor)}>
-              {name}{floor === metroLiftPicker ? " · 当前楼层" : floor === "platform" && !hud.metroGateOpen ? " · 请先过闸" : ""}
+              {name}{floor === metroLiftPicker ? " · 当前楼层" : floor === "platform" && !hud.metroGateOpen ? (railService(regionId) === "intercity" ? " · 请先检票" : " · 请先过闸") : ""}
             </button>)}
         </div>
       </World2Popup>}
@@ -4581,7 +4588,7 @@ export function World2App() {
         <button type="button" className="pc-btn" onClick={() => gameRef.current?.skipPassenger?.()}>跳过行程</button>
       </div>}
       {metroQueueDestination && hud.metroBoarding && !mapView && <section className="world2-metro-boarding"
-        aria-label="地铁候车" role="status">
+        aria-label={railCopy.boarding} role="status">
         <strong>{hud.metroHall} · 往{metroQueueDestination}</strong>
         {hud.metroBoarding.stage === "waiting"
           ? <span>{hud.metroBoarding.queued} 人排队 · 列车约 {hud.metroBoarding.seconds} 秒进站</span>
@@ -4895,7 +4902,7 @@ export function World2App() {
           else if (km) locateMapPlace({ name, ...atlasKmToWorld(cityId, ...km) });
         }} />}
       {metroMapOpen && regionId !== "sz" && <World2Popup
-        title={regionalRailLine ?? `${GBA_REGION_NAMES[regionId]}轨道交通`}
+        title={regionalRailLine ?? `${GBA_REGION_NAMES[regionId]}${railCopy.network}`}
         width={430} mobileUi={mobileUi} onClose={() => { setMetroMapOpen(false); setRailSearch(""); }}>
         {regionalRailTrips && hud.metroZone === "hall" ? <div style={{ display: "grid", gap: 7 }}>
           <strong>{metroStationLabel(hud.metroHall!)} · 换乘线路</strong>
@@ -5393,7 +5400,7 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
       if (g.interiors.metroBoardingStatus()) return null;
       const zone = g.interiors.metroZone(playerPos);
       if (zone === "hall" && (g.regionalStationLines?.().length ?? 0) > 1) return "E · 选择换乘线路";
-      if (zone === "gate" && !g.interiors.metroGateOpen) return "E · 刷卡过闸";
+      if (zone === "gate" && !g.interiors.metroGateOpen) return `E · ${railServiceCopy(g.interiors.current?.railService ?? "metro").gateVerb}`;
       if (!zone || (zone === "platform" && g.interiors.metroGateOpen)) return "E · 购票乘车";
     }
     if (g.interiors.nearExit(playerPos)) return g.interiors.current?.role === "home" ? "E · 走出家门" : "E · 走出大楼";

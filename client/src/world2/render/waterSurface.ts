@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { surfaceCanvas } from "./surfaceKit";
 
 export type WaterSurface = "sea" | "shoal" | "lake" | "bank" | "river";
 const profiles = {
@@ -20,13 +21,15 @@ export function makeWaterSurface(kind: WaterSurface): THREE.MeshStandardMaterial
   material.onBeforeRender = () => { time.value = performance.now() / 1000; };
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWaterTime = time;
+    shader.uniforms.uWaterMap = { value: surfaceCanvas("water") };
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWaterXZ = (modelMatrix * vec4(transformed, 1.0)).xz;");
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;\nuniform float uWaterTime;")
+      .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;\nuniform float uWaterTime;\nuniform sampler2D uWaterMap;")
       .replace("#include <color_fragment>", `#include <color_fragment>
         vec2 localWave = vWaterXZ * ${profile.scale.toFixed(2)};
+        diffuseColor.rgb *= texture2D(uWaterMap, vWaterXZ / 18.0).rgb;
         float timeWave = uWaterTime;
         float crest = sin(localWave.x * 0.87 + localWave.y * 0.33 - timeWave * 1.14 + sin(localWave.y * 0.23));
         float crossWave = sin(localWave.x * -0.37 + localWave.y * 1.12 - timeWave * 0.86);

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { enuToLatLon, fetchGzipBytes, latLonToEnu, type SliceCity } from "../cityData";
 import { createMappedCoast, type CoastData } from "./mappedCoast";
+import { paintSurface, surfaceCanvas, whenSurfaceReady } from "./surfaceKit";
 
 interface DemMetadata {
   bbox: { minLat: number; maxLat: number; minLon: number; maxLon: number };
@@ -54,6 +55,10 @@ function makeWaterTexture(anisotropy: number): THREE.CanvasTexture {
     context.putImageData(image, 0, 0);
   }
   const texture = new THREE.CanvasTexture(canvas);
+  paintSurface(canvas, "water");
+  whenSurfaceReady("water", () => {
+    if (paintSurface(canvas, "water")) texture.needsUpdate = true;
+  });
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
@@ -221,9 +226,15 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  const nearUvs = new Float32Array(rows * cols * 2);
+  for (let i = 0; i < rows * cols; i++) {
+    nearUvs[i * 2] = positions[i * 3]! / 18;
+    nearUvs[i * 2 + 1] = positions[i * 3 + 2]! / 18;
+  }
+  geometry.setAttribute("uv", new THREE.BufferAttribute(nearUvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide });
+  const material = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide });
   const nearTerrain = new THREE.Mesh(geometry, material);
   nearTerrain.name = "SRTM near terrain";
   nearTerrain.receiveShadow = true;
@@ -334,7 +345,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   if (farLandIndices.length) farGeometry.addGroup(0, farLandIndices.length, 0);
   if (farWaterIndices.length) farGeometry.addGroup(farLandIndices.length, farWaterIndices.length, 1);
   farGeometry.computeVertexNormals();
-  const landMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide, fog: false });
+  const landMaterial = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide, fog: false });
   const waterMaterial = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
     map: makeWaterTexture(8),
@@ -503,7 +514,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
         if (!terrain.parent) {
           mesh.geometry.dispose();
           for (const m of mesh.material as THREE.MeshStandardMaterial[]) {
-            m.map?.dispose();
+            if (!m.map?.userData.surfaceKit) m.map?.dispose();
             m.dispose();
           }
           return;

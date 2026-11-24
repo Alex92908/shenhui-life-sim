@@ -24,6 +24,12 @@ const surveyed: Parameters<typeof applyBuildingNames>[1] = {
 };
 assert.equal(applyBuildingNames(city, surveyed).buildings[0]?.name, "海巒苑");
 assert.equal(applyBuildingNames(namedCity, surveyed).buildings[0]?.name, "深圳湾1号");
+const addressed: Parameters<typeof applyBuildingNames>[1] = {
+  regression: ["金铜路18号", 12, 10, "osm-address", "b1", "金铜路18号"],
+};
+assert.equal(applyBuildingNames(city, addressed).buildings[0]?.name, "金铜路18号");
+assert.equal(applyBuildingNames(namedCity, addressed).buildings[0]?.name, "深圳湾1号");
+assert.equal(buildingDisplayName({ name: "金铜路18号" }), "金铜路18号");
 const full = buildBuildings(city, materials);
 const left = buildBuildings(city, materials, {clipRect: {minX:0, maxX:32, minZ:0, maxZ:32}});
 const right = buildBuildings(city, materials, {clipRect: {minX:32, maxX:64, minZ:0, maxZ:32}});

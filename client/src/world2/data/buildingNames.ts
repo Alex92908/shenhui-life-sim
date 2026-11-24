@@ -1,6 +1,6 @@
 import { buildingDisplayName, fetchGzipBytes, type SliceCity, type WorldRegionId } from "../cityData";
 
-type NameRecord = [name: string, x: number, z: number, source: "osm" | "overture" | "landsd-hk", sourceId: string, simplifiedName: string];
+type NameRecord = [name: string, x: number, z: number, source: "osm" | "osm-address" | "overture" | "landsd-hk", sourceId: string, simplifiedName: string];
 type BuildingNames = Record<string, NameRecord>;
 const regionalNames = new Map<WorldRegionId, Promise<BuildingNames>>();
 

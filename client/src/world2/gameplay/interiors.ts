@@ -7,8 +7,8 @@ import type { PhysicsWorld } from "../physics";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
 import { alignRideSeat } from "./rideContacts";
 import { buildAirportServices, nearestAirportService, type AirportBoardingStatus, type AirportService, type AirportStage } from "./terminalServices";
-import { CAFE_TABLES, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
-import type { MetroGrade } from "../data/metroAccess";
+import { CAFE_TABLES, elementsCirculation, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
+import type { MetroGrade, RailService } from "../data/metroAccess";
 import { buildMetroStationInterior, type METRO_STAFF, type MetroLiftFloor, type MetroStationZone } from "./metroStationInterior";
 import type { MetroBoardingStatus } from "./metroBoarding";
 
@@ -41,6 +41,7 @@ export interface EnterableDef {
   station?: string;
   metroGrade?: MetroGrade;
   metroLine?: string;
+  railService?: RailService;
   layout?: CommercialLayout;
   /** Street-side door position (meters, x east / z south). */
   door: Vec3Like;
@@ -188,15 +189,18 @@ function officeFurniture(w: number, d: number, name: string): THREE.Group {
       g.add(box(0.042, 0.36, 0.56, 0x333d42, x + dx, 0.18, z));
     }
   }
-  // Plant by the door.
+  // Green ball until the potted-plant model replaces this group.
+  const plant = new THREE.Group();
+  plant.name = "fallback:plant";
   const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.4, 12), mat(0xa85b32));
-  pot.position.set(w / 2 - 1.8, 0.2, back + 1.6);
+  pot.position.set(0, 0.2, 0);
   pot.castShadow = true;
-  g.add(pot);
   const leaves = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), mat(0x3d7a3a, 0.9));
-  leaves.position.set(w / 2 - 1.8, 0.85, back + 1.6);
+  leaves.position.set(0, 0.85, 0);
   leaves.castShadow = true;
-  g.add(leaves);
+  plant.add(pot, leaves);
+  plant.position.set(w / 2 - 1.8, 0, back + 1.6);
+  g.add(plant);
   return g;
 }
 
@@ -477,7 +481,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     group.position.set(origin.x, origin.y, origin.z);
     if (def.station && def.metroGrade) {
       const colliders: ActiveRoom["colliders"] = [];
-      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车");
+      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro");
       opts.scene.add(group);
       return { def, group, colliders, metro, furnitureColliders: [], scheduled: new Set(), models: new Map(),
         estimatedBytes: 0, triangles: 0, airport: null, people: [] };
@@ -577,6 +581,74 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       information.position.set(0, 3.42, counterZ - 0.36);
       information.scale.set(5.4, 1.3, 1);
       group.add(information);
+    } else if (def.id === "b1415166820") {
+      const plan = elementsCirculation();
+      const well = 3.6;
+      const slabW = w - well;
+      const slabX = -w / 2 + well + slabW / 2;
+      const occupy = (x: number, y: number, z: number, width: number, height: number, depth: number) => {
+        const collider = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(width / 2, height / 2, depth / 2)
+          .setTranslation(origin.x + x, origin.y + y, origin.z + z));
+        physics.markBuildingCollider(collider);
+        colliders.push(collider);
+      };
+      plan.zones.forEach((zone, index) => {
+        const x = -6 + index * 3;
+        const z = -d / 2 + 2.1;
+        group.add(box(2.4, 1.02, 0.72, 0x8d6b4a, x, 0.51, z));
+        occupy(x, 0.51, z, 2.4, 1.02, 0.72);
+        const sign = textSign(zone);
+        sign.name = `圆方${zone}`;
+        sign.position.set(x, 1.85, z + 0.4);
+        group.add(sign);
+      });
+      const directory = textSign("GF–L3 金木水火土");
+      directory.name = "圆方楼层目录";
+      directory.position.set(0, 2.35, d / 2 - 1.35);
+      directory.rotation.y = Math.PI;
+      group.add(directory);
+      const taxi = textSign("GF 的士落客站");
+      taxi.name = "圆方地面的士落客站";
+      taxi.position.set(4.6, 2.15, d / 2 - 1.35);
+      taxi.rotation.y = Math.PI;
+      group.add(taxi);
+      for (const level of plan.floors) {
+        if (level.y > 0) {
+          group.add(box(slabW, 0.16, d - 0.8, 0xc8c2b6, slabX, level.y, 0));
+          occupy(slabX, level.y, 0, slabW, 0.16, d - 0.8);
+          for (const z of [-5.2, 0, 5.2]) {
+            group.add(box(0.16, 0.9, 2.2, 0x9aa7a4, -w / 2 + well, level.y + 0.5, z));
+            occupy(-w / 2 + well, level.y + 0.5, z, 0.16, 0.9, 2.2);
+          }
+        }
+        const plate = textSign(level.name);
+        plate.name = `圆方${level.name}`;
+        plate.position.set(w / 2 - 0.35, level.y + 1.7, 0);
+        plate.rotation.y = -Math.PI / 2;
+        group.add(plate);
+      }
+      for (const flight of plan.escalators) {
+        const front = flight.side < 0 ? 3.4 : -3.4;
+        const back = -front;
+        const width = 2.2;
+        const x = -w / 2 + well / 2;
+        const a = [x - width / 2, flight.toY, front];
+        const b = [x + width / 2, flight.toY, front];
+        const c = [x - width / 2, flight.fromY, back];
+        const d = [x + width / 2, flight.fromY, back];
+        const collider = physics.world.createCollider(physics.rapier.ColliderDesc.trimesh(
+          Float32Array.from([...a, ...b, ...c, ...d]), Uint32Array.of(0, 1, 2, 1, 3, 2),
+          physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED,
+        ).setTranslation(origin.x, origin.y, origin.z).setFriction(0.82));
+        physics.markWalkableSlope(collider);
+        colliders.push(collider);
+        group.add(box(well - 0.4, 0.16, 2.1, 0xc8c2b6, x, flight.toY, front));
+        occupy(x, flight.toY, front, well - 0.4, 0.16, 2.1);
+        const ramp = box(width, 0.08, Math.hypot(front - back, flight.toY - flight.fromY), 0x6e7c84, x, (flight.fromY + flight.toY) / 2, 0);
+        ramp.name = flight.name;
+        ramp.rotation.x = Math.atan2(flight.toY - flight.fromY, front - back);
+        group.add(ramp);
+      }
     } else if (def.layout) {
       const rendered = placeCommercialInterior(def.layout, w, d);
       group.add(rendered.mesh);
@@ -784,6 +856,10 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       loadRoomModel(room, ROOM_MODELS.desk, "fallback:desk", {
         x: -room.def.size.w / 2 + 2.2, z: room.def.size.d / 2 - 2,
         width: 2.5, depth: 1.8, height: 0.95,
+      });
+      loadRoomModel(room, ROOM_MODELS.plant, "fallback:plant", {
+        x: room.def.size.w / 2 - 1.8, z: -room.def.size.d / 2 + 1.6,
+        width: 0.7, depth: 0.7, height: 1.15,
       });
     } else if (room.def.role === "home") {
       const back = -room.def.size.d / 2;

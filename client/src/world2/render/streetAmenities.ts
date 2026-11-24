@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
 import type { SliceCity, SliceFixture } from "../cityData";
+import { officialBusHops, type MappedBusRoute } from "../data/busRoutes";
 import type { PhysicsWorld } from "../physics";
 import { roadsideLampPoints } from "./streetscape";
 import { createCurbPlacement } from "./curbPlacement";
@@ -64,6 +65,7 @@ export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, g
   const labelPlane = new THREE.PlaneGeometry(1, 1);
   const gateLabels = new Map<Gate, StreetLabel>();
   let pendingLabels: StreetLabel[] = [];
+  let busRoutes: readonly MappedBusRoute[] = [];
   const transform = new THREE.Object3D();
   const append = <T extends { x: number; z: number }>(index: Map<string, T[]>, position: T) => {
     const binKey = key(position.x, position.z);
@@ -206,16 +208,25 @@ export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, g
       }
       return best;
     },
+    setBusRoutes(routes: readonly MappedBusRoute[]) { busRoutes = routes; },
     busDestinations(from: BusStop) {
       const seen = new Set([from.name]);
-      return nearby(stops, from.x, from.z, 31).filter((stop) => stop.pullIn && stop.name !== "公交站" &&
-        Math.hypot(stop.x - from.x, stop.z - from.z) > 90 && Math.hypot(stop.x - from.x, stop.z - from.z) < 1_850)
+      const candidates = nearby(stops, from.x, from.z, 31).filter((stop) => stop.pullIn && stop.name !== "公交站" &&
+        Math.hypot(stop.x - from.x, stop.z - from.z) > 40 && Math.hypot(stop.x - from.x, stop.z - from.z) < 1_850);
+      const official = officialBusHops(from, candidates, busRoutes);
+      if (official.length) {
+        return official.flatMap((hop) => {
+          const stop = candidates.find((item) => item.name === hop.name && Math.hypot(item.x - hop.x, item.z - hop.z) < 1);
+          return stop ? [{ ...stop, route: hop.route }] : [];
+        });
+      }
+      return candidates
         .sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z))
         .filter((stop) => {
-          if (seen.has(stop.name)) return false;
+          if (Math.hypot(stop.x - from.x, stop.z - from.z) <= 90 || seen.has(stop.name)) return false;
           seen.add(stop.name);
           return true;
-        }).slice(0, 9);
+        }).slice(0, 9).map((stop) => ({ ...stop, route: "" }));
     },
     get count() { return { lamps: poles.count, entrances: entranceCount, busStops: seats.count, furniture: furnitureCount }; },
     update(x: number, z: number, daylight: number, visible: boolean) {

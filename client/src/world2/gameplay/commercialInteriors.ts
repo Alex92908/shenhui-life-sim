@@ -1,6 +1,22 @@
 import * as THREE from "three";
 
 export type CommercialLayout = "cafe" | "market" | "mall" | "classroom" | "clinic" | "library" | "officeLobby";
+
+/** Published Elements directory: GF–L3 and the five zones. This is not a traced floor plan. */
+export const ELEMENTS_FLOORS = ["GF", "L1", "L2", "L3"] as const;
+export const ELEMENTS_ZONES = ["金區", "木區", "水區", "火區", "土區"] as const;
+const ELEMENTS_RISE = 3.15;
+
+export function elementsCirculation() {
+  const floors = ELEMENTS_FLOORS.map((name, index) => ({ name, y: index * ELEMENTS_RISE }));
+  const escalators = floors.slice(0, -1).map((floor, index) => ({
+    name: `${floor.name}至${floors[index + 1]!.name}扶梯`,
+    fromY: floor.y,
+    toY: floors[index + 1]!.y,
+    side: index % 2 === 0 ? -1 : 1,
+  }));
+  return { floors, escalators, zones: ELEMENTS_ZONES };
+}
 export type InteriorFixture = { x: number; z: number; w: number; d: number; h: number };
 
 export const CAFE_TABLES = [

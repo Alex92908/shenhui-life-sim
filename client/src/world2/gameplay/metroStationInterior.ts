@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { metroStationLabel, type MetroGrade } from "../data/metroAccess";
+import { metroStationLabel, railServiceCopy, type MetroGrade, type RailService } from "../data/metroAccess";
 import type { PhysicsWorld } from "../physics";
 import type { CharacterRig, Vec3Like } from "./character";
 import { createMetroBoarding } from "./metroBoarding";
@@ -19,8 +19,9 @@ const GATE = -3.24;
 
 export function buildMetroStationInterior(
   group: THREE.Group, physics: PhysicsWorld, origin: Vec3Like, station: string, grade: MetroGrade, colliders: Collider[], rig?: CharacterRig,
-  streetPlatform = false,
+  streetPlatform = false, service: RailService = "metro",
 ) {
+  const copy = railServiceCopy(service);
   const direction = grade === "underground" ? -1 : grade === "elevated" ? 1 : 0;
   const hallY = direction * 3.35;
   const platformY = streetPlatform ? 0 : direction ? direction * 6.35 : 1.08;
@@ -158,7 +159,7 @@ export function buildMetroStationInterior(
     panel(side * 5.04, hallY + 0.54, GATE, 4.0, 1.08, 0.25, glass, true);
   }
   sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "上楼" : grade === "underground" ? "下楼" : ""}进站 ↓`, 0, 2.65, 12.5, 4.9);
-  sign(streetPlatform ? "沿标线前往候车区 ↓" : "← 票务服务  ·  安检及闸机 →", 0, hallY + 2.56, -2.5, 5.6);
+  sign(streetPlatform ? "沿标线前往候车区 ↓" : copy.hallSign, 0, hallY + 2.56, -2.5, 5.6);
   sign("出站 ↑", 0, 2.54, 16.94, 2.94, true);
   sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "高架站台" : grade === "surface" ? "地面站台" : "地下站台"}`, 0, platformY + 2.63, -19.045, 5.8);
   panel(0, platformY + 0.014, -18.85, 13.8, 0.028, 0.34, safety);
@@ -211,7 +212,7 @@ export function buildMetroStationInterior(
   }
 
   const barrier = new THREE.Group();
-  barrier.name = "地铁闸机挡板";
+  barrier.name = copy.barrier;
   const gateColliders: Collider[] = [];
   for (const x of streetPlatform ? [] : [-1.77, 0, 1.77]) {
     const wing = new THREE.Mesh(cube, marker);

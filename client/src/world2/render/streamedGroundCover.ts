@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { SliceCity, SliceGreenArea } from "../cityData";
 import { polylineRibbon } from "./roads";
-import { areaGeometry, groundCoverElevation, landCoverTexture } from "./streetscape";
+import { areaGeometry, groundCoverElevation } from "./streetscape";
+import { coverKind, surfaceCanvas } from "./surfaceKit";
 import { makeWaterSurface } from "./waterSurface";
 import { buildLakeShelf } from "./shoreGeometry";
 
@@ -31,7 +32,6 @@ export function createStreamedGroundCover(
   let sceneryReady = false;
   let sceneryRaf = 0;
   let sceneryQueue: SceneryCell[] = [];
-  const landAlbedo = landCoverTexture();
   const materialFor = (kind: string, surface?: string | null) => {
     if (kind === "water" || kind === "aquaculture" || kind === "river" || kind === "bank") {
       let material = materials.get(kind);
@@ -55,8 +55,8 @@ export function createStreamedGroundCover(
       material = new THREE.MeshStandardMaterial({
           // Muted, realistic land-cover colours avoid turning a large OSM
           // polygon into a saturated green or yellow sheet at street height.
-          color: key === "beach" || key === "sand" ? 0xd0b68c : key === "marsh" ? 0x788170 : key === "pitch" ? 0x64745f : key === "asphalt" ? 0x505257 : key === "paved" ? 0x89877f : key === "concrete" ? 0xb6aea0 : key === "paving" ? 0xbdb1a1 : key === "terracotta" ? 0xab8b77 : key === "gravel" ? 0x89857b : key === "soil" ? 0x817b6c : key === "wood" ? 0x766f61 : key === "flowerbed" ? 0x777f68 : key === "scrub" ? 0x748464 : key === "forest" ? 0x627b58 : key === "green" ? 0x788d67 : 0x8a8c83,
-          map: landAlbedo,
+          color: 0xffffff,
+          map: surfaceCanvas(coverKind(key)),
           roughness: 1,
           side: THREE.DoubleSide,
         });
@@ -191,11 +191,7 @@ export function createStreamedGroundCover(
       if (sceneryRaf) cancelAnimationFrame(sceneryRaf);
       scene.remove(root);
       for (const geometry of geometries) geometry.dispose();
-      for (const material of materials.values()) {
-        if (material.map && material.map !== landAlbedo) material.map.dispose();
-        material.dispose();
-      }
-      landAlbedo.dispose();
+      for (const material of materials.values()) material.dispose();
     },
   };
 }

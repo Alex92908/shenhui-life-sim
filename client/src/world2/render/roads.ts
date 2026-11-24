@@ -15,6 +15,7 @@
 // resources when a street tile leaves its residency ring.
 import * as THREE from "three";
 import { applyDetailMaps, detailMapsFromCanvas, disposeDetailMaps, type DetailMaps } from "./pbrMaps";
+import { paintSurface, whenSurfaceReady } from "./surfaceKit";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { latLonToEnu, type SliceCity, type SliceRoad } from "../cityData";
 import type { BBox } from "./buildings";
@@ -458,6 +459,7 @@ function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
     }
   }
   context.putImageData(image, 0, 0);
+  paintSurface(canvas, kind);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
@@ -468,28 +470,42 @@ function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
 
 // Two surface textures shared by live road materials. Their lifetime follows
 // material disposal, including empty/clipped-away chunks and cancelled builds.
-const roadSurfaces = new Map<string, { texture: THREE.CanvasTexture; detail: DetailMaps; refs: number }>();
+const roadDetailOptions = (kind: "asphalt" | "concrete") => kind === "asphalt"
+  ? { strength: 3.4, grain: 0.06, baseRoughness: 0.9, aoDepth: 0.35, seed: 0xa5f1 }
+  : { strength: 2.4, grain: 0.04, baseRoughness: 0.86, aoDepth: 0.5, seed: 0xc07c };
+const roadSurfaces = new Map<string, { texture: THREE.CanvasTexture; detail: DetailMaps; refs: number; materials: Set<THREE.MeshStandardMaterial> }>();
 function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): THREE.MeshStandardMaterial {
   let entry = roadSurfaces.get(kind);
   if (!entry) {
     const texture = surfaceTexture(kind);
     // asphalt: fine aggregate relief, worn smoother patches; paving: joints and pitting
-    const detail = detailMapsFromCanvas(texture.image as HTMLCanvasElement, kind === "asphalt"
-      ? { strength: 3.4, grain: 0.06, baseRoughness: 0.9, aoDepth: 0.35, seed: 0xa5f1 }
-      : { strength: 2.4, grain: 0.04, baseRoughness: 0.86, aoDepth: 0.5, seed: 0xc07c });
-    entry = { texture, detail, refs: 0 };
+    const detail = detailMapsFromCanvas(texture.image as HTMLCanvasElement, roadDetailOptions(kind));
+    entry = { texture, detail, refs: 0, materials: new Set() };
     entry.texture.userData.roadSurfaceShared = true;
     roadSurfaces.set(kind, entry);
+    const heldEntry = entry;
+    whenSurfaceReady(kind, () => {
+      const canvas = heldEntry.texture.image as HTMLCanvasElement;
+      if (!paintSurface(canvas, kind)) return;
+      heldEntry.texture.needsUpdate = true;
+      const next = detailMapsFromCanvas(canvas, roadDetailOptions(kind));
+      disposeDetailMaps(heldEntry.detail);
+      heldEntry.detail = next;
+      const scale = kind === "asphalt" ? 0.8 : 0.7;
+      for (const material of heldEntry.materials) applyDetailMaps(material, next, scale, 0.8);
+    });
   }
   entry.refs++;
   const held = entry;
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness, map: held.texture });
   applyDetailMaps(material, held.detail, kind === "asphalt" ? 0.8 : 0.7, 0.8);
   material.roughness = roughness / 0.9; // keep each road type's overall roughness
+  held.materials.add(material);
   let released = false;
   material.addEventListener("dispose", () => {
     if (released) return;
     released = true;
+    held.materials.delete(material);
     if (--held.refs === 0) {
       held.texture.dispose();
       disposeDetailMaps(held.detail);

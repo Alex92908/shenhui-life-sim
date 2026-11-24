@@ -4,6 +4,7 @@ import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { SliceCity, SliceFixture, SliceRoad, SliceStreetLine } from "../cityData";
 import { createCurbPlacement } from "./curbPlacement";
 import { findIntersections, polylineRibbon, roadWidth, sidewalkWidth } from "./roads";
+import { coverKind, surfaceCanvas } from "./surfaceKit";
 
 const lampSpacingFor = (kind: string) => kind === "primary" ? 34 : kind === "secondary" ? 30 : 32;
 
@@ -71,13 +72,51 @@ export function createStreamedStreetBarriers(
   root.name = "world2-streamed-street-barriers";
   scene.add(root);
   const box = new THREE.BoxGeometry(1, 1, 1);
-  const leaf = new THREE.SphereGeometry(0.48, 7, 5);
   const materials = {
     wall: new THREE.MeshStandardMaterial({ color: 0x77756c, roughness: 0.92 }),
     fence: new THREE.MeshStandardMaterial({ color: 0x45574f, metalness: 0.32, roughness: 0.71 }),
     guard_rail: new THREE.MeshStandardMaterial({ color: 0x8a928f, metalness: 0.45, roughness: 0.54 }),
-    hedge: new THREE.MeshStandardMaterial({ color: 0x3e7046, roughness: 0.94 }),
   };
+  let shrubGeometry: THREE.BufferGeometry | null = null;
+  let shrubMaterial: THREE.Material | null = null;
+  const pendingHedges: { group: THREE.Group; matrices: THREE.Matrix4[] }[] = [];
+  const placeHedges = (group: THREE.Group, matrices: THREE.Matrix4[]) => {
+    if (!group.parent || !shrubGeometry || !shrubMaterial || !matrices.length) return;
+    const mesh = new THREE.InstancedMesh(shrubGeometry, shrubMaterial, matrices.length);
+    mesh.name = "mapped-hedge";
+    matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+  void createGLTFLoader().loadAsync("./models/world/vegetation/roadside-shrub.glb").then((gltf) => {
+    gltf.scene.updateMatrixWorld(true);
+    const sources: THREE.Mesh[] = [];
+    gltf.scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (mesh.isMesh) sources.push(mesh);
+    });
+    const source = sources[0];
+    if (!source) return;
+    const geometry = source.geometry.clone();
+    geometry.applyMatrix4(source.matrixWorld);
+    geometry.computeBoundingBox();
+    const bounds = geometry.boundingBox;
+    if (!bounds) return;
+    const height = Math.max(0.001, bounds.max.y - bounds.min.y);
+    const scale = 1.05 / height;
+    geometry.scale(scale, scale, scale);
+    geometry.translate(
+      -((bounds.min.x + bounds.max.x) / 2) * scale,
+      -bounds.min.y * scale,
+      -((bounds.min.z + bounds.max.z) / 2) * scale,
+    );
+    shrubGeometry = geometry;
+    shrubMaterial = Array.isArray(source.material) ? source.material[0]! : source.material;
+    const waiting = pendingHedges.splice(0);
+    for (const item of waiting) placeHedges(item.group, item.matrices);
+  }).catch((error: unknown) => console.warn("[world2] hedge shrub unavailable", error));
   type Segment = { kind: SliceStreetLine["kind"]; ax: number; az: number; bx: number; bz: number };
   const cellSize = 96;
   const bins = new Map<string, Segment[]>();
@@ -107,6 +146,7 @@ export function createStreamedStreetBarriers(
     const segments = bins.get(address);
     if (!segments?.length) return;
     const instances = new Map<SliceStreetLine["kind"], THREE.Matrix4[]>();
+    const hedgeMatrices: THREE.Matrix4[] = [];
     function add(kind: SliceStreetLine["kind"], x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0) {
       const transforms = instances.get(kind) ?? [];
       transform.position.set(x, y, z);
@@ -124,10 +164,15 @@ export function createStreamedStreetBarriers(
       if (kind === "wall") {
         add(kind, cx, 0.62, cz, length, 1.24, 0.24, yaw);
       } else if (kind === "hedge") {
-        const count = Math.ceil(length);
+        const count = Math.max(1, Math.round(length / 1.4));
         for (let n = 0; n <= count; n++) {
           const t = n / count;
-          add(kind, ax + dx * t, 0.68, az + dz * t, 1.5, 1.15, 1.1, yaw);
+          transform.position.set(ax + dx * t, 0, az + dz * t);
+          transform.rotation.set(0, yaw + (n % 2) * 0.5, 0);
+          const width = 0.86 + (n % 3) * 0.08;
+          transform.scale.set(width, 0.92 + (n % 2) * 0.1, width);
+          transform.updateMatrix();
+          hedgeMatrices.push(transform.matrix.clone());
         }
       } else {
         const isRail = kind === "guard_rail";
@@ -150,16 +195,24 @@ export function createStreamedStreetBarriers(
     }
     const group = new THREE.Group();
     for (const [kind, matrices] of instances) {
-      const mesh = new THREE.InstancedMesh(kind === "hedge" ? leaf : box, materials[kind], matrices.length);
+      if (kind === "hedge") continue;
+      const mesh = new THREE.InstancedMesh(box, materials[kind], matrices.length);
       matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
       mesh.instanceMatrix.needsUpdate = true;
       mesh.receiveShadow = true;
       group.add(mesh);
     }
+    if (hedgeMatrices.length) {
+      if (shrubGeometry) placeHedges(group, hedgeMatrices);
+      else pendingHedges.push({ group, matrices: hedgeMatrices });
+    }
     live.set(address, group);
     root.add(group);
   }
   function unload(address: string, group: THREE.Group) {
+    for (let index = pendingHedges.length - 1; index >= 0; index--) {
+      if (pendingHedges[index]?.group === group) pendingHedges.splice(index, 1);
+    }
     group.removeFromParent();
     for (const mesh of group.children) (mesh as THREE.InstancedMesh).dispose();
     live.delete(address);
@@ -199,69 +252,11 @@ export function createStreamedStreetBarriers(
       if (raf) cancelAnimationFrame(raf);
       root.removeFromParent();
       for (const [key, group] of live) unload(key, group);
-      box.dispose(); leaf.dispose();
+      box.dispose();
+      shrubGeometry?.dispose();
       for (const material of Object.values(materials)) material.dispose();
     },
   };
-}
-
-function waterSurfaceTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Unable to create mapped-water texture");
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, 256, 256);
-  context.strokeStyle = "rgba(152, 211, 220, 0.30)";
-  context.lineWidth = 2;
-  for (let row = 8; row < 256; row += 24) {
-    context.beginPath();
-    for (let x = 0; x <= 256; x += 4) {
-      const y = row + Math.sin(x / 17 + row) * 2.2 + Math.sin(x / 8 + row * 0.4) * 0.8;
-      if (x === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
-    }
-    context.stroke();
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(1.4, 1.4);
-  texture.anisotropy = 4;
-  return texture;
-}
-
-export function landCoverTexture(): THREE.DataTexture {
-  const size = 128;
-  const data = new Uint8Array(size * size * 4);
-  let seed = 0x4c414e44;
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const noise = seed / 0x1_0000_0000;
-    const broad = Math.sin((x / size) * Math.PI * 6) * Math.sin((y / size) * Math.PI * 4);
-    // Enough albedo variation to break up kilometre-scale colour cards, while
-    // keeping the underlying OSM surface class readable. World UVs are in
-    // metres, so this repeats at a human-scale 18 m rather than as a tiny grid.
-    const fine = Math.sin((x * 2.71 + y * 1.37) * Math.PI) * Math.sin((y * 2.13 - x * 0.91) * Math.PI);
-    const value = Math.round(222 + noise * 24 + broad * 5 + fine * 4);
-    const i = (y * size + x) * 4;
-    data[i] = value;
-    data[i + 1] = value;
-    data[i + 2] = value;
-    data[i + 3] = 255;
-  }
-  const texture = new THREE.DataTexture(data, size, size);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.anisotropy = 4;
-  texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.generateMipmaps = true;
-  texture.needsUpdate = true;
-  return texture;
 }
 
 interface PitchFrame {
@@ -542,8 +537,7 @@ export function createStreetscape(
     scene.add(light);
     return light;
   });
-  const riverTexture = waterSurfaceTexture();
-  const landTexture = landCoverTexture();
+  const riverTexture = surfaceCanvas("water");
   const assetLoader = createGLTFLoader();
   let disposed = false;
   let trafficSignalTemplate: THREE.Object3D | null = null;
@@ -554,7 +548,6 @@ export function createStreetscape(
   const busSignMat = new THREE.MeshStandardMaterial({ color: 0x176d68, roughness: 0.56 });
   const concreteMat = new THREE.MeshStandardMaterial({ color: 0x8e918d, roughness: 0.92 });
   const soilMat = new THREE.MeshStandardMaterial({ color: 0x443a2c, roughness: 1 });
-  const leafMat = new THREE.MeshStandardMaterial({ color: 0x477d45, roughness: 0.94 });
   const flowerMat = new THREE.MeshStandardMaterial({ color: 0xe7b878, roughness: 0.9 });
   const flowerPalette = [0xf2d57a, 0xe98c9c, 0xf4eee0, 0xb9a0dc].map((color) =>
     new THREE.MeshStandardMaterial({ color, roughness: 0.78 }),
@@ -563,7 +556,7 @@ export function createStreetscape(
   const redFixtureMat = new THREE.MeshStandardMaterial({ color: 0xb72d28, roughness: 0.68 });
   const waterMat = new THREE.MeshStandardMaterial({ color: 0x377e91, roughness: 0.24, metalness: 0.18 });
   const shorelineMat = new THREE.LineBasicMaterial({ color: 0x91c4c4, transparent: true, opacity: 0.52 });
-  [lampMat, lampHeadMat, busSignMat, concreteMat, soilMat, leafMat, flowerMat, ...flowerPalette, woodMat, redFixtureMat, waterMat, shorelineMat].forEach((material) => ownedMaterials.add(material));
+  [lampMat, lampHeadMat, busSignMat, concreteMat, soilMat, flowerMat, ...flowerPalette, woodMat, redFixtureMat, waterMat, shorelineMat].forEach((material) => ownedMaterials.add(material));
 
   const addMesh = (geometry: THREE.BufferGeometry, material: THREE.Material, position: THREE.Vector3, rotationY = 0) => {
     ownedGeometries.add(geometry);
@@ -609,10 +602,10 @@ export function createStreetscape(
         // OSM landuse areas can be hundreds of metres wide. Use subdued
         // field and soil hues so they read as ground rather than giant flat
         // green/yellow cards in the third-person view.
-        color: isWater ? 0x4c8d9f : pitch ? 0x737c69 : key === "asphalt" ? 0x505257 : key === "paved" ? 0x89877f : key === "concrete" ? 0xb6aea0 : key === "paving" ? 0xbdb1a1 : key === "gravel" ? 0x89857b : key === "soil" ? 0x817b6c : key === "wood" ? 0x766f61 : key === "sand" ? 0xa8a18f : key === "flowerbed" ? 0x777f68 : key === "scrub" ? 0x748464 : key === "forest" ? 0x627b58 : key === "green" ? 0x788d67 : 0x8a8c83,
+        color: isWater ? 0x4c8d9f : 0xffffff,
         roughness: isWater ? 0.28 : 1,
         metalness: isWater ? 0.12 : 0,
-        map: isWater ? riverTexture : landTexture,
+        map: isWater ? surfaceCanvas("water") : surfaceCanvas(coverKind(key)),
         side: THREE.DoubleSide,
       });
       groundMaterials.set(key, material);
@@ -951,6 +944,7 @@ export function createStreetscape(
     );
     if (!duplicateJunction && !sameRoadTooClose) signalJunctions.push(candidate);
   }
+  const planterShrubs: { x: number; z: number; yaw: number }[] = [];
   for (const intersection of signalJunctions) {
     const road = city.roads.find((candidate) => candidate.id === intersection.roadIds[0]);
     if (!road || road.points.length < 2) continue;
@@ -965,11 +959,42 @@ export function createStreetscape(
     addMesh(box, concreteMat, new THREE.Vector3(px, 0.26, pz), yaw).scale.set(1.8, 0.52, 0.68);
     addMesh(box, soilMat, new THREE.Vector3(px, 0.54, pz), yaw).scale.set(1.58, 0.06, 0.48);
     for (let shrub = -1; shrub <= 1; shrub++) {
-      const shrubX = px + Math.cos(yaw) * shrub * 0.48;
-      const shrubZ = pz - Math.sin(yaw) * shrub * 0.48;
-      addMesh(sphere(0.34, 8, 6), leafMat, new THREE.Vector3(shrubX, 0.82, shrubZ)).scale.set(1.25, 0.9, 1.1);
-      if (shrub !== 0) addMesh(sphere(0.07, 7, 5), flowerMat, new THREE.Vector3(shrubX, 1.1, shrubZ + 0.13));
+      const shrubX = px + Math.cos(yaw) * shrub * 0.7;
+      const shrubZ = pz - Math.sin(yaw) * shrub * 0.7;
+      planterShrubs.push({ x: shrubX, z: shrubZ, yaw: yaw + shrub });
     }
+  }
+  if (planterShrubs.length) {
+    void assetLoader.loadAsync("./models/world/vegetation/roadside-shrub.glb").then((gltf) => {
+      gltf.scene.updateMatrixWorld(true);
+      const sources: THREE.Mesh[] = [];
+      gltf.scene.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (mesh.isMesh) sources.push(mesh);
+      });
+      const source = sources[0];
+      if (!source) return;
+      const geometry = source.geometry.clone();
+      geometry.applyMatrix4(source.matrixWorld);
+      geometry.computeBoundingBox();
+      const bounds = geometry.boundingBox;
+      if (!bounds) return;
+      const height = Math.max(0.001, bounds.max.y - bounds.min.y);
+      const scale = 0.72 / height;
+      geometry.scale(scale, scale, scale);
+      geometry.translate(0, -bounds.min.y * scale, 0);
+      ownedGeometries.add(geometry);
+      const material = Array.isArray(source.material) ? source.material[0]! : source.material;
+      ownedMaterials.add(material);
+      for (const shrub of planterShrubs) {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.set(shrub.x, 0.55, shrub.z);
+        mesh.rotation.y = shrub.yaw;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        root.add(mesh);
+      }
+    }).catch((error: unknown) => console.warn("[world2] planter shrub unavailable", error));
   }
   if (signalGroups.length > 0) {
     void assetLoader.loadAsync("./models/world/streetscape/traffic-light-5e5ae6.glb").then(({ scene: template }) => {
@@ -1148,8 +1173,6 @@ export function createStreetscape(
       for (const light of lampLights) scene.remove(light);
       if (shelterTemplate) disposeLoadedObject(shelterTemplate);
       if (trafficSignalTemplate) disposeLoadedObject(trafficSignalTemplate);
-      riverTexture.dispose();
-      landTexture.dispose();
       busStopAtlas.texture.dispose();
       for (const geometry of ownedGeometries) geometry.dispose();
       for (const material of ownedMaterials) material.dispose();

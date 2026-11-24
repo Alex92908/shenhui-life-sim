@@ -16,7 +16,8 @@ import { makePostFx, type PostFx } from "./postfx";
 import { attachKeyboardRoam, KEYBOARD_HINTS } from "./round2/controls";
 import { playNpcVoice, stopNpcVoice } from "./round2/sounds";
 import type { HouseLayout } from "./round2/house";
-import { PET_MODEL, type Pet } from "./round2/pets";
+import { type Pet } from "./round2/pets";
+import { createRealPet } from "./realPet";
 import { floorDef, floorSpots, hasFloors, STAIR_DOWN_ID, STAIR_UP_ID } from "./round2/floors";
 import { makeFigure, faceSpecFor, addAccessory, type Figure, type FaceSpec } from "./figure";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -325,125 +326,10 @@ function faceSprite(emoji: string): THREE.Sprite {
   return sp;
 }
 
-interface PetParts {
-  body?: THREE.Group;
-  tail?: THREE.Group;
-  legFL?: THREE.Group;
-  legFR?: THREE.Group;
-  legBL?: THREE.Group;
-  legBR?: THREE.Group;
+function makePetGroup(pet: Pet): THREE.Group {
+  return createRealPet(pet);
 }
 
-/* Round-3 (C): the player's pet as a low-poly animal — a copy of MapView's
-   makePetGroup (same primitive-geometry language as makeFigure, no .glb).
-   Cat vs dog is read off PET_MODEL (round2/pets.ts): pointed triangle ears
-   + up-curved thin tail + smaller frame for a cat; floppy ears + level
-   thick tail + snout + bigger frame for a dog. Both get real geometry eyes
-   (the round-2 faces rule: nothing faceless). Coat colour is the pet's own
-   pet.color; belly / muzzle are the same colour lightened. Kept as a copy
-   (not a shared module) so MapView stays untouched; keep the two in sync. */
-function makePetGroup(pet: Pet): THREE.Group {
-  const spec = PET_MODEL[pet.kind];
-  const g = new THREE.Group();
-  const s = pet.kind === "dog" ? 1.28 : 1; // dogs read bigger than cats at map scale
-  const coat = new THREE.MeshStandardMaterial({ color: pet.color, roughness: 0.85 });
-  const light = new THREE.MeshStandardMaterial({ color: new THREE.Color(pet.color).lerp(new THREE.Color(0xffffff), 0.45), roughness: 0.85 });
-  const dark = new THREE.MeshStandardMaterial({ color: new THREE.Color(pet.color).multiplyScalar(0.55), roughness: 0.9 });
-  const mkLeg = (x: number, z: number) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(x, 0.22 * s, z);
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * s, 0.045 * s, 0.22 * s, 8), dark);
-    m.position.y = -0.11 * s;
-    m.castShadow = true;
-    pivot.add(m);
-    g.add(pivot);
-    return pivot;
-  };
-  const legFL = mkLeg(-0.11 * s, 0.17 * s);
-  const legFR = mkLeg(0.11 * s, 0.17 * s);
-  const legBL = mkLeg(-0.11 * s, -0.17 * s);
-  const legBR = mkLeg(0.11 * s, -0.17 * s);
-  // body parts live in their own subgroup so the sit pose can lift the
-  // chest (rotation.x) while the legs stay planted on the ground
-  const body = new THREE.Group();
-  body.position.y = 0.22 * s;
-  g.add(body);
-  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.26 * s, 14, 10), coat);
-  torso.scale.set(0.85, 0.78, 1.3);
-  torso.position.y = 0.12 * s;
-  torso.castShadow = true;
-  body.add(torso);
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.2 * s, 12, 8), light);
-  belly.scale.set(0.7, 0.55, 1.1);
-  belly.position.set(0, 0.02 * s, 0.08 * s);
-  body.add(belly);
-  const head = new THREE.Group();
-  head.position.set(0, 0.32 * s, 0.34 * s);
-  body.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19 * s, 14, 10), coat);
-  skull.castShadow = true;
-  head.add(skull);
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.3 });
-  for (const ex of [-0.07, 0.07]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028 * s, 8, 6), eyeMat);
-    eye.position.set(ex * s, 0.05 * s, 0.165 * s);
-    head.add(eye);
-  }
-  if (pet.kind === "cat") {
-    for (const ex of [-0.1, 0.1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.085 * s, 0.17 * s, 4), coat);
-      ear.position.set(ex * s, 0.2 * s, 0);
-      ear.rotation.y = Math.PI / 4;
-      ear.castShadow = true;
-      head.add(ear);
-      const inner = new THREE.Mesh(new THREE.ConeGeometry(0.045 * s, 0.1 * s, 4), new THREE.MeshStandardMaterial({ color: 0xf5a8b8, roughness: 0.9 }));
-      inner.position.set(ex * s, 0.18 * s, 0.03 * s);
-      inner.rotation.y = Math.PI / 4;
-      head.add(inner);
-    }
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.05 * s, 0.03 * s, 0.02), new THREE.MeshStandardMaterial({ color: 0xe87a90, roughness: 0.7 }));
-    nose.position.set(0, -0.01 * s, 0.19 * s);
-    head.add(nose);
-  } else {
-    for (const ex of [-0.17, 0.17]) {
-      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.07 * s, 0.24 * s, 0.05 * s), dark);
-      ear.position.set(ex * s, 0.02 * s, 0.02 * s);
-      ear.rotation.z = ex < 0 ? 0.25 : -0.25;
-      ear.castShadow = true;
-      head.add(ear);
-    }
-    const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.15 * s, 0.11 * s, 0.13 * s), light);
-    muzzle.position.set(0, -0.05 * s, 0.18 * s);
-    muzzle.castShadow = true;
-    head.add(muzzle);
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.06 * s, 0.04 * s, 0.03), new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5 }));
-    nose.position.set(0, -0.02 * s, 0.25 * s);
-    head.add(nose);
-  }
-  // tail on its own pivot so the frame loop can wag it: cat up-curved,
-  // dog out level and slightly up
-  const tail = new THREE.Group();
-  tail.position.set(0, 0.14 * s, -0.33 * s);
-  const tailLen = pet.kind === "cat" ? 0.42 : 0.3;
-  const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(pet.kind === "cat" ? 0.028 * s : 0.042 * s, pet.kind === "cat" ? 0.022 * s : 0.035 * s, tailLen * s, 8), coat);
-  tailMesh.position.y = (tailLen / 2) * s;
-  tailMesh.castShadow = true;
-  tail.add(tailMesh);
-  tail.rotation.x = pet.kind === "cat" ? -0.35 : -1.15;
-  body.add(tail);
-  const badge = faceSprite(spec.emoji);
-  badge.scale.set(0.9, 0.9, 1);
-  badge.position.y = 0.85 * s;
-  g.add(badge);
-  const parts = g.userData as PetParts;
-  parts.body = body;
-  parts.tail = tail;
-  parts.legFL = legFL;
-  parts.legFR = legFR;
-  parts.legBL = legBL;
-  parts.legBR = legBR;
-  return g;
-}
 
 /** A self-lit board (sign / screen / menu) with centred text lines. */
 function boardTex(bg: string, lines: { t: string; s: number; c: string; bold?: boolean }[], w = 512, h = 256): THREE.CanvasTexture {
@@ -795,6 +681,8 @@ export function LifeStage3D(p: Props) {
     const steamSprites: THREE.Sprite[] = [];
     const zzzSprites: THREE.Sprite[] = [];
     const bobbers: { g: THREE.Group; ph: number; amp: number }[] = [];
+    const animalMixers: THREE.AnimationMixer[] = [];
+    let homePet: THREE.Group | null = null;
     const tapers: { f: Figure; ph: number }[] = [];
     const streaks: { m: THREE.Mesh; c: number; hw: number; sp: number; off: number }[] = [];
     /* traffic-light heads whose lamps the frame loop cycles red→green */
@@ -2780,19 +2668,36 @@ export function LifeStage3D(p: Props) {
       const roof = new THREE.Mesh(new THREE.BoxGeometry(8, 0.12, 3.4), mat(0x556b2f)); roof.position.set(0, 2.7, 0.2); bus.add(roof);
       const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.6), mat(0x78350f)); seat.position.set(0, 0.45, -0.75); bus.add(seat);
       const savanna = new THREE.Group(); scene.add(savanna);
-      const animal = (kind: "giraffe" | "zebra" | "lion", x: number, z: number) => {
-        const g = new THREE.Group();
-        const col = kind === "giraffe" ? 0xe0a43a : kind === "zebra" ? 0xf1f1f1 : 0xc8913d;
-        const body = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.7, 0.6), mat(col, 0.8)); body.position.y = kind === "giraffe" ? 1.6 : 0.9; g.add(body);
-        for (const lx of [-0.5, 0.5]) for (const lz of [-0.2, 0.2]) { const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, kind === "giraffe" ? 1.3 : 0.7, 0.14), mat(col)); leg.position.set(lx, (kind === "giraffe" ? 0.65 : 0.35), lz); g.add(leg); }
-        if (kind === "giraffe") { const neck = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.6, 0.25), mat(col)); neck.position.set(0.65, 2.6, 0); neck.rotation.z = -0.25; g.add(neck); const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.25, 0.25), mat(col)); head.position.set(0.95, 3.4, 0); g.add(head); }
-        else { const head = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), mat(kind === "lion" ? 0x8a5a2b : col)); head.position.set(0.85, 1.15, 0); g.add(head); }
-        if (kind === "zebra") for (let i = 0; i < 4; i++) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.72, 0.62), mat(0x111111)); st.position.set(-0.5 + i * 0.3, 0.9, 0); g.add(st); }
-        if (kind === "lion") { const mane = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), mat(0x7c4a1e, 1, { flatShading: true })); mane.position.set(0.75, 1.15, 0); g.add(mane); }
-        g.position.set(x, -0.5, z); savanna.add(g);
+      const placeModel = (url: string, x: number, z: number, height: number, yaw = 0) => {
+        furnGltfLoader.load(url, (gltf) => {
+          const model = gltf.scene;
+          model.updateMatrixWorld(true);
+          const bounds = new THREE.Box3().setFromObject(model);
+          const size = bounds.getSize(new THREE.Vector3());
+          const factor = height / Math.max(size.y, 0.01);
+          const center = bounds.getCenter(new THREE.Vector3());
+          model.scale.multiplyScalar(factor);
+          model.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+          model.traverse((object) => {
+            const mesh = object as THREE.Mesh;
+            if (mesh.isMesh) { mesh.castShadow = true; mesh.frustumCulled = false; }
+          });
+          const holder = new THREE.Group();
+          holder.position.set(x, -0.5, z);
+          holder.rotation.y = yaw;
+          holder.add(model);
+          savanna.add(holder);
+          const clip = gltf.animations.find((item) => (item.name.split("|").pop() ?? item.name) === "Walk") ?? gltf.animations.find((item) => (item.name.split("|").pop() ?? item.name) === "Idle");
+          if (!clip) return;
+          const mixer = new THREE.AnimationMixer(model);
+          mixer.clipAction(clip).play();
+          animalMixers.push(mixer);
+        });
       };
-      for (let i = 0; i < 12; i++) animal((["giraffe", "zebra", "lion", "zebra"] as const)[i % 4]!, -24 + i * 4.2, -5 - (i % 3) * 2.5);
-      for (let i = 0; i < 16; i++) { const tr = new THREE.Mesh(new THREE.SphereGeometry(1.2, 8, 6), mat(0x6b8e23, 1, { flatShading: true })); tr.scale.y = 0.5; tr.position.set(-30 + i * 4, 2.2, -12 - (i % 2) * 3); savanna.add(tr); const tk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 2.4, 6), mat(0x6b4630)); tk.position.set(-30 + i * 4, 0.7, -12 - (i % 2) * 3); savanna.add(tk); }
+      const parade = ["Giraffe.glb", "Zebra.glb", "Lion.glb", "Deer.glb", "Horse.glb", "Cow.glb"] as const;
+      const heights = [2.6, 1.25, 1.05, 1.25, 1.5, 1.3];
+      parade.forEach((file, i) => placeModel(`./models/world/animals/${file}`, -18 + i * 6, -6 - (i % 2) * 2.2, heights[i]!, Math.PI / 2));
+      for (let i = 0; i < 6; i++) placeModel("./models/world/vegetation/old_olive_tree.glb", -22 + i * 8, -12, 3.2);
       ticks.push((t) => { savanna.position.x = ((t * 1.6) % 24) - 6; bus.position.y = Math.abs(Math.sin(t * 4)) * 0.03; });
     } else if (setKind === "hike") {
       // 登山: stone steps up a forested ridge to a summit pavilion, the
@@ -2855,12 +2760,9 @@ export function LifeStage3D(p: Props) {
     if (setKind === "flat" && propsRef.current.homePet) {
       const hp = makePetGroup(propsRef.current.homePet);
       hp.position.set(-3.6, 0, -2.7);
-      hp.rotation.y = Math.PI; // 面朝门口
-      // 坐姿: body 子组抬起 (与 MapView 帧循环里 sit 的 -0.5 同值)
-      const parts = hp.userData as PetParts;
-      if (parts.body) parts.body.rotation.x = -0.5;
+      hp.rotation.y = Math.PI;
       scene.add(hp);
-      bobbers.push({ g: hp, ph: 1.3, amp: 0.008 }); // 呼吸起伏, 与人物同制
+      homePet = hp;
     }
 
     // barbell for the lift pose
@@ -3435,6 +3337,11 @@ export function LifeStage3D(p: Props) {
       // ambient life: extras breathe, colleagues type, lanterns sway,
       // carriage lights streak past, dust drifts, the stove flame flickers
       for (const b of bobbers) b.g.rotation.z = Math.sin(t * 1.5 + b.ph) * 0.012;
+      const lifeDt = Math.min(0.05, Math.max(0, t - (scene.userData.lastLifeT as number ?? t)));
+      scene.userData.lastLifeT = t;
+      for (const mixer of animalMixers) mixer.update(lifeDt);
+      const petTick = homePet?.userData.tick as ((dt: number, pose: string) => void) | undefined;
+      petTick?.(lifeDt, "sit");
       for (const tp of tapers) {
         const tap = Math.sin(t * 13 + tp.ph) * 0.15;
         tp.f.armL.rotation.x = -1.12 + tap;

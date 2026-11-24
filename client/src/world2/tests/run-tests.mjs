@@ -20,7 +20,7 @@ const TESTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TESTS_DIR, "..", "..", "..", "..");
 const TSX_BIN = path.join(REPO_ROOT, "standalone", "node_modules", ".bin", "tsx");
 
-const TEST_FILES = ["buildingMesh.test.ts", "fullCityTiles.test.ts", "regionWorld.test.ts", "sliceCity.test.ts", "streaming.test.ts", "roadNavProgressive.test.ts", "worldPropsProgressive.test.ts", "groundCoverProgressive.test.ts", "taskShop.test.ts", "homeLife.test.ts", "realPlaces.test.ts", "shenzhenWide.test.ts", "character.test.ts", "npcAppearance.test.ts", "vehicleCache.test.ts", "roadCache.test.ts", "curbPlacement.test.ts", "trafficVisibility.test.ts", "buildingCollision.test.ts", "elevatedRoads.test.ts", "navObstacles.test.ts", "regionalTransit.test.ts"];
+const TEST_FILES = ["buildingMesh.test.ts", "fullCityTiles.test.ts", "regionWorld.test.ts", "sliceCity.test.ts", "streaming.test.ts", "roadNavProgressive.test.ts", "worldPropsProgressive.test.ts", "groundCoverProgressive.test.ts", "taskShop.test.ts", "homeLife.test.ts", "realPlaces.test.ts", "shenzhenWide.test.ts", "character.test.ts", "npcAppearance.test.ts", "vehicleCache.test.ts", "roadCache.test.ts", "curbPlacement.test.ts", "busRoutes.test.ts", "elementsDirectory.test.ts", "trafficVisibility.test.ts", "buildingCollision.test.ts", "shellClearance.test.ts", "elevatedRoads.test.ts", "navObstacles.test.ts", "regionalTransit.test.ts"];
 
 if (!existsSync(TSX_BIN)) {
   console.error(`FAIL: tsx not found at ${TSX_BIN}`);

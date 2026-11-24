@@ -271,13 +271,15 @@ export function createShenzhenCity(
     overview.add(lawns);
     track(green, greenMat);
   }
-  // Street-sized ground, so a park or beach is there when you arrive.
-  // The overview discs above stay large enough to read from the map camera.
+  // Flat discs only stand in on the overhead map. Street view uses the
+  // mapped park and beach polygons, so these circles do not cover them.
   const arrived = [...HUIZHOU_PLACES, ...HONGKONG_PLACES, ...HUIZHOU_PINS, ...HONGKONG_PINS];
-  layDiscs(root, track, dummy, [...parks, ...arrived.filter((place) => place.kind === "park" || place.kind === "nature")], 0.22, 0x7ea36a, (place) => Math.max(24, place.span * 0.5));
-  layTrees(root, track, dummy, [...parks, ...arrived.filter((place) => place.kind === "park" || place.kind === "nature")]);
+  const arrivedGround = new THREE.Group();
+  arrivedGround.name = "schematic-park-ground";
+  root.add(arrivedGround);
+  layDiscs(arrivedGround, track, dummy, [...parks, ...arrived.filter((place) => place.kind === "park" || place.kind === "nature")], 0.22, 0x7ea36a, (place) => Math.max(24, place.span * 0.5));
   layDiscs(
-    root,
+    arrivedGround,
     track,
     dummy,
     arrived.filter((place) => place.kind === "beach"),
@@ -443,6 +445,7 @@ if (distance(vCityWorldPosition.xz, uCityDetailFocus) < uCityDetailRadius) disca
       for (const mass of regionalMasses) mass.visible = !regionalStreet;
       schematicTransport.visible = !regionalStreet;
       schematicWater.visible = !regionalStreet;
+      arrivedGround.visible = !regionalStreet;
       overview.visible = overviewOn;
       regionalLandmarks.visible = !overviewOn;
       if (overviewOn) return;
@@ -491,47 +494,6 @@ if (distance(vCityWorldPosition.xz, uCityDetailFocus) < uCityDetailRadius) disca
       pack.crown.dispose();
     },
   };
-}
-
-function layTrees(
-  root: THREE.Object3D,
-  track: (geometry?: THREE.BufferGeometry, material?: THREE.Material) => void,
-  dummy: THREE.Object3D,
-  parks: WidePlace[],
-): void {
-  if (parks.length === 0) return;
-  const trunkGeo = new THREE.CylinderGeometry(0.35, 0.5, 3.2, 5);
-  const crownGeo = new THREE.ConeGeometry(2.4, 6.5, 6);
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b5344 });
-  const crownMat = new THREE.MeshLambertMaterial({ color: 0x3f7a45 });
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, parks.length * 5);
-  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, parks.length * 5);
-  trunks.castShadow = false;
-  crowns.castShadow = false;
-  let index = 0;
-  for (const place of parks) {
-    const radius = Math.max(12, place.span * 0.35);
-    for (let k = 0; k < 5; k++) {
-      const angle = (k / 5) * Math.PI * 2 + (place.x % 7) * 0.15;
-      const dist = radius * (0.35 + (k % 3) * 0.18);
-      const x = place.x + Math.cos(angle) * dist;
-      const z = place.z + Math.sin(angle) * dist;
-      dummy.position.set(x, 1.6, z);
-      dummy.scale.set(1, 1, 1);
-      dummy.rotation.set(0, angle, 0);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(index, dummy.matrix);
-      dummy.position.set(x, 5.4, z);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(index, dummy.matrix);
-      index += 1;
-    }
-  }
-  trunks.instanceMatrix.needsUpdate = true;
-  crowns.instanceMatrix.needsUpdate = true;
-  root.add(trunks, crowns);
-  track(trunkGeo, trunkMat);
-  track(crownGeo, crownMat);
 }
 
 function layDiscs(

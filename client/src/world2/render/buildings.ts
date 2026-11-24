@@ -424,15 +424,20 @@ export interface BuildingMaterials {
   textures: THREE.Texture[];
   variants: Record<string, THREE.MeshStandardMaterial>;
   variantCount: number;
-  storefront?: THREE.BufferGeometry;
+  /** Authored entrances keyed by building id. Chunk builds batch them with other opaque trim. */
+  storefronts?: ReadonlyMap<string, THREE.BufferGeometry>;
 }
 
-const STOREFRONT_PILOT_ID = "b489928265";
+/** Same street in Nanshan: masonry, canvas awning, and a glass lobby. These are design samples, not surveyed facades. */
+export const NANSHAN_STOREFRONTS: Record<string, string> = {
+  b489928265: "nanshan-storefront.glb",
+  b489345499: "nanshan-awning.glb",
+  b489345498: "nanshan-lobby.glb",
+};
 
-/** Load the authored entrance once. Chunk builds batch it with other opaque trim. */
-export async function loadStorefrontPilot(): Promise<THREE.BufferGeometry | undefined> {
+async function loadStorefrontGeometry(file: string): Promise<THREE.BufferGeometry | undefined> {
   try {
-    const { scene } = await createGLTFLoader().loadAsync("./models/world/streetscape/nanshan-storefront.glb");
+    const { scene } = await createGLTFLoader().loadAsync(`./models/world/streetscape/${file}`);
     scene.updateMatrixWorld(true);
     let storefront: THREE.BufferGeometry | undefined;
     scene.traverse((object) => {
@@ -453,9 +458,19 @@ export async function loadStorefrontPilot(): Promise<THREE.BufferGeometry | unde
     });
     return storefront;
   } catch (error) {
-    console.warn("[world2] Blender storefront unavailable", error);
+    console.warn("[world2] Blender storefront unavailable", file, error);
     return undefined;
   }
+}
+
+/** Load the authored entrances once. Chunk builds batch them with other opaque trim. */
+export async function loadStorefrontPilot(): Promise<Map<string, THREE.BufferGeometry>> {
+  const loaded = new Map<string, THREE.BufferGeometry>();
+  await Promise.all(Object.entries(NANSHAN_STOREFRONTS).map(async ([id, file]) => {
+    const geometry = await loadStorefrontGeometry(file);
+    if (geometry) loaded.set(id, geometry);
+  }));
+  return loaded;
 }
 
 function facadeMaterial(kind: SliceBuilding["kind"], textures: THREE.Texture[], variant = 0): THREE.MeshStandardMaterial {
@@ -535,7 +550,7 @@ export function createBuildingMaterials(
 
 /** Teardown-only: frees the shared materials + textures. Never call per chunk. */
 export function disposeBuildingMaterials(m: BuildingMaterials): void {
-  m.storefront?.dispose();
+  m.storefronts?.forEach((geometry) => geometry.dispose());
   for (const t of m.textures) t.dispose();
   for (const material of Object.values(m.variants ?? {})) material.dispose();
   m.office.dispose();
@@ -1206,7 +1221,7 @@ export function buildBuildings(
         doorGap = { ...bestEdge, w: DOOR_W, h: DOOR_H };
       }
     }
-    const authoredDoor = b.id === STOREFRONT_PILOT_ID && doorGap ? materials.storefront : undefined;
+    const authoredDoor = doorGap ? materials.storefronts?.get(b.id) : undefined;
 
     if (isAncestralHall) {
       // Grey-brick walls, a dark tile roof with a ridge, and a red lintel

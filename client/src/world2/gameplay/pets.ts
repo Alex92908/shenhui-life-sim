@@ -3,8 +3,9 @@ import { createGLTFLoader } from "./modelLoader";
 import type { Vec3Like } from "./character";
 
 const ANIMALS = [
-  { id: "shiba", name: "小柴", url: "./models/world/animals/ShibaInu.glb", offset: { x: -2.2, z: 1.2 } },
-  { id: "husky", name: "阿雪", url: "./models/world/animals/Husky.glb", offset: { x: 2.1, z: -1.3 } },
+  { id: "shiba", name: "小柴", url: "./models/world/animals/ShibaInu.glb", offset: { x: -2.2, z: 1.2 }, height: 0.92 },
+  { id: "husky", name: "阿雪", url: "./models/world/animals/Husky.glb", offset: { x: 2.1, z: -1.3 }, height: 0.92 },
+  { id: "cat", name: "小橘", url: "./models/world/animals/Cat.glb", offset: { x: 0.4, z: 2.4 }, height: 0.38 },
 ] as const;
 const loader = createGLTFLoader();
 
@@ -52,7 +53,7 @@ export function createPets(scene: THREE.Scene, nav: PetNav, spawn: Vec3Like, sav
       if (disposed) { disposeObject(model); return; }
       const bounds = new THREE.Box3().setFromObject(model);
       const size = bounds.getSize(new THREE.Vector3());
-      const factor = 0.92 / Math.max(size.y, 0.01);
+      const factor = def.height / Math.max(size.y, 0.01);
       const center = bounds.getCenter(new THREE.Vector3());
       model.scale.multiplyScalar(factor);
       model.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
@@ -169,7 +170,9 @@ export function createPets(scene: THREE.Scene, nav: PetNav, spawn: Vec3Like, sav
       bondMap[pet.id] = pet.bond;
       return {
         bond: pet.bond,
-        text: pet.bond >= 30 ? `${pet.name}认出你了，摇着尾巴跟上来 · 亲密度 ${pet.bond}` : `${pet.name}蹭了蹭你的手 · 亲密度 ${pet.bond}`,
+        text: pet.id === "cat"
+          ? (pet.bond >= 30 ? `${pet.name}认出你了，绕着你的腿走 · 亲密度 ${pet.bond}` : `${pet.name}用头蹭了蹭你的手 · 亲密度 ${pet.bond}`)
+          : (pet.bond >= 30 ? `${pet.name}认出你了，摇着尾巴跟上来 · 亲密度 ${pet.bond}` : `${pet.name}蹭了蹭你的手 · 亲密度 ${pet.bond}`),
       };
     },
     bonds() { return { ...bondMap }; },

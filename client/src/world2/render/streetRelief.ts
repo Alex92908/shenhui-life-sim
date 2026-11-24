@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { SliceCity } from "../cityData";
 import { footprintBBox } from "./buildings";
 import { roadWidth, sidewalkWidth } from "./roads";
-import { landCoverTexture } from "./streetscape";
+import { surfaceCanvas } from "./surfaceKit";
 import { ringContains, ringDistance } from "./shoreGeometry";
 
 const STEP = 12;
@@ -21,7 +21,7 @@ export function createStreetRelief(
   setCollider: (positions: Float32Array, indices: Uint32Array) => void,
   surveyHeight = (elevation: number) => elevation,
 ) {
-  const texture = landCoverTexture();
+  const texture = surfaceCanvas("rock");
   const material = new THREE.MeshStandardMaterial({ map: texture, vertexColors: true, roughness: 0.98 });
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
   mesh.name = "SRTM walkable street relief";
@@ -35,16 +35,6 @@ export function createStreetRelief(
   trails.name = "贴坡山间步道";
   trails.receiveShadow = true;
   mesh.add(trails);
-  const canopyGeometry = new THREE.IcosahedronGeometry(1, 1);
-  const canopyMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.96 });
-  const canopy = new THREE.InstancedMesh(canopyGeometry, canopyMaterial, 380);
-  canopy.name = "山林远景树冠";
-  canopy.count = 0;
-  canopy.frustumCulled = false;
-  canopy.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.add(canopy);
-  const tree = new THREE.Object3D();
-  const treeColor = new THREE.Color();
   let west = Infinity;
   let north = Infinity;
   let city: SliceCity | null = null;
@@ -115,7 +105,6 @@ export function createStreetRelief(
     const positions = new Float32Array(SIZE * SIZE * 3);
     const triangles: number[] = [];
     const hillPaths: { ax: number; az: number; bx: number; bz: number; width: number }[] = [];
-    let treeCount = 0;
     if (hasRelief) {
       const grade = new Float32Array(elevations.length).fill(Infinity);
       const limit = (
@@ -221,37 +210,10 @@ export function createStreetRelief(
       geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
       geometry.setIndex(triangles);
       geometry.computeVertexNormals();
-      const spacing = 24;
-      for (let gz = Math.ceil((north + 8) / spacing); gz * spacing < north + WIDTH - 12; gz++) {
-        for (let gx = Math.ceil((west + 8) / spacing); gx * spacing < west + WIDTH - 12 && treeCount < canopy.instanceMatrix.count; gx++) {
-          const seed = Math.imul(gx, 73427) ^ Math.imul(gz, 38693);
-          const x = gx * spacing + (seed & 7), z = gz * spacing + ((seed >>> 4) & 7);
-          const distance = Math.hypot(x - (west + WIDTH / 2), z - (north + WIDTH / 2));
-          if (distance < 115 || distance > 338) continue;
-          const col = Math.max(0, Math.min(CELLS, Math.round((x - west) / STEP)));
-          const row = Math.max(0, Math.min(CELLS, Math.round((z - north) / STEP)));
-          const index = row * SIZE + col;
-          if (surface[index] === 2 || surface[index] === 3 || grade[index]! < 16 ||
-            (surface[index] !== 1 && (raw[index]! < 55 || seed % 5 === 0))) continue;
-          const floor = heightAt(x, z);
-          if (floor < 4) continue;
-          const spread = 2.6 + ((seed >>> 10) & 7) * 0.19;
-          tree.position.set(x, floor + spread * 0.85, z);
-          tree.rotation.set(0, (seed & 63) / 8, 0);
-          tree.scale.set(spread * 1.06, spread * 0.77, spread);
-          tree.updateMatrix();
-          canopy.setMatrixAt(treeCount, tree.matrix);
-          treeColor.setHSL(0.24 + ((seed >>> 3) & 7) * 0.006, 0.19 + ((seed >>> 11) & 3) * 0.035, 0.28 + ((seed >>> 18) & 7) * 0.014);
-          canopy.setColorAt(treeCount++, treeColor);
-        }
-      }
     } else elevations.fill(0);
     mesh.geometry.dispose();
     mesh.geometry = geometry;
     mesh.visible = triangles.length > 0;
-    canopy.count = treeCount;
-    canopy.instanceMatrix.needsUpdate = true;
-    if (canopy.instanceColor) canopy.instanceColor.needsUpdate = true;
     const trailPositions: number[] = [];
     const trailUvs: number[] = [];
     for (const { ax, az, bx, bz, width } of hillPaths) {
@@ -299,6 +261,6 @@ export function createStreetRelief(
   }
   return { mesh, rebuild, heightAt, dispose() {
     mesh.geometry.dispose(); trails.geometry.dispose(); material.dispose(); trailMaterial.dispose();
-    canopy.dispose(); canopyGeometry.dispose(); canopyMaterial.dispose(); texture.dispose(); mesh.removeFromParent();
+    mesh.removeFromParent();
   } };
 }

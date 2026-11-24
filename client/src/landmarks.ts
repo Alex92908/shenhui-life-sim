@@ -752,13 +752,7 @@ export function createLandmarks(winTex: THREE.Texture) {
     "sz:safari": (k) => {
       k.cyl(M(0xc9b27a, { rough: 1 }), 1.85, 1.85, 0.12, 0, 0, 0, 28);
       for (let i = 0; i < 6; i++) roundTree(k, -1.3 + (i % 3) * 1.2, -0.9 + Math.floor(i / 3) * 1.6, 0.8, 0.12);
-      const giraffe = solid(0xe0a64a);
-      for (const [x, z] of [[-0.3, 0.2], [0.5, -0.2]] as const) {
-        k.box(giraffe, 0.45, 0.22, 0.18, x, 0.62, z);
-        for (const dx of [-0.17, 0.17]) k.box(giraffe, 0.05, 0.5, 0.05, x + dx, 0.12, z);
-        k.add(new THREE.BoxGeometry(0.08, 0.6, 0.08), giraffe, x + 0.25, 1.05, z, 0, 0, -0.35);
-      }
-      return 1.8;
+      return 1.2;
     },
     "sz:yangmeikeng": (k) => { beach(k, 2); return 1.6; },
     // Huizhou specials

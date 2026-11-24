@@ -1,5 +1,33 @@
 import { fetchGzipBytes, type SliceBuilding, type WorldRegionId } from "../cityData";
 
+export type RailService = "metro" | "intercity";
+const INTERCITY_RAIL_REGIONS = new Set<WorldRegionId>(["zh", "zs", "jm"]);
+
+/** Zhuhai, Zhongshan and Jiangmen passenger rail in this pack is Guangzhu intercity, not a metro. */
+export function railService(region: string): RailService {
+  return INTERCITY_RAIL_REGIONS.has(region as WorldRegionId) ? "intercity" : "metro";
+}
+
+export function railServiceCopy(service: RailService) {
+  const intercity = service === "intercity";
+  return {
+    mark: intercity ? "🚄" : "🚇",
+    ride: intercity ? "乘坐城际" : "乘坐地铁",
+    network: intercity ? "城际铁路" : "轨道交通",
+    gateVerb: intercity ? "检票进站" : "刷卡过闸",
+    passed: intercity ? "已检票 · 沿通道前往站台" : "已过闸 · 沿楼梯前往站台",
+    toGate: intercity ? "沿通道前往站厅，到检票口检票" : "沿通道前往站厅，到闸机刷卡",
+    hallPending: intercity ? "沿通道前往检票口" : "沿通道前往闸机",
+    liftTitle: intercity ? "城际无障碍直梯" : "地铁无障碍直梯",
+    boarding: intercity ? "城际候车" : "地铁候车",
+    search: intercity ? "搜索地点或城际站" : "搜索地点或地铁站",
+    mapButton: intercity ? "打开城际线路" : "打开地铁线路图",
+    barrier: intercity ? "城际检票口" : "地铁闸机挡板",
+    hallSign: intercity ? "← 票务服务  ·  检票口 →" : "← 票务服务  ·  安检及闸机 →",
+    security: intercity ? "从站厅检票口进入候车区，沿通道前往站台。" : "从站厅闸机进入付费区，沿通道前往站台。",
+  };
+}
+
 export type MetroGrade = "underground" | "surface" | "elevated";
 type MetroExit = [id: number, x: number, z: number, ref: string];
 type TrackPoint = [x: number, z: number, y: number];

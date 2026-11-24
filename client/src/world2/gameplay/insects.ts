@@ -1,23 +1,27 @@
 import * as THREE from "three";
+import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { SliceGreenArea } from "../cityData";
+import { createGLTFLoader } from "./modelLoader";
 
 interface Butterfly {
   group: THREE.Group;
-  left: THREE.Mesh;
-  right: THREE.Mesh;
+  mixer: THREE.AnimationMixer | null;
   home: THREE.Vector3;
   ring: [number, number][];
   target: THREE.Vector3 | null;
   wait: number;
-  phase: number;
 }
 
-const PALETTE = [0xffbc42, 0xf07167, 0x70c1b3, 0xb388eb, 0xff8fab];
+const BUTTERFLY_URL = "./models/world/animals/butterfly.glb";
+const WINGSPAN_M = 0.34;
+const loader = createGLTFLoader();
 
-/** Low-poly butterflies flutter only inside mapped parks, gardens and grass areas. */
+/** Photo-textured monarchs flutter only inside mapped parks, gardens and grass. */
 export function createParkInsects(scene: THREE.Scene, areas: SliceGreenArea[]) {
   const green = areas.filter((area) => /park|garden|playground|grass|meadow|recreation_ground|village_green/i.test(area.kind) && area.kind !== "pitch");
   const butterflies: Butterfly[] = [];
+  let disposed = false;
+  let template: THREE.Object3D | null = null;
   for (const area of green) {
     const ring = area.footprint.slice(0, -1);
     if (ring.length < 3) continue;
@@ -27,36 +31,60 @@ export function createParkInsects(scene: THREE.Scene, areas: SliceGreenArea[]) {
       const point = randomPointInRing(ring);
       if (!point) continue;
       const group = new THREE.Group();
-      const color = PALETTE[(butterflies.length + i) % PALETTE.length]!;
-      const wingMaterial = new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: 0.72, emissive: color, emissiveIntensity: 0.08 });
-      const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0x27232a, roughness: 0.82 });
-      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.12, 2, 5), bodyMaterial);
-      body.position.y = 0.06;
-      group.add(body);
-      const wingGeometry = new THREE.PlaneGeometry(0.19, 0.15, 1, 1);
-      const leftPivot = new THREE.Group();
-      const rightPivot = new THREE.Group();
-      leftPivot.position.x = -0.025;
-      rightPivot.position.x = 0.025;
-      const left = new THREE.Mesh(wingGeometry, wingMaterial);
-      const right = new THREE.Mesh(wingGeometry, wingMaterial);
-      left.position.set(-0.085, 0.07, 0);
-      right.position.set(0.085, 0.07, 0);
-      leftPivot.add(left);
-      rightPivot.add(right);
-      group.add(leftPivot, rightPivot);
+      group.name = "monarch-butterfly";
       group.position.set(point[0], 0.85, point[1]);
       group.visible = false;
       scene.add(group);
-      butterflies.push({ group, left, right, home: new THREE.Vector3(point[0], 0.85, point[1]), ring, target: null, wait: Math.random() * 2, phase: Math.random() * Math.PI * 2 });
+      butterflies.push({ group, mixer: null, home: new THREE.Vector3(point[0], 0.85, point[1]), ring, target: null, wait: Math.random() * 2 });
     }
   }
+
+  void loader.loadAsync(BUTTERFLY_URL).then((gltf) => {
+    if (disposed) { disposeObject(gltf.scene); return; }
+    const upright = new THREE.Group();
+    upright.rotation.x = Math.PI / 2;
+    upright.add(gltf.scene);
+    upright.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(upright);
+    const size = bounds.getSize(new THREE.Vector3());
+    const factor = WINGSPAN_M / Math.max(size.x, size.y, size.z, 0.001);
+    const center = bounds.getCenter(new THREE.Vector3());
+    upright.scale.multiplyScalar(factor);
+    upright.position.set(-center.x * factor, -center.y * factor, -center.z * factor);
+    template = upright;
+    template.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.frustumCulled = false;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        const standard = material as THREE.MeshStandardMaterial;
+        standard.side = THREE.DoubleSide;
+        standard.transparent = true;
+        standard.alphaTest = 0.35;
+        standard.depthWrite = true;
+      }
+    });
+    const clip = gltf.animations.find((item) => item.name === "Flying") ?? gltf.animations[0];
+    for (const butterfly of butterflies) {
+      const model = skeletonClone(template);
+      butterfly.group.add(model);
+      if (!clip) continue;
+      const mixer = new THREE.AnimationMixer(model);
+      const action = mixer.clipAction(clip);
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.time = Math.random() * clip.duration;
+      action.timeScale = 2.4;
+      action.play();
+      butterfly.mixer = mixer;
+    }
+  }).catch((error: unknown) => console.warn(`[world2] butterfly model unavailable: ${BUTTERFLY_URL}`, error));
 
   return {
     count: butterflies.length,
     update(dt: number, focus: { x: number; z: number }) {
       for (const butterfly of butterflies) {
-        butterfly.phase += dt;
         const distance = Math.hypot(butterfly.home.x - focus.x, butterfly.home.z - focus.z);
         butterfly.group.visible = distance < 46;
         if (!butterfly.group.visible) continue;
@@ -79,27 +107,32 @@ export function createParkInsects(scene: THREE.Scene, areas: SliceGreenArea[]) {
           butterfly.group.rotation.y = Math.atan2(dx, dz);
           if (distanceToTarget < 0.12) { butterfly.target = null; butterfly.wait = 0.4 + Math.random() * 2; }
         }
-        const flap = Math.sin(butterfly.phase * 12) * 0.72;
-        butterfly.left.rotation.x = flap;
-        butterfly.right.rotation.x = -flap;
+        butterfly.mixer?.update(dt);
       }
     },
     dispose() {
+      disposed = true;
       for (const butterfly of butterflies) {
-        const geometries = new Set<THREE.BufferGeometry>();
-        const materials = new Set<THREE.Material>();
-        butterfly.group.traverse((object) => {
-          const mesh = object as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          geometries.add(mesh.geometry);
-          for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) materials.add(material);
-        });
-        geometries.forEach((geometry) => geometry.dispose());
-        materials.forEach((material) => material.dispose());
+        butterfly.mixer?.stopAllAction();
         scene.remove(butterfly.group);
       }
+      butterflies.length = 0;
+      if (template) { disposeObject(template); template = null; }
     },
   };
+}
+
+function disposeObject(root: THREE.Object3D): void {
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry.dispose();
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      const textured = material as THREE.MeshStandardMaterial;
+      textured.map?.dispose();
+      material.dispose();
+    }
+  });
 }
 
 function pointInRing(x: number, z: number, ring: [number, number][]): boolean {

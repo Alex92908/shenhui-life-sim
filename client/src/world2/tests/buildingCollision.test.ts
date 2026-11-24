@@ -46,3 +46,24 @@ for (const reversed of [false, true]) {
   } finally { world.dispose(); }
 }
 console.log("PASS concave and rotated building collision, both footprint windings");
+
+{
+  const world = await createPhysicsWorld();
+  try {
+    addGroundPlane(world, 80);
+    const wall: SliceBuilding = { ...base, height: 6, footprint: [[0, -40], [0.35, -40], [0.35, 40], [0, 40], [0, -40]] };
+    addBuildingColliders(world, [wall]);
+    world.step(1 / 60);
+    const car = createVehicle(world, -0.92, -20, Math.PI / 2);
+    for (let frame = 0; frame < 70; frame++) {
+      car.drive(0, 1, false);
+      world.step(1 / 60);
+    }
+    const heading = car.heading();
+    car.drive(-1, 0.7, false);
+    for (let frame = 0; frame < 50; frame++) world.step(1 / 60);
+    assert.ok(car.position().x < -0.2, `wall-hugging turn entered the wall at x=${car.position().x}`);
+    assert.ok(Math.abs(car.heading() - heading) < 0.12, `heading yawed into the wall: ${car.heading()} from ${heading}`);
+  } finally { world.dispose(); }
+}
+console.log("PASS a car pressed against a wall does not yaw into it");

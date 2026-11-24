@@ -38,7 +38,8 @@ import { ROADS as REAL_ROADS } from "./roads";
 const TERRAIN: Record<CityKey, typeof THK> = { sz: TSZ, hz: THZ, hk: THK };
 import { CITIES, LOC_EN, getLocations, resolveLoc, areaLocId, placesForCity, billboardSpots, PLACE_KINDS, stationLocId, metroLinesForCity, modeById, npcsForCity, npcAllowedAt, outfitOf, type CityKey, type Loc, type LocType, type Npc, type TransportModeId } from "./data";
 import { COMMUNITY_PIN_COLOR, type CommunityMapMarker } from "./round2/community";
-import { PET_MODEL, stepPetFollow, type Pet, type PetRuntime } from "./round2/pets";
+import { stepPetFollow, type Pet, type PetRuntime } from "./round2/pets";
+import { createRealPet } from "./realPet";
 import { makePostFx, type PostFx } from "./postfx";
 import { makeDesktopFx, applyWetShader, type DesktopFx } from "./round2/desktopfx";
 import { getLang, trText } from "./i18n";
@@ -647,17 +648,6 @@ function emojiSprite(emoji: string, ring: number, self = false): THREE.Sprite {
   return sp;
 }
 
-/* The pet model's moving parts, kept on the group so the frame loop can
-   animate them without re-querying the scene graph every frame. */
-interface PetParts {
-  body?: THREE.Group;
-  tail?: THREE.Group;
-  legFL?: THREE.Group;
-  legFR?: THREE.Group;
-  legBL?: THREE.Group;
-  legBR?: THREE.Group;
-}
-
 /** Dispose a pet group built by makePetGroup (geometries + materials +
     the badge sprite's canvas texture) when the pet changes. */
 function disposeObject(root: THREE.Object3D): void {
@@ -676,117 +666,10 @@ function disposeObject(root: THREE.Object3D): void {
   });
 }
 
-/* Round-3 (C): the player's pet as a low-poly animal, built from the same
-   primitive-geometry language as the map figures above (LifeStage's
-   makeFigure works the same way) — no new .glb. Facing +Z, like the
-   actors: rotation.y = heading from stepPetFollow().
-   Cat vs dog is read off PET_MODEL (round2/pets.ts): pointed triangle ears
-   + up-curved thin tail + smaller frame for a cat; floppy ears + level
-   thick tail + snout + bigger frame for a dog. Both get real geometry eyes
-   (the round-2 faces rule: nothing faceless). Coat colour is the pet's own
-   pet.color; belly / muzzle are the same colour lightened. */
 function makePetGroup(pet: Pet): THREE.Group {
-  const spec = PET_MODEL[pet.kind];
-  const g = new THREE.Group();
-  const s = pet.kind === "dog" ? 1.28 : 1; // dogs read bigger than cats at map scale
-  const coat = new THREE.MeshStandardMaterial({ color: pet.color, roughness: 0.85 });
-  const light = new THREE.MeshStandardMaterial({ color: new THREE.Color(pet.color).lerp(new THREE.Color(0xffffff), 0.45), roughness: 0.85 });
-  const dark = new THREE.MeshStandardMaterial({ color: new THREE.Color(pet.color).multiplyScalar(0.55), roughness: 0.9 });
-  const mkLeg = (x: number, z: number) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(x, 0.22 * s, z);
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * s, 0.045 * s, 0.22 * s, 8), dark);
-    m.position.y = -0.11 * s;
-    m.castShadow = true;
-    pivot.add(m);
-    g.add(pivot);
-    return pivot;
-  };
-  const legFL = mkLeg(-0.11 * s, 0.17 * s);
-  const legFR = mkLeg(0.11 * s, 0.17 * s);
-  const legBL = mkLeg(-0.11 * s, -0.17 * s);
-  const legBR = mkLeg(0.11 * s, -0.17 * s);
-  // body parts live in their own subgroup so the sit pose can lift the
-  // chest (rotation.x) while the legs stay planted on the ground
-  const body = new THREE.Group();
-  body.position.y = 0.22 * s;
-  g.add(body);
-  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.26 * s, 14, 10), coat);
-  torso.scale.set(0.85, 0.78, 1.3);
-  torso.position.y = 0.12 * s;
-  torso.castShadow = true;
-  body.add(torso);
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.2 * s, 12, 8), light);
-  belly.scale.set(0.7, 0.55, 1.1);
-  belly.position.set(0, 0.02 * s, 0.08 * s);
-  body.add(belly);
-  const head = new THREE.Group();
-  head.position.set(0, 0.32 * s, 0.34 * s);
-  body.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19 * s, 14, 10), coat);
-  skull.castShadow = true;
-  head.add(skull);
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.3 });
-  for (const ex of [-0.07, 0.07]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028 * s, 8, 6), eyeMat);
-    eye.position.set(ex * s, 0.05 * s, 0.165 * s);
-    head.add(eye);
-  }
-  if (pet.kind === "cat") {
-    for (const ex of [-0.1, 0.1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.085 * s, 0.17 * s, 4), coat);
-      ear.position.set(ex * s, 0.2 * s, 0);
-      ear.rotation.y = Math.PI / 4;
-      ear.castShadow = true;
-      head.add(ear);
-      const inner = new THREE.Mesh(new THREE.ConeGeometry(0.045 * s, 0.1 * s, 4), new THREE.MeshStandardMaterial({ color: 0xf5a8b8, roughness: 0.9 }));
-      inner.position.set(ex * s, 0.18 * s, 0.03 * s);
-      inner.rotation.y = Math.PI / 4;
-      head.add(inner);
-    }
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.05 * s, 0.03 * s, 0.02), new THREE.MeshStandardMaterial({ color: 0xe87a90, roughness: 0.7 }));
-    nose.position.set(0, -0.01 * s, 0.19 * s);
-    head.add(nose);
-  } else {
-    for (const ex of [-0.17, 0.17]) {
-      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.07 * s, 0.24 * s, 0.05 * s), dark);
-      ear.position.set(ex * s, 0.02 * s, 0.02 * s);
-      ear.rotation.z = ex < 0 ? 0.25 : -0.25;
-      ear.castShadow = true;
-      head.add(ear);
-    }
-    const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.15 * s, 0.11 * s, 0.13 * s), light);
-    muzzle.position.set(0, -0.05 * s, 0.18 * s);
-    muzzle.castShadow = true;
-    head.add(muzzle);
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.06 * s, 0.04 * s, 0.03), new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5 }));
-    nose.position.set(0, -0.02 * s, 0.25 * s);
-    head.add(nose);
-  }
-  // tail on its own pivot so the frame loop can wag it: cat up-curved,
-  // dog out level and slightly up
-  const tail = new THREE.Group();
-  tail.position.set(0, 0.14 * s, -0.33 * s);
-  const tailLen = pet.kind === "cat" ? 0.42 : 0.3;
-  const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(pet.kind === "cat" ? 0.028 * s : 0.042 * s, pet.kind === "cat" ? 0.022 * s : 0.035 * s, tailLen * s, 8), coat);
-  tailMesh.position.y = (tailLen / 2) * s;
-  tailMesh.castShadow = true;
-  tail.add(tailMesh);
-  tail.rotation.x = pet.kind === "cat" ? -0.35 : -1.15;
-  body.add(tail);
-  const badge = emojiSprite(spec.emoji, pet.color);
-  badge.scale.set(0.9, 0.9, 1);
-  badge.position.y = 0.85 * s;
-  g.add(badge);
-  const parts = g.userData as PetParts;
-  parts.body = body;
-  parts.tail = tail;
-  parts.legFL = legFL;
-  parts.legFR = legFR;
-  parts.legBL = legBL;
-  parts.legBR = legBR;
-  return g;
+  return createRealPet(pet);
 }
+
 
 interface Chip {
   el: HTMLButtonElement | HTMLDivElement;
@@ -1369,7 +1252,6 @@ export function MapView(p: Props) {
        player's feet. petPhase is the walk-cycle clock for the leg swing. */
     let petGroup: THREE.Group | null = null;
     let petGroupKey = "";
-    let petPhase = 0;
 
     /* registries for materials the frame loop animates with the day cycle */
     const buildingMats: THREE.MeshStandardMaterial[] = [];
@@ -4029,29 +3911,17 @@ export function MapView(p: Props) {
         if (pet && selfA && !trainPos.active) {
           const key = `${pet.id}|${pet.kind}|${pet.color}`;
           if (!petGroup || petGroupKey !== key) {
-            if (petGroup) { scene.remove(petGroup); disposeObject(petGroup); }
+            if (petGroup) { petGroup.userData.disposed = true; scene.remove(petGroup); disposeObject(petGroup); }
             petGroup = makePetGroup(pet);
             petGroupKey = key;
             scene.add(petGroup);
             petRuntimeRef.current = { pos: { x: selfA.x, z: selfA.z }, heading: selfA.heading, pose: "sit" };
-            petPhase = 0;
           }
           const rt = stepPetFollow(pet, petRuntimeRef.current, { x: selfA.x, z: selfA.z }, selfA.heading, dt);
           petRuntimeRef.current = rt;
-          const moving = rt.pose === "follow";
-          if (moving) petPhase += dt * 9;
-          const parts = petGroup.userData as PetParts;
-          if (parts.tail) parts.tail.rotation.y = Math.sin(tSec * (rt.pose === "play" ? 10 : 5)) * 0.45;
-          const swing = Math.sin(petPhase) * 0.55 * (moving ? 1 : 0);
-          if (parts.legFL) parts.legFL.rotation.x = swing;
-          if (parts.legBR) parts.legBR.rotation.x = swing;
-          if (parts.legFR) parts.legFR.rotation.x = -swing;
-          if (parts.legBL) parts.legBL.rotation.x = -swing;
-          if (parts.body) {
-            const target = rt.pose === "sit" ? -0.5 : rt.pose === "sleep" ? 0.28 : 0;
-            parts.body.rotation.x += (target - parts.body.rotation.x) * Math.min(1, dt * 8);
-          }
-          const hop = rt.pose === "play" ? Math.abs(Math.sin(tSec * 6)) * 0.09 : moving ? Math.abs(Math.sin(petPhase)) * 0.03 : 0;
+          const tick = petGroup.userData.tick as ((dt: number, pose: string) => void) | undefined;
+          tick?.(dt, rt.pose);
+          const hop = rt.pose === "play" ? Math.abs(Math.sin(tSec * 6)) * 0.09 : 0;
           petGroup.visible = true;
           petGroup.position.set(rt.pos.x, LAND + hop, rt.pos.z);
           petGroup.rotation.y = rt.heading;
