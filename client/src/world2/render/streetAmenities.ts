@@ -1,0 +1,357 @@
+import * as THREE from "three";
+import RAPIER from "@dimforge/rapier3d-compat";
+import type { SliceCity, SliceFixture } from "../cityData";
+import type { PhysicsWorld } from "../physics";
+import { roadsideLampPoints } from "./streetscape";
+import { createCurbPlacement } from "./curbPlacement";
+
+const BIN = 64;
+const key = (x: number, z: number) => `${Math.floor(x / BIN)},${Math.floor(z / BIN)}`;
+type Lamp = ReturnType<typeof roadsideLampPoints>[number];
+type Gate = { x: number; z: number; yaw: number; width: number; lift: boolean; name: string | null };
+export type BusStop = NonNullable<ReturnType<ReturnType<typeof createCurbPlacement>["busStop"]>> & {
+  id: string; name: string; alreadyRendered: boolean;
+};
+type Furniture = { x: number; z: number; yaw: number; kind: "bench" | "waste_basket" };
+type StreetLabel = { x: number; z: number; yaw: number; name: string; gateWidth?: number };
+type LabelObject = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | THREE.Sprite;
+
+export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, groundHeight: (x: number, z: number) => number, physics: PhysicsWorld) {
+  const root = new THREE.Group();
+  root.name = "streamed-street-lamps-and-entrances";
+  scene.add(root);
+  const shaft = new THREE.CylinderGeometry(0.062, 0.108, 1, 12);
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const metal = new THREE.MeshStandardMaterial({ color: 0x586269, roughness: 0.65, metalness: 0.35 });
+  const lens = new THREE.MeshStandardMaterial({ color: 0xe9e3cf, roughness: 0.63, emissive: 0xffdb9b });
+  const masonry = new THREE.MeshStandardMaterial({ color: 0xcbbba4, roughness: 0.9 });
+  const striped = new THREE.MeshStandardMaterial({ color: 0xce643e, roughness: 0.8 });
+  const timber = new THREE.MeshStandardMaterial({ color: 0x9b6f4f, roughness: 0.86 });
+  const poles = new THREE.InstancedMesh(shaft, metal, 150);
+  const arms = new THREE.InstancedMesh(box, metal, 150);
+  const heads = new THREE.InstancedMesh(box, lens, 150);
+  const stone = new THREE.InstancedMesh(box, masonry, 150);
+  const gateTrim = new THREE.InstancedMesh(box, metal, 150);
+  const barriers = new THREE.InstancedMesh(box, striped, 30);
+  const shelters = new THREE.InstancedMesh(box, metal, 60);
+  const seats = new THREE.InstancedMesh(box, masonry, 24);
+  const frames = new THREE.InstancedMesh(box, metal, 144);
+  const slats = new THREE.InstancedMesh(box, timber, 216);
+  const batches = [poles, arms, heads, stone, gateTrim, barriers, shelters, seats, frames, slats];
+  for (const mesh of batches) {
+    mesh.count = 0;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = false;
+    root.add(mesh);
+  }
+
+  const baseRoads = new Set(baseCity.roads.map((r) => r.id));
+  const baseLamps = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "street_lamp").map((f) => f.id));
+  const baseStops = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "bus_stop").map((f) => f.id));
+  const baseFurniture = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "bench" || f.kind === "waste_basket").map((f) => f.id));
+  let lamps = new Map<string, Lamp[]>();
+  let gates = new Map<string, Gate[]>();
+  let stops = new Map<string, BusStop[]>();
+  let furniture = new Map<string, Furniture[]>();
+  let furnitureCount = 0;
+  let raf = 0;
+  let last = "";
+  let disposed = false;
+  let entranceCount = 0;
+  const gateColliders = new Map<Gate, RAPIER.Collider[]>();
+  const furnitureColliders = new Map<Furniture, RAPIER.Collider>();
+  const streetLabels = new Map<StreetLabel, LabelObject>();
+  const labelPlane = new THREE.PlaneGeometry(1, 1);
+  const gateLabels = new Map<Gate, StreetLabel>();
+  let pendingLabels: StreetLabel[] = [];
+  const transform = new THREE.Object3D();
+  const append = <T extends { x: number; z: number }>(index: Map<string, T[]>, position: T) => {
+    const binKey = key(position.x, position.z);
+    const bin = index.get(binKey);
+    if (bin) bin.push(position);
+    else index.set(binKey, [position]);
+  };
+  const nearby = <T extends { x: number; z: number }>(index: Map<string, T[]>, x: number, z: number, cells: number) => {
+    const result: T[] = [];
+    for (let i = -cells; i <= cells; i++) for (let j = -cells; j <= cells; j++) result.push(...(index.get(key(x + i * BIN, z + j * BIN)) ?? []));
+    return result;
+  };
+
+  function setCity(city: SliceCity) {
+    cancelAnimationFrame(raf);
+    const nextLamps = new Map<string, Lamp[]>();
+    const nextGates = new Map<string, Gate[]>();
+    const nextStops = new Map<string, BusStop[]>();
+    const nextFurniture = new Map<string, Furniture[]>();
+    const occupancy = new Map<string, Lamp[]>();
+    const placement = createCurbPlacement();
+    const crossings = (city.fixtures ?? []).filter((fixture) => fixture.kind === "crossing");
+    const namedGrounds = (city.greenAreas ?? []).filter((area) => area.name && (area.kind === "residential_court" || area.kind === "park" || area.kind === "garden"));
+    function entranceName(fixture: SliceFixture) {
+      if (fixture.name) return fixture.name;
+      const [x, z] = fixture.position;
+      let name = null;
+      let best = 3 ** 2;
+      for (const area of namedGrounds) for (let i = 1; i < area.footprint.length; i++) {
+        const [ax, az] = area.footprint[i - 1]!, [bx, bz] = area.footprint[i]!;
+        if (x < Math.min(ax, bx) - 3 || x > Math.max(ax, bx) + 3 || z < Math.min(az, bz) - 3 || z > Math.max(az, bz) + 3) continue;
+        const dx = bx - ax, dz = bz - az;
+        const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+        const square = (x - ax - t * dx) ** 2 + (z - az - t * dz) ** 2;
+        if (square >= best) continue;
+        best = square;
+        name = area.name;
+      }
+      return name;
+    }
+    function* index() {
+      for (const road of city.roads) { placement.addRoad(road); yield; }
+      for (const fixture of city.fixtures ?? []) {
+        if (fixture.kind === "street_lamp") {
+          const point = { ...placement.pose(fixture), height: 7 };
+          append(occupancy, point);
+          if (!baseLamps.has(fixture.id)) append(nextLamps, point);
+        } else if (fixture.kind === "barrier" && (fixture.subkind === "gate" || fixture.subkind === "lift_gate")) {
+          const pose = placement.pose(fixture);
+          append(nextGates, { ...pose, width: Math.min(11, pose.width), lift: fixture.subkind === "lift_gate", name: entranceName(fixture) });
+        } else if (fixture.kind === "bus_stop") {
+          const pose = placement.busStop(fixture, crossings);
+          if (!pose) { yield; continue; }
+          const stop = { ...pose, id: fixture.id, name: fixture.name || "公交站", alreadyRendered: baseStops.has(fixture.id) };
+          if (!nearby(nextStops, stop.x, stop.z, 1).some((other) => (other.x - stop.x) ** 2 + (other.z - stop.z) ** 2 < 6 ** 2)) append(nextStops, stop);
+        } else if ((fixture.kind === "bench" || fixture.kind === "waste_basket") && !baseFurniture.has(fixture.id)) {
+          const pose = placement.pose(fixture);
+          append(nextFurniture, { x: pose.x, z: pose.z, yaw: fixture.yaw ?? pose.yaw + Math.PI / 2, kind: fixture.kind });
+        }
+        yield;
+      }
+      for (const road of city.roads) {
+        if (baseRoads.has(road.id)) { yield; continue; }
+        for (const point of roadsideLampPoints(road)) {
+          if (nearby(occupancy, point.x, point.z, 1).some((lamp) => (point.x - lamp.x) ** 2 + (point.z - lamp.z) ** 2 < 12 ** 2)) continue;
+          append(occupancy, point);
+          append(nextLamps, point);
+        }
+        yield;
+      }
+    }
+    const work = index();
+    const step = () => {
+      if (disposed) return;
+      const start = performance.now();
+      let next = work.next();
+      while (!next.done && performance.now() - start < 2.2) next = work.next();
+      if (!next.done) raf = requestAnimationFrame(step);
+      else { lamps = nextLamps; gates = nextGates; stops = nextStops; furniture = nextFurniture; last = ""; }
+    };
+    raf = requestAnimationFrame(step);
+  }
+  setCity(baseCity);
+
+  function instance(mesh: THREE.InstancedMesh, index: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw: number, tilt = 0) {
+    transform.position.set(x, y, z);
+    transform.rotation.set(0, yaw, tilt, "YXZ");
+    transform.scale.set(sx, sy, sz);
+    transform.updateMatrix();
+    mesh.setMatrixAt(index, transform.matrix);
+  }
+
+  function removeLabel(entry: StreetLabel, label: LabelObject) {
+    label.removeFromParent();
+    label.material.map?.dispose();
+    label.material.dispose();
+    streetLabels.delete(entry);
+  }
+
+  function addLabel(entry: StreetLabel) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512; canvas.height = 104;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = entry.gateWidth ? "#434c43" : "#175562";
+    ctx.fillRect(0, 0, 512, 104);
+    ctx.fillStyle = "#f5fcfa";
+    ctx.font = "700 55px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(entry.name, 256, 53, 470);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.MeshBasicMaterial({ map, toneMapped: false });
+    const label = entry.gateWidth ? new THREE.Mesh(labelPlane, material) : new THREE.Sprite(new THREE.SpriteMaterial({ map, toneMapped: false }));
+    if (entry.gateWidth) {
+      const opposite = new THREE.Mesh(labelPlane, material);
+      opposite.rotation.y = Math.PI;
+      opposite.position.z = entry.gateWidth > 4 ? -0.66 : -0.42;
+      label.add(opposite);
+    } else material.dispose();
+    label.name = `${entry.gateWidth ? "大门" : "公交站牌"} · ${entry.name}`;
+    const offset = entry.gateWidth ? (entry.gateWidth > 4 ? 0.33 : 0.21) : 0;
+    const height = entry.gateWidth ? (entry.gateWidth > 4 ? 4.57 : 2.87) : 2.93;
+    label.position.set(entry.x - Math.sin(entry.yaw) * offset, groundHeight(entry.x, entry.z) + height, entry.z - Math.cos(entry.yaw) * offset);
+    label.rotation.y = entry.yaw + (entry.gateWidth ? Math.PI : 0);
+    label.scale.set(entry.gateWidth ? Math.min(entry.gateWidth, 3.2) : 2.65, entry.gateWidth ? 0.25 : 0.54, 1);
+    root.add(label);
+    streetLabels.set(entry, label);
+  }
+
+  return {
+    setCity,
+    nearestStop(x: number, z: number) {
+      let best: BusStop | null = null;
+      let distance = 520 ** 2;
+      for (const stop of nearby(stops, x, z, 9)) {
+        if (!stop.pullIn) continue;
+        const d = (stop.x - x) ** 2 + (stop.z - z) ** 2;
+        if (d < distance) { best = stop; distance = d; }
+      }
+      return best;
+    },
+    busDestinations(from: BusStop) {
+      const seen = new Set([from.name]);
+      return nearby(stops, from.x, from.z, 31).filter((stop) => stop.pullIn && stop.name !== "公交站" &&
+        Math.hypot(stop.x - from.x, stop.z - from.z) > 90 && Math.hypot(stop.x - from.x, stop.z - from.z) < 1_850)
+        .sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z))
+        .filter((stop) => {
+          if (seen.has(stop.name)) return false;
+          seen.add(stop.name);
+          return true;
+        }).slice(0, 9);
+    },
+    get count() { return { lamps: poles.count, entrances: entranceCount, busStops: seats.count, furniture: furnitureCount }; },
+    update(x: number, z: number, daylight: number, visible: boolean) {
+      root.visible = visible;
+      if (!visible) return;
+      const nextLabel = pendingLabels.shift();
+      if (nextLabel) addLabel(nextLabel);
+      lens.emissiveIntensity = daylight >= 19 || daylight < 6 ? 0.9 : 0.08;
+      const c = `${Math.floor(x / 24)},${Math.floor(z / 24)}`;
+      if (c === last) return;
+      last = c;
+      const distance = (p: { x: number; z: number }) => (p.x - x) ** 2 + (p.z - z) ** 2;
+      const list = nearby(lamps, x, z, 3).filter((lamp) => distance(lamp) < 180 ** 2).sort((a, b) => distance(a) - distance(b)).slice(0, 150);
+      list.forEach((lamp, i) => {
+        const dx = Math.cos(lamp.yaw), dz = -Math.sin(lamp.yaw);
+        const ground = groundHeight(lamp.x, lamp.z);
+        instance(poles, i, lamp.x, ground + lamp.height / 2, lamp.z, 1, lamp.height, 1, lamp.yaw);
+        instance(arms, i, lamp.x + dx * 0.64, ground + lamp.height - 0.12, lamp.z + dz * 0.64, 1.28, 0.075, 0.075, lamp.yaw);
+        instance(heads, i, lamp.x + dx * 1.17, ground + lamp.height - 0.19, lamp.z + dz * 1.17, 0.50, 0.105, 0.23, lamp.yaw);
+      });
+      poles.count = arms.count = heads.count = list.length;
+
+      let stoneCount = 0, trimCount = 0, armCount = 0;
+      const nearbyGates = new Set(nearby(gates, x, z, 2).filter((g) => distance(g) < 130 ** 2).sort((a, b) => distance(a) - distance(b)).slice(0, 30));
+      for (const [gate, colliders] of gateColliders) {
+        if (nearbyGates.has(gate)) continue;
+        for (const collider of colliders) physics.world.removeCollider(collider, true);
+        gateColliders.delete(gate);
+        gateLabels.delete(gate);
+      }
+      for (const gate of nearbyGates) {
+        const rightX = Math.cos(gate.yaw), rightZ = -Math.sin(gate.yaw);
+        const half = gate.width / 2;
+        const height = gate.lift ? 1.05 : gate.width > 4 ? 4.45 : 2.75;
+        const column = gate.lift ? 0.29 : gate.width > 4 ? 0.64 : 0.39;
+        const floor = groundHeight(gate.x, gate.z);
+        const createColliders = !gateColliders.has(gate);
+        const colliders: RAPIER.Collider[] = [];
+        for (const side of [-1, 1]) {
+          const postX = gate.x + rightX * (half + column / 2) * side;
+          const postZ = gate.z + rightZ * (half + column / 2) * side;
+          instance(stone, stoneCount++, postX, floor + height / 2, postZ, column, height, column, gate.yaw);
+          instance(gateTrim, trimCount++, postX, floor + 0.10, postZ, column + 0.07, 0.20, column + 0.07, gate.yaw);
+          if (createColliders) colliders.push(physics.world.createCollider(RAPIER.ColliderDesc.cuboid(column / 2, height / 2, column / 2)
+            .setTranslation(postX, floor + height / 2, postZ)
+            .setRotation({ x: 0, y: Math.sin(gate.yaw / 2), z: 0, w: Math.cos(gate.yaw / 2) })));
+        }
+        if (createColliders) gateColliders.set(gate, colliders);
+        if (gate.lift) {
+          instance(barriers, armCount++, gate.x + rightX * (half + column / 2), floor + height + half * 0.48,
+            gate.z + rightZ * (half + column / 2), 0.09, half * 0.96, 0.08, gate.yaw);
+        } else {
+          instance(stone, stoneCount++, gate.x, floor + height + 0.12, gate.z, gate.width + 2 * column, 0.28, column, gate.yaw);
+          instance(gateTrim, trimCount++, gate.x, floor + height + 0.30, gate.z, gate.width + 2 * column + 0.26, 0.10, column + 0.48, gate.yaw);
+          if (gate.name && !gateLabels.has(gate)) gateLabels.set(gate, { ...gate, name: gate.name, gateWidth: gate.width });
+        }
+      }
+      entranceCount = nearbyGates.size;
+      stone.count = stoneCount;
+      gateTrim.count = trimCount;
+      barriers.count = armCount;
+      let shelterCount = 0, benchCount = 0;
+      const nearbyStops = nearby(stops, x, z, 3).filter((p) => !p.alreadyRendered && distance(p) < 170 ** 2)
+        .sort((a, b) => distance(a) - distance(b)).slice(0, 12);
+      const labelled = new Set<StreetLabel>([...nearbyStops, ...gateLabels.values()].filter((entry) => distance(entry) < 100 ** 2));
+      for (const [entry, label] of streetLabels) if (!labelled.has(entry)) removeLabel(entry, label);
+      pendingLabels = [...labelled].filter((entry) => !streetLabels.has(entry));
+      for (const stop of nearbyStops) {
+        const vx = Math.cos(stop.yaw), vz = -Math.sin(stop.yaw);
+        const nx = Math.sin(stop.yaw), nz = Math.cos(stop.yaw);
+        const floor = groundHeight(stop.x, stop.z);
+        instance(shelters, shelterCount++, stop.x, floor + 2.63, stop.z, 4.4, 0.16, 1.43, stop.yaw);
+        for (const side of [-1, 1]) {
+          instance(shelters, shelterCount++, stop.x + vx * side * 2.02 + nx * 0.45, floor + 1.29,
+            stop.z + vz * side * 2.02 + nz * 0.45, 0.11, 2.58, 0.12, stop.yaw);
+          instance(shelters, shelterCount++, stop.x + vx * side * 0.89, floor + 0.25,
+            stop.z + vz * side * 0.89, 0.09, 0.5, 0.27, stop.yaw);
+        }
+        instance(seats, benchCount++, stop.x, floor + 0.51, stop.z, 2.25, 0.1, 0.43, stop.yaw);
+      }
+      shelters.count = shelterCount;
+      seats.count = benchCount;
+      let frameCount = 0, slatCount = 0;
+      const closestFurniture = nearby(furniture, x, z, 2).filter((entry) => distance(entry) < 95 ** 2)
+        .sort((a, b) => distance(a) - distance(b)).slice(0, 36);
+      const solidFurniture = new Set(closestFurniture.filter((entry) => distance(entry) < 42 ** 2));
+      for (const [entry, solid] of furnitureColliders) {
+        if (solidFurniture.has(entry)) continue;
+        physics.world.removeCollider(solid, true);
+        furnitureColliders.delete(entry);
+      }
+      for (const item of closestFurniture) {
+        const floor = groundHeight(item.x, item.z);
+        if (solidFurniture.has(item) && !furnitureColliders.has(item)) {
+          const bin = item.kind === "waste_basket";
+          const halfHeight = bin ? 0.37 : 0.24;
+          const solid = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(bin ? 0.2 : 0.87, halfHeight, bin ? 0.20 : 0.22)
+            .setTranslation(item.x, floor + halfHeight, item.z)
+            .setRotation({ x: 0, y: Math.sin(item.yaw / 2), z: 0, w: Math.cos(item.yaw / 2) }));
+          furnitureColliders.set(item, solid);
+        }
+        if (item.kind === "waste_basket") {
+          instance(frames, frameCount++, item.x, floor + 0.37, item.z, 0.40, 0.74, 0.40, item.yaw);
+          instance(slats, slatCount++, item.x, floor + 0.75, item.z, 0.43, 0.06, 0.43, item.yaw);
+          continue;
+        }
+        const vx = Math.cos(item.yaw), vz = -Math.sin(item.yaw);
+        const nx = Math.sin(item.yaw), nz = Math.cos(item.yaw);
+        for (const side of [-0.68, 0.68]) {
+          instance(frames, frameCount++, item.x + vx * side, floor + 0.23, item.z + vz * side, 0.075, 0.46, 0.46, item.yaw);
+          instance(frames, frameCount++, item.x + vx * side - nx * 0.20, floor + 0.65, item.z + vz * side - nz * 0.20, 0.055, 0.42, 0.05, item.yaw);
+        }
+        for (const offset of [-0.14, 0, 0.14]) {
+          instance(slats, slatCount++, item.x + nx * offset, floor + 0.47, item.z + nz * offset, 1.74, 0.05, 0.12, item.yaw);
+        }
+        for (const elevation of [0.65, 0.77]) {
+          instance(slats, slatCount++, item.x - nx * 0.22, floor + elevation, item.z - nz * 0.22, 1.74, 0.10, 0.05, item.yaw);
+        }
+      }
+      furnitureCount = closestFurniture.length;
+      frames.count = frameCount;
+      slats.count = slatCount;
+      for (const mesh of batches) mesh.instanceMatrix.needsUpdate = true;
+    },
+    dispose() {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      root.removeFromParent();
+      for (const colliders of gateColliders.values()) for (const collider of colliders) physics.world.removeCollider(collider, true);
+      gateColliders.clear();
+      for (const collider of furnitureColliders.values()) physics.world.removeCollider(collider, true);
+      furnitureColliders.clear();
+      for (const [entry, label] of streetLabels) removeLabel(entry, label);
+      labelPlane.dispose();
+      for (const mesh of batches) mesh.dispose();
+      shaft.dispose(); box.dispose(); metal.dispose(); lens.dispose(); masonry.dispose(); striped.dispose(); timber.dispose();
+    },
+  };
+}

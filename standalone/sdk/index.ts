@@ -1,7 +1,7 @@
 // Server half of the local SDK stand-in. Mirrors the API shape that
 // server/src/actions.ts imports from "@hatch/space-sdk", so that file runs
 // unchanged outside Muse.
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { z } from "zod";
 
 export { z };
@@ -37,7 +37,7 @@ export interface WeatherToolResult {
 }
 
 export interface Ctx {
-  db<S extends Record<string, unknown>>(): BetterSQLite3Database<S>;
+  db<S extends Record<string, unknown>>(): LibSQLDatabase<S>;
   tool: {
     weather(
       query: string,

@@ -118,6 +118,7 @@ npm start            # 启动服务端 → http://127.0.0.1:8787
 
 - `standalone/sdk/` 是一个本地版 `@hatch/space-sdk`，只实现游戏用到的部分：服务端的 `defineAction` / `z` / `ctx.db()`，客户端的 `createActionClient` / `spaceQueryClient` / `SafeAreaTopScrim`。
 - `standalone/server.ts` 用 Node + SQLite（better-sqlite3）直接跑 `server/src/actions.ts`，启动时自动执行 `drizzle/*.sql` 迁移，数据存在 `standalone/data/app.db`（可用 `DB_PATH` 改位置）。
+- 大湾区城市数据、地形、模型和音乐按需从 `WORLD_ASSET_DIR` 挂载目录提供（默认 `../client/public`）；它们不复制进 `standalone/dist`，部署时需把这份资源目录一起挂载。完整 OSM 细节按玩家周围 2 km 区块请求。
 - 真实天气改用 [Open-Meteo](https://open-meteo.com/)（免费、无需 key），`WEATHER=off` 可关闭。
 - 缺失的实拍照片会自动当作空图处理；把原图放回 `client/src/assets/` 就会显示。
 - 联机：`HOST=0.0.0.0 npm start` 后，同一局域网的朋友用你电脑的 IP:8787 打开就能在同一个世界里。

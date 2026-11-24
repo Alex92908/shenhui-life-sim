@@ -53,12 +53,13 @@ test("quaternius fallback is the locomotion GLB at its own scale, clips embedded
   assert.equal(QUATERNIUS_SCALE, 1.16);
 });
 
-test("core clip map: the 4 locomotion files, exactly the staged names", () => {
+test("core clip map: locomotion and seated idle use the staged filenames", () => {
   assert.deepEqual(MIXAMO_CORE_CLIPS, {
     idle: "Standing_Idle.glb",
     walk: "Walking.glb",
     run: "Running.glb",
     jump: "Jump.glb",
+    sit: "Sitting_Idle.glb",
   });
 });
 

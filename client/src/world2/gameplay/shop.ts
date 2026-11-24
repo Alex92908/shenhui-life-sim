@@ -38,12 +38,16 @@ export interface ShopItem {
 
 export interface ShopOpts {
   ledger: SliceLedger;
+  initialTill?: number;
+  initialSales?: number;
   /** Shop display name, e.g. "湾区小文的糖水铺". */
   name?: string;
   /** Menu kind from round2/shops.ts SHOP_MENUS. Slice shop is a 糖水铺. */
   kind?: string;
   /** No partner in the single-player slice — leave unset. */
   partner?: string;
+  /** Optional server-side purchase command; local harnesses retain the offline ledger path. */
+  buyAuthoritative?: (itemId: string) => Promise<{ ok: boolean; price?: number; balance?: number; error?: string }>;
 }
 
 export interface Shop {
@@ -54,6 +58,7 @@ export interface Shop {
   readonly sales: number;
   readonly partner: string | undefined;
   buy(itemId: string): { ok: boolean; price?: number; error?: string };
+  buyOnline(itemId: string): Promise<{ ok: boolean; price?: number; error?: string }>;
   collect(): { ok: boolean; amount: number; playerShare: number; partnerShare: number };
   snapshot(): {
     name: string;
@@ -68,8 +73,8 @@ export interface Shop {
 export function createShop(opts: ShopOpts): Shop {
   const kind = opts.kind ?? "tangshui";
   const menu: ShopItem[] = shopMenu(kind);
-  let till = 0;
-  let sales = 0;
+  let till = Math.max(0, Math.floor(opts.initialTill ?? 0));
+  let sales = Math.max(0, Math.floor(opts.initialSales ?? 0));
 
   const shop: Shop = {
     name: opts.name ?? "湾区小文的糖水铺",
@@ -92,6 +97,18 @@ export function createShop(opts: ShopOpts): Shop {
       till += item.price;
       sales += 1;
       return { ok: true, price: item.price };
+    },
+    async buyOnline(itemId: string) {
+      const item = menu.find((i) => i.id === itemId);
+      if (!item) return { ok: false, error: "这家店没有这道菜" };
+      if (!opts.buyAuthoritative) return shop.buy(itemId);
+      const result = await opts.buyAuthoritative(itemId);
+      if (!result.ok) return { ok: false, error: result.error ?? "购买失败" };
+      const price = result.price ?? item.price;
+      if (Number.isFinite(result.balance)) opts.ledger.setMoney?.(result.balance!);
+      till += price;
+      sales += 1;
+      return { ok: true, price };
     },
     collect() {
       const amount = till;

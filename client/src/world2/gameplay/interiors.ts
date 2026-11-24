@@ -1,37 +1,47 @@
-// Bay Area Life 2.0 — Stage 1 slice: the 3 enterable buildings.
-//
-// Door trigger (walk near the door + E) + real 3D rooms — walls, floor
-// and ceiling are meshes with a doorway, NOT a flat backdrop. Furniture
-// is procedural primitives for now (desk / counter / shelves / chairs
-// as boxes and cylinders).
-//
-// ZhuyaHome GLB furniture is NOT in this repo and cannot be pushed as
-// binaries — swapping the primitive furniture builders for ZhuyaHome
-// GLBs is a follow-up (same room shells, different contents).
-//
-// Switching pattern (ZhuyaHome walkthrough doc, cell-and-portal idea):
-// only the current room renders at full detail; the other rooms are
-// hidden (visible = false). Rooms live in an "interior pocket" far from
-// the street (default x/z ~ +2000 m) so street geometry never collides
-// with them, and entering respawns the physics capsule there (the
-// Stage-1 physics contract has no teleport — see World2App
-// respawnPlayer).
-//
-// Streamer choice: while inside, the street chunk streamer is DISABLED
-// (World2App checks interiors.isInside() and skips streamer sync) —
-// the interior is a pocket, the street is not visible from it, and
-// re-syncing on exit rebuilds the street around the door. Exiting
-// returns to the street at the door.
+// Interior definitions stay keyed to their street building. Only the active
+// room has scene objects and physics, in a space above the outdoor geometry.
 
 import * as THREE from "three";
-import type { Vec3Like } from "./character";
+import { createGLTFLoader } from "./modelLoader";
+import type { PhysicsWorld } from "../physics";
+import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
+import { alignRideSeat } from "./rideContacts";
+import { buildAirportServices, nearestAirportService, type AirportBoardingStatus, type AirportService, type AirportStage } from "./terminalServices";
+import { CAFE_TABLES, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
+import type { MetroGrade } from "../data/metroAccess";
+import { buildMetroStationInterior, type METRO_STAFF, type MetroLiftFloor, type MetroStationZone } from "./metroStationInterior";
+import type { MetroBoardingStatus } from "./metroBoarding";
 
-export type InteriorRole = "office" | "shop" | "lobby";
+const ROOM_MODELS = {
+  sofa: "./models/world/interiors/home-designer/modular-l-sofa.glb",
+  table: "./models/world/interiors/coffee_table_round_01.glb",
+  desk: "./models/world/interiors/home-designer/adjustable-desk.glb",
+  bookshelf: "./models/world/interiors/wooden_bookshelf_worn.glb",
+  bed: "./models/world/interiors/home-designer/bed-07.glb",
+  dining: "./models/world/interiors/home-designer/dining-table.glb",
+  plant: "./models/world/interiors/home-designer/potted-plant.glb",
+  tvConsole: "./models/world/interiors/home-designer/tv-console.glb",
+  kitchenSink: "./models/world/interiors/home-designer/kitchen-sink.glb",
+  vanity: "./models/world/interiors/home-designer/bathroom-vanity.glb",
+  toilet: "./models/world/interiors/home-designer/bathroom-toilet.glb",
+} as const;
+const roomModelLoader = createGLTFLoader();
+const MAX_ROOM_FURNITURE_BYTES = 32 * 1024 * 1024;
+const MAX_ROOM_FURNITURE_TRIANGLES = 120_000;
+
+export type InteriorRole = "office" | "shop" | "lobby" | "home";
+
+export type HomeFixtureId = "kitchen" | "sofa" | "bed";
 
 export interface EnterableDef {
   id: string;
   name: string;
   role: InteriorRole;
+  transit?: "airport" | "rail" | "metro";
+  station?: string;
+  metroGrade?: MetroGrade;
+  metroLine?: string;
+  layout?: CommercialLayout;
   /** Street-side door position (meters, x east / z south). */
   door: Vec3Like;
   /** Outward normal of the door wall (unit xz) — exit steps out along it. */
@@ -43,27 +53,61 @@ export interface EnterableDef {
 export interface InteriorsOpts {
   scene: THREE.Scene;
   buildings: EnterableDef[];
-  /** Interior pocket origin — rooms are laid out east of it, 60 m apart. */
-  pocketOrigin?: { x: number; z: number };
+  physics: PhysicsWorld;
+  pocketOrigin?: Vec3Like;
+  warmObject?: (object: THREE.Object3D, onReady: () => void) => void;
+  peopleRig?: CharacterRig;
 }
 
 export interface Interiors {
   readonly inside: boolean;
   readonly current: EnterableDef | null;
+  readonly assetStats: { models: number; estimatedBytes: number; triangles: number };
+  readonly airportStage: AirportStage;
+  nearbyAirportService(player: Vec3Like): AirportService | null;
+  advanceAirport(stage: AirportStage): boolean;
+  resetAirport(): void;
+  beginAirportBoarding(): boolean;
+  airportBoardingStatus(): AirportBoardingStatus | null;
+  resetAirportBoarding(): Vec3Like | null;
+  enterDefinition(building: EnterableDef, atPlatform?: boolean): Vec3Like | null;
+  metroZone(player: Vec3Like): MetroStationZone | null;
+  openMetroGate(): boolean;
+  readonly metroGateOpen: boolean;
+  metroLiftAt(player: Vec3Like): MetroLiftFloor | null;
+  metroLiftCabin(): Vec3Like | null;
+  metroLiftExit(floor: MetroLiftFloor): Vec3Like | null;
+  metroGroundMotion(player: Vec3Like): number;
+  metroStaffAt(player: Vec3Like): keyof typeof METRO_STAFF | null;
+  beginMetroBoarding(): boolean;
+  metroBoardingStatus(): MetroBoardingStatus | null;
+  resetMetroBoarding(): Vec3Like | null;
+  update(dt: number, player?: Vec3Like): void;
   /** Building whose street door the player is near (<= 2.5 m), else null. */
   nearDoor(playerPos: Vec3Like): EnterableDef | null;
   /** True when the player is near the interior exit door. */
   nearExit(playerPos: Vec3Like): boolean;
   /** Enter a building: returns the interior spawn for the player body. */
-  enter(buildingId: string): { x: number; z: number } | null;
+  enter(buildingId: string): Vec3Like | null;
+  /** Street return point that can be stored while the player is inside. */
+  streetExit(): { x: number; z: number } | null;
   /** Exit: returns the street door position for the player body. */
   exit(): { x: number; z: number } | null;
-  update(playerPos: Vec3Like): void;
+  /** Home fixture the player is standing at, while inside that flat. */
+  nearFixture(playerPos: Vec3Like): { id: HomeFixtureId } | null;
+  /** Show purchased furniture in the flat. Ids match gameplay/home.ts. */
+  setFurnished(ids: readonly string[]): void;
+  /** Street sign on the flat: for rent, or already home. */
+  setHomeSign(rented: boolean): void;
+  homeFloorPlan(): { width: number; depth: number; furniture: { id: string; x: number; z: number; w: number; d: number }[] } | null;
+  /** Add interiors for streamed buildings discovered after the initial load. */
+  setBuildings(buildings: readonly EnterableDef[], replaceExisting?: boolean): void;
+  setCommercialBuildings(buildings: readonly EnterableDef[]): void;
   dispose(): void;
 }
 
 export const DOOR_TRIGGER_RADIUS = 2.5;
-const POCKET_SPACING = 60;
+const DEFAULT_POCKET_ORIGIN = { x: 0, y: 2048, z: 0 };
 
 function mat(color: number, roughness = 0.85): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness });
@@ -85,11 +129,6 @@ function box(
   return m;
 }
 
-/**
- * A real room: floor, ceiling, 4 walls. The south wall (z = +d/2, the
- * side the player enters from) has a 1.4 m doorway: two segments + a
- * lintel above the door, so the player walks through a hole, not a wall.
- */
 function buildRoomShell(w: number, d: number, h: number, wallColor: number, floorColor: number): THREE.Group {
   const g = new THREE.Group();
   const t = 0.2; // wall thickness
@@ -112,32 +151,50 @@ function buildRoomShell(w: number, d: number, h: number, wallColor: number, floo
   const left = box(sideW, h, t, wallColor, -(doorW / 2 + sideW / 2), h / 2, d / 2);
   const right = box(sideW, h, t, wallColor, doorW / 2 + sideW / 2, h / 2, d / 2);
   const lintel = box(doorW, h - doorH, t, wallColor, 0, doorH + (h - doorH) / 2, d / 2);
-  g.add(left, right, lintel);
-  // A warm ceiling light so the room is never a black box.
-  const light = new THREE.PointLight(0xffe8c0, 60, 30, 1.8);
-  light.position.set(0, h - 0.4, 0);
-  g.add(light);
+  g.add(left, right, lintel, box(doorW, doorH, t, 0x514038, 0, doorH / 2, d / 2));
   return g;
 }
 
-function officeFurniture(w: number, d: number): THREE.Group {
+function officeFurniture(w: number, d: number, name: string): THREE.Group {
   const g = new THREE.Group();
-  // Reception desk + chairs (the lobby), a desk + computer (the office room).
-  g.add(box(3.2, 1.1, 0.8, 0x8a6d4b, 0, 0.55, -d / 2 + 1.2));
-  g.add(box(1.6, 0.75, 0.8, 0x6b5a44, -w / 2 + 2.2, 0.375, d / 2 - 2));
+  const back = -d / 2;
+  g.add(
+    box(w - 1.5, 2.55, 0.09, 0x596d70, 0, 1.33, back + 0.16),
+    box(3.3, 0.92, 0.76, 0x8c7256, 0, 0.46, back + 1.28),
+    box(3.42, 0.07, 0.86, 0xf1e8d6, 0, 0.95, back + 1.28),
+    box(0.48, 0.31, 0.06, 0x263a44, -0.85, 1.14, back + 1.22),
+    box(0.25, 0.02, 0.12, 0x263a44, -0.85, 1, back + 1.22),
+  );
+  const receptionSign = textSign(name);
+  receptionSign.scale.set(2, 0.82, 1);
+  receptionSign.position.set(0, 2.12, back + 0.22);
+  g.add(receptionSign);
+  for (const side of [-1, 1]) {
+    const x = side * (w / 2 - 1.05);
+    for (let i = 0; i < 5; i++) {
+      g.add(box(0.08, 2.5, 0.14, 0x9b8064, x + (i - 2) * 0.16, 1.31, back + 0.24));
+    }
+  }
+  const deskFallback = new THREE.Group();
+  deskFallback.name = "fallback:desk";
+  deskFallback.add(box(1.6, 0.75, 0.8, 0x6b5a44, -w / 2 + 2.2, 0.375, d / 2 - 2));
+  g.add(deskFallback);
   const screen = box(0.9, 0.55, 0.06, 0x1c2733, -w / 2 + 2.2, 1.05, d / 2 - 2.3);
   g.add(screen);
-  for (const [x, z] of [[-1.5, 0.5], [1.5, 0.5], [0, 2.2]] as const) {
-    g.add(box(0.55, 0.45, 0.55, 0x4a7fb5, x, 0.225, z));
-    g.add(box(0.55, 0.5, 0.08, 0x4a7fb5, x, 0.7, z - 0.28));
+  for (const [x, z] of [[-2.5, -0.6], [2.5, -0.6]] as const) {
+    g.add(box(0.68, 0.14, 0.65, 0x526c69, x, 0.42, z));
+    g.add(box(0.68, 0.43, 0.12, 0x526c69, x, 0.66, z - 0.28));
+    for (const dx of [-0.27, 0.27]) {
+      g.add(box(0.042, 0.36, 0.56, 0x333d42, x + dx, 0.18, z));
+    }
   }
   // Plant by the door.
   const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.4, 12), mat(0xa85b32));
-  pot.position.set(w / 2 - 1, 0.2, d / 2 - 1);
+  pot.position.set(w / 2 - 1.8, 0.2, back + 1.6);
   pot.castShadow = true;
   g.add(pot);
   const leaves = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), mat(0x3d7a3a, 0.9));
-  leaves.position.set(w / 2 - 1, 0.85, d / 2 - 1);
+  leaves.position.set(w / 2 - 1.8, 0.85, back + 1.6);
   leaves.castShadow = true;
   g.add(leaves);
   return g;
@@ -149,126 +206,875 @@ function shopFurniture(w: number, d: number): THREE.Group {
   g.add(box(3.4, 1.05, 0.7, 0x7a4a2b, 0, 0.525, -d / 2 + 1.6));
   for (const sx of [-1, 1]) {
     const shelf = new THREE.Group();
+    shelf.name = `fallback:shelf:${sx}`;
     for (let level = 0; level < 3; level++) {
       shelf.add(box(2.6, 0.08, 0.5, 0x9a7b52, 0, 0.5 + level * 0.6, 0));
+    }
+    shelf.position.set(sx * (w / 2 - 1.8), 0, 1.5);
+    g.add(shelf);
+    const goods = new THREE.Group();
+    goods.position.copy(shelf.position);
+    for (let level = 0; level < 3; level++) {
       for (let i = 0; i < 5; i++) {
         const jar = box(
           0.32, 0.34, 0.32,
           [0xe8b4b8, 0xf5d76e, 0x9fc4d8, 0xb8e0b0, 0xe8a87c][i % 5]!,
           -1 + i * 0.5, 0.72 + level * 0.6, 0,
         );
-        shelf.add(jar);
+        goods.add(jar);
       }
     }
-    shelf.position.set(sx * (w / 2 - 1.8), 0, 1.5);
-    g.add(shelf);
+    g.add(goods);
   }
   g.add(box(1.1, 1.9, 0.8, 0xdfe8ee, w / 2 - 1, 0.95, -d / 2 + 0.8));
   return g;
 }
 
+function furnishing(id: string, mesh: THREE.Object3D): THREE.Object3D {
+  mesh.name = `furn:${id}`;
+  mesh.visible = false;
+  return mesh;
+}
+
+/** Open flat: kitchen along the east wall, living room and bed nook to the west. */
+function homeFurniture(w: number, d: number, h: number): THREE.Group {
+  const g = new THREE.Group();
+  const wood = 0x8d6844;
+  const cabinet = 0x2f4f46;
+  // Coloured zones keep the starter flat from reading as an empty grey box.
+  const rug = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.035, 3.5), mat(0x315d70, 0.98));
+  rug.position.set(-3.8, 0.025, 0.45);
+  rug.receiveShadow = true;
+  g.add(rug);
+  const rugBorder = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.012, 0.08), new THREE.MeshStandardMaterial({ color: 0xd3a85e, roughness: 0.8, emissive: 0x3b2410, emissiveIntensity: 0.22 }));
+  rugBorder.position.set(-3.8, 0.05, -1.27);
+  g.add(rugBorder);
+  // A real window, dark metal mullions, and curtains on the west wall.
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x4b86a4, roughness: 0.2, metalness: 0.12, emissive: 0x173d59, emissiveIntensity: 0.42 });
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.65, 3.0), glassMat);
+  glass.position.set(-w / 2 + 0.15, 1.9, -1.35);
+  g.add(glass);
+  const windowFrame = new THREE.Group();
+  const frameMat = mat(0x293b48, 0.5);
+  for (const z of [-2.9, 0.2]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.85, 0.12), frameMat);
+    bar.position.set(-w / 2 + 0.08, 1.9, z);
+    windowFrame.add(bar);
+  }
+  for (const y of [1.0, 2.8]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 3.2), frameMat);
+    bar.position.set(-w / 2 + 0.08, y, -1.35);
+    windowFrame.add(bar);
+  }
+  const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.72, 0.08), frameMat);
+  mullion.position.set(-w / 2 + 0.08, 1.9, -1.35);
+  windowFrame.add(mullion);
+  g.add(windowFrame);
+  const curtainMat = mat(0xb46a5b, 0.9);
+  for (const z of [-3.25, 0.55]) {
+    const curtain = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.95, 0.62), curtainMat);
+    curtain.position.set(-w / 2 + 0.42, 1.88, z);
+    g.add(curtain);
+  }
+  // A warm ceiling fixture plus cool window bounce give the room visible depth.
+  const ceilingPanel = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.08, 0.72), new THREE.MeshStandardMaterial({ color: 0xffe5b5, emissive: 0xffa94f, emissiveIntensity: 1.3, roughness: 0.35 }));
+  ceilingPanel.position.set(0, h - 0.065, -0.3);
+  g.add(ceilingPanel);
+  const windowBounce = new THREE.PointLight(0xb8d8ff, 20, 11, 2);
+  windowBounce.position.set(-w / 2 + 0.9, 2.28, -1.2);
+  g.add(windowBounce);
+  const kitchenStrip = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.035, 0.06), new THREE.MeshStandardMaterial({ color: 0xffdca0, emissive: 0xffa33e, emissiveIntensity: 1.1, roughness: 0.4 }));
+  kitchenStrip.position.set(w / 2 - 3.4, 1.48, -d / 2 + 1.12);
+  g.add(kitchenStrip);
+  for (let i = 0; i < 5; i++) {
+    const x = 2.65 + i * 0.94;
+    g.add(box(0.91, 0.87, 0.59, cabinet, x, 0.435, -d / 2 + 0.63));
+    g.add(box(0.23, 0.027, 0.055, 0xc0a476, x, 0.738, -d / 2 + 0.955));
+    g.add(box(0.91, 0.65, 0.35, 0xdad1b9, x, 2.01, -d / 2 + 0.25));
+  }
+  g.add(box(4.75, 0.06, 0.7, 0xe1d2b7, 4.53, 0.9, -d / 2 + 0.62));
+  g.add(box(4.74, 0.67, 0.04, 0xc5bfa7, 4.53, 1.27, -d / 2 + 0.14));
+  g.add(box(0.57, 0.035, 0.56, 0x222222, 5.78, 0.944, -d / 2 + 0.64));
+  g.add(furnishing("dining", box(1.5, 0.08, 0.9, wood, 3.4, 0.74, 0.2)));
+  g.add(furnishing("dining", box(0.1, 0.7, 0.1, wood, 2.85, 0.35, -0.1)));
+  g.add(furnishing("dining", box(0.1, 0.7, 0.1, wood, 3.95, 0.35, -0.1)));
+  g.add(furnishing("dining", box(0.1, 0.7, 0.1, wood, 2.85, 0.35, 0.5)));
+  g.add(furnishing("dining", box(0.1, 0.7, 0.1, wood, 3.95, 0.35, 0.5)));
+  const sofa = new THREE.Group();
+  sofa.add(box(2.3, 0.45, 0.9, 0xc46a4a, 0, 0.28, 0));
+  sofa.add(box(2.3, 0.55, 0.16, 0xc46a4a, 0, 0.7, -0.36));
+  sofa.add(box(0.16, 0.4, 0.9, 0xc46a4a, -1.1, 0.5, 0));
+  sofa.add(box(0.16, 0.4, 0.9, 0xc46a4a, 1.1, 0.5, 0));
+  sofa.position.set(-4.4, 0, -0.4);
+  g.add(furnishing("sofa", sofa));
+  const tv = new THREE.Group();
+  tv.add(box(1.6, 0.9, 0.06, 0x111418, 0, 1.5, 0));
+  tv.add(box(1.7, 0.08, 0.12, 0x2a241c, 0, 0.95, 0.04));
+  tv.position.set(-4.4, 0, -d / 2 + 0.35);
+  g.add(furnishing("tv", tv));
+  const plant = new THREE.Group();
+  plant.add(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.4, 10), mat(0xa85b32)));
+  const leaves = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), mat(0x3d7a3a, 0.9));
+  leaves.position.y = 0.55;
+  plant.add(leaves);
+  plant.position.set(-6.4, 0.2, 1.4);
+  g.add(furnishing("plant", plant));
+  const bed = new THREE.Group();
+  bed.add(box(2.1, 0.4, 1.5, 0xd7d2ea, 0, 0.35, 0));
+  bed.add(box(2.1, 0.45, 0.12, 0x6d5a86, 0, 0.7, -0.7));
+  bed.add(box(0.55, 0.12, 0.35, 0xf4f1ea, -0.45, 0.6, -0.4));
+  bed.position.set(-4.2, 0, 2.6);
+  g.add(furnishing("bed", bed));
+  return g;
+}
+
+function woodFloor(w: number, d: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext("2d")!;
+  const colors = ["#b99a72", "#c1a17c", "#caa985", "#bd9e78", "#c6a580", "#b99870"];
+  for (let row = 0; row < 8; row++) {
+    for (let segment = -1; segment < 4; segment++) {
+      const x = segment * 160 + (row % 3) * 49;
+      const y = row * 32;
+      ctx.fillStyle = colors[(row * 5 + segment + 6) % colors.length]!;
+      ctx.fillRect(x, y, 160, 32);
+      ctx.fillStyle = "rgba(82,53,24,0.19)";
+      ctx.fillRect(x, y, 160, 1);
+      ctx.fillRect(x, y, 1.5, 32);
+      for (let line = 0; line < 10; line++) {
+        ctx.strokeStyle = line % 3 ? "rgba(73,44,22,0.08)" : "rgba(248,229,193,0.11)";
+        ctx.lineWidth = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(x, y + 3 + line * 2.6);
+        ctx.bezierCurveTo(x + 45, y + line * 2.6, x + 126, y + 5 + line * 2.6, x + 160, y + 3 + line * 2.6);
+        ctx.stroke();
+      }
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(w / 2.9, d / 1.7);
+  texture.anisotropy = 4;
+  return texture;
+}
+
 function lobbyFurniture(w: number, d: number): THREE.Group {
   const g = new THREE.Group();
   // Sofa + coffee table + notice board (the public / residential lobby).
-  g.add(box(2.4, 0.5, 0.9, 0x5a6b7a, -1.5, 0.25, -d / 2 + 1.6));
-  g.add(box(2.4, 0.5, 0.18, 0x5a6b7a, -1.5, 0.75, -d / 2 + 2.0));
-  g.add(box(1.2, 0.4, 0.7, 0x8a6d4b, -1.5, 0.2, -d / 2 + 3.0));
+  const sofaFallback = new THREE.Group();
+  sofaFallback.name = "fallback:sofa";
+  sofaFallback.add(box(2.4, 0.5, 0.9, 0x5a6b7a, -1.5, 0.25, -d / 2 + 1.6));
+  sofaFallback.add(box(2.4, 0.5, 0.18, 0x5a6b7a, -1.5, 0.75, -d / 2 + 2.0));
+  const tableFallback = new THREE.Group();
+  tableFallback.name = "fallback:table";
+  tableFallback.add(box(1.2, 0.4, 0.7, 0x8a6d4b, -1.5, 0.2, -d / 2 + 3.0));
+  g.add(sofaFallback, tableFallback);
   g.add(box(1.8, 1.2, 0.06, 0xf5f1e8, w / 2 - 0.15, 1.6, 0));
   g.add(box(1.6, 0.08, 1.0, 0x3d7a3a, 1.5, 0.04, 1.5));
   return g;
 }
 
-export function createInteriors(opts: InteriorsOpts): Interiors {
-  const origin = opts.pocketOrigin ?? { x: 2000, z: 2000 };
-  const rooms = new Map<string, { def: EnterableDef; group: THREE.Group; spawn: { x: number; z: number } }>();
-  let currentId: string | null = null;
+interface ActiveRoom {
+  def: EnterableDef;
+  group: THREE.Group;
+  colliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[];
+  furnitureColliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[];
+  scheduled: Set<string>;
+  models: Map<string, { scene: THREE.Object3D; triangles: number }>;
+  estimatedBytes: number;
+  triangles: number;
+  airport: ReturnType<typeof buildAirportServices> | null;
+  metro: ReturnType<typeof buildMetroStationInterior> | null;
+  people: { actor: CharacterActor; seat?: THREE.Vector3; queue?: boolean; patrol?: { x: number; z: number } }[];
+}
 
-  opts.buildings.forEach((def, i) => {
-    const px = origin.x + i * POCKET_SPACING;
-    const pz = origin.z;
-    const group = new THREE.Group();
-    group.position.set(px, 0, pz);
-    const wallColor = def.role === "shop" ? 0xf3e2c8 : def.role === "office" ? 0xdfe6ee : 0xe8e0d0;
-    const floorColor = def.role === "shop" ? 0x9a7b52 : 0xb0a890;
-    group.add(buildRoomShell(def.size.w, def.size.d, def.size.h, wallColor, floorColor));
-    const furniture =
-      def.role === "shop" ? shopFurniture(def.size.w, def.size.d)
-      : def.role === "office" ? officeFurniture(def.size.w, def.size.d)
-      : lobbyFurniture(def.size.w, def.size.d);
-    group.add(furniture);
-    // Door mat on the street side of the doorway, so the exit is findable.
-    group.add(box(1.8, 0.04, 0.9, 0x8c2b2e, 0, 0.02, def.size.d / 2 + 0.4));
-    group.visible = false; // cell-and-portal: only the current room shows.
-    opts.scene.add(group);
-    rooms.set(def.id, {
-      def,
-      group,
-      // Spawn just inside the doorway (south side of the room).
-      spawn: { x: px, z: pz + def.size.d / 2 - 1.2 },
-    });
+function modelCost(model: THREE.Object3D) {
+  let bytes = 0, triangles = 0;
+  const seen = new Set<object>();
+  model.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    triangles += Math.floor((mesh.geometry.index?.count ?? mesh.geometry.getAttribute("position")?.count ?? 0) / 3);
+    for (const attribute of [...Object.values(mesh.geometry.attributes), mesh.geometry.index]) {
+      const buffer = attribute?.array;
+      if (!buffer || seen.has(buffer)) continue;
+      seen.add(buffer);
+      bytes += buffer.byteLength * 2;
+    }
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      for (const value of Object.values(material)) {
+        const texture = value as THREE.Texture | undefined;
+        if (!texture?.isTexture || seen.has(texture.source)) continue;
+        seen.add(texture.source);
+        const image = texture.image as { width?: number; height?: number } | null;
+        const mips = texture.mipmaps as Array<{ data?: ArrayBufferView }> | undefined;
+        const compressedBytes = mips?.reduce((sum, mip) => sum + (mip.data?.byteLength ?? 0), 0) ?? 0;
+        bytes += compressedBytes ? compressedBytes * 2 : (image?.width ?? 0) * (image?.height ?? 0) * 9.34;
+      }
+    }
   });
+  return { bytes: Math.ceil(bytes), triangles };
+}
 
-  const interiors: Interiors = {
+function limitFurnitureMipSize(model: THREE.Object3D, size: number) {
+  const visited = new Set<THREE.Texture>();
+  model.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      for (const value of Object.values(material)) {
+        if (!(value instanceof THREE.CompressedTexture) || visited.has(value)) continue;
+        visited.add(value);
+        // Keep the authored mip chain below the first allowed level. This
+        // works with native GPU texture formats and the RGBA fallback alike.
+        const mipmaps = value.mipmaps;
+        if (!mipmaps) continue;
+        const index = mipmaps.findIndex((mip) => Math.max(mip.width, mip.height) <= size);
+        if (index <= 0) continue;
+        value.mipmaps = mipmaps.slice(index);
+        const mip = mipmaps[index]!;
+        value.image = { width: mip.width, height: mip.height };
+        value.needsUpdate = true;
+      }
+    }
+  });
+}
+
+export function createInteriors(opts: InteriorsOpts): Interiors {
+  const origin = opts.pocketOrigin ?? DEFAULT_POCKET_ORIGIN;
+  const definitions = new Map<string, EnterableDef>();
+  const homeSigns = new Map<string, THREE.Mesh>();
+  let active: ActiveRoom | null = null;
+  let assetQueue = Promise.resolve();
+  let airportStage: AirportStage = "ticket";
+  let peopleElapsed = 0;
+  let peopleClock = 0;
+  let furnished = new Set<string>();
+  let rented = false;
+
+  function addBuildings(buildings: readonly EnterableDef[]) {
+    for (const def of buildings) {
+      if (definitions.has(def.id)) continue;
+      definitions.set(def.id, def);
+      if (def.role !== "home") continue;
+      const sign = textSign(rented ? "家" : "出租");
+      sign.position.set(def.door.x, 3.1, def.door.z);
+      const outward = def.normal ?? { x: 0, z: 1 };
+      sign.lookAt(def.door.x + outward.x, 3.1, def.door.z + outward.z);
+      opts.scene.add(sign);
+      homeSigns.set(def.id, sign);
+    }
+  }
+  addBuildings(opts.buildings);
+
+  function createRoom(def: EnterableDef): ActiveRoom {
+    const { w, d, h } = def.size;
+    const group = new THREE.Group();
+    group.name = `interior:${def.id}`;
+    group.position.set(origin.x, origin.y, origin.z);
+    if (def.station && def.metroGrade) {
+      const colliders: ActiveRoom["colliders"] = [];
+      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车");
+      opts.scene.add(group);
+      return { def, group, colliders, metro, furnitureColliders: [], scheduled: new Set(), models: new Map(),
+        estimatedBytes: 0, triangles: 0, airport: null, people: [] };
+    }
+    const wallColor = def.transit ? 0xdae4e9 : def.role === "shop" ? 0xf3e2c8 : def.role === "office" ? 0xdfe6ee : 0xe8e0d0;
+    const floorColor = def.transit ? 0x9fadb5 : def.role === "shop" ? 0x9a7b52 : 0xa9a499;
+    const shell = buildRoomShell(w, d, h, wallColor, floorColor);
+    if (def.transit === "airport") {
+      const back = shell.children[2] as THREE.Mesh;
+      back.removeFromParent();
+      back.geometry.dispose();
+      (back.material as THREE.Material).dispose();
+      for (const [x, width] of [[-8.05, 7.9], [0, 4.1], [8.05, 7.9]] as const) {
+        shell.add(box(width, h, 0.2, wallColor, x, h / 2, -d / 2));
+      }
+      shell.add(box(w, h - 2.5, 0.2, wallColor, 0, (h + 2.5) / 2, -d / 2));
+    }
+    if (def.role === "home") {
+      const floor = shell.children[0] as THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+      floor.material.color.setHex(0xffffff);
+      floor.material.map = woodFloor(w, d);
+    }
+    group.add(shell);
+    const { physics } = opts;
+    const colliders = shell.children.map((object) => {
+      const panel = object as THREE.Mesh<THREE.BoxGeometry>;
+      const { width, height, depth } = panel.geometry.parameters;
+      const p = panel.position;
+      const collider = physics.world.createCollider(
+        physics.rapier.ColliderDesc.cuboid(width / 2, height / 2, depth / 2)
+          .setTranslation(origin.x + p.x, origin.y + p.y, origin.z + p.z),
+      );
+      physics.markBuildingCollider(collider);
+      return collider;
+    });
+    let airport: ActiveRoom["airport"] = null;
+    const people: ActiveRoom["people"] = [];
+    if (def.transit === "airport") {
+      airport = buildAirportServices({ room: group, physics, origin, colliders, securityOpen: airportStage === "boarding", rig: opts.peopleRig });
+      for (const x of [2.58, 3.34, 4.10]) {
+        group.add(box(0.66, 0.14, 0.6, 0x367883, x, 0.45, -6.33), box(0.65, 0.46, 0.1, 0x367883, x, 0.69, -6.57));
+        group.add(box(0.49, 0.44, 0.3, 0x637783, x, 0.22, -6.35));
+        colliders.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(0.33, 0.45, 0.3)
+          .setTranslation(origin.x + x, origin.y + 0.45, origin.z - 6.33)));
+      }
+      const rig = opts.peopleRig;
+      if (rig) {
+        for (const entry of [
+          { name: "值机员 01", x: 3.28, z: 2.05, direction: 0, uniform: 0x21416a },
+          { name: "值机员 02", x: 7.32, z: 2.05, direction: 0, uniform: 0x21416a },
+          { name: "安检员 01", x: -2.37, z: -0.78, direction: 0, uniform: 0x273746 },
+          { name: "安检员 02", x: 5.12, z: -0.82, direction: 0, uniform: 0x273746 },
+          { name: "免税店店员", x: -6.9, z: -4.4, direction: 0, uniform: 0x534160 },
+          { name: "咖啡店店员", x: 6.6, z: -4.48, direction: 0, uniform: 0x24765a },
+          { name: "便利店收银员", x: -6.7, z: -8.24, direction: 0, uniform: 0x316988 },
+          { name: "303 登机口地勤", x: -4.26, z: -9.8, direction: 0, uniform: 0x2d506a },
+          { name: "304 登机口地勤", x: 2.11, z: -9.8, direction: 0, uniform: 0x2d506a },
+          { name: "排队旅客", x: -1.4, z: 3.8, direction: Math.PI, queue: true },
+          { name: "候机旅客 01", x: 4.10, z: -6.36, direction: 0, sitting: true },
+          { name: "候机旅客 02", x: 2.58, z: -6.36, direction: 0, sitting: true },
+          { name: "航站楼保洁", x: 8.48, z: -6.28, direction: 0, patrol: true, uniform: 0x3f7e73 },
+        ]) {
+          const actor = rig.createActor({ faceSeed: entry.name, shirt: entry.uniform });
+          actor.group.name = entry.name;
+          actor.group.position.set(entry.x, 0, entry.z);
+          actor.setFacing(entry.direction);
+          actor.setState(entry.sitting ? "sit" : entry.queue ? "walk" : "idle");
+          actor.group.traverse((object) => { if (object instanceof THREE.Mesh) object.castShadow = false; });
+          group.add(actor.group);
+          people.push({ actor, seat: entry.sitting ? new THREE.Vector3(entry.x, 0.58, entry.z) : undefined, queue: entry.queue,
+            patrol: entry.patrol ? { x: entry.x, z: entry.z } : undefined });
+        }
+      }
+    } else if (def.transit) {
+      const bezel = 0x26414e;
+      const blockWalk = (x: number, z: number, width: number, depth: number, height: number) => {
+        colliders.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(width / 2, height / 2, depth / 2)
+          .setTranslation(origin.x + x, origin.y + height / 2, origin.z + z)));
+      };
+      for (const lane of [-1, 1]) {
+        for (const row of [0.26, 0.04, -0.18]) {
+          const z = row * d;
+          const x = lane * w * 0.30;
+          blockWalk(x, z, 3.08, 0.58, 0.95);
+          group.add(box(3.08, 0.16, 0.57, bezel, x, 0.49, z));
+          for (const seat of [-1, 0, 1]) {
+            group.add(box(0.78, 0.43, 0.10, 0x347884, x + seat * 0.95, 0.73, z - 0.25));
+          }
+          group.add(box(0.10, 0.51, 0.12, 0x758a95, x - 0.94, 0.25, z), box(0.10, 0.51, 0.12, 0x758a95, x + 0.94, 0.25, z));
+        }
+      }
+      const counterZ = -d / 2 + 3;
+      blockWalk(0, counterZ, 4.92, 1.09, 1.21);
+      group.add(box(4.8, 1.16, 0.95, 0x426474, 0, 0.58, counterZ));
+      group.add(box(4.92, 0.08, 1.09, 0xe5edf0, 0, 1.17, counterZ));
+      const information = textSign(def.transit === "metro" ? "购票 · 站台" : "候车厅 · WAITING HALL");
+      information.position.set(0, 3.42, counterZ - 0.36);
+      information.scale.set(5.4, 1.3, 1);
+      group.add(information);
+    } else if (def.layout) {
+      const rendered = placeCommercialInterior(def.layout, w, d);
+      group.add(rendered.mesh);
+      for (const fixture of rendered.obstacles) colliders.push(physics.world.createCollider(
+        physics.rapier.ColliderDesc.cuboid(fixture.w / 2, fixture.h / 2, fixture.d / 2)
+          .setTranslation(origin.x + fixture.x, origin.y + fixture.h / 2, origin.z + fixture.z),
+      ));
+    } else {
+      group.add(def.role === "shop" ? shopFurniture(w, d)
+        : def.role === "office" ? officeFurniture(w, d, def.name)
+        : def.role === "home" ? homeFurniture(w, d, h)
+        : lobbyFurniture(w, d));
+    }
+    if (def.role === "home") {
+      const divider = (x: number, z: number, width: number, depth: number, height: number, base = 0) => {
+        group.add(box(width, height, depth, 0xe5e1d3, x, base + height / 2, z));
+        const collider = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(width / 2, height / 2, depth / 2)
+          .setTranslation(origin.x + x, origin.y + base + height / 2, origin.z + z));
+        physics.markBuildingCollider(collider);
+        colliders.push(collider);
+      };
+      divider(6.23, 1.45, 3.27, 0.13, h);
+      divider(4.6, 2.34, 0.14, 1.77, h);
+      divider(4.6, 4.95, 0.14, 1.08, h);
+      divider(4.6, 3.82, 0.14, 1.19, h - 2.13, 2.13);
+      group.add(box(3.23, 0.02, 3.91, 0xa7b6b8, 6.29, 0.014, 3.46));
+      group.add(box(2.85, 0.06, 0.58, 0xc0c5c7, 6.25, 2.84, 3.6));
+      group.add(box(0.21, 0.018, 1.19, 0x8e9d9f, 4.6, 0.021, 3.82));
+      colliders.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(2.37, 0.45, 0.35)
+        .setTranslation(origin.x + 4.53, origin.y + 0.45, origin.z - d / 2 + 0.62)));
+    }
+    if (def.role === "office" || def.role === "lobby") {
+      const columns = Math.ceil(w / 1.2);
+      const rows = Math.ceil(d / 1.2);
+      const seams = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.005, 1), mat(0x827b70), columns + rows - 2);
+      seams.receiveShadow = true;
+      const matrix = new THREE.Matrix4();
+      let index = 0;
+      for (let column = 1; column < columns; column++) {
+        matrix.makeScale(0.016, 1, d).setPosition(-w / 2 + column * (w / columns), 0.004, 0);
+        seams.setMatrixAt(index++, matrix);
+      }
+      for (let row = 1; row < rows; row++) {
+        matrix.makeScale(w, 1, 0.016).setPosition(0, 0.004, -d / 2 + row * (d / rows));
+        seams.setMatrixAt(index++, matrix);
+      }
+      group.add(seams);
+    }
+    const sign = textSign(def.name);
+    sign.scale.set(2.2, 0.72, 1);
+    sign.position.set(0, 2.65, d / 2 - 0.13);
+    sign.rotation.y = Math.PI;
+    group.add(sign, box(1.8, 0.03, 0.9, 0x646f68, 0, 0.015, d / 2 - 0.7));
+    for (const z of [-d / 4, d / 4]) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.8, w / 3), 0.065, 0.62), new THREE.MeshBasicMaterial({ color: 0xfff3df }));
+      panel.position.set(0, h - 0.06, z);
+      const light = new THREE.PointLight(0xffeed7, def.role === "home" ? 26 : 58, d + w, 2);
+      light.position.set(0, h - 0.19, z);
+      group.add(panel, light);
+    }
+    opts.scene.add(group);
+    return { def, group, colliders, furnitureColliders: [], scheduled: new Set(), models: new Map(), estimatedBytes: 0, triangles: 0, airport, metro: null, people };
+  }
+
+  function releaseRoom() {
+    if (!active) return;
+    const { group, colliders, furnitureColliders, metro, airport, models, people } = active;
+    active = null;
+    for (const collider of colliders) opts.physics.world.removeCollider(collider, true);
+    for (const collider of furnitureColliders) opts.physics.world.removeCollider(collider, true);
+    for (const { actor } of people) { actor.group.removeFromParent(); actor.dispose(); }
+    metro?.dispose();
+    airport?.dispose();
+    opts.scene.remove(group);
+    disposeObject(group);
+    group.clear();
+    models.clear();
+  }
+
+  function updateFurniture(room: ActiveRoom) {
+    room.group.traverse((object) => {
+      const id = object.userData.ownedFurniture ?? (object.name.startsWith("furn:") ? object.name.slice(5) : null);
+      if (id) object.visible = furnished.has(id);
+    });
+    updateFurnitureCollisions(room);
+  }
+
+  function updateFurnitureCollisions(room: ActiveRoom) {
+    if (room.def.role !== "home" && room.def.layout !== "cafe" && room.def.layout !== "library" && room.def.layout !== "officeLobby") return;
+    const { physics } = opts;
+    for (const collider of room.furnitureColliders) physics.world.removeCollider(collider, false);
+    room.furnitureColliders.length = 0;
+    const boxes = new Map<string, THREE.Box3>();
+    room.group.traverseVisible((object) => {
+      if (!/^(furn:(sofa|bed|dining|plant)|home:(vanity|toilet|tv-console)|(?:cafe-table|library-table|office-seat|office-table):\d+)$/.test(object.name)) return;
+      const bounds = new THREE.Box3().setFromObject(object);
+      const aggregate = boxes.get(object.name);
+      if (aggregate) aggregate.union(bounds);
+      else if (!bounds.isEmpty()) boxes.set(object.name, bounds);
+    });
+    for (const bounds of boxes.values()) {
+      const position = bounds.getCenter(new THREE.Vector3());
+      const half = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+      if (Math.min(half.x, half.y, half.z) < 0.045) continue;
+      room.furnitureColliders.push(physics.world.createCollider(
+        physics.rapier.ColliderDesc.cuboid(half.x, half.y, half.z).setTranslation(position.x, position.y, position.z),
+      ));
+    }
+  }
+
+  const loadRoomModel = (
+    room: ActiveRoom,
+    url: string,
+    fallbackName: string,
+    placement: { x: number; z: number; width: number; depth: number; height: number; y?: number; yaw?: number; owned?: string },
+  ) => {
+    const owned = placement.owned ?? (fallbackName.startsWith("furn:") ? fallbackName.slice(5) : null);
+    if (room.scheduled.has(fallbackName) || (owned && !furnished.has(owned))) return;
+    room.scheduled.add(fallbackName);
+    assetQueue = assetQueue.then(async () => {
+      if (active !== room) return;
+      if (owned && !furnished.has(owned)) { room.scheduled.delete(fallbackName); return; }
+
+      let asset = room.models.get(url);
+      if (!asset) {
+        const { scene } = await roomModelLoader.loadAsync(url);
+        scene.name = fallbackName;
+        limitFurnitureMipSize(scene, 512);
+        let cost = modelCost(scene);
+        if (room.estimatedBytes + cost.bytes > MAX_ROOM_FURNITURE_BYTES) {
+          limitFurnitureMipSize(scene, 256);
+          cost = modelCost(scene);
+        }
+        if (active !== room || room.estimatedBytes + cost.bytes > MAX_ROOM_FURNITURE_BYTES ||
+          room.triangles + cost.triangles > MAX_ROOM_FURNITURE_TRIANGLES) {
+          disposeObject(scene);
+          return;
+        }
+        scene.traverse((object) => {
+          const mesh = object as THREE.Mesh;
+          if (mesh.isMesh) mesh.receiveShadow = true;
+        });
+        if (opts.warmObject) await new Promise<void>((ready) => opts.warmObject!(scene, ready));
+        if (active !== room) { disposeObject(scene); return; }
+        asset = { scene, triangles: cost.triangles };
+        room.models.set(url, asset);
+        room.estimatedBytes += cost.bytes;
+      }
+
+      if (room.triangles + asset.triangles > MAX_ROOM_FURNITURE_TRIANGLES) return;
+      const bounds = new THREE.Box3().setFromObject(asset.scene);
+      const size = bounds.getSize(new THREE.Vector3());
+      const factor = Math.min(placement.width / Math.max(size.x, 0.01),
+        placement.depth / Math.max(size.z, 0.01), placement.height / Math.max(size.y, 0.01));
+      const center = bounds.getCenter(new THREE.Vector3());
+      const model = asset.scene.clone(true);
+      const normalized = new THREE.Group();
+      normalized.add(model);
+      normalized.scale.setScalar(factor);
+      normalized.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+      const wrapper = new THREE.Group();
+      wrapper.name = fallbackName;
+      wrapper.userData.ownedFurniture = owned;
+      wrapper.visible = !owned || furnished.has(owned);
+      wrapper.position.set(placement.x, placement.y ?? 0, placement.z);
+      wrapper.rotation.y = placement.yaw ?? 0;
+      wrapper.add(normalized);
+      const replaced: THREE.Object3D[] = [];
+      room.group.traverse((object) => {
+        if (object.name === fallbackName) replaced.push(object);
+      });
+      for (const object of replaced) {
+        object.removeFromParent();
+        disposeObject(object);
+      }
+      model.name = "furniture-model";
+      room.group.add(wrapper);
+      room.triangles += asset.triangles;
+      updateFurnitureCollisions(room);
+    }).catch((error: unknown) => console.warn(`[world2] interior asset unavailable: ${url}`, error));
+  };
+
+  function loadFurniture(room: ActiveRoom) {
+    if (room.def.transit) return;
+    if (room.def.layout) {
+      if (room.def.layout === "cafe") {
+        CAFE_TABLES.forEach(({ x, z }, index) => loadRoomModel(room, ROOM_MODELS.dining, `cafe-table:${index}`, {
+          x, z, width: 1.15, depth: 1.15, height: 0.78,
+        }));
+      }
+      if (room.def.layout === "library") {
+        [-4.5, 4.5].forEach((x, i) => loadRoomModel(room, ROOM_MODELS.dining, `library-table:${i}`, {
+          x, z: 2.15, width: 2.1, depth: 1.25, height: 0.8,
+        }));
+      }
+      if (room.def.layout === "officeLobby") {
+        [-5.5, 5.5].forEach((x, i) => {
+          loadRoomModel(room, ROOM_MODELS.sofa, `office-seat:${i}`, { x, z: 0.6, width: 2.65, depth: 1.4, height: 1.07 });
+          loadRoomModel(room, ROOM_MODELS.table, `office-table:${i}`, { x, z: 2.02, width: 1.12, depth: 0.87, height: 0.52 });
+        });
+      }
+      return;
+    }
+    if (room.def.role === "office") {
+      loadRoomModel(room, ROOM_MODELS.desk, "fallback:desk", {
+        x: -room.def.size.w / 2 + 2.2, z: room.def.size.d / 2 - 2,
+        width: 2.5, depth: 1.8, height: 0.95,
+      });
+    } else if (room.def.role === "home") {
+      const back = -room.def.size.d / 2;
+      loadRoomModel(room, ROOM_MODELS.kitchenSink, "home:kitchen-sink", {
+        x: 3.36, z: back + 0.63, y: 0.87, width: 0.95, depth: 0.61, height: 0.48,
+      });
+      loadRoomModel(room, ROOM_MODELS.vanity, "home:vanity", {
+        x: 6.28, z: 1.97, width: 1.55, depth: 0.72, height: 1.9,
+      });
+      loadRoomModel(room, ROOM_MODELS.toilet, "home:toilet", {
+        x: 6.85, z: 4.77, width: 0.58, depth: 0.81, height: 0.91, yaw: Math.PI,
+      });
+      loadRoomModel(room, ROOM_MODELS.sofa, "furn:sofa", {
+        x: -4.4, z: -0.4, width: 3.15, depth: 1.83, height: 1.16, yaw: Math.PI,
+      });
+      loadRoomModel(room, ROOM_MODELS.bed, "furn:bed", {
+        x: -4.2, z: 2.6, width: 2.3, depth: 1.8, height: 1.35,
+      });
+      loadRoomModel(room, ROOM_MODELS.dining, "furn:dining", {
+        x: 2.8, z: -0.12, width: 1.4, depth: 1.4, height: 0.77,
+      });
+      loadRoomModel(room, ROOM_MODELS.plant, "furn:plant", {
+        x: -6.4, z: 1.4, width: 0.83, depth: 0.88, height: 1.28,
+      });
+      loadRoomModel(room, ROOM_MODELS.tvConsole, "home:tv-console", {
+        x: -4.4, z: back + 0.41, width: 2.2, depth: 0.64, height: 0.55, owned: "tv",
+      });
+    } else if (room.def.role === "lobby") {
+      loadRoomModel(room, ROOM_MODELS.sofa, "fallback:sofa", {
+        x: -1.5, z: -room.def.size.d / 2 + 1.6, width: 2.8, depth: 1.7, height: 1.2,
+      });
+      loadRoomModel(room, ROOM_MODELS.table, "fallback:table", {
+        x: -1.5, z: -room.def.size.d / 2 + 3.0, width: 1.5, depth: 1.5, height: 0.75,
+      });
+    } else if (room.def.role === "shop") {
+      for (const side of [-1, 1] as const) {
+        loadRoomModel(room, ROOM_MODELS.bookshelf, `fallback:shelf:${side}`, {
+          x: side * (room.def.size.w / 2 - 1.8), z: 1.5,
+          width: 2.6, depth: 0.7, height: 2.4,
+          yaw: side < 0 ? Math.PI / 2 : -Math.PI / 2,
+        });
+      }
+    }
+  }
+
+  function streetExit() {
+    if (!active) return null;
+    const { door, normal = { x: 0, z: 1 } } = active.def;
+    return { x: door.x + normal.x * 1.5, z: door.z + normal.z * 1.5 };
+  }
+
+  return {
+    beginMetroBoarding() { return active?.metro?.boarding.begin() ?? false; },
+    metroBoardingStatus() { return active?.metro?.boarding.status() ?? null; },
+    resetMetroBoarding() {
+      active?.metro?.boarding.reset();
+      return active?.metro?.arrival ?? null;
+    },
+    update(dt, player) {
+      active?.metro?.animateTreads(dt);
+      active?.metro?.boarding.update(dt, player);
+      active?.airport?.update(dt, player);
+      if (!active?.people.length) return;
+      peopleElapsed += dt;
+      if (peopleElapsed < 1 / 24) return;
+      peopleClock += peopleElapsed;
+      for (const { actor, seat, queue, patrol } of active.people) {
+        if (queue) {
+          const phase = peopleClock % 7;
+          actor.group.position.z = phase < 2.2 ? 3.95 - phase * 0.81 : phase < 4.4 ? 2.17 : 2.17 + (phase - 4.4) * 0.685;
+          actor.setFacing(phase >= 4.4 ? 0 : Math.PI);
+          actor.setState(phase >= 2.2 && phase < 4.4 ? "idle" : "walk");
+        }
+        if (patrol) {
+          const progress = peopleClock * 0.55;
+          actor.group.position.set(patrol.x, 0, patrol.z + Math.sin(progress) * 1.72);
+          actor.setFacing(Math.cos(progress) > 0 ? 0 : Math.PI);
+          actor.setState(Math.abs(Math.cos(progress)) > 0.2 ? "walk" : "idle");
+        }
+        if (!queue && !patrol && !seat && player && Math.hypot(actor.group.position.x + origin.x - player.x,
+          actor.group.position.z + origin.z - player.z) > 11) continue;
+        actor.update(peopleElapsed, seat ? () => alignRideSeat(actor.group, seat) : undefined);
+      }
+      peopleElapsed = 0;
+    },
+    get airportStage() { return airportStage; },
+    nearbyAirportService(player) {
+      if (!active?.airport || player.y > origin.y + 2.1) return null;
+      return nearestAirportService(player.x - origin.x, player.z - origin.z);
+    },
+    advanceAirport(stage) {
+      if (!active?.airport || stage !== airportStage || stage === "boarding") return false;
+      airportStage = stage === "ticket" ? "checkIn" : stage === "checkIn" ? "security" : "boarding";
+      active.airport.setSecurityOpen(airportStage === "boarding");
+      return true;
+    },
+    resetAirport() { airportStage = "ticket"; active?.airport?.setSecurityOpen(false); },
+    beginAirportBoarding() { return airportStage === "boarding" && (active?.airport?.beginBoarding() ?? false); },
+    airportBoardingStatus() { return active?.airport?.boardingStatus() ?? null; },
+    resetAirportBoarding() {
+      if (!active?.airport) return null;
+      active.airport.resetBoarding();
+      return { x: origin.x - 3.15, y: origin.y, z: origin.z - 8.1 };
+    },
+    metroZone(player) { return active?.metro?.zone(player) ?? null; },
+    metroLiftAt(player) { return active?.metro?.liftAt(player) ?? null; },
+    metroLiftCabin() { return active?.metro?.liftCabin ?? null; },
+    metroLiftExit(floor) { return active?.metro?.liftExit(floor) ?? null; },
+    metroGroundMotion(player) { return active?.metro?.groundMotion(player) ?? 0; },
+    metroStaffAt(player) { return active?.metro?.staffAt(player) ?? null; },
+    get metroGateOpen() { return active?.metro?.gateOpen ?? false; },
+    openMetroGate() { return active?.metro?.openGate() ?? false; },
+    enterDefinition(building, atPlatform) {
+      if (active) return null;
+      definitions.set(building.id, building);
+      const spawn = this.enter(building.id);
+      const metro = (active as ActiveRoom | null)?.metro;
+      if (!atPlatform || !metro) return spawn;
+      metro.openGate();
+      return metro.arrival;
+    },
+    homeFloorPlan() {
+      if (active?.def.role !== "home") return null;
+      const room = active;
+      const boundsByFurniture = new Map<string, THREE.Box3>();
+      room.group.traverse((object) => {
+        if (!object.visible || !/^(furn:|home:)/.test(object.name)) return;
+        const id = object.name.slice(5);
+        const bounds = new THREE.Box3().setFromObject(object);
+        const previous = boundsByFurniture.get(id);
+        if (previous) previous.union(bounds);
+        else if (!bounds.isEmpty()) boundsByFurniture.set(id, bounds);
+      });
+      const { w, d } = room.def.size;
+      return { width: w, depth: d, furniture: [...boundsByFurniture].map(([id, bounds]) => ({
+        id, x: bounds.min.x - origin.x + w / 2, z: bounds.min.z - origin.z + d / 2,
+        w: bounds.max.x - bounds.min.x, d: bounds.max.z - bounds.min.z,
+      })) };
+    },
     get inside() {
-      return currentId !== null;
+      return active !== null;
     },
     get current() {
-      return currentId ? rooms.get(currentId)?.def ?? null : null;
+      return active?.def ?? null;
     },
-    nearDoor(playerPos: Vec3Like) {
-      if (currentId) return null;
-      for (const def of opts.buildings) {
-        if (Math.hypot(playerPos.x - def.door.x, playerPos.z - def.door.z) <= DOOR_TRIGGER_RADIUS) {
-          return def;
-        }
+    get assetStats() {
+      return { models: active?.models.size ?? 0, estimatedBytes: active?.estimatedBytes ?? 0, triangles: active?.triangles ?? 0 };
+    },
+    nearDoor(playerPos) {
+      if (active) return null;
+      let nearest: EnterableDef | null = null;
+      let radius = DOOR_TRIGGER_RADIUS;
+      for (const def of definitions.values()) {
+        const distance = Math.hypot(playerPos.x - def.door.x, playerPos.z - def.door.z);
+        if (distance > radius) continue;
+        nearest = def;
+        radius = distance;
+      }
+      return nearest;
+    },
+    nearExit(playerPos) {
+      if (active?.metro) return playerPos.z - origin.z > 15.3 && Math.abs(playerPos.x - origin.x) < 2.9;
+      return active !== null &&
+        Math.hypot(playerPos.x - origin.x, playerPos.z - origin.z - active.def.size.d / 2) <= DOOR_TRIGGER_RADIUS;
+    },
+    enter(buildingId) {
+      const def = definitions.get(buildingId);
+      if (!def || active) return null;
+      const room = createRoom(def);
+      active = room;
+      if (room.metro) return room.metro.entry;
+      updateFurniture(room);
+      loadFurniture(room);
+      return def.role === "home"
+        ? { x: origin.x - 1.5, y: origin.y, z: origin.z - 1.2 }
+        : { x: origin.x, y: origin.y, z: origin.z + def.size.d / 2 - 3.3 };
+    },
+    nearFixture(playerPos) {
+      if (active?.def.role !== "home") return null;
+      const fixtures = [
+        { id: "kitchen", x: 4.7, z: -active.def.size.d / 2 + 1.85 },
+        { id: "sofa", x: -4.4, z: -0.4 },
+        { id: "bed", x: -4.2, z: 2.6 },
+      ] as const;
+      for (const fixture of fixtures) {
+        if (Math.hypot(playerPos.x - origin.x - fixture.x, playerPos.z - origin.z - fixture.z) <= 1.8) return { id: fixture.id };
       }
       return null;
     },
-    nearExit(playerPos: Vec3Like) {
-      if (!currentId) return false;
-      const room = rooms.get(currentId);
-      if (!room) return false;
-      // Exit door is the room's south doorway, in pocket coordinates.
-      const doorX = room.group.position.x;
-      const doorZ = room.group.position.z + room.def.size.d / 2;
-      return Math.hypot(playerPos.x - doorX, playerPos.z - doorZ) <= DOOR_TRIGGER_RADIUS;
+    setFurnished(ids) {
+      furnished = new Set(ids);
+      if (active) {
+        updateFurniture(active);
+        loadFurniture(active);
+      }
     },
-    enter(buildingId: string) {
-      const room = rooms.get(buildingId);
-      if (!room) return null;
-      for (const [id, r] of rooms) r.group.visible = id === buildingId;
-      currentId = buildingId;
-      return { ...room.spawn };
+    setHomeSign(nextRented) {
+      if (rented === nextRented) return;
+      rented = nextRented;
+      for (const sign of homeSigns.values()) {
+        const next = textSign(rented ? "家" : "出租");
+        const previous = sign.material as THREE.MeshBasicMaterial;
+        sign.material = next.material;
+        next.geometry.dispose();
+        previous.map?.dispose();
+        previous.dispose();
+      }
     },
+    setBuildings(buildings, replaceExisting = false) {
+      for (const id of definitions.keys()) {
+        if (!replaceExisting && !id.startsWith("regional-")) continue;
+        definitions.delete(id);
+        const sign = homeSigns.get(id);
+        if (!sign) continue;
+        opts.scene.remove(sign);
+        disposeObject(sign);
+        homeSigns.delete(id);
+      }
+      addBuildings(buildings);
+    },
+    setCommercialBuildings(buildings) {
+      for (const id of definitions.keys()) if (id.startsWith("commercial:")) definitions.delete(id);
+      addBuildings(buildings);
+    },
+    streetExit,
     exit() {
-      if (!currentId) return null;
-      const room = rooms.get(currentId);
-      if (!room) return null;
-      room.group.visible = false;
-      currentId = null;
-      // Back to the street at the door, a step outside it along the
-      // door wall's outward normal.
-      const n = room.def.normal ?? { x: 0, z: 1 };
-      return { x: room.def.door.x + n.x * 1.5, z: room.def.door.z + n.z * 1.5 };
-    },
-    update(_playerPos: Vec3Like) {
-      // Rooms are static; the caller polls nearDoor/nearExit for the HUD.
-      void _playerPos;
+      const point = streetExit();
+      releaseRoom();
+      return point;
     },
     dispose() {
-      for (const r of rooms.values()) {
-        opts.scene.remove(r.group);
-        r.group.traverse((o) => {
-          const m = o as THREE.Mesh;
-          if (m.geometry) m.geometry.dispose();
-          const mat2 = (m as unknown as { material?: THREE.Material | THREE.Material[] }).material;
-          if (Array.isArray(mat2)) mat2.forEach((x) => x.dispose());
-          else if (mat2) mat2.dispose();
-        });
+      releaseRoom();
+      for (const sign of homeSigns.values()) {
+        opts.scene.remove(sign);
+        disposeObject(sign);
       }
-      rooms.clear();
-      currentId = null;
+      homeSigns.clear();
+      definitions.clear();
     },
   };
-  return interiors;
+}
+
+function textSign(label: string): THREE.Mesh {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.scale(4, 4);
+    ctx.fillStyle = "#1a120c";
+    ctx.fillRect(0, 0, 256, 128);
+    ctx.strokeStyle = "#ffb15a";
+    ctx.lineWidth = 8;
+    ctx.strokeRect(8, 8, 240, 112);
+    ctx.fillStyle = "#ffb15a";
+    ctx.font = "700 72px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, 128, 68, 228);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return new THREE.Mesh(
+    new THREE.PlaneGeometry(1.4, 0.7),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide, toneMapped: false }),
+  );
+}
+
+function disposeObject(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if ((mesh as THREE.InstancedMesh).isInstancedMesh) (mesh as THREE.InstancedMesh).dispose();
+    geometries.add(mesh.geometry);
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      materials.add(material);
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) textures.add(value);
+      }
+    }
+  });
+  for (const geometry of geometries) geometry.dispose();
+  const images = new Set<ImageBitmap>();
+  for (const texture of textures) {
+    if (typeof ImageBitmap !== "undefined" && texture.image instanceof ImageBitmap) images.add(texture.image);
+    texture.dispose();
+  }
+  for (const image of images) image.close();
+  for (const material of materials) material.dispose();
 }

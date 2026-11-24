@@ -5,15 +5,13 @@ This directory is a web artifact — a TypeScript space: a React client in
 `server/src/schema.ts`, and Drizzle SQL migrations in `drizzle/` (see
 `space.json` for its runtime and slug).
 
-Build, audit, and ship it only through the web-artifact tools your builder
-instructions describe. Do not hand-edit the built bundle under
-`~/workspace/ts-spaces/<slug>/.space-build/`, and do not `bun run build`:
-neither publishes the artifact.
+Work directly in this repository using local development tools to edit,
+audit, test, and build the project. The main assistant may perform this work;
+web-artifact tools and a builder subagent are not required.
 
-If you are not the builder subagent (for example, the main assistant landed
-here), do not build from this directory. List the existing artifacts and
-request a change by describing the edit — that spawns a builder to do the
-work.
+Do not hand-edit the generated bundle under
+`~/workspace/ts-spaces/<slug>/.space-build/`. A local build does not by itself
+publish the artifact.
 
 ## This artifact's data
 

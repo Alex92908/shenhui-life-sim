@@ -12,6 +12,7 @@
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",
     "@hatch/space-sdk": "file:./sdk",
+    "@libsql/client": "0.18.0",
     "@tanstack/react-query": "5.100.10",
     "better-sqlite3": "11.10.0",
     "drizzle-orm": "0.45.2",

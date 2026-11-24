@@ -4,7 +4,7 @@
 // derived from lastSeen (a player counts as online for ~90s after their last
 // heartbeat). game fields are the player's current run snapshot, used for the
 // live leaderboard and the finished-season rankings.
-import { integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const players = sqliteTable("players", {
   id: text("id").primaryKey(),
@@ -65,6 +65,57 @@ export const players = sqliteTable("players", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+/** Short lived 3D presence. Position is shared only inside the active
+ * interest radius; world2 does not expose a player's private playerId. */
+export const world2Presence = sqliteTable("world2_presence", {
+  playerId: text("player_id").primaryKey(),
+  region: text("region").notNull(),
+  x: real("x").notNull(),
+  z: real("z").notNull(),
+  yaw: real("yaw").notNull().default(0),
+  vehicle: text("vehicle"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [index("world2_presence_region_updated_idx").on(t.region, t.updatedAt)]);
+
+/** Server-verified landmark arrivals, one daily scenic receipt per player. */
+export const world2DailyVisits = sqliteTable("world2_daily_visits", {
+  playerId: text("player_id").notNull(),
+  day: text("day").notNull(),
+  region: text("region").notNull(),
+  placeId: text("place_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [primaryKey({ columns: [t.playerId, t.day] }), index("world2_daily_visits_day_idx").on(t.day)]);
+
+/** Idempotent receipts for server-priced World2 purchases. */
+export const world2Transactions = sqliteTable("world2_transactions", {
+  requestId: text("request_id").primaryKey(),
+  playerId: text("player_id").notNull(),
+  region: text("region").notNull(),
+  itemId: text("item_id").notNull(),
+  status: text("status").notNull(),
+  price: integer("price").notNull(),
+  balance: integer("balance").notNull(),
+  error: text("error"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [index("world2_transactions_player_created_idx").on(t.playerId, t.createdAt)]);
+
+/** Server clock and completed shifts for World2 office work. */
+export const world2Jobs = sqliteTable("world2_jobs", {
+  playerId: text("player_id").notNull(),
+  region: text("region").notNull(),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }),
+  completedShifts: integer("completed_shifts").notNull().default(0),
+}, (t) => [primaryKey({ columns: [t.playerId, t.region] })]);
+
+/** Persistent, region-scoped World2 lease and owned furniture. */
+export const world2Homes = sqliteTable("world2_homes", {
+  playerId: text("player_id").notNull(),
+  region: text("region").notNull(),
+  rented: integer("rented").notNull().default(0),
+  furniture: text("furniture").notNull().default("[]"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [primaryKey({ columns: [t.playerId, t.region] })]);
 
 export const chatMessages = sqliteTable("chat_messages", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -756,6 +807,15 @@ export const jobApplications = sqliteTable("job_applications", {
   status: text("status").notNull().default("applied"), // applied | trial | hired | left
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+/** One server-paid shift per hired player and in-game day/season. */
+export const jobShifts = sqliteTable("job_shifts", {
+  playerId: text("player_id").notNull(),
+  season: text("season").notNull(),
+  day: integer("day").notNull(),
+  listingId: text("listing_id").notNull(),
+  pay: integer("pay").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [primaryKey({ columns: [t.playerId, t.season, t.day] })]);
 export const courseEnrollments = sqliteTable("course_enrollments", {
   playerId: text("player_id").notNull(),
   courseId: text("course_id").notNull(),

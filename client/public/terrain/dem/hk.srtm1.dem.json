@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "city": "hk",
+  "source": "NASA SRTM 1 arc-second Global (AWS elevation-tiles mirror)",
+  "license": "Public domain (US Government work)",
+  "bbox": {
+    "minLat": 22.13,
+    "maxLat": 22.58,
+    "minLon": 113.8,
+    "maxLon": 114.46
+  },
+  "origin": {
+    "lat": 22.54875,
+    "lon": 113.9515
+  },
+  "width": 2377,
+  "height": 1621,
+  "sampleSpacingArcsec": 1,
+  "sampleEncoding": "signed int16 big-endian meters; -32768 = void",
+  "compressedBytes": 2009554
+}

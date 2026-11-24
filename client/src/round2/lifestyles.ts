@@ -111,6 +111,10 @@ export interface FlatState {
   checkinDone: boolean;
   /** "重新出发" progress, 0–100. Rises with every step forward, never falls. */
   hope: number;
+  /** Server-derived 3D job listing currently held, if any. */
+  employedListingId: string | null;
+  /** Server-derived vocational skill points earned from completed courses. */
+  skill: number;
   /** Counselor-suggested route id, or null if none suggested yet. */
   routeId: string | null;
   courses: CourseEnroll[];
@@ -151,7 +155,7 @@ export function defaultLifestyleState(): LifestyleState {
   return {
     flat: {
       unemployedSinceDay: 0, joyDay: 0, joyCount: 0, moodCapBonus: 0,
-      checkinDay: 0, checkinDone: false, hope: 0, routeId: null, courses: [],
+      checkinDay: 0, checkinDone: false, hope: 0, employedListingId: null, skill: 0, routeId: null, courses: [],
       interviews: 0, interviewReady: 0, applications: [], trial: null,
       stall: null, rentTalks: 0, helped: 0, petFollows: false,
     },
@@ -178,6 +182,8 @@ export function sanitizeLifestyleState(raw: unknown): LifestyleState {
       moodCapBonus: clamp(num(f.moodCapBonus, 0), 0, 15),
       checkinDay: num(f.checkinDay, 0), checkinDone: f.checkinDone === true,
       hope: clamp(num(f.hope, 0), 0, 100),
+      employedListingId: typeof f.employedListingId === "string" ? f.employedListingId.slice(0, 40) : null,
+      skill: clamp(num(f.skill, 0), 0, 100),
       routeId: typeof f.routeId === "string" ? f.routeId : null,
       courses: courses.filter((c): c is CourseEnroll =>
         !!c && typeof c === "object" && typeof (c as CourseEnroll).id === "string").map((c) => ({

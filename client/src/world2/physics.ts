@@ -1,7 +1,7 @@
 /**
  * Bay Area Life 2.0 — Stage 1 physics (Rapier).
  *
- * Pure logic + Rapier. No three.js, no React, no game imports.
+ * Rapier physics with Three.js polygon triangulation; no renderer or React.
  *
  * Coordinate convention (shared with city-data / nav):
  *   x = east, z = south, y = up, all in meters. Ground plane is y = 0.
@@ -15,13 +15,9 @@
  * - Fixed timestep 1/60 s with an accumulator inside `step()`; incoming
  *   `dt` is clamped to 0.25 s and at most 5 substeps run per call (any
  *   backlog beyond that is dropped, so a hitch can never spiral).
- * - Buildings are ONE axis-aligned cuboid collider per building (footprint
- *   AABB). True polygon / rotated-footprint colliders are a later step:
- *   an AABB over-approximates rotated or L-shaped footprints, so a
- *   building's collider can stick out past its walls by up to half the
- *   footprint's diagonal on the short side. The navmesh (nav.ts) is the
- *   source of truth for where agents may walk; physics colliders are the
- *   hard stop for the player and the car.
+ * - Buildings use static closed triangle meshes extruded from their mapped
+ *   footprints. Concave courtyards and rotated walls remain traversable
+ *   outside the actual polygon, unlike whole-building bounding boxes.
  * - The vehicle is a SIMPLE arcade vehicle: one dynamic cuboid rigid
  *   body + velocity steering. It is NOT Rapier's raycast-vehicle
  *   controller (no suspension, no wheels, no slip model). It does
@@ -33,8 +29,9 @@
  *   ramps.
  */
 
+import { ShapeUtils, Vector2 } from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
-import type { SliceBuilding } from "./cityData";
+import type { SliceBuilding, SliceStreetLine } from "./cityData";
 
 /** Fixed physics timestep (s). */
 export const FIXED_DT = 1 / 60;
@@ -44,6 +41,10 @@ const MAX_SUBSTEPS = 5;
 const MAX_DT = 0.25;
 
 const GRAVITY_Y = -9.81;
+// React StrictMode mounts the scene twice in development. Rapier's WASM
+// module is process-global, so concurrent init calls can re-enter bindings
+// while each effect is creating its own World. Share the one initialization.
+let rapierInitPromise: Promise<void> | null = null;
 
 /** Player capsule: radius 0.35 m, cylindrical half-height 0.55 m. */
 export const PLAYER_RADIUS = 0.35;
@@ -61,22 +62,31 @@ export const VEHICLE_MAX_SPEED_KMH = 40;
 export const VEHICLE_MAX_SPEED = VEHICLE_MAX_SPEED_KMH / 3.6;
 /** Reverse is capped well below forward speed. */
 const VEHICLE_MAX_REVERSE = 5 / 3.6;
-const VEHICLE_ACCEL = 6; // m/s^2
 const VEHICLE_BRAKE_DECEL = 12; // m/s^2
 const VEHICLE_COAST_DECEL = 3; // m/s^2 when no throttle
 const VEHICLE_DECEL = 8; // m/s^2 when easing off the throttle
 /** Steering rate (rad/s) at full lock and full speed; scaled down at low
  *  speed so the car cannot spin on the spot. */
 const VEHICLE_STEER_RATE = 1.1;
-/** Vehicle body half-extents (m): 1.8 wide, 1.2 tall, 4.2 long. */
-const VEHICLE_HALF_EXTENTS = { x: 0.9, y: 0.6, z: 2.1 };
-/** Body centre height: the cuboid rests exactly on the ground (bottom
- *  at y = 0), so the car does not drop and settle on spawn. */
-const VEHICLE_BODY_Y = VEHICLE_HALF_EXTENTS.y;
+export interface VehicleSpec { width: number; height: number; length: number; maxSpeedKmh: number; acceleration: number; steerRate: number }
+export const DEFAULT_VEHICLE_SPEC: VehicleSpec = { width: 1.8, height: 1.2, length: 4.2, maxSpeedKmh: VEHICLE_MAX_SPEED_KMH, acceleration: 6, steerRate: VEHICLE_STEER_RATE };
 
 export interface PhysicsWorld {
   rapier: typeof RAPIER;
   world: RAPIER.World;
+  /** Register a static building collider for camera spring-arm queries. */
+  markBuildingCollider(collider: RAPIER.Collider): void;
+  isBuildingCollider(collider: RAPIER.Collider): boolean;
+  markWalkableSlope(collider: RAPIER.Collider): void;
+  markVehicleCollider(collider: RAPIER.Collider): void;
+  isVehicleCollider(collider: RAPIER.Collider): boolean;
+  slopeBelow(origin: { x: number; y: number; z: number }, range: number): RAPIER.Vector | null;
+  onVehicleImpact(collider: RAPIER.Collider, react: (direction: { x: number; z: number }, speed: number) => void): void;
+  dispatchVehicleImpact(collider: RAPIER.Collider, direction: { x: number; z: number }, speed: number): boolean;
+  /** Nearest hit distance against building colliders only, or null. */
+  castBuildingRay(origin: { x: number; y: number; z: number }, direction: { x: number; y: number; z: number }, maxToi: number): number | null;
+  /** Fractional remainder for rendering between fixed physics snapshots. */
+  interpolationAlpha(): number;
   step(dt: number): void;
   dispose(): void;
 }
@@ -99,9 +109,14 @@ function approach(value: number, target: number, maxDelta: number): number {
 }
 
 export async function createPhysicsWorld(): Promise<PhysicsWorld> {
-  await RAPIER.init();
+  rapierInitPromise ??= RAPIER.init();
+  await rapierInitPromise;
   const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
   world.timestep = FIXED_DT;
+  const buildingColliders = new WeakSet<RAPIER.Collider>();
+  const walkableSlopes = new WeakSet<RAPIER.Collider>();
+  const vehicleColliders = new WeakSet<RAPIER.Collider>();
+  const vehicleImpactListeners = new WeakMap<RAPIER.Collider, (direction: { x: number; z: number }, speed: number) => void>();
 
   let accumulator = 0;
   let disposed = false;
@@ -130,7 +145,53 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     world.free();
   }
 
-  return { rapier: RAPIER, world, step, dispose };
+  function castBuildingRay(
+    origin: { x: number; y: number; z: number },
+    direction: { x: number; y: number; z: number },
+    maxToi: number,
+  ): number | null {
+    if (disposed || !(maxToi > 0)) return null;
+    const ray = new RAPIER.Ray(origin, direction);
+    const hit = world.castRay(ray, maxToi, false, undefined, undefined, undefined, undefined,
+      (collider) => buildingColliders.has(collider));
+    return hit?.timeOfImpact ?? null;
+  }
+
+  return {
+    rapier: RAPIER,
+    world,
+    markBuildingCollider: (collider) => buildingColliders.add(collider),
+    isBuildingCollider: (collider) => buildingColliders.has(collider),
+    markWalkableSlope: (collider) => walkableSlopes.add(collider),
+    markVehicleCollider: (collider) => vehicleColliders.add(collider),
+    isVehicleCollider: (collider) => vehicleColliders.has(collider),
+    slopeBelow(origin, range) {
+      const ray = new RAPIER.Ray(origin, { x: 0, y: -1, z: 0 });
+      const hit = world.castRayAndGetNormal(ray, range, false, undefined, undefined, undefined, undefined,
+        (candidate) => walkableSlopes.has(candidate));
+      return hit?.normal ?? null;
+    },
+    onVehicleImpact: (collider, react) => vehicleImpactListeners.set(collider, react),
+    dispatchVehicleImpact(collider, direction, speed) {
+      let hit = false;
+      world.contactPairsWith(collider, (other) => {
+        let solidContact = false;
+        world.contactPair(collider, other, (manifold) => {
+          if (manifold.numSolverContacts() === 0) return;
+          const normal = manifold.normal();
+          if (Math.abs(normal.y) < 0.62 && Math.abs(direction.x * normal.x + direction.z * normal.z) > 0.30) solidContact = true;
+        });
+        if (!solidContact) return;
+        hit = true;
+        vehicleImpactListeners.get(other)?.(direction, speed);
+      });
+      return hit;
+    },
+    castBuildingRay,
+    interpolationAlpha: () => Math.max(0, Math.min(1, accumulator / FIXED_DT)),
+    step,
+    dispose,
+  };
 }
 
 /**
@@ -144,6 +205,22 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
  * the player would fall into the void walking toward them. Pass
  * sizeM >= 600 for this snapshot (or derive it from the data extent).
  */
+/** A box standing on the city datum. Used for landmark masses outside the sliced tile. */
+export function addPointColliders(
+  w: PhysicsWorld,
+  solids: { x: number; z: number; height: number; span: number }[],
+): void {
+  for (const solid of solids) {
+    if (!(solid.height >= 12) || !(solid.span > 0)) continue;
+    const half = Math.max(4, solid.span / 2);
+    w.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(half, solid.height / 2, half * 0.72)
+        .setTranslation(solid.x, solid.height / 2, solid.z)
+        .setFriction(0.6),
+    );
+  }
+}
+
 export function addGroundPlane(w: PhysicsWorld, sizeM: number): void {
   const half = sizeM / 2;
   w.world.createCollider(
@@ -153,71 +230,174 @@ export function addGroundPlane(w: PhysicsWorld, sizeM: number): void {
   );
 }
 
-/**
- * One cuboid collider per building, from the footprint's axis-aligned
- * bounding box, standing on y = 0. See the header note: AABBs
- * over-approximate rotated / L-shaped footprints; true polygon colliders
- * are a later step.
- *
- * Out-of-range footprints are handled, not clamped: colliders are placed
- * at their true ENU coordinates even when they extend past the nominal
- * 500 m block (e.g. 尚美科技大厦 reaches x = 270 m). Clamping would put
- * a solid wall in the wrong place; it is the ground plane's job (see
- * addGroundPlane) to be sized to the data extent.
- */
-export function addBuildingColliders(
-  w: PhysicsWorld,
-  buildings: SliceBuilding[],
-): void {
-  for (const b of buildings) {
-    if (b.footprint.length < 3 || !(b.height > 0)) continue;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (const [x, z] of b.footprint) {
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
-    }
-    const dx = maxX - minX;
-    const dz = maxZ - minZ;
-    if (!(dx > 0.01) || !(dz > 0.01)) continue;
-    w.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(dx / 2, b.height / 2, dz / 2)
-        .setTranslation((minX + maxX) / 2, b.height / 2, (minZ + maxZ) / 2)
-        .setFriction(0.5),
-    );
+/** Keep local ground cuboids under the actors, including a parked vehicle.
+ * Huge kilometre-wide cuboids lose contact precision far from the origin. */
+export function createGroundTileGrid(w: PhysicsWorld) {
+  const edge = 128;
+  const tiles = new Map<string, RAPIER.Collider>();
+  let lastCells = "";
+  return {
+    update(...points: { x: number; z: number }[]) {
+      const cells = points.map((p) => [Math.floor(p.x / edge), Math.floor(p.z / edge)] as const);
+      const key = cells.join("|");
+      if (lastCells === key) return;
+      lastCells = key;
+      const missing = new Set(tiles.keys());
+      for (const [cellX, cellZ] of cells) {
+        for (let i = cellX - 1; i <= cellX + 1; i++) {
+          for (let j = cellZ - 1; j <= cellZ + 1; j++) {
+            const key = `${i},${j}`;
+            missing.delete(key);
+            if (tiles.has(key)) continue;
+            tiles.set(key, w.world.createCollider(
+              RAPIER.ColliderDesc.cuboid(edge / 2 + 0.02, 0.55, edge / 2 + 0.02)
+                .setTranslation((i + 0.5) * edge, -0.55, (j + 0.5) * edge)
+                .setFriction(0.9),
+            ));
+          }
+        }
+      }
+      for (const key of missing) {
+        w.world.removeCollider(tiles.get(key)!, true);
+        tiles.delete(key);
+      }
+    },
+  };
+}
+
+/** Collision surface copied from the near SRTM mesh (the city datum remains flat inside mapped streets). */
+export function addTerrainCollider(w: PhysicsWorld, positions: Float32Array, indices: Uint32Array): RAPIER.Collider | null {
+  if (positions.length < 9 || indices.length < 3 || positions.some((value) => !Number.isFinite(value))) return null;
+  // The mapped street datum and the large fallback ground collider are flat
+  // at y=0. Keep only raised relief triangles so those coplanar surfaces do
+  // not fight each other in Rapier's contact solver.
+  const reliefIndices: number[] = [];
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const a = indices[i]!; const b = indices[i + 1]!; const c = indices[i + 2]!;
+    if (a * 3 + 2 >= positions.length || b * 3 + 2 >= positions.length || c * 3 + 2 >= positions.length) continue;
+    const high = Math.max(positions[a * 3 + 1]!, positions[b * 3 + 1]!, positions[c * 3 + 1]!);
+    if (high > 0.02) reliefIndices.push(a, b, c);
   }
+  if (reliefIndices.length < 3) return null;
+  try {
+    const collider = w.world.createCollider(
+      RAPIER.ColliderDesc.trimesh(new Float32Array(positions), new Uint32Array(reliefIndices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
+        .setFriction(0.9),
+    );
+    w.markWalkableSlope(collider);
+    return collider;
+  } catch (error) {
+    console.warn("[world2] SRTM terrain collision mesh rejected:", error);
+    return null;
+  }
+}
+
+/** Static footprint extrusion: one collider per building, including concave outlines. */
+export function addBuildingColliders(w: PhysicsWorld, buildings: SliceBuilding[]): RAPIER.Collider[] {
+  const colliders: RAPIER.Collider[] = [];
+  for (const building of buildings) {
+    if (!(building.height > 0) || !Number.isFinite(building.height)) continue;
+    const ring: Vector2[] = [];
+    for (const [x, z] of building.footprint) {
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      const point = new Vector2(x, z);
+      if (!ring.length || point.distanceToSquared(ring[ring.length - 1]!) > 1e-10) ring.push(point);
+    }
+    if (ring.length > 1 && ring[0]!.distanceToSquared(ring[ring.length - 1]!) < 1e-10) ring.pop();
+    if (ring.length < 3 || Math.abs(ShapeUtils.area(ring)) < 0.01) continue;
+    if (ShapeUtils.isClockWise(ring)) ring.reverse();
+    const triangles = ShapeUtils.triangulateShape(ring, []);
+    if (!triangles.length) continue;
+    const origin = ring[0]!;
+    const n = ring.length;
+    const vertices = new Float32Array(n * 6);
+    for (let i = 0; i < n; i++) {
+      const point = ring[i]!;
+      vertices.set([point.x - origin.x, 0, point.y - origin.y], i * 3);
+      vertices.set([point.x - origin.x, building.height, point.y - origin.y], (i + n) * 3);
+    }
+    const indices: number[] = [];
+    for (const [a, b, c] of triangles as [number, number, number][]) {
+      indices.push(a, b, c, a + n, c + n, b + n);
+    }
+    // Street doors enter a separate interior scene via interaction. Keep
+    // the exterior boundary closed so neither pedestrians nor cars enter
+    // the space behind the decorative door.
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      indices.push(i, i + n, j, j, i + n, j + n);
+    }
+    const collider = w.world.createCollider(RAPIER.ColliderDesc.trimesh(vertices, new Uint32Array(indices))
+      .setTranslation(origin.x, 0, origin.y).setFriction(0.5));
+    w.markBuildingCollider(collider);
+    colliders.push(collider);
+  }
+  return colliders;
+}
+
+/** Physical counterparts for mapped OSM walls, fences, hedges, and guard rails. */
+export function addStreetLineColliders(w: PhysicsWorld, lines: SliceStreetLine[]): RAPIER.Collider[] {
+  const colliders: RAPIER.Collider[] = [];
+  for (const line of lines) {
+    for (const run of line.runs ?? [line.points]) for (let i = 0; i + 1 < run.length; i++) {
+      const a = run[i]!;
+      const b = run[i + 1]!;
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const length = Math.hypot(dx, dz);
+      if (!Number.isFinite(length) || length < 0.35 || !Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) continue;
+
+      const dimensions = line.kind === "wall"
+        ? { height: 1.24, depth: 0.24 }
+        : line.kind === "hedge"
+          ? { height: 1.3, depth: 0.9 }
+          : line.kind === "guard_rail"
+            ? { height: 0.95, depth: 0.12 }
+            : { height: 1.45, depth: 0.1 };
+      // Three's positive Y rotation maps local +X to (cos θ, -sin θ).
+      // Align the box's long axis to the mapped segment itself.
+      const theta = Math.atan2(-dz, dx);
+      const collider = w.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(length / 2, dimensions.height / 2, dimensions.depth / 2)
+          .setTranslation((a[0] + b[0]) / 2, dimensions.height / 2, (a[1] + b[1]) / 2)
+          .setRotation({ x: 0, y: Math.sin(theta / 2), z: 0, w: Math.cos(theta / 2) })
+          .setFriction(0.7),
+      );
+      colliders.push(collider);
+    }
+  }
+  return colliders;
 }
 
 export interface PlayerBody {
   position(): { x: number; y: number; z: number };
+  /** Render-only fixed-step interpolation. Gameplay and networking use position(). */
+  renderPosition(): { x: number; y: number; z: number };
   velocity(): { x: number; y: number; z: number };
   move(dirX: number, dirZ: number, speed: number): void;
   jump(): void;
   grounded(): boolean;
+  clearTerrain(floorY: number): void;
+  setMounted?(mounted: boolean): void;
+  dispose?(): void;
 }
 
 /**
  * Dynamic capsule, r 0.35 m, cylindrical half-height 0.55 m (~1.8 m
- * tall), rotations locked, CCD on. Spawned standing on y = 0.
- * Movement is arcade velocity control: move() records the desired
- * horizontal velocity, and PhysicsWorld.step() re-applies it every
- * fixed substep (re-applying matters — ground friction would otherwise
- * eat a one-shot velocity write within a few frames). Vertical velocity
- * is always preserved, so jumping and falling are unaffected; with no
- * input the desired velocity is zero, so the capsule stops dead.
+ * tall), rotations locked, CCD on. Spawned standing on the given floor height.
+ * Movement records a desired horizontal velocity; PhysicsWorld.step()
+ * approaches it with fixed-step acceleration and braking. Vertical velocity
+ * is preserved so jumping and falling remain independent of ground movement.
  */
 export function createPlayerCapsule(
   w: PhysicsWorld,
   x: number,
   z: number,
+  groundY = 0,
 ): PlayerBody {
   const body = w.world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
-      .setTranslation(x, PLAYER_HALF_HEIGHT + PLAYER_RADIUS, z)
+      .setTranslation(x, groundY + PLAYER_HALF_HEIGHT + PLAYER_RADIUS, z)
       .setLinearDamping(0)
       .lockRotations()
       .setCcdEnabled(true),
@@ -231,25 +411,63 @@ export function createPlayerCapsule(
     body,
   );
 
-  // Desired horizontal velocity (m/s), set by move(), applied each substep.
+  const initial = body.translation();
+  let previousRenderPosition = { x: initial.x, y: initial.y, z: initial.z };
+  let currentRenderPosition = { ...previousRenderPosition };
+
+  // Desired horizontal velocity (m/s), set by move(). The physics controller
+  // accelerates toward it so thumbstick sampling/render cadence cannot cause
+  // abrupt velocity snaps at the start, stop, or during a direction change.
   let desiredX = 0;
   let desiredZ = 0;
   const controllers = controllersByWorld.get(w.world);
-  if (controllers) {
-    controllers.push({
-      preStep(): void {
+  const controller = {
+      preStep(dt: number): void {
+        if (!body.isEnabled()) return;
         const v = body.linvel();
-        body.setLinvel({ x: desiredX, y: v.y, z: desiredZ }, true);
+        const currentSpeed = Math.hypot(v.x, v.z);
+        const targetSpeed = Math.hypot(desiredX, desiredZ);
+        const reversing = currentSpeed > 0.05 && targetSpeed > 0.05 && v.x * desiredX + v.z * desiredZ < 0;
+        const maxDelta = (targetSpeed < currentSpeed || reversing ? 24 : 16) * dt;
+        const dx = desiredX - v.x;
+        const dz = desiredZ - v.z;
+        const delta = Math.hypot(dx, dz);
+        const scale = delta > maxDelta && delta > 0 ? maxDelta / delta : 1;
+        const x = v.x + dx * scale, z = v.z + dz * scale;
+        let y = v.y;
+        if (targetSpeed > 0.15 && v.y < 1.8) {
+          const p = body.translation();
+          const lead = PLAYER_RADIUS * 0.82 / targetSpeed;
+          const normal = w.slopeBelow({ x: p.x + desiredX * lead, y: p.y, z: p.z + desiredZ * lead }, GROUNDED_RAY_LENGTH + 0.07);
+          if (normal && normal.y > 0.61 && normal.y < 0.998) {
+            // Move tangent to an actual walkable ramp, so the capsule
+            // doesn't repeatedly drive into it horizontally and stall.
+            const rise = -(x * normal.x + z * normal.z) / normal.y;
+            if (rise > 0) y = Math.max(y, rise);
+          }
+        }
+        body.setLinvel({ x, y, z }, true);
       },
       postStep(): void {
-        // Nothing to reconcile: velocity is re-applied every substep.
+        previousRenderPosition = currentRenderPosition;
+        const t = body.translation();
+        currentRenderPosition = { x: t.x, y: t.y, z: t.z };
       },
-    });
-  }
+  };
+  controllers?.push(controller);
 
   function position(): { x: number; y: number; z: number } {
     const t = body.translation();
     return { x: t.x, y: t.y, z: t.z };
+  }
+
+  function renderPosition(): { x: number; y: number; z: number } {
+    const alpha = w.interpolationAlpha();
+    return {
+      x: previousRenderPosition.x + (currentRenderPosition.x - previousRenderPosition.x) * alpha,
+      y: previousRenderPosition.y + (currentRenderPosition.y - previousRenderPosition.y) * alpha,
+      z: previousRenderPosition.z + (currentRenderPosition.z - previousRenderPosition.z) * alpha,
+    };
   }
 
   function velocity(): { x: number; y: number; z: number } {
@@ -292,14 +510,36 @@ export function createPlayerCapsule(
     body.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
   }
 
-  return { position, velocity, move, jump, grounded };
+  return {
+    position, renderPosition, velocity, move, jump, grounded,
+    clearTerrain(floorY) {
+      const p = body.translation();
+      const y = floorY + PLAYER_HALF_HEIGHT + PLAYER_RADIUS;
+      if (floorY <= 0 || p.y + 0.28 >= y) return;
+      body.setTranslation({ x: p.x, y, z: p.z }, true);
+      previousRenderPosition = currentRenderPosition = { x: p.x, y, z: p.z };
+    },
+    setMounted(mounted) { body.setEnabled(!mounted); },
+    dispose() {
+      const index = controllers?.indexOf(controller) ?? -1;
+      if (index >= 0) controllers?.splice(index, 1);
+      w.world.removeRigidBody(body);
+    },
+  };
 }
 
 export interface VehicleBody {
   position(): { x: number; y: number; z: number };
+  /** Render-only fixed-step interpolation. Simulation and networking use position(). */
+  renderPosition(): { x: number; y: number; z: number };
   heading(): number;
+  renderHeading(): number;
   speedKmh(): number;
-  drive(steer: number, throttle: number, brake: boolean): void;
+  drive(steer: number, throttle: number, brake: boolean, boost?: boolean): void;
+  consumeImpact(): number;
+  setParked(parked: boolean): void;
+  configure(spec: VehicleSpec): void;
+  place(x: number, z: number, heading: number, floorY?: number): void;
 }
 
 /** Heading (0 = +x east, + toward +z south) to a Y-axis quaternion.
@@ -314,6 +554,22 @@ function headingToQuaternion(heading: number): {
 } {
   const half = -heading / 2;
   return { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) };
+}
+
+export function isVehicleParkingClear(w: PhysicsWorld, position: { x: number; z: number; heading: number; floorY?: number }, spec: VehicleSpec): boolean {
+  return !w.world.intersectionWithShape(
+    { x: position.x, y: (position.floorY ?? 0) + spec.height / 2 + 0.16, z: position.z },
+    headingToQuaternion(position.heading),
+    new RAPIER.Cuboid(spec.length / 2 + 0.16, spec.height / 2, spec.width / 2 + 0.16),
+  );
+}
+
+export function isPlayerExitClear(w: PhysicsWorld, x: number, z: number, floorY: number): boolean {
+  return !w.world.intersectionWithShape(
+    { x, y: floorY + PLAYER_HEIGHT / 2 + 0.12, z },
+    { x: 0, y: 0, z: 0, w: 1 },
+    new RAPIER.Capsule(PLAYER_HALF_HEIGHT, PLAYER_RADIUS + 0.06),
+  );
 }
 
 function clamp01(v: number): number {
@@ -334,32 +590,66 @@ export function createVehicle(
   x: number,
   z: number,
   heading: number,
+  initialSpec: VehicleSpec = DEFAULT_VEHICLE_SPEC,
 ): VehicleBody {
+  let spec = { ...initialSpec };
   const body = w.world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
-      .setTranslation(x, VEHICLE_BODY_Y, z)
+      .setTranslation(x, spec.height / 2, z)
+      .setRotation(headingToQuaternion(heading))
       .setLinearDamping(0)
       .lockRotations()
       .setCcdEnabled(true),
   );
-  // ~1180 kg: cuboid volume 1.8 * 1.2 * 4.2 = 9.07 m^3 at 130 kg/m^3.
-  w.world.createCollider(
-    RAPIER.ColliderDesc.cuboid(
-      VEHICLE_HALF_EXTENTS.x,
-      VEHICLE_HALF_EXTENTS.y,
-      VEHICLE_HALF_EXTENTS.z,
-    )
+  const makeCollider = (s: VehicleSpec) => RAPIER.ColliderDesc.cuboid(s.length / 2, s.height / 2, s.width / 2)
       .setFriction(0.6)
       .setRestitution(0)
-      .setDensity(130),
-    body,
-  );
+      .setDensity(Math.max(18, Math.min(160, 1180 / Math.max(0.15, s.width * s.height * s.length))));
+  let collider = w.world.createCollider(makeCollider(spec), body);
+  w.markVehicleCollider(collider);
 
   let currentHeading = heading;
+  let previousRenderPosition = { x, y: spec.height / 2, z };
+  let currentRenderPosition = { ...previousRenderPosition };
+  let previousRenderHeading = heading;
+  let currentRenderHeading = heading;
   let speed = 0; // signed m/s along the forward axis
   let steer = 0;
   let throttle = 0;
   let brake = false;
+  let boost = false;
+  let parked = false;
+  let impact = 0;
+  let steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
+
+  function configure(next: VehicleSpec): void {
+    spec = { ...next };
+    steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
+    w.world.removeCollider(collider, true);
+    collider = w.world.createCollider(makeCollider(spec), body);
+    w.markVehicleCollider(collider);
+    const p = body.translation();
+    body.setTranslation({ x: p.x, y: spec.height / 2, z: p.z }, true);
+    speed = 0;
+    const placed = body.translation();
+    previousRenderPosition = currentRenderPosition = { x: placed.x, y: placed.y, z: placed.z };
+  }
+
+  function place(x: number, z: number, heading: number, floorY = 0): void {
+    currentHeading = heading;
+    speed = 0;
+    steer = 0;
+    throttle = 0;
+    brake = true;
+    boost = false;
+    const y = floorY + spec.height / 2;
+    body.setTranslation({ x, y, z }, true);
+    body.setRotation(headingToQuaternion(currentHeading), true);
+    body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    body.wakeUp();
+    previousRenderPosition = currentRenderPosition = { x, y, z };
+    previousRenderHeading = currentRenderHeading = heading;
+  }
 
   function forward(): { x: number; z: number } {
     return { x: Math.cos(currentHeading), z: Math.sin(currentHeading) };
@@ -367,28 +657,32 @@ export function createVehicle(
 
   const controller: WorldController = {
     preStep(dt: number): void {
+      if (parked) return;
       if (brake) {
         speed = approach(speed, 0, VEHICLE_BRAKE_DECEL * dt);
       } else {
         const target =
           throttle >= 0
-            ? throttle * VEHICLE_MAX_SPEED
-            : Math.max(throttle * VEHICLE_MAX_SPEED, -VEHICLE_MAX_REVERSE);
+            ? throttle * (spec.maxSpeedKmh / 3.6) * (boost ? 1.38 : 1)
+            : Math.max(throttle * (spec.maxSpeedKmh / 3.6), -Math.min(VEHICLE_MAX_REVERSE, spec.maxSpeedKmh / 18));
         const rate =
           target > speed
-            ? VEHICLE_ACCEL
+            ? spec.acceleration * (boost && throttle > 0 ? 1.55 : 1)
             : throttle === 0
               ? VEHICLE_COAST_DECEL
               : VEHICLE_DECEL;
         speed = approach(speed, target, rate * dt);
       }
-      if (Math.abs(speed) > 0.05) {
-        currentHeading +=
+      if (Math.abs(speed) > 0.05 && Math.abs(steer) > 0.005) {
+        const turned = currentHeading +
           steer *
-          VEHICLE_STEER_RATE *
+          spec.steerRate *
           Math.min(1, Math.abs(speed) / 6) *
           Math.sign(speed) *
           dt;
+        const hitsWall = w.world.intersectionWithShape(body.translation(), headingToQuaternion(turned), steeringShape,
+          undefined, undefined, collider, body, w.isBuildingCollider);
+        if (!hitsWall) currentHeading = turned;
       }
       const f = forward();
       const v = body.linvel();
@@ -402,9 +696,21 @@ export function createVehicle(
       // The solver killed our forward motion: we are pressed against
       // something (usually a building). Drop the scripted speed to the
       // actual speed so the car stops instead of grinding the wall.
+      const speedLoss = Math.abs(speed) - Math.abs(actual);
+      if (speedLoss > 2.25 && Math.abs(actual) < Math.abs(speed) * 0.72) {
+        const sign = Math.sign(speed);
+        if (w.dispatchVehicleImpact(collider, { x: f.x * sign, z: f.z * sign }, speedLoss) && Math.abs(impact) < speedLoss) {
+          impact = speedLoss * sign;
+        }
+      }
       if (speed > 0.5 && actual < speed * 0.6) speed = Math.max(0, actual);
       else if (speed < -0.5 && actual > speed * 0.6)
         speed = Math.min(0, actual);
+      previousRenderPosition = currentRenderPosition;
+      const t = body.translation();
+      currentRenderPosition = { x: t.x, y: t.y, z: t.z };
+      previousRenderHeading = currentRenderHeading;
+      currentRenderHeading = currentHeading;
     },
   };
 
@@ -416,19 +722,44 @@ export function createVehicle(
     return { x: t.x, y: t.y, z: t.z };
   }
 
+  function renderPosition(): { x: number; y: number; z: number } {
+    const alpha = w.interpolationAlpha();
+    return {
+      x: previousRenderPosition.x + (currentRenderPosition.x - previousRenderPosition.x) * alpha,
+      y: previousRenderPosition.y + (currentRenderPosition.y - previousRenderPosition.y) * alpha,
+      z: previousRenderPosition.z + (currentRenderPosition.z - previousRenderPosition.z) * alpha,
+    };
+  }
+
   return {
     position,
+    renderPosition,
     heading(): number {
       return currentHeading;
+    },
+    renderHeading(): number {
+      const delta = Math.atan2(Math.sin(currentRenderHeading - previousRenderHeading), Math.cos(currentRenderHeading - previousRenderHeading));
+      return previousRenderHeading + delta * w.interpolationAlpha();
     },
     speedKmh(): number {
       const v = body.linvel();
       return Math.hypot(v.x, v.z) * 3.6;
     },
-    drive(nextSteer: number, nextThrottle: number, nextBrake: boolean): void {
+    drive(nextSteer: number, nextThrottle: number, nextBrake: boolean, nextBoost = false): void {
       steer = clamp01(nextSteer);
       throttle = clamp01(nextThrottle);
       brake = nextBrake;
+      boost = nextBoost;
     },
+    configure,
+    place,
+    setParked(next) {
+      if (next === parked) return;
+      parked = next;
+      speed = 0;
+      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      body.setBodyType(next ? RAPIER.RigidBodyType.Fixed : RAPIER.RigidBodyType.Dynamic, true);
+    },
+    consumeImpact() { const pending = impact; impact = 0; return pending; },
   };
 }

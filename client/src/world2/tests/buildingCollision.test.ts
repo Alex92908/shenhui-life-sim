@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import RAPIER from "@dimforge/rapier3d-compat";
+import { addBuildingColliders, addGroundPlane, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
+import type { SliceCity, SliceBuilding } from "../cityData";
+const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
+const base = city.buildings[0]!;
+const lShape: SliceBuilding = { ...base, height: 10, footprint: [[0,0],[8,0],[8,2],[2,2],[2,8],[0,8],[0,0]] };
+const diamond: SliceBuilding = { ...base, height: 10, footprint: [[20,0],[24,4],[20,8],[16,4],[20,0]] };
+for (const reversed of [false, true]) {
+  const world = await createPhysicsWorld();
+  try {
+    const entry: SliceBuilding = { ...diamond, footprint: [[30,0],[42,0],[42,10],[30,10],[30,0]],
+      enterable: { role: "shop", note: "E enters the linked indoor scene" } };
+    const buildings = [lShape, diamond, entry].map((b) => ({ ...b, footprint: reversed ? [...b.footprint].reverse() : b.footprint }));
+    addBuildingColliders(world, buildings);
+    world.step(1 / 60);
+    const down = (x: number, z: number) => world.world.castRay(new RAPIER.Ray({ x, y: 20, z }, { x: 0, y: -1, z: 0 }), 30, true);
+    assert.ok(down(1, 6), "L-shaped wing must have a roof collider");
+    assert.ok(down(6, 1));
+    assert.equal(down(6, 6), null, "L-shaped recess must not contain an invisible box");
+    assert.ok(down(20, 4));
+    for (const x of [33, 36, 39]) {
+      const threshold = world.castBuildingRay({ x, y: 1, z: -3 }, { x: 0, y: 0, z: 1 }, 5);
+      assert.ok(threshold !== null && Math.abs(threshold - 3) < 0.01, "E-triggered entrance cannot let players walk into the building shell");
+    }
+    assert.equal(down(16.5, 0.5), null, "outside diagonal wall must remain clear");
+    const wall = world.world.castRay(new RAPIER.Ray({ x: 6, y: 1, z: 6 }, { x: -1, y: 0, z: 0 }), 10, true);
+    assert.ok(wall);
+    assert.ok(Math.abs(wall.timeOfImpact - 4) < 0.01, "recess wall must match x=2");
+    addGroundPlane(world, 100);
+    const player = createPlayerCapsule(world, 6, 6);
+    player.move(-1, 0, 3);
+    for (let frame = 0; frame < 120; frame++) world.step(1 / 60);
+    assert.ok(player.position().x > 2.2 && player.position().x < 2.6,
+      `capsule should stop at the actual recess wall, got x=${player.position().x}`);
+    assert.ok(Math.abs(player.position().z - 6) < 0.1);
+    const car = createVehicle(world, 36, -10, Math.PI / 2);
+    car.drive(0, 1, false, true);
+    for (let frame = 0; frame < 150; frame++) world.step(1 / 60);
+    assert.ok(car.position().z < -1.9, "the boosted car stops outside the shop facade");
+    const stoppedZ = car.position().z;
+    car.drive(0, -1, false);
+    for (let frame = 0; frame < 90; frame++) world.step(1 / 60);
+    assert.ok(car.position().z < stoppedZ - 0.7, "the driver can reverse away from the facade");
+  } finally { world.dispose(); }
+}
+console.log("PASS concave and rotated building collision, both footprint windings");

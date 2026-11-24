@@ -131,6 +131,17 @@ function triangleTouchesPolygon(tri: Point[], poly: Point[]): boolean {
   ];
   if (pointInPolygon(centroid, poly)) return true;
   for (const v of tri) if (pointInPolygon(v, poly)) return true;
+  // A small building can lie entirely inside a large walkable triangle:
+  // no triangle vertex or edge then intersects it, and the centroid may
+  // miss it too. Check the reverse containment before accepting the floor.
+  for (const v of poly) {
+    const a = cross2(tri[0]!, tri[1]!, v);
+    const b = cross2(tri[1]!, tri[2]!, v);
+    const c = cross2(tri[2]!, tri[0]!, v);
+    // Shared boundary vertices are not overlapping floor area. Rejecting
+    // them would erase the sidewalk triangles adjoining every facade.
+    if ((a > 1e-9 && b > 1e-9 && c > 1e-9) || (a < -1e-9 && b < -1e-9 && c < -1e-9)) return true;
+  }
   for (let i = 0; i < 3; i++) {
     const a = tri[i]!;
     const b = tri[(i + 1) % 3]!;
@@ -316,7 +327,7 @@ export async function buildNavMesh(
   }
 
   const result = generateSoloNavMesh(positions, indices, NAV_CONFIG);
-  if (!result.success || !result.navMesh) {
+  if (result.success === false) {
     throw new Error(`buildNavMesh: Recast failed: ${result.error}`);
   }
 
@@ -425,7 +436,7 @@ export async function bakeNavMeshData(
   // Emscripten UnsignedCharArray wrapper, not a JS TypedArray —
   // Uint8Array.from() on it silently yields 0 bytes.)
   const result = generateSoloNavMesh(positions, indices, NAV_CONFIG);
-  if (!result.success || !result.navMesh) {
+  if (result.success === false) {
     throw new Error(`bakeNavMeshData: Recast failed: ${result.error}`);
   }
   return exportNavMesh(result.navMesh);

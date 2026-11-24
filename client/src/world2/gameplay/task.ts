@@ -1,10 +1,9 @@
-// Bay Area Life 2.0 — Stage 1 slice: local slice ledger + delivery task.
+// Bay Area Life 2.0 — shared wallet facade + delivery task.
 //
 // Pure logic, no THREE / no DOM — this file is the one the Node smoke
-// test exercises. Money here is a LOCAL slice ledger (single player, no
-// server calls in the slice). Server-authoritative settlement is a
-// Stage 4 decision (audit §6 risk 2); the slice ledger is deliberately
-// NOT wired to 1.0's settleMoney/creditMoney.
+// test exercises. The local balance remains responsive during play; the
+// optional callback immediately submits the proposed balance for server
+// settlement, and setMoney applies the server's correction without echoing it.
 //
 // Task rules are local and simple (delivery.ts's multi-stage customer
 // order machine does not fit a one-runner slice task): accept -> pick up
@@ -14,24 +13,30 @@
 
 export interface SliceLedger {
   money: number;
+  setMoney?(n: number): void;
   credit(n: number): void;
   /** Returns false (and changes nothing) when the balance is insufficient. */
   debit(n: number): boolean;
 }
 
-export function createSliceLedger(startMoney: number): SliceLedger {
+export function createSliceLedger(startMoney: number, onChange?: (money: number) => void): SliceLedger {
   let money = Math.max(0, Math.floor(startMoney));
   return {
     get money() {
       return money;
     },
+    setMoney(n: number) {
+      money = Math.max(0, Math.floor(n));
+    },
     credit(n: number) {
       money += Math.max(0, Math.floor(n));
+      onChange?.(money);
     },
     debit(n: number) {
       const amt = Math.max(0, Math.floor(n));
       if (money < amt) return false;
       money -= amt;
+      onChange?.(money);
       return true;
     },
   };

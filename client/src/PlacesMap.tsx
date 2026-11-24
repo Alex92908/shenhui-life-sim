@@ -31,7 +31,7 @@ interface Props {
   /** Walk / ride to a location id (game location or "pl:…"). */
   onGo: (locId: string) => void;
   /** Close and point the 3D map camera at a spot. */
-  onLocate: (x: number, z: number, name: string) => void;
+  onLocate: (x: number, z: number, name: string, locId: string) => void;
 }
 
 const en = getLang() !== "zh";
@@ -149,7 +149,7 @@ export function PlacesMapModal({ cityKey, fromLocId, onClose, onGo, onLocate }: 
                 {pick.en && <span className="block text-[11px] text-[var(--dim)]">{pick.en}</span>}
                 <span className="block text-xs text-[var(--dim)]">{pick.sub}{distKm(pick) !== null ? ` · 离你约 ${Math.max(0.1, distKm(pick)!).toFixed(1)} 公里` : ""}</span>
               </span>
-              <button type="button" onClick={() => onLocate(pick.mapX, pick.mapZ, pick.name)} className="rounded-full border-2 border-[var(--border)] px-3 py-2 text-xs font-black">📍 在地图上定位</button>
+              <button type="button" onClick={() => onLocate(pick.mapX, pick.mapZ, pick.name, pick.id)} className="rounded-full border-2 border-[var(--border)] px-3 py-2 text-xs font-black">📍 在地图上定位</button>
               <button type="button" onClick={() => onGo(pick.id)} className="rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-black text-white">前往 →</button>
             </div>
           ) : (

@@ -2263,7 +2263,7 @@ export function LifeStage3D(p: Props) {
       // ball, coloured lights sweeping, a crowd bouncing to the beat
       scene.background = new THREE.Color(0x0d0818);
       scene.fog = new THREE.Fog(0x0d0818, 12, 26);
-      hemi.intensity = 0.18; sun.intensity = 0.25; warm.intensity = 3;
+      sun.intensity = 0.25; warm.intensity = 3;
       box(22, 8, 0.3, 0x15102a, 0, 4, -3.75, 1);
       box(0.3, 8, 12, 0x15102a, -7.2, 4, 0, 1);
       box(7.5, 0.45, 2.4, 0x23233a, 0.6, 0.23, -2.5, 0.6);

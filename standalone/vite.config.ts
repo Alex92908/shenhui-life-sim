@@ -3,7 +3,7 @@
 // file: dependency), so no game file changes.
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
@@ -29,10 +29,22 @@ const missingPhotos = (): Plugin => ({
   },
 });
 
+/** Large optional media/world data is mounted beside the web bundle and fetched only when needed. */
+const externalWorldAssets = (): Plugin => ({
+  name: "external-world-assets",
+  apply: "build",
+  closeBundle() {
+    for (const path of ["music", "models", "terrain", "world2/cities"]) {
+      const bundled = resolve(HERE, `dist/${path}`);
+      if (existsSync(bundled)) rmSync(bundled, { recursive: true, force: true });
+    }
+  },
+});
+
 export default defineConfig({
   root: resolve(HERE, "../client"),
   base: "./",
-  plugins: [missingPhotos(), react(), tailwindcss()],
+  plugins: [missingPhotos(), externalWorldAssets(), react(), tailwindcss()],
   build: {
     outDir: resolve(HERE, "dist"), emptyOutDir: true, chunkSizeWarningLimit: 4000,
     // libraries in their own files: a game update re-downloads only the game code,

@@ -1,0 +1,37 @@
+[
+  {
+    "file": "old_olive_tree.glb",
+    "title": "Old olive tree",
+    "author": "massive-graphisme",
+    "license": "CC-BY-4.0",
+    "source": "https://sketchfab.com/3d-models/old-olive-tree-6328df8a0f214143a880a72b86db2ab4"
+  },
+  {
+    "file": "maple_tree.glb",
+    "title": "Maple tree",
+    "author": "atrodler",
+    "license": "CC-BY-4.0",
+    "source": "https://sketchfab.com/3d-models/maple-tree-4b27adcf92f644bdabf8ecc6c5bef399"
+  },
+  {
+    "file": "palm_tree.glb",
+    "title": "Palm Tree Low Poly",
+    "author": "Connor_Appleton",
+    "license": "CC-BY-4.0",
+    "source": "https://sketchfab.com/3d-models/palm-tree-low-poly-6198f5dd302644a2bc5e1d31fef46fb0"
+  },
+  {
+    "file": "round-bush-cd2ac0.glb",
+    "title": "Round Bush",
+    "author": "Polyfork",
+    "license": "CC-BY-4.0",
+    "source": "https://polyfork.dev/asset/round-bush-cd2ac0"
+  },
+  {
+    "file": "roadside-shrub.glb",
+    "title": "Shrub 02 (street LOD)",
+    "author": "Rico Cilliers",
+    "license": "CC0-1.0",
+    "source": "https://polyhaven.com/a/shrub_02"
+  }
+]

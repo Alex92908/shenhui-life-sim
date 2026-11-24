@@ -1,0 +1,298 @@
+import * as THREE from "three";
+import type { SliceCity, SliceUndergroundFeature } from "../cityData";
+import type { CityMapLabel } from "../citySceneSnapshot";
+import { elevatedStationBuilding, EMPTY_METRO_ACCESS, metroStationLabel, stationAccess, stationName, type MetroAccessData, type StationAccess } from "../data/metroAccess";
+import { footprintBBox } from "./buildings";
+import { createCurbPlacement } from "./curbPlacement";
+import { ringContains, ringDistance } from "./shoreGeometry";
+
+type Entrance = StationAccess & { name: string };
+const MAPPED_SEARCH_RADIUS = 24;
+const SIMULATED_SEARCH_RADIUS = 144;
+const entranceLabel = (entry: StationAccess): Entrance => {
+  const service = entry.line && !/^\d/.test(entry.line) ? ` · ${entry.line}` : "";
+  const door = entry.ref ? ` · ${entry.ref}口` : entry.mapped ? "" : " · 模拟入口";
+  return { ...entry, name: `${metroStationLabel(entry.station)}${service}${door}` };
+};
+
+export function locateMetroEntrance(city: SliceCity, curb: ReturnType<typeof createCurbPlacement>, entry: StationAccess,
+  atSea: (x: number, z: number) => boolean = () => false) {
+  const maxRadius = entry.mapped ? MAPPED_SEARCH_RADIUS : SIMULATED_SEARCH_RADIUS;
+  const margin = maxRadius + 5;
+  const nearby = (footprint: [number, number][]) => {
+    const b = footprintBBox(footprint);
+    return b.minX <= entry.x + margin && b.maxX >= entry.x - margin && b.minZ <= entry.z + margin && b.maxZ >= entry.z - margin;
+  };
+  const solids = city.buildings.map((b) => b.footprint).filter(nearby);
+  const water = (city.greenAreas ?? []).filter((a) => /water|wetland|aquaculture/.test(a.kind) && nearby(a.footprint));
+  const barriers = (city.streetLines ?? []).flatMap((line) => line.runs ?? [line.points]).filter(nearby);
+  const radii = [0, 2, 4, 6, 8, 12, 16, MAPPED_SEARCH_RADIUS];
+  if (!entry.mapped) radii.push(32, 42, 56, 72, 90, 116, SIMULATED_SEARCH_RADIUS);
+  for (const radius of radii) {
+    const samples = radius ? Math.max(8, Math.ceil(radius / 3)) : 1;
+    for (let i = 0; i < samples; i++) {
+      const angle = i * 2 * Math.PI / samples;
+      const x = entry.x + Math.cos(angle) * radius, z = entry.z + Math.sin(angle) * radius;
+      if (!curb.roadClear(x, z, 2.25) || (!entry.mapped && !curb.walkAccess(x, z)) || atSea(x, z) ||
+        solids.some((ring) => ringContains(ring, x, z) || ringDistance(ring, x, z) < 2.55) ||
+        water.some((area) => ringDistance(area.footprint, x, z) < 2.4 ||
+          (ringContains(area.footprint, x, z) && !area.holes?.some((ring) => ringContains(ring, x, z) && ringDistance(ring, x, z) > 2.4))) ||
+        barriers.some((line) => ringDistance(line, x, z, false) < 2)) continue;
+      return { ...entry, x, z };
+    }
+  }
+  return null;
+}
+
+export function createMetroEntrances(
+  scene: THREE.Scene, stations: ReadonlyMap<string, CityMapLabel>, accessData: MetroAccessData | null,
+  groundHeight: (x: number, z: number) => number,
+  atSea?: (x: number, z: number) => boolean,
+) {
+  const root = new THREE.Group();
+  root.name = "world2-metro-entrances";
+  scene.add(root);
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  const canopy = new THREE.MeshStandardMaterial({ color: 0xd6e0df, roughness: 0.48, metalness: 0.23 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x157557, roughness: 0.52 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0xadcfda, opacity: 0.46, transparent: true, depthWrite: false });
+  const base = new THREE.MeshStandardMaterial({ color: 0x5f6873, roughness: 0.84 });
+  const signs = new Map<string, THREE.SpriteMaterial>();
+  const entranceMeshes = new Map<string, THREE.Group>();
+  const mapped = accessData ? [...stations].flatMap(([name, station]) => {
+    const key = stationName(name, accessData);
+    return accessData.stations[key] ? stationAccess(accessData, key, station).map(entranceLabel) : [];
+  }) : [];
+  let entries: Entrance[] = mapped;
+  let visibleEntries: Entrance[] = [];
+  let curb: ReturnType<typeof createCurbPlacement> | null = null;
+  let activeCity: SliceCity | null = null;
+  const positioned = new Map<string, Entrance | null>();
+  const stationMeshes = new Map<string, THREE.Group>();
+  const preparedCities = new WeakMap<SliceCity, { city: SliceCity; sites: StationSite[] }>();
+  let stationSites: StationSite[] = [];
+  let lastX = Infinity;
+  let lastZ = Infinity;
+
+  function stationFor(feature: SliceUndergroundFeature, x: number, z: number) {
+    let nearest: string | null = null;
+    let distance = 290;
+    for (const [name, station] of stations) {
+      if (feature.name?.includes(name)) return name;
+      const d = Math.hypot(station.x - x, station.z - z);
+      if (d < distance) { distance = d; nearest = name; }
+    }
+    return nearest;
+  }
+  function aSign(entry: Entrance) {
+    const key = entry.id;
+    const known = signs.get(key);
+    if (known) return known;
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 96;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#103c32";
+    ctx.fillRect(0, 0, 512, 96);
+    ctx.fillStyle = "#51d7a7";
+    ctx.fillRect(0, 0, 12, 96);
+    ctx.fillStyle = "#f5fff8";
+    ctx.font = "750 40px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const symbol = entry.grade === "underground" ? "↓" : entry.grade === "elevated" ? "↑" : "→";
+    ctx.fillText(`${symbol} ${entry.name}`, 262, 51, 460);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.SpriteMaterial({ map, sizeAttenuation: true, fog: false, toneMapped: false });
+    signs.set(key, material);
+    return material;
+  }
+  function box(group: THREE.Group, material: THREE.Material, y: number, x: number, z: number, w: number, h: number, d: number) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, d);
+    group.add(mesh);
+  }
+  function createEntrance(entry: Entrance): THREE.Group {
+    const group = new THREE.Group();
+    group.position.set(entry.x, groundHeight(entry.x, entry.z), entry.z);
+    group.rotation.y = entry.yaw;
+    group.name = entry.name;
+    for (const x of [-1.33, 1.33]) {
+      for (const z of [-0.86, 0.86]) box(group, canopy, 1.42, x, z, 0.14, 2.84, 0.14);
+      box(group, trim, 0.46, x, 0, 0.12, 0.92, 1.9);
+      box(group, glass, 1.83, x, 0, 0.055, 1.78, 1.64);
+    }
+    box(group, base, 0.035, 0, 0, 2.62, 0.075, 1.8);
+    if (entry.grade === "elevated") {
+      for (let i = 0; i < 3; i++) box(group, base, 0.08 * (i + 1), 0, 0.73 - i * 0.38, 2.58, 0.16 * (i + 1), 0.38);
+    }
+    box(group, canopy, 2.9, 0, 0, 3.05, 0.17, 2.15);
+    box(group, trim, 2.8, 0, 0.99, 3.05, 0.24, 0.12);
+    const label = new THREE.Sprite(aSign(entry));
+    label.position.y = 3.39;
+    label.scale.set(4.8, 0.9, 1);
+    group.add(label);
+    return group;
+  }
+  type StationSite = NonNullable<ReturnType<typeof elevatedStationBuilding>>;
+  function createStation(site: StationSite) {
+    const group = new THREE.Group();
+    group.name = `高架车站·${site.name}`;
+    group.position.set(site.x, site.height, site.z);
+    group.rotation.y = site.yaw;
+    const width = site.right - site.left, middle = (site.left + site.right) / 2;
+    box(group, base, -0.57, middle, 0, width, 0.87, site.length);
+    box(group, canopy, 4.55, middle, 0, width + 0.45, 0.22, site.length + 1);
+    for (const side of [site.left, site.right]) {
+      box(group, trim, 4.27, side, 0, 0.18, 0.34, site.length);
+      box(group, glass, 2.01, side, 0, 0.13, 4.22, site.length);
+      box(group, base, 0.51, side, 0, 0.22, 1.1, site.length);
+      for (let z = -site.length / 2 + 4; z < site.length / 2; z += 12) {
+        box(group, canopy, 2.18, side, z, 0.27, 4.36, 0.27);
+        const x = site.x + side * Math.cos(site.yaw) + z * Math.sin(site.yaw);
+        const groundZ = site.z - side * Math.sin(site.yaw) + z * Math.cos(site.yaw);
+        if (curb?.roadClear(x, groundZ, 1.15)) box(group, base, -site.height / 2, side, z, 0.75, site.height, 0.75);
+      }
+    }
+    return group;
+  }
+  function position(entry: Entrance) {
+    if (positioned.has(entry.id)) return positioned.get(entry.id) ?? null;
+    if (!activeCity) return null;
+    if (!curb) {
+      curb = createCurbPlacement();
+      for (const road of activeCity.roads) curb.addRoad(road);
+    }
+    const selected = locateMetroEntrance(activeCity, curb, entry, atSea);
+    const safe = selected && { ...entry, ...selected };
+    positioned.set(entry.id, safe);
+    return safe;
+  }
+  function nearest(entries: readonly Entrance[], x: number, z: number, limit: number) {
+    let best: Entrance | null = null;
+    for (const candidate of entries) {
+      if (Math.hypot(candidate.x - x, candidate.z - z) > limit + (candidate.mapped ? MAPPED_SEARCH_RADIUS : SIMULATED_SEARCH_RADIUS)) continue;
+      const entry = position(candidate);
+      if (!entry) continue;
+      const distance = Math.hypot(entry.x - x, entry.z - z);
+      if (distance > limit) continue;
+      best = entry;
+      limit = distance;
+    }
+    return best;
+  }
+  return {
+    prepareCity(city: SliceCity) {
+      const cached = preparedCities.get(city);
+      if (cached) return cached;
+      const sites: StationSite[] = [];
+      const buildings = city.buildings.filter((building) => {
+        const site = elevatedStationBuilding(accessData ?? EMPTY_METRO_ACCESS, building);
+        if (!site) return true;
+        sites.push(site);
+        return false;
+      });
+      const result = { city: sites.length ? { ...city, buildings } : city, sites };
+      preparedCities.set(city, result);
+      return result;
+    },
+    setCity(city: SliceCity, sites: StationSite[] = []) {
+      activeCity = city;
+      stationSites = sites;
+      curb = null;
+      positioned.clear();
+      entries = accessData ? mapped : (city.underground ?? []).flatMap((feature) => {
+        if (feature.kind !== "subway_entrance" || !feature.position) return [];
+        const [x, z] = feature.position;
+        const station = stationFor(feature, x, z);
+        if (!station) return [];
+        const ref = (feature.name?.trim() ?? "").match(/^([A-Z]\d?)(?:出口|口)?$/i)?.[1] ?? "";
+        return [entranceLabel({ id: feature.id, x, z, ref, station, grade: "underground", height: -13.8, yaw: 0, mapped: true })];
+      });
+      lastX = lastZ = Infinity;
+    },
+    update(x: number, z: number, visible: boolean) {
+      root.visible = visible;
+      if (!visible || Math.hypot(x - lastX, z - lastZ) < 20) return;
+      lastX = x; lastZ = z;
+      const nearby = entries.filter((s) => Math.hypot(s.x - x, s.z - z) < 179)
+        .flatMap((s) => position(s) ?? [])
+        .sort((a, b) => Number(b.mapped) - Number(a.mapped) || Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
+      visibleEntries = [];
+      for (const entry of nearby) {
+        if (visibleEntries.length >= 16) break;
+        if (!visibleEntries.some((shown) => Math.hypot(shown.x - entry.x, shown.z - entry.z) < 3.15)) visibleEntries.push(entry);
+      }
+      const wanted = new Set(visibleEntries.map((s) => s.id));
+      for (const [id, group] of entranceMeshes) {
+        if (wanted.has(id)) continue;
+        group.removeFromParent();
+        entranceMeshes.delete(id);
+      }
+      for (const entry of visibleEntries) {
+        const existing = entranceMeshes.get(entry.id);
+        if (existing) {
+          existing.position.set(entry.x, groundHeight(entry.x, entry.z), entry.z);
+          continue;
+        }
+        const group = createEntrance(entry);
+        entranceMeshes.set(entry.id, group);
+        root.add(group);
+      }
+      const usedSigns = new Set(visibleEntries.map((entry) => entry.id));
+      for (const [key, material] of signs) {
+        if (usedSigns.has(key)) continue;
+        material.map?.dispose();
+        material.dispose();
+        signs.delete(key);
+      }
+      const wantedStations = new Set(stationSites.filter((s) => Math.hypot(s.x - x, s.z - z) < 295).map((s) => s.id));
+      for (const [id, group] of stationMeshes) {
+        if (wantedStations.has(id)) continue;
+        group.removeFromParent();
+        stationMeshes.delete(id);
+      }
+      for (const site of stationSites) {
+        if (!wantedStations.has(site.id) || stationMeshes.has(site.id)) continue;
+        const group = createStation(site);
+        stationMeshes.set(site.id, group);
+        root.add(group);
+      }
+    },
+    nearest(x: number, z: number) {
+      return nearest(visibleEntries, x, z, 6);
+    },
+    forStation(station: string, x: number, z: number, line?: string, destinationCity?: SliceCity) {
+      station = stationName(station, accessData);
+      const fallback = stations.get(station);
+      if (!fallback || (accessData && !accessData.stations[station])) return null;
+      const choices = accessData
+        ? stationAccess(accessData, station, fallback, line).map(entranceLabel)
+        : entries.filter((entry) => entry.station === station);
+      let near: Entrance | null;
+      if (destinationCity) {
+        const placement = createCurbPlacement();
+        for (const road of destinationCity.roads) placement.addRoad(road);
+        near = choices.map((entry) => locateMetroEntrance(destinationCity, placement, entry, atSea))
+          .filter((entry) => entry !== null)
+          .sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))
+          .map(entranceLabel)[0] ?? null;
+      } else near = nearest(choices, x, z, Infinity);
+      return near;
+    },
+    dispose() {
+      root.removeFromParent();
+      geometry.dispose();
+      canopy.dispose();
+      trim.dispose();
+      glass.dispose();
+      base.dispose();
+      for (const sign of signs.values()) {
+        sign.map?.dispose();
+        sign.dispose();
+      }
+    },
+  };
+}

@@ -11,94 +11,94 @@
 //   album; the photo quiz and the day-tour routes are built from the same
 //   entries. Provenance for every photo and fact is recorded in
 //   DATA-PLAN.md ("Real-photo experiences" section).
-import scenePark from "./assets/scene-park.jpg";
-import sceneMetro from "./assets/scene-metro.jpg";
-import sceneTrain from "./assets/scene-train.jpg";
-import sceneStation from "./assets/scene-station.jpg";
-import sceneConcourse from "./assets/scene-concourse.jpg";
-import scenePlatform from "./assets/scene-platform.jpg";
-import sceneOffice from "./assets/scene-office.jpg";
-import sceneRestaurant from "./assets/scene-restaurant.jpg";
-import sceneMarket from "./assets/scene-market.jpg";
-import sceneMall from "./assets/scene-mall.jpg";
-import sceneKitchen from "./assets/scene-kitchen.jpg";
-import sceneBedroom from "./assets/scene-bedroom.jpg";
-import sceneBathroom from "./assets/scene-bathroom.jpg";
-import sceneGym from "./assets/scene-gym.jpg";
-import sceneBus from "./assets/scene-bus.jpg";
-import sceneTaxi from "./assets/scene-taxi.jpg";
-import sceneHome from "./assets/scene-home.jpg";
-import placeWow from "./assets/place-wow.jpg";
-import placeHappy from "./assets/place-happy.jpg";
-import placeLianhua from "./assets/place-lianhua.jpg";
-import placeBay from "./assets/place-bay.jpg";
-import placeDameisha from "./assets/place-dameisha.jpg";
-import placeHq1 from "./assets/place-hq1.jpg";
-import placeHq2 from "./assets/place-hq2.jpg";
-import placeDm1 from "./assets/place-dm1.jpg";
-import placeDm2 from "./assets/place-dm2.jpg";
-import placeSzb1 from "./assets/place-szb1.jpg";
-import placeSzb2 from "./assets/place-szb2.jpg";
-import placeXh1 from "./assets/place-xh1.jpg";
-import placeXh2 from "./assets/place-xh2.jpg";
-import placeLf1 from "./assets/place-lf1.jpg";
-import placeLf2 from "./assets/place-lf2.jpg";
-import placeSy from "./assets/place-sy.jpg";
-import placeSy2 from "./assets/place-sy2.jpg";
-import placeWow2 from "./assets/place-wow2.jpg";
-import placeDameisha2 from "./assets/place-dameisha2.jpg";
-import placeHejiang from "./assets/place-hejiang.jpg";
-import placeHejiang2 from "./assets/place-hejiang2.jpg";
-import placeTurtle from "./assets/place-turtle.jpg";
-import placeTurtle2 from "./assets/place-turtle2.jpg";
-import placeXunliao from "./assets/place-xunliao.jpg";
-import placeXlHotel from "./assets/place-xlhotel.jpg";
-import phSzMission from "./assets/sz-mission.jpg";
-import phSzMission2 from "./assets/sz-mission2.jpg";
-import phSzCablecar from "./assets/sz-cablecar.jpg";
-import phSzCoaster from "./assets/sz-coaster.jpg";
-import phSzDapeng from "./assets/sz-dapeng.jpg";
-import phSzDapeng2 from "./assets/sz-dapeng2.jpg";
-import phSzFenghuang from "./assets/sz-fenghuang.jpg";
-import phSzFenghuang2 from "./assets/sz-fenghuang2.jpg";
-import phSzJinxiu from "./assets/sz-jinxiu.jpg";
-import phSzJinxiu2 from "./assets/sz-jinxiu2.jpg";
-import phSzOcteast from "./assets/sz-octeast.jpg";
-import phSzOctharbour from "./assets/sz-octharbour.jpg";
-import phSzOctharbour2 from "./assets/sz-octharbour2.jpg";
-import phSzQingqing from "./assets/sz-qingqing.jpg";
-import phSzQiniang from "./assets/sz-qiniang.jpg";
-import phSzSafari from "./assets/sz-safari.jpg";
-import phSzSafari2 from "./assets/sz-safari2.jpg";
-import phSzSwcac from "./assets/sz-swcac.jpg";
-import phSzSwcac2 from "./assets/sz-swcac2.jpg";
-import phSzTanglang from "./assets/sz-tanglang.jpg";
-import phSzTanglang2 from "./assets/sz-tanglang2.jpg";
-import phSzWutong from "./assets/sz-wutong.jpg";
-import phSzWutong2 from "./assets/sz-wutong2.jpg";
-import phSzXianhu from "./assets/sz-xianhu.jpg";
-import phSzXianhu2 from "./assets/sz-xianhu2.jpg";
-import phSzXichong from "./assets/sz-xichong.jpg";
-import phSzXichong2 from "./assets/sz-xichong2.jpg";
-import phSzYangmeikeng from "./assets/sz-yangmeikeng.jpg";
-import phSzYangmeikeng2 from "./assets/sz-yangmeikeng2.jpg";
-import phSzZhongying from "./assets/sz-zhongying.jpg";
-import phSzZhongying2 from "./assets/sz-zhongying2.jpg";
-import placeAquarium from "./assets/place-aquarium.jpg";
-import placeAquarium2 from "./assets/place-aquarium2.jpg";
-import placeWheel from "./assets/place-wheel.jpg";
-import placeWheel2 from "./assets/place-wheel2.jpg";
-import placeHarbour from "./assets/place-harbour.jpg";
-import placePeak from "./assets/place-peak.jpg";
-import placeDisney from "./assets/place-disney.jpg";
-import placeBuddha from "./assets/place-buddha.jpg";
-import placeSaikung from "./assets/place-saikung.jpg";
-import placeStanley from "./assets/place-stanley.jpg";
-import placeWongtaisin from "./assets/place-wongtaisin.jpg";
-import placeTaio from "./assets/place-taio.jpg";
-import placeMongkok from "./assets/place-mongkok.jpg";
-import placeDimsum from "./assets/place-dimsum.jpg";
-import placeTram from "./assets/place-tram.jpg";
+import scenePark from "./assets/scene-park.webp";
+import sceneMetro from "./assets/scene-metro.webp";
+import sceneTrain from "./assets/scene-train.webp";
+import sceneStation from "./assets/scene-station.webp";
+import sceneConcourse from "./assets/scene-concourse.webp";
+import scenePlatform from "./assets/scene-platform.webp";
+import sceneOffice from "./assets/scene-office.webp";
+import sceneRestaurant from "./assets/scene-restaurant.webp";
+import sceneMarket from "./assets/scene-market.webp";
+import sceneMall from "./assets/scene-mall.webp";
+import sceneKitchen from "./assets/scene-kitchen.webp";
+import sceneBedroom from "./assets/scene-bedroom.webp";
+import sceneBathroom from "./assets/scene-bathroom.webp";
+import sceneGym from "./assets/scene-gym.webp";
+import sceneBus from "./assets/scene-bus.webp";
+import sceneTaxi from "./assets/scene-taxi.webp";
+import sceneHome from "./assets/scene-home.webp";
+import placeWow from "./assets/place-wow.webp";
+import placeHappy from "./assets/place-happy.webp";
+import placeLianhua from "./assets/place-lianhua.webp";
+import placeBay from "./assets/place-bay.webp";
+import placeDameisha from "./assets/place-dameisha.webp";
+import placeHq1 from "./assets/place-hq1.webp";
+import placeHq2 from "./assets/place-hq2.webp";
+import placeDm1 from "./assets/place-dm1.webp";
+import placeDm2 from "./assets/place-dm2.webp";
+import placeSzb1 from "./assets/place-szb1.webp";
+import placeSzb2 from "./assets/place-szb2.webp";
+import placeXh1 from "./assets/place-xh1.webp";
+import placeXh2 from "./assets/place-xh2.webp";
+import placeLf1 from "./assets/place-lf1.webp";
+import placeLf2 from "./assets/place-lf2.webp";
+import placeSy from "./assets/place-sy.webp";
+import placeSy2 from "./assets/place-sy2.webp";
+import placeWow2 from "./assets/place-wow2.webp";
+import placeDameisha2 from "./assets/place-dameisha2.webp";
+import placeHejiang from "./assets/place-hejiang.webp";
+import placeHejiang2 from "./assets/place-hejiang2.webp";
+import placeTurtle from "./assets/place-turtle.webp";
+import placeTurtle2 from "./assets/place-turtle2.webp";
+import placeXunliao from "./assets/place-xunliao.webp";
+import placeXlHotel from "./assets/place-xlhotel.webp";
+import phSzMission from "./assets/sz-mission.webp";
+import phSzMission2 from "./assets/sz-mission2.webp";
+import phSzCablecar from "./assets/sz-cablecar.webp";
+import phSzCoaster from "./assets/sz-coaster.webp";
+import phSzDapeng from "./assets/sz-dapeng.webp";
+import phSzDapeng2 from "./assets/sz-dapeng2.webp";
+import phSzFenghuang from "./assets/sz-fenghuang.webp";
+import phSzFenghuang2 from "./assets/sz-fenghuang2.webp";
+import phSzJinxiu from "./assets/sz-jinxiu.webp";
+import phSzJinxiu2 from "./assets/sz-jinxiu2.webp";
+import phSzOcteast from "./assets/sz-octeast.webp";
+import phSzOctharbour from "./assets/sz-octharbour.webp";
+import phSzOctharbour2 from "./assets/sz-octharbour2.webp";
+import phSzQingqing from "./assets/sz-qingqing.webp";
+import phSzQiniang from "./assets/sz-qiniang.webp";
+import phSzSafari from "./assets/sz-safari.webp";
+import phSzSafari2 from "./assets/sz-safari2.webp";
+import phSzSwcac from "./assets/sz-swcac.webp";
+import phSzSwcac2 from "./assets/sz-swcac2.webp";
+import phSzTanglang from "./assets/sz-tanglang.webp";
+import phSzTanglang2 from "./assets/sz-tanglang2.webp";
+import phSzWutong from "./assets/sz-wutong.webp";
+import phSzWutong2 from "./assets/sz-wutong2.webp";
+import phSzXianhu from "./assets/sz-xianhu.webp";
+import phSzXianhu2 from "./assets/sz-xianhu2.webp";
+import phSzXichong from "./assets/sz-xichong.webp";
+import phSzXichong2 from "./assets/sz-xichong2.webp";
+import phSzYangmeikeng from "./assets/sz-yangmeikeng.webp";
+import phSzYangmeikeng2 from "./assets/sz-yangmeikeng2.webp";
+import phSzZhongying from "./assets/sz-zhongying.webp";
+import phSzZhongying2 from "./assets/sz-zhongying2.webp";
+import placeAquarium from "./assets/place-aquarium.webp";
+import placeAquarium2 from "./assets/place-aquarium2.webp";
+import placeWheel from "./assets/place-wheel.webp";
+import placeWheel2 from "./assets/place-wheel2.webp";
+import placeHarbour from "./assets/place-harbour.webp";
+import placePeak from "./assets/place-peak.webp";
+import placeDisney from "./assets/place-disney.webp";
+import placeBuddha from "./assets/place-buddha.webp";
+import placeSaikung from "./assets/place-saikung.webp";
+import placeStanley from "./assets/place-stanley.webp";
+import placeWongtaisin from "./assets/place-wongtaisin.webp";
+import placeTaio from "./assets/place-taio.webp";
+import placeMongkok from "./assets/place-mongkok.webp";
+import placeDimsum from "./assets/place-dimsum.webp";
+import placeTram from "./assets/place-tram.webp";
 import type { CityKey } from "./data";
 
 /** LifeSet name -> real photo backdrop for the acted 3D stage. */
@@ -284,7 +284,7 @@ export const GUIDE: GuidePlace[] = [
     fact: "广东惠东海龟国家级自然保护区是中国大陆唯一的海龟（绿海龟）产卵场，每年夏天有海龟上岸产卵，小海龟孵化后放归大海。",
     factEn: "The only green-turtle nesting beach on the Chinese mainland: turtles come ashore to lay each summer, and hatchlings are released to the sea.",
     npc: "阿强", story: "阿强说他跟着保护站的人放过一次小海龟，几十只小家伙往浪里爬，一个浪过来就全不见了——那一下他差点哭出来。",
-    sourceName: "Wikimedia Commons · 惠东海龟", sourceUrl: "https://commons.wikimedia.org/wiki/File:Sea_Turtle_Pool_in_Huidong,_Huizhou.jpg",
+    sourceName: "Wikimedia Commons · 惠东海龟", sourceUrl: "https://commons.wikimedia.org/wiki/File:Sea_Turtle_Pool_in_Huidong,_Huizhou.webp",
     photoNote: "第 1 张摄于惠东海龟保护区；第 2 张小海龟为示意",
   },
   {
@@ -295,7 +295,7 @@ export const GUIDE: GuidePlace[] = [
     fact: "巽寮湾在大亚湾东岸，海水清、沙子白、海上散落着小岛和奇石，三角洲岛就在湾里，是惠州最热门的海滨度假地之一。",
     factEn: "On the east shore of Daya Bay: clear water, white sand and scattered islets — one of Huizhou's busiest seaside resorts.",
     npc: "阿强", story: "阿强说渔船一靠岸，鱼虾蟹按筐往岸上搬，游客围着挑，砍价声比海浪还响。",
-    sourceName: "Wikimedia Commons · Xunliao Bay", sourceUrl: "https://commons.wikimedia.org/wiki/File:Seascape_of_Xunliao_Bay.jpg",
+    sourceName: "Wikimedia Commons · Xunliao Bay", sourceUrl: "https://commons.wikimedia.org/wiki/File:Seascape_of_Xunliao_Bay.webp",
   },
   {
     key: "tanyue", cityKey: "hz", locName: "檀悦豪生度假酒店", nameEn: "Tanyue Howard Johnson Resort, Xunliao Bay",
@@ -305,7 +305,7 @@ export const GUIDE: GuidePlace[] = [
     fact: "巽寮湾是惠州最热门的海滨度假地之一，海边一字排开的度假酒店，大多自带泳池和私家沙滩。",
     factEn: "Xunliao Bay is one of Huizhou's busiest beach resorts; its seafront hotels mostly come with pools and their own beach.",
     npc: "阿强", story: "阿强说旺季的时候他在酒店码头带客人出海，一天跑五六趟，客人里一半是从深圳开车过来的。",
-    sourceName: "Wikimedia Commons · Xunliao Bay", sourceUrl: "https://commons.wikimedia.org/wiki/File:Hotel,_Xunliao_Bay.jpg",
+    sourceName: "Wikimedia Commons · Xunliao Bay", sourceUrl: "https://commons.wikimedia.org/wiki/File:Hotel,_Xunliao_Bay.webp",
     photoNote: "照片为巽寮湾的海边度假酒店和海湾，示意度假氛围，不是该酒店本身",
   },
   {
@@ -397,7 +397,7 @@ export const GUIDE: GuidePlace[] = [
     fact: "海拔 869 米，是深圳第二高峰，站在山顶能看到大鹏湾和排牙山。",
     factEn: "At 869 m, Shenzhen's second-highest peak, overlooking Dapeng Bay and the Paiya ridge.",
     npc: "郭叔", story: "郭叔说七娘山的云说来就来，上一秒还能看见海，下一秒连身边的人都看不清。",
-    sourceName: "Wikimedia Commons", sourceUrl: "https://commons.wikimedia.org/wiki/File:Qiniangshan,_Shenzhen.jpg",
+    sourceName: "Wikimedia Commons", sourceUrl: "https://commons.wikimedia.org/wiki/File:Qiniangshan,_Shenzhen.webp",
   },
   {
     key: "yangmeikeng", cityKey: "sz", locName: "杨梅坑", nameEn: "Yangmeikeng",
@@ -407,7 +407,7 @@ export const GUIDE: GuidePlace[] = [
     fact: "大鹏半岛东端的海边山谷，溪流入海，沿海有骑行道和鹿嘴山庄的栈道。",
     factEn: "A valley at the eastern tip of the Dapeng peninsula where a stream meets the sea, with a coastal cycle path.",
     npc: "阿强", story: "阿强说他和朋友骑双人自行车沿海边骑，一路吵着谁没蹬，最后在海边笑成一团。",
-    sourceName: "Wikimedia Commons", sourceUrl: "https://commons.wikimedia.org/wiki/File:Yangmeikeng,_Dapeng.jpg",
+    sourceName: "Wikimedia Commons", sourceUrl: "https://commons.wikimedia.org/wiki/File:Yangmeikeng,_Dapeng.webp",
   },
   {
     key: "xichong", cityKey: "sz", locName: "西涌海滩", nameEn: "Xichong Beach",
@@ -477,7 +477,7 @@ export const GUIDE: GuidePlace[] = [
     fact: "「湾区之光」摩天轮立在宝安欢乐港湾的海边，轿厢是透明的胶囊舱，转一圈能看到前海、宝安中心区和伶仃洋。",
     factEn: "Bay Glory stands on the waterfront at OH Bay in Bao'an; its glass capsules look over Qianhai and the Lingdingyang.",
     npc: "子健", story: "子健说他跟女朋友就是在这摩天轮最高点表的白，下来以后才发现手心全是汗。",
-    sourceName: "Wikimedia Commons · Bay Glory", sourceUrl: "https://commons.wikimedia.org/wiki/File:Bay_Glory_2022.jpg",
+    sourceName: "Wikimedia Commons · Bay Glory", sourceUrl: "https://commons.wikimedia.org/wiki/File:Bay_Glory_2022.webp",
   },
   {
     key: "xiaomeisha", cityKey: "sz", locName: "小梅沙海洋世界", nameEn: "Xiaomeisha Sea World",

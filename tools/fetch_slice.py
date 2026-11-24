@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Fetch the Bay Area Life 2.0 Stage 1 Shenzhen slice (bbox B) from Overpass
-and convert it to the versioned snapshot `client/src/world2/data/slice-city.json`.
+"""Fetch and convert one real-coordinate OSM city tile.
 
-Bbox B (Stage 0 audit §5.1): 22.5465–22.5510 N, 113.9490–113.9540 E
-(500 m x 500 m, Nanshan Science Park core).
+Default mode preserves the Stage 1 Nanshan gameplay slice. `--bbox` mode
+exports a separate map tile; supply the same `--origin` for every tile in a
+world so all footprints, roads and terrain remain in one ENU coordinate system.
 
 Usage:
     python3 tools/fetch_slice.py            # full pull from Overpass, then convert
     python3 tools/fetch_slice.py --infile /tmp/slice-raw.json
                                             # convert a cached raw Overpass response
+    python3 tools/fetch_slice.py --bbox 22.554,113.9455,22.5645,113.9575 \
+        --origin 22.54875,113.9515 --no-enterables --out /tmp/nanshan-north.json
+                                            # export an adjacent tile in the same world coords
+    python3 tools/fetch_slice.py --bbox 22.30,114.15,22.34,114.19 \
+        --origin 22.319,114.17 --no-enterables \
+        --out client/public/world2/cities/hk-mong-kok.json.gz
+                                            # gzip city data for runtime fetch
     python3 tools/fetch_slice.py --fallback ~/workspace/hk-action-m0/public/sz-block.json
                                             # LAST RESORT only: Huaqiangbei M0 block
                                             # (different bbox; slice is defined on bbox B)
@@ -22,9 +29,13 @@ Data (c) OpenStreetMap contributors, ODbL.
 from __future__ import annotations
 
 import json
+import gzip
 import math
+import os
+import ssl
 import sys
 import time
+import argparse
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,7 +45,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 
 # --- slice definition -------------------------------------------------------
-BBOX = {"minLat": 22.5465, "maxLat": 22.5510, "minLon": 113.9490, "maxLon": 113.9540}
+BBOX = {"minLat": 22.5435, "maxLat": 22.5540, "minLon": 113.9455, "maxLon": 113.9575}
 ORIGIN = {"lat": 22.54875, "lon": 113.9515}  # bbox centre
 M_PER_DEG = 111320.0
 UA = "bay-area-life-2.0-slice/0.1 (contact: zhuwen160@gmail.com)"
@@ -47,24 +58,59 @@ ENDPOINTS = [
 BACKOFFS = [5, 15, 45, 120]
 MAX_ATTEMPTS = 6
 
-QUERY = """[out:json][timeout:180];
+QUERY_TEMPLATE = """[out:json][timeout:180];
 (
   way["building"]({s},{w},{n},{e});
   way["highway"]({s},{w},{n},{e});
-  way["leisure"~"^(plaza|park|garden)$"]({s},{w},{n},{e});
+  way["leisure"~"^(plaza|park|garden|playground|pitch|flowerbed|common|nature_reserve|golf_course|dog_park|fitness_station)$"]({s},{w},{n},{e});
+  way["landuse"~"^(grass|meadow|forest|recreation_ground|village_green|flowerbed|shrubbery|orchard|allotments|cemetery|farmland|farmyard|greenfield)$"]({s},{w},{n},{e});
+  way["natural"~"^(wood|grassland|scrub|heath|sand|beach|water|wetland|bare_rock|scree|mud)$"]({s},{w},{n},{e});
+  way["waterway"~"^(river|stream|canal|tidal_channel|drain|ditch|riverbank)$"]({s},{w},{n},{e});
+  way["contour"="elevation"]({s},{w},{n},{e});
+  way["railway"~"^(subway|light_rail|tram|platform|station)$"]({s},{w},{n},{e});
+  way["parking"~"^(underground|multi-storey)$"]({s},{w},{n},{e});
+  way["amenity"="parking"]({s},{w},{n},{e});
+  way["building"~"^(parking|train_station)$"]({s},{w},{n},{e});
+  relation["natural"~"^(water|wetland|wood|grassland|scrub|heath|sand|beach|bare_rock|scree|mud)$"]({s},{w},{n},{e});
+  relation["water"~"^(lake|pond|reservoir|lagoon)$"]({s},{w},{n},{e});
+  relation["leisure"~"^(plaza|park|garden|playground|pitch|flowerbed|common|nature_reserve|golf_course|dog_park|fitness_station)$"]({s},{w},{n},{e});
+  relation["landuse"~"^(grass|meadow|forest|recreation_ground|village_green|flowerbed|shrubbery|orchard|allotments|cemetery|farmland|farmyard|greenfield)$"]({s},{w},{n},{e});
+  relation["waterway"="riverbank"]({s},{w},{n},{e});
+  relation["railway"~"^(station|subway)$"]({s},{w},{n},{e});
+  relation["public_transport"="stop_area"]({s},{w},{n},{e});
+  relation["amenity"="parking"]({s},{w},{n},{e});
+  way["power"~"^(line|minor_line)$"]({s},{w},{n},{e});
+  way["barrier"~"^(guard_rail|wall|fence|hedge)$"]({s},{w},{n},{e});
+  node["highway"~"^(traffic_signals|crossing|street_lamp|bus_stop|stop|give_way)$"]({s},{w},{n},{e});
+  node["barrier"]({s},{w},{n},{e});
+  node["power"~"^(pole|tower)$"]({s},{w},{n},{e});
+  node["natural"="tree"]({s},{w},{n},{e});
+  node["natural"="peak"]({s},{w},{n},{e});
+  node["man_made"="street_lamp"]({s},{w},{n},{e});
+  node["public_transport"~"^(platform|stop_position)$"]({s},{w},{n},{e});
+  node["railway"~"^(subway_entrance|station|halt)$"]({s},{w},{n},{e});
+  node["amenity"~"^(parking|parking_entrance)$"]({s},{w},{n},{e});
+  node["amenity"~"^(bench|waste_basket|fountain|drinking_water|fire_hydrant|recycling)$"]({s},{w},{n},{e});
+  node["emergency"="fire_hydrant"]({s},{w},{n},{e});
+  node["traffic_calming"]({s},{w},{n},{e});
+  node["traffic_sign"]({s},{w},{n},{e});
 );
-out geom tags;""".format(
-    s=BBOX["minLat"], w=BBOX["minLon"], n=BBOX["maxLat"], e=BBOX["maxLon"]
-)
+out geom tags;"""
 
-COUNT_QUERY = """[out:json][timeout:60];
+COUNT_QUERY_TEMPLATE = """[out:json][timeout:60];
 (
   way["building"]({s},{w},{n},{e});
   way["highway"]({s},{w},{n},{e});
 );
-out count;""".format(
-    s=BBOX["minLat"], w=BBOX["minLon"], n=BBOX["maxLat"], e=BBOX["maxLon"]
-)
+out count;"""
+
+
+def queries_for_bbox(bbox: dict) -> tuple[str, str]:
+    values = {"s": bbox["minLat"], "w": bbox["minLon"], "n": bbox["maxLat"], "e": bbox["maxLon"]}
+    return QUERY_TEMPLATE.format(**values), COUNT_QUERY_TEMPLATE.format(**values)
+
+
+QUERY, COUNT_QUERY = queries_for_bbox(BBOX)
 
 HEIGHT_LIB = REPO / "tools" / "buildings" / "buildings-osm.json"
 OUT_JSON = REPO / "client" / "src" / "world2" / "data" / "slice-city.json"
@@ -79,11 +125,22 @@ def _post(url: str, query: str, timeout: int = 240) -> dict:
         data=urllib.parse.urlencode({"data": query}).encode(),
         headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    # The framework Python on macOS may not include its certificate bundle.
+    # Prefer a system/Homebrew CA file when present, while retaining normal
+    # TLS verification for every Overpass request.
+    ca_file = os.environ.get("SSL_CERT_FILE")
+    if not ca_file:
+        ca_file = next((p for p in (
+            "/opt/homebrew/etc/openssl@3/cert.pem",
+            "/etc/ssl/cert.pem",
+            "/Library/Frameworks/Python.framework/Versions/3.12/etc/openssl/cert.pem",
+        ) if Path(p).is_file()), None)
+    context = ssl.create_default_context(cafile=ca_file) if ca_file else ssl.create_default_context()
+    with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
         return json.load(resp)
 
 
-def fetch_overpass() -> tuple[dict, str]:
+def fetch_overpass(query: str = QUERY, count_query: str = COUNT_QUERY) -> tuple[dict, str]:
     """Try endpoints in order with exponential backoff. Returns (data, endpoint)."""
     attempts = 0
     for url in ENDPOINTS:
@@ -94,12 +151,12 @@ def fetch_overpass() -> tuple[dict, str]:
             try:
                 # Light probe first: if the server is at capacity, fail cheap.
                 try:
-                    probe = _post(url, COUNT_QUERY, timeout=90)
+                    probe = _post(url, count_query, timeout=90)
                     print(f"  probe {url}: {probe}", file=sys.stderr)
                 except Exception as ex:
                     print(f"  probe {url} failed ({ex}); trying full query anyway",
                           file=sys.stderr)
-                data = _post(url, QUERY, timeout=240)
+                data = _post(url, query, timeout=240)
                 return data, url
             except urllib.error.HTTPError as ex:
                 print(f"  attempt {attempts} {url}: HTTP {ex.code}", file=sys.stderr)
@@ -142,6 +199,42 @@ def close_polygon(poly: list[tuple[float, float]]) -> list[tuple[float, float]]:
     return poly
 
 
+def stitch_member_rings(members: list[dict], role: str) -> list[list[tuple[float, float]]]:
+    """Join OSM multipolygon member ways into closed lat/lon rings."""
+    remaining = [
+        [(point["lat"], point["lon"]) for point in member.get("geometry", [])]
+        for member in members if member.get("role") == role and len(member.get("geometry", [])) >= 2
+    ]
+    rings: list[list[tuple[float, float]]] = []
+    while remaining:
+        ring = remaining.pop(0)
+        while len(ring) >= 3 and ring[0] != ring[-1]:
+            end = ring[-1]
+            match = next((i for i, segment in enumerate(remaining)
+                          if segment[0] == end or segment[-1] == end), None)
+            if match is None:
+                break
+            segment = remaining.pop(match)
+            if segment[0] == end:
+                ring.extend(segment[1:])
+            else:
+                ring.extend(reversed(segment[:-1]))
+        if len(ring) >= 4 and ring[0] == ring[-1]:
+            rings.append(ring)
+    return rings
+
+
+def point_in_ring(point: tuple[float, float], ring: list[tuple[float, float]]) -> bool:
+    """Ray-cast containment for an OSM inner ring's first point."""
+    x, y = point
+    inside = False
+    for i, (ax, ay) in enumerate(ring):
+        bx, by = ring[(i + 1) % len(ring)]
+        if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+            inside = not inside
+    return inside
+
+
 def _pt_seg_dist(p, a, b):
     ax, az = a; bx, bz = b; px, pz = p
     dx, dz = bx - ax, bz - az
@@ -181,9 +274,18 @@ def footprint_road_distance_m(footprint, roads_pts):
     best = float("inf")
     for i in range(len(footprint) - 1):
         a, b = footprint[i], footprint[i + 1]
+        aminx, amaxx = min(a[0], b[0]), max(a[0], b[0])
+        aminz, amaxz = min(a[1], b[1]), max(a[1], b[1])
         for pts in roads_pts:
             for j in range(len(pts) - 1):
-                d = _seg_seg_dist(a, b, pts[j], pts[j + 1])
+                c, dpt = pts[j], pts[j + 1]
+                # Cheap broad-phase rejection avoids exact segment math for
+                # citywide roads that cannot be near this building edge.
+                if max(aminx - max(c[0], dpt[0]), min(c[0], dpt[0]) - amaxx, 0) > min(best, 50):
+                    continue
+                if max(aminz - max(c[1], dpt[1]), min(c[1], dpt[1]) - amaxz, 0) > min(best, 50):
+                    continue
+                d = _seg_seg_dist(a, b, c, dpt)
                 if d < best:
                     best = d
     return best
@@ -201,6 +303,15 @@ def parse_height_m(tags: dict) -> float | None:
         return None
 
 
+def parse_depth_m(tags: dict) -> float | None:
+    raw = str(tags.get("depth") or "").lower().replace("meters", "").replace("meter", "").replace("m", "").strip()
+    try:
+        depth = abs(float(raw))
+        return depth if 0 < depth <= 200 else None
+    except ValueError:
+        return None
+
+
 def parse_levels(tags: dict) -> int | None:
     try:
         lv = int(float(tags.get("building:levels", "")))
@@ -209,13 +320,34 @@ def parse_levels(tags: dict) -> int | None:
         return None
 
 
-def load_height_library() -> list[dict]:
-    """Vendored tools/buildings/buildings-osm.json, Shenzhen entries in bbox B."""
+def parse_ele_m(tags: dict) -> float | None:
+    raw = str(tags.get("ele") or "").strip().lower()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("ft"):
+            return round(float(raw[:-2].strip()) * 0.3048, 1)
+        return round(float(raw.removesuffix("meters").removesuffix("meter").removesuffix("m").strip()), 1)
+    except ValueError:
+        return None
+
+
+def parse_width_m(tags: dict) -> float | None:
+    raw = str(tags.get("width") or tags.get("width:waterway") or "").strip().lower()
+    try:
+        value = float(raw.removesuffix("meters").removesuffix("meter").removesuffix("m").strip())
+        return value if 0.1 <= value <= 1000 else None
+    except ValueError:
+        return None
+
+
+def load_height_library(bbox: dict = BBOX, city: str = "sz") -> list[dict]:
+    """Vendored citywide OSM height samples, filtered to one requested tile."""
     data = json.loads(HEIGHT_LIB.read_text())
     return [
-        r for r in data.get("sz", [])
-        if BBOX["minLat"] <= r["lat"] <= BBOX["maxLat"]
-        and BBOX["minLon"] <= r["lon"] <= BBOX["maxLon"]
+        r for r in data.get(city, [])
+        if bbox["minLat"] <= r["lat"] <= bbox["maxLat"]
+        and bbox["minLon"] <= r["lon"] <= bbox["maxLon"]
     ]
 
 
@@ -453,15 +585,26 @@ def derive_door_aprons(buildings: list[dict], roads: list[dict],
 # --- conversion -------------------------------------------------------------
 
 
-def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
+def convert(
+    raw: dict,
+    fallback_bbox: dict | None = None,
+    *,
+    bbox_override: dict | None = None,
+    origin_override: dict | None = None,
+    city_key: str = "sz",
+    min_building_area_m2: float = 200.0,
+    include_enterables: bool = True,
+    include_walkable: bool = True,
+) -> tuple[dict, dict]:
     """Convert a raw Overpass response to (slice_city, stats)."""
-    bbox = fallback_bbox or BBOX
-    origin = ORIGIN
-    if fallback_bbox is not None:
-        # M0 fallback block: recompute origin from its own bbox.
+    bbox = fallback_bbox or bbox_override or BBOX
+    origin = origin_override or ORIGIN
+    if origin_override is None and (fallback_bbox is not None or bbox_override is not None):
+        # A non-default tile uses its own centre unless the caller supplies
+        # a shared city origin for seamless multi-tile world coordinates.
         origin = {
-            "lat": round((fallback_bbox["minLat"] + fallback_bbox["maxLat"]) / 2, 5),
-            "lon": round((fallback_bbox["minLon"] + fallback_bbox["maxLon"]) / 2, 5),
+            "lat": round((bbox["minLat"] + bbox["maxLat"]) / 2, 5),
+            "lon": round((bbox["minLon"] + bbox["maxLon"]) / 2, 5),
         }
     timestamp = raw.get("osm3s", {}).get("timestamp_osm_base", "unknown")
 
@@ -470,22 +613,179 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
         z = (origin["lat"] - lat) * M_PER_DEG
         return round(x, 2), round(z, 2)
 
-    elements = [e for e in raw.get("elements", []) if e.get("type") == "way"]
-    lib = load_height_library() if fallback_bbox is None else []
+    elements = raw.get("elements", [])
+    lib = load_height_library(bbox, city_key) if fallback_bbox is None else []
 
-    buildings_raw, roads_raw, areas = [], [], []
+    buildings_raw, roads_raw, areas, fixtures, utility_lines, street_lines = [], [], [], [], [], []
+    waterways, peaks, contours, underground = [], [], [], []
     for el in elements:
         tags = el.get("tags", {})
+        if el.get("type") == "relation":
+            underground_kind = None
+            if tags.get("location") == "underground" and tags.get("railway") in ("station", "subway"):
+                underground_kind = "metro_station"
+            elif (tags.get("location") == "underground" and tags.get("amenity") == "parking") or tags.get("parking") == "underground" or (tags.get("building") == "parking" and tags.get("location") == "underground"):
+                underground_kind = "underground_parking"
+            if underground_kind:
+                for index, outer in enumerate(stitch_member_rings(el.get("members", []), "outer")):
+                    underground.append({
+                        "id": f"ug{el['id']}-o{index}", "osmId": el["id"], "kind": underground_kind,
+                        "name": tags.get("name") or tags.get("name:zh") or None,
+                        "footprint": [[x, z] for x, z in (enu(lat, lon) for lat, lon in close_polygon(outer))],
+                        "layer": int(tags.get("layer", "-1")) if str(tags.get("layer", "-1")).lstrip("-").isdigit() else -1,
+                        "depthM": parse_depth_m(tags),
+                    })
+                continue
+            leisure = tags.get("leisure")
+            natural = tags.get("natural")
+            landuse = tags.get("landuse")
+            if tags.get("waterway") == "riverbank" or natural in ("water", "wetland") or tags.get("water") in ("lake", "pond", "reservoir", "lagoon"):
+                area_kind = "water" if tags.get("waterway") == "riverbank" or natural == "water" or tags.get("water") else "wetland"
+            elif tags.get("amenity") == "parking":
+                area_kind = "parking"
+            elif leisure in ("plaza", "park", "garden", "playground", "pitch", "flowerbed", "common", "nature_reserve", "golf_course", "dog_park", "fitness_station"):
+                area_kind = leisure
+            elif landuse in ("grass", "meadow", "forest", "recreation_ground", "village_green", "flowerbed", "shrubbery", "orchard", "allotments", "cemetery", "farmland", "farmyard", "greenfield") or natural in ("wood", "grassland", "scrub", "heath", "sand", "beach", "bare_rock", "scree", "mud"):
+                area_kind = landuse or natural
+            else:
+                area_kind = None
+            if area_kind:
+                outers = stitch_member_rings(el.get("members", []), "outer")
+                inners = stitch_member_rings(el.get("members", []), "inner")
+                for index, outer in enumerate(outers):
+                    related_holes = [ring for ring in inners if point_in_ring(ring[0], outer)]
+                    areas.append({
+                        "id": f"g{el['id']}-o{index}", "osmId": el["id"], "kind": area_kind,
+                        "name": tags.get("name") or tags.get("name:zh") or None,
+                        "sport": tags.get("sport") or None,
+                        "surface": tags.get("surface") or None,
+                        "footprint": [[x, z] for x, z in (enu(lat, lon) for lat, lon in close_polygon(outer))],
+                        "holes": [
+                            [[x, z] for x, z in (enu(lat, lon) for lat, lon in close_polygon(ring))]
+                            for ring in related_holes
+                        ],
+                    })
+            continue
+        if el.get("type") == "node":
+            lat, lon = el.get("lat"), el.get("lon")
+            if lat is None or lon is None:
+                continue
+            if tags.get("railway") == "subway_entrance":
+                underground.append({"id": f"ug{el['id']}", "osmId": el["id"], "kind": "subway_entrance",
+                                    "name": tags.get("name") or tags.get("name:zh") or None,
+                                    "position": list(enu(lat, lon)), "layer": -1})
+                continue
+            if tags.get("amenity") == "parking_entrance" or tags.get("parking") == "entrance":
+                underground.append({"id": f"ug{el['id']}", "osmId": el["id"], "kind": "parking_entrance",
+                                    "name": tags.get("name") or None, "position": list(enu(lat, lon)), "layer": -1})
+                continue
+            if tags.get("natural") == "peak":
+                peaks.append({
+                    "id": f"p{el['id']}", "osmId": el["id"],
+                    "name": tags.get("name") or tags.get("name:zh") or None,
+                    "position": list(enu(lat, lon)), "elevationM": parse_ele_m(tags),
+                })
+                continue
+            if tags.get("highway") == "traffic_signals": kind = "traffic_signal"
+            elif tags.get("highway") == "crossing": kind = "crossing"
+            elif tags.get("highway") == "street_lamp" or tags.get("man_made") == "street_lamp": kind = "street_lamp"
+            elif tags.get("highway") == "bus_stop" or tags.get("public_transport") in ("platform", "stop_position"): kind = "bus_stop"
+            elif tags.get("highway") == "stop": kind = "stop_sign"
+            elif tags.get("power") in ("pole", "tower"): kind = "power_pole"
+            elif tags.get("natural") == "tree": kind = "tree"
+            elif tags.get("emergency") == "fire_hydrant": kind = "fire_hydrant"
+            elif tags.get("barrier"): kind = "barrier"
+            elif tags.get("highway") == "give_way": kind = "give_way"
+            elif tags.get("traffic_calming"): kind = "traffic_calming"
+            elif tags.get("traffic_sign"): kind = "traffic_sign"
+            elif tags.get("amenity") == "bench": kind = "bench"
+            elif tags.get("amenity") == "waste_basket": kind = "waste_basket"
+            elif tags.get("amenity") == "fountain": kind = "fountain"
+            elif tags.get("amenity") == "drinking_water": kind = "drinking_water"
+            elif tags.get("amenity") == "fire_hydrant": kind = "fire_hydrant"
+            elif tags.get("amenity") == "recycling": kind = "recycling"
+            else: continue
+            fixtures.append({"id": f"f{el['id']}", "osmId": el["id"], "kind": kind,
+                             "subkind": tags.get("barrier") or tags.get("amenity") or tags.get("power") or None,
+                             "name": tags.get("name") or None, "position": list(enu(lat, lon))})
+            continue
+        if el.get("type") != "way":
+            continue
         geom = el.get("geometry") or []
         if not geom:
             continue
         pts = [enu(g["lat"], g["lon"]) for g in geom]
+        layer = int(tags.get("layer", "0")) if str(tags.get("layer", "0")).lstrip("-").isdigit() else 0
+        name = tags.get("name") or tags.get("name:zh") or None
+        if tags.get("location") == "underground" and tags.get("building") == "train_station":
+            underground.append({"id": f"ug{el['id']}", "osmId": el["id"], "kind": "metro_station",
+                                "name": name, "footprint": [[x, z] for x, z in close_polygon(pts)],
+                                "layer": layer, "depthM": parse_depth_m(tags)})
+            continue
+        if (tags.get("location") == "underground" and tags.get("amenity") == "parking") or tags.get("parking") == "underground" or (
+            tags.get("building") == "parking" and tags.get("location") == "underground"
+        ):
+            underground.append({"id": f"ug{el['id']}", "osmId": el["id"], "kind": "underground_parking",
+                                "name": name, "footprint": [[x, z] for x, z in close_polygon(pts)],
+                                "layer": layer, "depthM": parse_depth_m(tags)})
+            continue
+        if tags.get("railway") in ("subway", "light_rail", "tram") and len(pts) >= 2:
+            underground.append({"id": f"ug{el['id']}", "osmId": el["id"], "kind": "metro_tunnel",
+                                "name": name, "points": [[x, z] for x, z in pts], "layer": layer,
+                                "depthM": parse_depth_m(tags)})
+            continue
+        if tags.get("tunnel") and tags.get("highway") and len(pts) >= 2:
+            kind = "pedestrian_tunnel" if tags.get("highway") in ("footway", "path", "steps", "cycleway", "pedestrian") else "road_tunnel"
+            underground.append({"id": f"ug{el['id']}", "osmId": el["id"], "kind": kind,
+                                "name": name, "points": [[x, z] for x, z in pts], "layer": layer,
+                                "depthM": parse_depth_m(tags)})
+            continue
         if "building" in tags:
             buildings_raw.append((el, tags, pts, geom))
+        elif tags.get("highway") == "pedestrian" and (tags.get("area") == "yes" or (len(pts) >= 4 and pts[0] == pts[-1])):
+            areas.append({"id": f"g{el['id']}", "osmId": el["id"], "kind": "pedestrian_area",
+                          "name": name, "surface": tags.get("surface") or None,
+                          "footprint": [[x, z] for x, z in close_polygon(pts)]})
         elif "highway" in tags:
             roads_raw.append((el, tags, pts))
-        elif tags.get("leisure") in ("plaza", "park", "garden"):
-            areas.append(close_polygon(pts))
+        elif tags.get("waterway") in ("riverbank",):
+            if len(pts) >= 4 and pts[0] == pts[-1]:
+                areas.append({"id": f"g{el['id']}", "osmId": el["id"], "kind": "water",
+                              "name": tags.get("name") or None, "footprint": [[x, z] for x, z in pts]})
+            elif len(pts) >= 2:
+                waterways.append({"id": f"w{el['id']}", "osmId": el["id"],
+                                  "name": tags.get("name") or None, "kind": "river",
+                                  "points": [[x, z] for x, z in pts],
+                                  "widthM": parse_width_m(tags)})
+        elif tags.get("waterway") in ("river", "stream", "canal", "tidal_channel", "drain", "ditch"):
+            waterways.append({"id": f"w{el['id']}", "osmId": el["id"],
+                              "name": tags.get("name") or None, "kind": tags["waterway"],
+                              "points": [[x, z] for x, z in pts], "widthM": parse_width_m(tags)})
+        elif tags.get("contour") == "elevation":
+            elevation = parse_ele_m(tags)
+            if elevation is not None and len(pts) >= 2:
+                contours.append({"id": f"c{el['id']}", "osmId": el["id"],
+                                 "elevationM": elevation, "points": [[x, z] for x, z in pts]})
+        elif tags.get("power") in ("line", "minor_line"):
+            utility_lines.append({"id": f"u{el['id']}", "osmId": el["id"], "kind": "power_line",
+                                  "points": [[x, z] for x, z in pts]})
+        elif tags.get("barrier") in ("guard_rail", "wall", "fence", "hedge"):
+            street_lines.append({"id": f"s{el['id']}", "osmId": el["id"], "kind": tags["barrier"],
+                                 "points": [[x, z] for x, z in pts]})
+        elif tags.get("amenity") == "parking":
+            areas.append({"id": f"g{el['id']}", "osmId": el["id"], "kind": "parking",
+                          "name": name, "surface": tags.get("surface") or None,
+                          "footprint": [[x, z] for x, z in close_polygon(pts)]})
+        elif tags.get("leisure") in ("plaza", "park", "garden", "playground", "pitch", "flowerbed", "common", "nature_reserve", "golf_course", "dog_park", "fitness_station"):
+            areas.append({"id": f"g{el['id']}", "osmId": el["id"], "kind": tags.get("leisure"),
+                          "name": tags.get("name") or None, "sport": tags.get("sport") or None,
+                          "surface": tags.get("surface") or None,
+                          "footprint": [[x, z] for x, z in close_polygon(pts)]})
+        elif tags.get("landuse") in ("grass", "meadow", "forest", "recreation_ground", "village_green", "flowerbed", "shrubbery", "orchard", "allotments", "cemetery", "farmland", "farmyard", "greenfield") or tags.get("natural") in ("wood", "grassland", "scrub", "heath", "sand", "beach", "water", "wetland", "bare_rock", "scree", "mud"):
+            areas.append({"id": f"g{el['id']}", "osmId": el["id"],
+                          "kind": tags.get("landuse") or tags.get("natural"),
+                          "name": tags.get("name") or None, "sport": tags.get("sport") or None, "surface": tags.get("surface") or None,
+                          "footprint": [[x, z] for x, z in close_polygon(pts)]})
 
     # --- roads (built first: building/road distance needs them) -------------
     roads = []
@@ -495,27 +795,31 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
             "osmId": el["id"],
             "name": tags.get("name") or None,
             "kind": tags.get("highway", "other"),
+            # Keep the legal OSM travel direction for the traffic sim.
+            # -1 means the way's digitised point order is opposite travel.
+            "oneway": -1 if tags.get("oneway") == "-1" else (
+                1 if tags.get("oneway") in ("yes", "1", "true") else 0
+            ),
+            "bridge": tags.get("bridge") or None,
+            "layer": int(tags.get("layer", "0")) if str(tags.get("layer", "0")).lstrip("-").isdigit() else 0,
+            "surface": tags.get("surface") or None,
+            "widthM": parse_width_m(tags),
+            "lanes": int(tags["lanes"]) if str(tags.get("lanes", "")).isdigit() else None,
+            "incline": tags.get("incline") or None,
             "points": [[x, z] for x, z in pts],
         })
     roads_pts = [[tuple(p) for p in r["points"]] for r in roads]
 
     # --- buildings: filter, heights, selection ------------------------------
-    # Excluded by rule, not by accident (bbox B, 2026-11-13 pull):
-    #   * way 533679865 (building=yes, 15,986 m2, unnamed) is a podium/base
-    #     slab, not a tower; the height library's 120 m at its centroid
-    #     belongs to a tower rising from it, so it must not become a building.
-    #   * towers deep inside the gated 大冲城市花园 compound (5号楼, 2号楼)
-    #     have no mapped footway to any road (edge distance > 50 m); OSM
-    #     maps no internal paths there, so they are left out of the slice.
-    PODIUM_SLAB_OSM_IDS = {533679865}
+    # Include every building way. Retain the large unnamed OSM podium as a
+    # low base and keep compound towers even when OSM has no mapped path to them.
+    PODIUM_SLAB_OSM_ID = 533679865
     candidates = []
     lib_matches = 0
     for el, tags, pts, geom in buildings_raw:
-        if el["id"] in PODIUM_SLAB_OSM_IDS:
-            continue
         poly = close_polygon(pts)
         area = polygon_area_m2(poly)
-        if area <= 200:
+        if area <= min_building_area_m2:
             continue
         clat = sum(g["lat"] for g in geom) / len(geom)
         clon = sum(g["lon"] for g in geom) / len(geom)
@@ -536,12 +840,19 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
         else:
             height = 12.0
             src = "fallback:12m"
+        if el["id"] == PODIUM_SLAB_OSM_ID:
+            height, levels, src = 12.0, 4, "podium:estimated-12m"
         if levels is None:
             levels = max(1, round(height / 3.0))
         candidates.append({
             "osmId": el["id"],
             "name": tags.get("name") or None,
             "kind": classify_building(tags),
+            # Keep the mapped surface and roof descriptors instead of forcing
+            # every OSM building through the same synthetic facade palette.
+            "material": tags.get("building:material") or tags.get("material"),
+            "roofShape": tags.get("roof:shape"),
+            "roofColor": tags.get("roof:colour") or tags.get("roof:color"),
             "footprint": [[x, z] for x, z in poly],
             "height": round(height, 1),
             "levels": levels,
@@ -551,10 +862,10 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
             "_road_m": footprint_road_distance_m(poly, roads_pts),
         })
 
-    # Selection: 30 max, prefer named + height-library match + within 50 m
-    # of a road, then larger footprint. Two must-includes anchor the slice:
-    # the only commercial building (尚美科技大厦) and the only public
-    # building near a road with a >1000 m2 footprint (kindergarten).
+    # Keep every actual building footprint in the selected bbox. Earlier
+    # snapshots capped this at 30, silently dropping 20 mapped buildings
+    # from the playable city. Rank deterministically so must-include anchors
+    # remain first during selection, then sort by OSM ID for serialization.
     MUST_INCLUDE = {533679872, 1269262174}
     rank = lambda c: (c["name"] is None, not c["_lib"], c["_road_m"] > 50,
                       -c["area"], c["osmId"])
@@ -564,17 +875,9 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
     for c in near + far:
         if c["osmId"] in MUST_INCLUDE and c not in selected:
             selected.append(c)
-    for c in near:
-        if len(selected) >= 30:
-            break
+    for c in near + far:
         if c not in selected:
             selected.append(c)
-    for c in far:
-        if len(selected) >= 30:
-            break
-        if c not in selected:
-            selected.append(c)
-    selected = selected[:30]
     # Final order in the file: by osmId (deterministic).
     selected.sort(key=lambda c: c["osmId"])
 
@@ -603,13 +906,14 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
         chosen["enterable"] = {"role": role, "note": note}
         return chosen
 
-    used: set[int] = set()
-    pick_enterable({"office", "commercial"}, "office",
-                   "Office: ground-floor lobby + 1 office room (尚美科技大厦, the box's only commercial/office tower)", used)
-    pick_enterable({"public"}, "lobby",
-                   "Public: lobby + 1 room (kindergarten)", used)
-    pick_enterable({"commercial", "residential"}, "shop",
-                   "Commercial: ground-floor shop (residential tower podium retail)", used)
+    if include_enterables:
+        used: set[int] = set()
+        pick_enterable({"office", "commercial"}, "office",
+                       "Office: ground-floor lobby + 1 office room (尚美科技大厦, the box's only commercial/office tower)", used)
+        pick_enterable({"public"}, "lobby",
+                       "Public: lobby + 1 room (kindergarten)", used)
+        pick_enterable({"commercial", "residential"}, "shop",
+                       "Commercial: ground-floor shop (residential tower podium retail)", used)
 
     buildings = []
     for c in selected:
@@ -621,38 +925,59 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
             "footprint": [[x, z] for x, z in c["footprint"]],
             "height": c["height"],
             "levels": c["levels"],
+            **({"material": c["material"]} if c["material"] else {}),
+            **({"roofShape": c["roofShape"]} if c["roofShape"] else {}),
+            **({"roofColor": c["roofColor"]} if c["roofColor"] else {}),
             "enterable": c.get("enterable"),
         })
 
-    walkable = derive_walkable(roads, areas)
+    walkable = derive_walkable(roads, [a["footprint"] for a in areas if a["kind"] in ("plaza", "park", "garden", "playground", "pitch")]) if include_walkable else []
     # v1.2: entrance paths from the 3 enterable doors to the road.
-    walkable.extend(derive_door_aprons(buildings, roads))
+    if include_walkable:
+        walkable.extend(derive_door_aprons(buildings, roads))
     # Deterministic order: sort walkable polygons by first point then length.
     walkable = sorted(walkable, key=lambda p: (p[0][0], p[0][1], len(p)))
 
     slice_city = {
-        "version": "1.2",
+        "version": "1.3",
         "timestamp_osm_base": timestamp,
         "bbox": bbox,
         "origin": origin,
         "source": "OpenStreetMap contributors, ODbL",
         "buildings": buildings,
         "roads": roads,
+        "greenAreas": areas,
+        "waterways": sorted(waterways, key=lambda feature: feature["osmId"]),
+        "peaks": sorted(peaks, key=lambda feature: feature["osmId"]),
+        "contours": sorted(contours, key=lambda feature: (feature["elevationM"], feature["osmId"])),
+        "fixtures": sorted(fixtures, key=lambda f: f["osmId"]),
+        "utilityLines": sorted(utility_lines, key=lambda f: f["osmId"]),
+        "streetLines": sorted(street_lines, key=lambda f: f["osmId"]),
+        "underground": sorted(underground, key=lambda feature: (feature["kind"], feature["osmId"])),
         "walkable": [[[x, z] for x, z in poly] for poly in walkable],
     }
 
     stats = {
         "building_ways_raw": len(buildings_raw),
-        "building_candidates_area_gt_200": len(candidates),
+        "building_candidates_area_gt_threshold": len(candidates),
         "candidates_far_from_road_gt_50m": sum(1 for c in candidates
                                                if c["_road_m"] > 50),
         "buildings_selected": len(buildings),
+        "buildings_far_from_road_gt_50m": sum(1 for c in selected if c["_road_m"] > 50),
         "enterable": sum(1 for b in buildings if b["enterable"]),
         "height_lib_matches_selected": sum(1 for c in selected if c["_lib"]),
         "height_sources": {s: sum(1 for c in selected if c["_src"] == s)
                            for s in ("tag:height", "tag:levels*3",
-                                     "height-library", "fallback:12m")},
+                                     "height-library", "fallback:12m", "podium:estimated-12m")},
         "roads": len(roads),
+        "fixtures": len(fixtures),
+        "green_areas": len(areas),
+        "waterways": len(waterways),
+        "peaks": len(peaks),
+        "contours": len(contours),
+        "utility_lines": len(utility_lines),
+        "street_lines": len(street_lines),
+        "underground_features": len(underground),
         "road_kinds": {},
         "walkable_polygons": len(walkable),
         "plaza_park_areas": len(areas),
@@ -666,51 +991,84 @@ def convert(raw: dict, fallback_bbox: dict | None = None) -> tuple[dict, dict]:
 # --- verification -----------------------------------------------------------
 
 
-def verify(slice_city: dict) -> list[str]:
+def verify(
+    slice_city: dict,
+    require_stage_one: bool = True,
+    min_building_area_m2: float = 200.0,
+) -> list[str]:
     """Return a list of problems (empty = pass)."""
     problems: list[str] = []
     buildings = slice_city["buildings"]
     roads = slice_city["roads"]
-    if not (20 <= len(buildings) <= 30):
-        problems.append(f"building count {len(buildings)} outside 20–30")
-    if sum(1 for b in buildings if b["enterable"]) != 3:
+    if require_stage_one and len(buildings) < 20:
+        problems.append(f"building count {len(buildings)} is unexpectedly low (<20)")
+    if require_stage_one and sum(1 for b in buildings if b["enterable"]) != 3:
         problems.append("enterable count != 3")
     for b in buildings:
         fp = b["footprint"]
         if fp[0] != fp[-1]:
             problems.append(f"{b['id']}: footprint not closed")
         area = polygon_area_m2([tuple(p) for p in fp])
-        if area <= 200:
-            problems.append(f"{b['id']}: area {area:.1f} m2 <= 200")
+        if area <= min_building_area_m2:
+            problems.append(f"{b['id']}: area {area:.1f} m2 <= {min_building_area_m2:g}")
         if b["height"] <= 0:
             problems.append(f"{b['id']}: bad height {b['height']}")
-    # Every building within 50 m of some road (footprint EDGE to road segment,
-    # not centroid: a tower's wall can front a street while its centre sits
-    # deep inside a compound).
-    roads_pts = [[tuple(p) for p in r["points"]] for r in roads]
-    for b in buildings:
-        fp = [tuple(p) for p in b["footprint"]]
-        d = footprint_road_distance_m(fp, roads_pts)
-        if d > 50:
-            problems.append(
-                f"{b['id']} ({b['name'] or 'unnamed'}): nearest road edge "
-                f"{d:.1f} m away (>50 m)")
+    # Preserve every mapped building, including towers inside gated compounds
+    # with no mapped internal footways. Their distance is reported in stats;
+    # it is not a data-integrity failure and must not make us drop real OSM
+    # footprints from the rendered city.
     return problems
 
 
 # --- main -------------------------------------------------------------------
 
 
-def main(argv: list[str]) -> int:
-    infile = fallback = None
-    if "--infile" in argv:
-        infile = Path(argv[argv.index("--infile") + 1])
-    if "--fallback" in argv:
-        fallback = Path(argv[argv.index("--fallback") + 1])
+def _parse_bbox(value: str) -> dict:
+    try:
+        south, west, north, east = (float(part) for part in value.split(","))
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError("bbox must be south,west,north,east") from exc
+    if not (south < north and west < east):
+        raise argparse.ArgumentTypeError("bbox bounds must increase: south< north and west< east")
+    return {"minLat": south, "minLon": west, "maxLat": north, "maxLon": east}
 
-    if fallback is not None:
+
+def _parse_origin(value: str) -> dict:
+    try:
+        lat, lon = (float(part) for part in value.split(","))
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError("origin must be latitude,longitude") from exc
+    return {"lat": lat, "lon": lon}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Fetch and convert one real-coordinate OSM city tile.")
+    parser.add_argument("--infile", type=Path, help="convert a cached raw Overpass response")
+    parser.add_argument("--fallback", type=Path, help="convert the legacy M0 fallback response")
+    parser.add_argument("--bbox", type=_parse_bbox, help="tile bounds: south,west,north,east")
+    parser.add_argument("--origin", type=_parse_origin, help="shared world origin: latitude,longitude")
+    parser.add_argument("--city", choices=("sz", "hk", "hz"), default="sz", help="height-sample city")
+    parser.add_argument("--min-building-area", type=float, default=200.0, help="keep footprints above this area (m²)")
+    parser.add_argument("--no-enterables", action="store_true", help="do not invent gameplay doors in a data tile")
+    parser.add_argument("--out", type=Path, help="output converted SliceCity JSON")
+    parser.add_argument("--raw-cache", type=Path, help="save fetched Overpass response here")
+    args = parser.parse_args(argv)
+    if args.min_building_area < 0:
+        parser.error("--min-building-area cannot be negative")
+
+    bbox = args.bbox
+    include_enterables = not args.no_enterables
+    if bbox is not None and not args.no_enterables:
+        parser.error("--bbox tiles require --no-enterables; gameplay entrances belong to named world anchors")
+    if bbox is not None and args.origin is None:
+        parser.error("--bbox tiles require --origin; every tile in a world must share one ENU origin")
+    if bbox is not None and args.out is None:
+        parser.error("--bbox tiles require --out so a data export cannot overwrite the Stage 1 slice")
+    out_path = args.out or OUT_JSON
+
+    if args.fallback is not None:
         print("!!! FALLBACK: using M0 Huaqiangbei block, NOT bbox B !!!", file=sys.stderr)
-        raw = json.loads(fallback.read_text())
+        raw = json.loads(args.fallback.read_text())
         # M0 block bbox (from its elements' bounds): lat 22.5399–22.5456,
         # lon 114.0818–114.0885 (M0 README / sz-block.json elements).
         lats = [g["lat"] for e in raw["elements"] for g in e.get("geometry", [])]
@@ -718,22 +1076,48 @@ def main(argv: list[str]) -> int:
         fb_bbox = {"minLat": round(min(lats), 4), "maxLat": round(max(lats), 4),
                    "minLon": round(min(lons), 4), "maxLon": round(max(lons), 4)}
         slice_city, stats = convert(raw, fallback_bbox=fb_bbox)
-        endpoint = "FALLBACK: " + str(fallback)
-    elif infile is not None:
-        raw = json.loads(infile.read_text())
-        slice_city, stats = convert(raw)
-        endpoint = "cached file: " + str(infile)
+        endpoint = "FALLBACK: " + str(args.fallback)
+    elif args.infile is not None:
+        raw = json.loads(args.infile.read_text())
+        slice_city, stats = convert(
+            raw,
+            bbox_override=bbox,
+            origin_override=args.origin,
+            city_key=args.city,
+            min_building_area_m2=args.min_building_area,
+            include_enterables=include_enterables,
+        )
+        endpoint = "cached file: " + str(args.infile)
     else:
-        raw, endpoint = fetch_overpass()
-        RAW_CACHE.write_text(json.dumps(raw))
-        print(f"raw Overpass response cached at {RAW_CACHE}", file=sys.stderr)
-        slice_city, stats = convert(raw)
+        query, count_query = queries_for_bbox(bbox or BBOX)
+        raw, endpoint = fetch_overpass(query, count_query)
+        raw_cache = args.raw_cache or (RAW_CACHE if bbox is None else Path(
+            f"/tmp/shenhui-osm-{bbox['minLat']}_{bbox['minLon']}_{bbox['maxLat']}_{bbox['maxLon']}.json"
+        ))
+        raw_cache.parent.mkdir(parents=True, exist_ok=True)
+        raw_cache.write_text(json.dumps(raw))
+        print(f"raw Overpass response cached at {raw_cache}", file=sys.stderr)
+        slice_city, stats = convert(
+            raw,
+            bbox_override=bbox,
+            origin_override=args.origin,
+            city_key=args.city,
+            min_building_area_m2=args.min_building_area,
+            include_enterables=include_enterables,
+        )
 
-    OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    OUT_JSON.write_text(json.dumps(slice_city, indent=2, sort_keys=True,
-                                   ensure_ascii=False) + "\n")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(slice_city, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    if out_path.suffix == ".gz":
+        out_path.write_bytes(gzip.compress(serialized.encode(), compresslevel=9, mtime=0))
+    else:
+        out_path.write_text(serialized)
 
-    problems = verify(slice_city)
+    problems = verify(
+        slice_city,
+        require_stage_one=bbox is None and args.fallback is None,
+        min_building_area_m2=args.min_building_area,
+    )
     print(json.dumps({"endpoint": endpoint, "stats": stats,
                       "problems": problems}, indent=2, ensure_ascii=False))
     if problems:
@@ -741,7 +1125,7 @@ def main(argv: list[str]) -> int:
         for p in problems:
             print(" -", p, file=sys.stderr)
         return 1
-    print("OK: slice-city.json written to", OUT_JSON)
+    print("OK: city tile written to", out_path)
     return 0
 
 

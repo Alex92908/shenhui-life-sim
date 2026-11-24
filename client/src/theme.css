@@ -283,6 +283,8 @@ body {
 .icon-pill{position:relative;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;min-width:44px;height:44px;border-radius:14px;font-size:18px;line-height:1;transition:background .15s}
 .icon-pill:hover{background:var(--surface2)}
 .icon-pill-label{margin-top:3px;font-size:10px;font-weight:800;color:var(--dim)}
+.world2-control-dock{scrollbar-width:none;overscroll-behavior-x:contain;}
+.world2-control-dock::-webkit-scrollbar{display:none}
 .red-dot{position:absolute;top:5px;right:8px;width:8px;height:8px;border-radius:999px;background:#ef4444;box-shadow:0 0 0 2px var(--bg)}
 .red-dot.static{position:static;box-shadow:none}
 .menu-pop{border-radius:16px;border:1px solid var(--line);background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(18px);box-shadow:0 12px 32px rgba(0,0,0,.18)}
@@ -356,3 +358,130 @@ body {
   .place-card .h-10 { width: 32px !important; height: 32px !important; }
 }
 @media (max-width:639px){.res-pill{font-size:12px}.res-pill .text-\[13px\]{font-size:12px}}
+
+.world2-radar {
+  position: absolute;
+  left: max(8px, env(safe-area-inset-left));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  width: clamp(66px, 9vw, 110px);
+  z-index: 31;
+  border: 1px solid #b9c1ae;
+  border-radius: 6px;
+  overflow: hidden;
+  padding: 0;
+  background: #25332f;
+  color: white;
+  box-shadow: 0 2px 9px #0008;
+  cursor: pointer;
+}
+.world2-radar canvas { width: 100%; display: block; }
+.world2-radar span { display: block; font-size: 11px; line-height: 18px; }
+.world2-map-position {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  color: #ffda60;
+  font: bold 24px/1 system-ui;
+  text-shadow: 0 1px 3px #131b16;
+}
+.world2-waypoint {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 4px 8px;
+  border: 1px solid #dfa05a;
+  border-radius: 6px;
+  background: #17231fed;
+  color: #fff2d4;
+  cursor: pointer;
+}
+
+.world2-atlas-dialog[open] {
+  display: flex; flex-direction: column; padding: 0; margin: auto;
+  width: min(96vw, 1800px); height: 92dvh; max-width: 100vw; max-height: 100dvh;
+  border: 1px solid var(--line); border-radius: 16px; background: var(--surface);
+  color: var(--text); overflow: hidden;
+}
+.world2-atlas-dialog::backdrop { background: rgba(9, 17, 24, .76); }
+.world2-atlas-dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; }
+.world2-atlas-dialog > header button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 20px; }
+.world2-atlas-body { flex: 1; min-height: 0; position: relative; }
+@media (max-width: 640px) {
+  .world2-atlas-dialog[open] { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+}
+.world2-fps {
+  position: absolute; left: max(8px, env(safe-area-inset-left));
+  bottom: calc(max(8px, env(safe-area-inset-bottom)) + clamp(66px, 9vw, 110px) + 21px);
+  z-index: 31; padding: 2px 5px; color: white; background: #132129dc;
+  border-radius: 3px; font: 11px/1.4 monospace; pointer-events: none;
+}
+.world2-atlas-dialog > header output { margin-inline: auto 12px; font: 12px monospace; }
+.world2-atlas-canvas { position: absolute; inset: 0; overflow: hidden; }
+.world2-atlas-canvas canvas { width: 100% !important; height: 100% !important; }
+
+.world2-current-street {
+  width: fit-content;
+  max-width: min(70vw, 28rem);
+  margin: 8px auto 0;
+  padding: 4px 11px;
+  border-radius: 8px;
+  background: rgba(17, 28, 36, .86);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 750;
+  text-align: center;
+}
+
+.world2-metro-boarding {
+  position: absolute;
+  z-index: 35;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(78px + env(safe-area-inset-bottom));
+  display: grid;
+  gap: 4px;
+  max-width: min(260px, 65vw);
+  padding: 11px 14px;
+  border: 1px solid rgba(181, 225, 213, .38);
+  border-radius: 12px;
+  background: rgba(13, 40, 43, .94);
+  color: #fff;
+  pointer-events: none;
+}
+.world2-metro-boarding strong { font-size: 14px; }
+.world2-metro-boarding span { color: #d2f0ea; font-size: 12px; }
+
+.world2-atlas-tabs { display: flex; gap: 4px; margin-inline: 8px auto; }
+.world2-atlas-tabs button[aria-pressed="true"] { background: #1e313b; color: #f4f7f3; border-color: #1e313b; }
+.world2-detail-map { position: absolute; inset: 0; background: #1c2931; }
+.world2-detail-map canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.world2-detail-map-tools { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+.world2-detail-map-tools button, .world2-detail-map-key { border: 1px solid #9dadb5; border-radius: 8px; background: #23343e; color: #f4f7f3; padding: 7px 10px; font-size: 13px; }
+.world2-detail-map-key { position: absolute; pointer-events: none; bottom: 12px; left: 12px; }
+.world2-atlas-search { position: absolute; z-index: 2; left: 12px; top: 12px; width: min(300px, calc(100% - 24px)); }
+.world2-atlas-search input { width: 100%; border: 1px solid #a2b7bb; border-radius: 9px; padding: 9px 12px; background: #182c38; color: #f1f6f4; }
+.world2-atlas-search input::placeholder { color: #b4c4c5; }
+.world2-atlas-matches { display: grid; margin-top: 4px; border-radius: 8px; overflow: hidden; background: #182c38; color: #f1f6f4; }
+.world2-atlas-matches button { display: flex; justify-content: space-between; text-align: left; }
+.world2-atlas-matches button, .world2-atlas-matches span { padding: 8px 10px; border-bottom: 1px solid #50636b; font-size: 13px; }
+.world2-atlas-matches small { color: #b4c4c5; white-space: nowrap; }
+.world2-route-guide { position: absolute; z-index: 28; left: 50%; top: clamp(102px, 18vh, 150px); transform: translateX(-50%); display: flex; gap: 10px; align-items: center; width: max-content; max-width: min(92vw, 470px); padding: 8px 10px; border-radius: 10px; background: #192d3add; color: #f1f6f4; }
+.world2-route-guide strong, .world2-route-guide span { display: block; }
+.world2-route-guide strong { font-size: 13px; }
+.world2-route-guide span { color: #b4e4e3; font-size: 12px; }
+.world2-route-actions { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
+.world2-route-actions button, .world2-bay-atlas-choices button { font-size: 12px; padding: 5px 8px; border: 1px solid #75939a; border-radius: 7px; color: #f1f6f4; }
+.world2-route-actions button[aria-pressed="true"], .world2-bay-atlas-choices button[aria-pressed="true"] { color: #142c32; background: #a6dfdd; border-color: #a6dfdd; }
+.world2-bay-atlas { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #172b39; }
+.world2-bay-atlas canvas { width: 100%; height: 100%; }
+.world2-bay-atlas small { position: absolute; bottom: 3px; right: 12px; font-size: 10px; color: #b6c5c8; }
+.world2-bay-atlas-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 9px 12px 18px; background: #203842; }
+.world2-bay-atlas-choices button:disabled { opacity: .62; }
+@media (max-width: 640px) {
+  .world2-atlas-dialog > header { flex-wrap: wrap; gap: 4px; }
+  .world2-atlas-tabs { order: 1; flex-basis: 100%; margin: 0; }
+  .world2-atlas-dialog > header button { padding: 5px 9px; }
+  .world2-atlas-dialog > header output { margin-inline: auto 4px; }
+  .world2-detail-map-tools { flex-wrap: wrap; justify-content: end; }
+  .world2-detail-map-key { bottom: 51px; }
+}

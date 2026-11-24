@@ -14,6 +14,8 @@ import { villageLocs } from "./round2/villages";
 import { HZ_LOC_KM, HZ_PLACES, HZ_REAL_KM } from "./places-hz";
 import { HK_LOC_KM, HK_PLACES, HK_REAL_KM } from "./places-hk";
 
+export type { PlaceKind };
+
 export type CityKey = "sz" | "hz" | "hk";
 
 export interface CityInfo {
@@ -213,9 +215,16 @@ export function employerHere(s: { employer?: string; cityKey: CityKey }): Compan
 
 export type NpcBehavior = "stay" | "patrol" | "wander" | "commute";
 export type NpcAccessory = "cap" | "apron" | "tie" | "vest" | "bag" | "helmet" | "none";
+export type NpcGender = "female" | "male";
+export type NpcBuild = "slim" | "average" | "broad" | "heavy";
+export type NpcHairStyle = "ponytail" | "bun" | "long" | "curls" | "cropped";
 export interface Npc {
   name: string; job: string; emoji: string; color: number; line: string;
   outfit: string; shirt: number; pants: number; accessory: NpcAccessory;
+  /** Stable, authored physical identity for the visible city cast. */
+  gender?: NpcGender; build?: NpcBuild; height?: number; skinTone?: number; hairColor?: number;
+  faceStyle?: "glasses" | "beard" | "freckles" | "none";
+  hairStyle?: NpcHairStyle;
   behavior: NpcBehavior; preferTypes: LocType[];
   /** Round-2 per-place scoping (audit table 6). onlyLocIds = allow-list of
       place ids (city-scoped by `cities`); when present — even EMPTY — it
@@ -1173,6 +1182,7 @@ export const SCENIC_SPOTS: ScenicSpot[] = [
    锦绣中华/欢乐谷）与欢乐海岸、观澜湖为 5A，东部华侨城、青青世界、野生动物园、
    海上田园、光明农场大观园、仙湖植物园、大梅沙、大鹏所城为 4A。 */
 export const LOC_EN: Record<string, string> = {
+  "坪洲": "Pingzhou", "白石洲": "Baishizhou", "大冲村": "Dachong Village", "大冲": "Dachong", "上沙村": "Shangsha Village", "上沙": "Shangsha", "下沙村": "Xiasha Village", "下沙": "Xiasha", "桃源村": "Taoyuan Village", "麻布新村": "Mabu New Village", "华侨新村": "Huaqiao New Village", "径贝新村": "Jingbei New Village", "民治新村": "Minzhi New Village", "岗厦村": "Gangxia Village", "益田村": "Yitian Village", "上油松村": "Shangyousong Village", "布吉新村": "Buji New Village", "湖贝村": "Hubei Village", "水口村": "Shuikou Village", "水口": "Shuikou", "丽日花园": "Liri Garden", "彩虹邨": "Choi Hung Estate", "土瓜湾唐楼": "To Kwa Wan Tong Lau", "土瓜湾": "To Kwa Wan",
   "宝安国际机场": "Bao'an International Airport", "前海国际会议中心": "Qianhai Int'l Convention Center", "欢乐谷": "Happy Valley", "科技园公司": "Science & Technology Park", "腾讯滨海大厦": "Tencent Binhai Mansion", "腾讯 · 大铲湾总部": "Tencent Dachan Bay Campus", "字节跳动 · 后海中心": "ByteDance Houhai Center", "百度国际大厦": "Baidu International Building", "大疆总部大楼": "DJI Sky City", "华为坂田基地": "Huawei Bantian Campus", "中兴通讯大厦": "ZTE Building", "招商银行大厦": "China Merchants Bank Tower", "万科中心": "Vanke Center", "比亚迪坪山总部": "BYD HQ", "人才公园": "Talent Park", "海岸城商场": "Coastal City Mall", "城中村握手楼": "Urban Village Rental", "社区健身房": "Community Gym", "太子湾 · 峰会欢迎晚宴": "Prince Bay · Summit Welcome Banquet", "蛇口邮轮母港": "Shekou Cruise Homeport", "深圳湾口岸": "Shenzhen Bay Port", "深圳湾公园": "Shenzhen Bay Park", "深圳国际交流中心 · 香蜜湖": "Shenzhen Int'l Exchange Center, Xiangmihu", "莲花山公园": "Lianhuashan Park", "深圳图书馆 · 夜校": "Shenzhen Library & Night School", "深圳北站": "Shenzhen North Station", "平安金融中心": "Ping An Finance Center", "地铁站": "Metro Station", "华强北电子市场": "Huaqiangbei Electronics Market", "东门夜市食街": "Dongmen Night Market", "深圳市人民医院": "Shenzhen People's Hospital", "酒吧街 · KTV": "Bar Street & KTV", "罗湖口岸": "Luohu Port", "大芬油画村": "Dafen Oil Painting Village", "大梅沙海滨公园": "Dameisha Beach Park", "深圳湾滨海酒店 · 青旅": "Shenzhen Bay Hotel & Hostel", "皇岗口岸": "Huanggang Port", "梧桐山": "Wutong Mountain", "福田口岸": "Futian Port", "莲塘口岸": "Liantang Port", "文锦渡口岸": "Wenjindu Port", "沙头角口岸": "Shatoujiao Port", "仙湖植物园 · 弘法寺": "Fairy Lake Botanical Garden & Hongfa Temple", "盐田海滨栈道": "Yantian Seaside Boardwalk",
   "世界之窗": "Window of the World", "锦绣中华 · 民俗村": "Splendid China Folk Village", "深圳野生动物园": "Shenzhen Safari Park", "东部华侨城": "OCT East", "青青世界": "Evergreen World", "海上田园": "Sea Garden Eco-Tourism Area", "光明农场大观园": "Guangming Farm Grand View Garden", "大鹏所城": "Dapeng Fortress", "欢乐海岸": "OCT Harbour", "观澜湖旅游休闲度假区": "Mission Hills Resort",
   "七娘山": "Qiniang Mountain", "杨梅坑": "Yangmeikeng Coastal Valley", "西涌海滩": "Xichong Beach", "中英街": "Chung Ying Street", "南头古城夜市": "Nantou Old Town Night Market", "塘朗山郊野公园": "Tanglangshan Country Park", "凤凰山森林公园": "Fenghuangshan Forest Park", "深圳博物馆": "Shenzhen Museum", "海上世界文化艺术中心": "Sea World Culture & Arts Center", "深圳湾体育中心 · 春茧": "Shenzhen Bay Sports Center (Spring Cocoon)", "龙岗大运中心": "Longgang Universiade Center",

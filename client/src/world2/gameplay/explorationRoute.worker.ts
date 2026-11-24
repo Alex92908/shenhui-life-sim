@@ -1,0 +1,30 @@
+import type { SliceCity } from "../cityData";
+import { planExplorationRoute, type Position, type RouteMode } from "./explorationRoute";
+
+type Request = { baseUrl: string; keys: string[]; from: Position; to: Position; mode: RouteMode };
+
+async function roadsFor(baseUrl: string, key: string) {
+  const response = await fetch(new URL(`world2/cities/full/tiles/${key.replace(",", "_")}.json.gz`, baseUrl));
+  if (!response.ok) throw new Error(`路网区块 ${key} 加载失败`);
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const raw = bytes[0] === 0x1f && bytes[1] === 0x8b
+    ? await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream("gzip"))).text()
+    : new TextDecoder().decode(bytes);
+  const tile = JSON.parse(raw) as SliceCity;
+  const underground = new Set((tile.underground ?? []).filter((part) => /^(road|pedestrian)_tunnel$/.test(part.kind)).map((part) => part.osmId));
+  return tile.roads.filter((road) => !underground.has(road.osmId));
+}
+
+self.onmessage = async ({ data }: MessageEvent<Request>) => {
+  try {
+    const roads: SliceCity["roads"] = [];
+    for (let i = 0; i < data.keys.length; i += 5) {
+      const group = await Promise.all(data.keys.slice(i, i + 5).map((key) => roadsFor(data.baseUrl, key)));
+      for (const tile of group) roads.push(...tile);
+    }
+    self.postMessage({ path: planExplorationRoute(roads, data.from, data.to, data.mode) });
+  } catch (error) {
+    self.postMessage({ error: error instanceof Error ? error.message : "无法规划路线" });
+  }
+};

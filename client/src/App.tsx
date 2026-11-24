@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { localPlayerId } from "./playerIdentity";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { loadMeta, saveMeta, touchStreak, streakReward, bump, rollWeek, checkAchievements, dailyEvent, dateKey, ACHIEVEMENTS, WEEKLY_GOALS, type Meta, type CityEvent } from "./meta";
@@ -34,13 +35,13 @@ generateDailyPosts, authorReply, chatReply, greetLine, hashStr, memOf, relLabel,
 type ChatAction, type MemMap, type NpcPost, type PlayerNews,
 } from "./npc";
 import { MapView } from "./MapView";
-import { setSound, soundWanted, wakeSound, setScene, setWorld, sfx, musicPick, setMusicPick, nowPlayingCredit, MUSIC_PICKS, MUSIC_CREDITS, EXTRA_CREDITS, setKaraokeLang, playFerryHorn, type SoundScene, type MusicPick, type PlaceTone, type TravelTone, type SceneSfxId } from "./sound";
+import { setSound, soundWanted, wakeSound, setScene, setWorld, sfx, musicPick, setMusicPick, MUSIC_PICKS, playFerryHorn, type SoundScene, type MusicPick, type PlaceTone, type TravelTone, type SceneSfxId } from "./sound";
 import { npcAllowedAt, type LocType, type PlaceKind, type VenueSetId, type AnimKindId } from "./data";
 import { vendorSellFor } from "./routines";
 /* ---- round-2 feature modules (see ROUND2-LOG-*.md for the integration snippets) ---- */
 import { venueSetFor, animFor } from "./round2/venues";
 import { hasFloors, buildingsFor, buildingDef, buildingZhById, floorDef, floorTalks, maxFloor, STAIR_UP_ID, STAIR_DOWN_ID } from "./round2/floors";
-import { SHOP_MENUS, SHOP_KIND_ZH, SHOP_KIND_EMOJI, shopMenu, defaultShopName, defaultFlatName, clampName, sanitizeShop, sanitizeFlat, shopFloorText, isVillageLoc, isStorefrontLoc, shopSyncPayload, flatSyncPayload, SHOP_NAME_MAX, type ShopState, type FlatState, type PlayerShop, type PlayerFlat } from "./round2/shops";
+import { SHOP_KIND_ZH, SHOP_KIND_EMOJI, shopMenu, defaultShopName, defaultFlatName, clampName, sanitizeShop, sanitizeFlat, shopFloorText, isVillageLoc, shopSyncPayload, flatSyncPayload, SHOP_NAME_MAX, type ShopState, type FlatState, type PlayerShop, type PlayerFlat } from "./round2/shops";
 import { adoptPet, interactWithPet, homecomingGreeting, tickPetDay, getActivePet, PET_STORAGE_KEY, serializePets, deserializePets, type PetsState, type InteractionKind } from "./round2/pets";
 import { buildNotice, feedStrayLocal, strayToAdoptInput, validateNotice, validateSnakeReport, validateFishingSpot, toMapMarkers, shopFlatMarkers } from "./round2/community";
 import { emptyEconomyState, economyDailyTick, buyUsedFurniture as buyUsedFurnitureLocal, buyCheapGood as buyCheapGoodLocal, resellUsedFurniture as resellUsedFurnitureLocal, postSubletListing, acceptSublet as acceptSubletLocal, postTradeTask as postTradeTaskLocal, searchTradeTasks, acceptTradeTask as acceptTradeTaskLocal, escrowTradeTask as escrowTradeTaskLocal, completeTradeTask as completeTradeTaskLocal, cancelTradeTask as cancelTradeTaskLocal, disputeTradeTask as disputeTradeTaskLocal, OVERSEAS_CATALOG, placeOverseasOrder as placeOverseasOrderLocal, payOverseasDuty as payOverseasDutyLocal, USED_FURNITURE, TRADE_TASK_EXAMPLES, type EconomyState, type TradeTask, type TradeTaskKind, type PlayerRef } from "./round2/economy";
@@ -50,9 +51,10 @@ import { advanceOrder, cancelOrder, courierTodaySummary, deliveryMenu, eatDelive
 import { emptyHouseLayout, loadHouseLayout, saveHouseLayout, validateHouseLayout, houseLayoutToPlacedFurn, HOUSE_FURN_CATALOG, HOUSE_ROOM_KINDS, addHouseRoom, placeHouseFurniture, removeHousePiece, type HouseLayout } from "./round2/house";
 import { startPatrol, stopPatrol, observe, stopObserving, getWatchers, isGameAvatarId } from "./round2/police";
 import { togglePhoneFullscreen } from "./round2/phone";
-import { voiceMode, setVoiceMode, VOICE_MODES, playNpcVoice } from "./round2/sounds";
+import { playNpcVoice } from "./round2/sounds";
 import { momentsAt, inBest, seawardAz, SCENIC_MOMENTS, type ScenicMoment } from "./scenic";
 import { LivehouseModal } from "./Livehouse";
+import { MusicMenu } from "./MusicMenu";
 import { drawOrigin, originById, tierOfIden, tierNow, TIERS, climbVerdict, randomNick, ORIGINS, type Origin } from "./origin";
 import { MetroMapModal } from "./MetroMap";
 import { PlacesMapModal } from "./PlacesMap";
@@ -598,11 +600,7 @@ if (gs.homeStyle) return `精装房 · ${gs.homeStyle}`;
 return gs.cityKey === "hz" ? "海边出租屋" : gs.cityKey === "hk" ? "深水埗唐楼" : "城中村出租屋";
 }
 function newPlayerId(): string {
-try {
-return crypto.randomUUID();
-} catch {
-return `p-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
-}
+return localPlayerId();
 }
 
 function computeResult(gs: GameState, reason: "done" | "debt") {
@@ -1069,7 +1067,6 @@ type VenueScene = { kind: "dine" | "shop" | "stay"; id: string };
 const [venueScene, setVenueScene] = useState<VenueScene | null>(null);
 /* round-9: the shop / flat whose interior the player is visiting (modal). */
 const [shopVisit, setShopVisit] = useState<PlayerShop | null>(null);
-const [flatVisit, setFlatVisit] = useState<PlayerFlat | null>(null);
 /* round-9: the open-shop / buy-flat draft in the 人生大事 fold. */
 const [shopDraft, setShopDraft] = useState<{ kind: string; locId: string; floor: number; building: string | null; name: string } | null>(null);
 const [flatDraft, setFlatDraft] = useState<{ locId: string; name: string } | null>(null);
@@ -2040,7 +2037,13 @@ return () => window.clearTimeout(tm);
 
 const saveLocal = (prof: Profile | null, state: GameState | null) => {
 try {
-if (prof && state) localStorage.setItem(LS_KEY, JSON.stringify({ profile: prof, gs: state}));
+let world2: unknown;
+try {
+const previous: unknown = JSON.parse(localStorage.getItem(LS_KEY) ?? "null");
+if (previous && typeof previous === "object" && !Array.isArray(previous)) world2 = (previous as Record<string, unknown>).world2;
+} catch { /* keep saving the legacy game even if its previous envelope is malformed */ }
+if (prof && state) localStorage.setItem(LS_KEY, JSON.stringify({ profile: prof, gs: state, ...(world2 ? { world2 } : {}) }));
+else if (world2) localStorage.setItem(LS_KEY, JSON.stringify({ world2 }));
 else localStorage.removeItem(LS_KEY);
 } catch { /* storage unavailable */}
 };
@@ -2082,12 +2085,15 @@ postFeedMut.mutate({ kind, text});
 /* ---------- presence heartbeat ---------- */
 const currentLocRef = useRef(currentLoc);
 currentLocRef.current = currentLoc;
+const serverBalanceAckRef = useRef<number | null>(null);
+const syncInFlightRef = useRef(false);
 const syncMut = useMutation({
 mutationFn: () => {
 const s = gsRef.current;
 const prof = profileRef.current;
 if (!s ||!prof) throw new Error("no game");
 return api.syncPresence({
+acknowledgedBalance: serverBalanceAckRef.current ?? undefined,
 device: deviceId() || undefined,
 playerId: prof.playerId,
 cityKey: s.cityKey,
@@ -2120,7 +2126,17 @@ for (const g of data.inbox ?? []) receiveGift(g);
    client never saw) must flow DOWN to the client — otherwise the next
    heartbeat proposes the client's stale lower balance and settleMoney reads
    the gap as spending and claws the grant back. */
-if (data.bank?.corrected) {
+if (data.bank?.serverAdjusted && typeof data.bank.money === "number" && gsRef.current) {
+  const before = gsRef.current.money;
+  const fix = data.bank.money;
+  serverBalanceAckRef.current = fix;
+  if (fix !== before) {
+    mutate((x) => { x.money = fix; });
+    showToast(fix > before
+      ? `💰 服务器账本同步到账 ¥${fix - before}。`
+      : `💳 服务器账本同步扣款 ¥${before - fix}。`);
+  }
+} else if (data.bank?.corrected) {
   const fix = data.bank.money;
   mutate((x) => { x.money = fix; });
   showToast(en ? "💳 Balance corrected to the server's books (earnings faster than the game allows were not counted)." : "💳 余额已按服务器账本校正：超出游戏节奏的进账没有入账。");
@@ -2130,6 +2146,7 @@ if (data.bank?.corrected) {
   mutate((x) => { x.money = fix; });
   showToast(en ? `💰 The server credited ${Y}${fix - before} to your wallet.` : `💰 服务器给你钱包里加了 ${Y}${fix - before}。`);
 }
+if (data.bank?.serverAdjusted === false && serverBalanceAckRef.current !== null) serverBalanceAckRef.current = null;
 /* round-9: the server till (visitors' purchases) rides the heartbeat. */
 if (typeof data.bank?.shopTill === "number") setServerShopTill(data.bank.shopTill);
 const s = gsRef.current;
@@ -2140,8 +2157,16 @@ const syncMutRef = useRef(syncMut);
 syncMutRef.current = syncMut;
 useEffect(() => {
 if (phase!== "game") return;
-syncMutRef.current.mutate();
-const t = window.setInterval(() => syncMutRef.current.mutate(), 6000);
+const syncOnce = () => {
+  // A location change re-runs this effect, and the 6 s timer can also fire
+  // while a slow response is pending. Serialize requests so multiple
+  // heartbeats cannot process the same unacknowledged server wallet change.
+  if (syncInFlightRef.current) return;
+  syncInFlightRef.current = true;
+  syncMutRef.current.mutate(undefined, { onSettled: () => { syncInFlightRef.current = false; } });
+};
+syncOnce();
+const t = window.setInterval(syncOnce, 6000);
 return () => window.clearInterval(t);
 }, [phase, currentLoc]);
 
@@ -6169,7 +6194,7 @@ return (
 </div>
 
 <div className={`mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[var(--line)] pt-2 text-[11px] font-bold${hudMore ? "" : " compact-hide"}`}>
-<span className="shrink-0 rounded-full border border-[var(--gold)] bg-[#fdf6da] px-2 py-0.5 font-black text-[#5c4a00]">🌐 峰会{s.cityKey === "sz" ? ` · ${s.day < 14 ? `还有 ${14 - s.day} 天` : s.day <= 19 ? "进行中" : "已结束"}` : " · 深圳 14–19 日"}</span>
+<span className="shrink-0 rounded-full border border-[var(--gold)] bg-[#fdf6da] px-2 py-0.5 font-black text-[#5c4a00]">🌐 {en ? "Summit" : "峰会"}{s.cityKey === "sz" ? ` · ${s.day < 14 ? (en ? `${14 - s.day} days left` : `还有 ${14 - s.day} 天`) : s.day <= 19 ? (en ? "In progress" : "进行中") : (en ? "Ended" : "已结束")}` : en ? " · Shenzhen · Nov 14–19" : " · 深圳 14–19 日"}</span>
 {s.cityKey === "sz" ? (
 <>
 <span className="shrink-0">任务 {(s.apecTasks ?? []).length}/{APEC_TASKS.length} · 打卡 {(s.apecCheckins ?? []).length}/3</span>
@@ -7814,28 +7839,15 @@ return (
 <button type="button" onClick={finishScenic} className="pointer-events-auto absolute right-3 top-[calc(9vh+10px)] rounded-full bg-black/55 px-3 py-1.5 text-xs font-black text-white">✕ {en ? "End" : "结束"}</button>
 </div> ); })()}
 {liveOpen && phase === "game" && <LivehouseModal en={en} token={accountToken()} playerId={profile?.playerId ?? ""} venue={en ? trText(locById(currentLoc).short) : locById(currentLoc).short} soundIsOn={soundIsOn} enableSound={() => { setSoundIsOn(true); setSound(true); }} onClose={() => setLiveOpen(false)} toast={showToast} openAccount={() => { setLiveOpen(false); setAccountOpen(true); }} openStore={() => { setLiveOpen(false); setStoreOpen(true); }} />}
-{musicOpen && <><button type="button" aria-label="关闭" onClick={() => setMusicOpen(false)} className="fixed inset-0 z-[58] cursor-default" /><div className="menu-pop fixed bottom-20 right-3 z-[59] max-h-[min(70vh,32rem)] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto p-1.5">
-<p className="px-2.5 py-1.5 text-[11px] font-black text-[var(--dim)]">🎵 {en ? "Background music" : "背景音乐"}</p>
-{MUSIC_PICKS.map((m) => <button key={m.id} type="button" onClick={() => { setMusicPick(m.id); setMusicSel(m.id); if (!soundIsOn) { setSoundIsOn(true); setSound(true); } setMusicOpen(false); showToast(en ? `🎵 Music: ${m.en}` : `🎵 背景音乐：${m.zh}`); }} className={`menu-item ${musicSel === m.id ? "bg-[var(--surface2)]" : ""}`}>{m.emoji} {en ? m.en : m.zh}{musicSel === m.id && <span className="ml-auto">✓</span>}</button>)}
-{(() => { const c = nowPlayingCredit(); if (!c) return null; return <p className="px-2.5 py-1 text-[10px] leading-snug text-[var(--dim)]">{en ? "Now playing: " : "正在播放："}{en ? c.en : c.zh}</p>; })()}
-<details className="border-t border-[var(--line)] px-2.5 py-1.5">
-<summary className="cursor-pointer text-[10px] font-black text-[var(--dim)]">{en ? "Track credits" : "曲目署名"}</summary>
-<ul className="mt-1 max-h-36 space-y-1 overflow-y-auto text-[10px] leading-snug text-[var(--dim)]">
-{MUSIC_CREDITS.map((c) => { const m = MUSIC_PICKS.find((p) => p.id === c.id); return <li key={c.id}><span className="font-black text-[var(--text)]">{m?.emoji} {en ? m?.en : m?.zh}</span><br />{en ? c.en : c.zh}</li>; })}
-{EXTRA_CREDITS.map((c) => <li key={c.id}>{en ? c.en : c.zh}</li>)}
-<li>{en ? "Sound effects: Mixkit — free for games, no credit required. Do not redistribute the raw files." : "音效：Mixkit，可免费放进游戏，不必署名。不要把原始文件单独再发出去。"}</li>
-</ul>
-</details>
-<button type="button" onClick={() => { setMusicOpen(false); setLiveOpen(true); }} className="menu-item">🎧 {en ? "Musicians' originals (Livehouse)" : "听音乐人的原创（Livehouse）"}</button>
-{/* round-2 (g S9): NPC voice mode + karaoke language */}
-<p className="px-2.5 pb-1 pt-2 text-[11px] font-black text-[var(--dim)]">🗣️ {en ? "NPC voices — everyone talks in a different tone" : "NPC 说话声调 · 每个人都不一样"}</p>
-{VOICE_MODES.map((v) => <button key={v.id} type="button" onClick={() => { setVoiceMode(v.id); showToast(en ? `Voice: ${v.en}` : `说话声：${v.zh}`); }} className={`menu-item ${voiceMode() === v.id ? "bg-[var(--surface2)]" : ""}`}>{en ? v.en : v.zh}{voiceMode() === v.id && <span className="ml-auto">✓</span>}</button>)}
-<p className="px-2.5 pb-1 pt-2 text-[11px] font-black text-[var(--dim)]">🎤 {en ? "Karaoke lyrics" : "K 歌歌词语言"}</p>
-<div className="flex gap-1 px-2.5 pb-2">
-<button type="button" onClick={() => { setKaraokeLang("cn"); showToast("K 歌歌词：中文"); }} className="flex-1 rounded-full border border-[var(--line)] py-1.5 text-xs font-black">中文歌词</button>
-<button type="button" onClick={() => { setKaraokeLang("en"); showToast("Karaoke lyrics: English"); }} className="flex-1 rounded-full border border-[var(--line)] py-1.5 text-xs font-black">English</button>
-</div>
-</div></>}
+{musicOpen && <MusicMenu en={en} musicSel={musicSel} onClose={() => setMusicOpen(false)}
+  onLivehouse={() => { setMusicOpen(false); setLiveOpen(true); }} showToast={showToast}
+  onSelect={(pick) => {
+    const track = MUSIC_PICKS.find((entry) => entry.id === pick);
+    setMusicPick(pick); setMusicSel(pick);
+    if (!soundIsOn) { setSoundIsOn(true); setSound(true); }
+    setMusicOpen(false);
+    if (track) showToast(en ? `🎵 Music: ${track.en}` : `🎵 背景音乐：${track.zh}`);
+  }} />}
 {/* round-9: shop interior — menu + buy. Payment goes to the shop's till
     (server buyFromShop), never straight to the owner's wallet. */}
 {shopVisit && phase === "game" && profile && (() => {

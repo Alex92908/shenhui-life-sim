@@ -29,6 +29,7 @@ interface StInfo {
 interface Props {
   cityKey: CityKey;
   fromLocId: string;
+  fromPosition?: { x: number; z: number };
   initialDest?: string | null;
   onClose: () => void;
   /** Ride the planned route from station `fromName` to station `toName`. */
@@ -37,7 +38,7 @@ interface Props {
   onLocate: (x: number, z: number, name: string) => void;
 }
 
-export function MetroMapModal({ cityKey, fromLocId, initialDest, onClose, onRide, onLocate }: Props) {
+export function MetroMapModal({ cityKey, fromLocId, fromPosition, initialDest, onClose, onRide, onLocate }: Props) {
   const locs = useMemo(() => getLocations(cityKey), [cityKey]);
   const lines = useMemo(() => metroLinesForCity(cityKey), [cityKey]);
 
@@ -62,14 +63,15 @@ export function MetroMapModal({ cityKey, fromLocId, initialDest, onClose, onRide
   const defaultOrigin = useMemo(() => {
     const direct = stations.find((s) => s.locId === fromLocId || stationLocId(s.name) === fromLocId);
     if (direct) return direct.name;
+    const from = fromPosition ?? fromLoc;
     let best: string | null = null;
     let bestD = Infinity;
     for (const s of stations) {
-      const d = Math.hypot(s.x - fromLoc.x, s.z - fromLoc.z);
+      const d = Math.hypot(s.x - from.x, s.z - from.z);
       if (d < bestD) { bestD = d; best = s.name; }
     }
     return best;
-  }, [stations, fromLocId, fromLoc]);
+  }, [stations, fromLocId, fromLoc, fromPosition]);
 
   const [originName, setOriginName] = useState<string | null>(defaultOrigin);
   const [destName, setDestName] = useState<string | null>(
@@ -216,7 +218,7 @@ export function MetroMapModal({ cityKey, fromLocId, initialDest, onClose, onRide
                   {hereRoute && (
                     <button type="button" aria-label={`从离我最近的${defaultOrigin}站出发去${destName}站`} onClick={() => onRide(defaultOrigin!, destName)} className="rounded-full border-2 border-[var(--accent)] px-3.5 py-2 text-xs font-black text-[var(--accent)]">从我这出发（最近站 {defaultOrigin}）→ {destName} · {hereRoute.summary} · ¥{hereRoute.fare}</button>
                   )}
-                  <span className="text-[11px] text-[var(--dim)]">{atOrigin ? "你就在起点站，点出发直接进站上车。" : `你现在在${fromLoc.name}：点出发会先走到「${originName}」站再上车。`}</span>
+                  <span className="text-[11px] text-[var(--dim)]">{fromPosition ? "在起点站附近可上车。未到站时，出发会先标记起点。" : atOrigin ? "你就在起点站，点出发直接进站上车。" : `你现在在${fromLoc.name}：点出发会先走到「${originName}」站再上车。`}</span>
                 </div>
               </div>
             ) : (

@@ -459,10 +459,10 @@ export const PHOTO_CREDITS: Record<string, PhotoCredit> = {
   "page": "https://commons.wikimedia.org/wiki/File:Chung_Ying_Street_Garden,_19_November_2024.jpg"
  }
 };
-/** Credit for an imported asset URL (Vite keeps the file name: …/place-xh1-[hash].jpg). */
+/** Credit for an imported asset URL (Vite keeps the file name: …/place-xh1-[hash].webp). */
 export function creditFor(url: string | undefined): PhotoCredit | null {
   if (!url) return null;
   const base = url.split("/").pop() ?? "";
-  const key = Object.keys(PHOTO_CREDITS).sort((a, b) => b.length - a.length).find((k) => base === `${k}.jpg` || base.startsWith(`${k}-`) || base.startsWith(`${k}.`));
+  const key = Object.keys(PHOTO_CREDITS).sort((a, b) => b.length - a.length).find((k) => base === `${k}.webp` || base.startsWith(`${k}-`) || base.startsWith(`${k}.`));
   return key ? PHOTO_CREDITS[key]! : null;
 }

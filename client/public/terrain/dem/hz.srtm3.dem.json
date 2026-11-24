@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "city": "hz",
+  "source": "NASA SRTM 1 arc-second Global (AWS elevation-tiles mirror)",
+  "license": "Public domain (US Government work)",
+  "bbox": {
+    "minLat": 22.45,
+    "maxLat": 23.85,
+    "minLon": 113.3,
+    "maxLon": 115.45
+  },
+  "origin": {
+    "lat": 22.54875,
+    "lon": 113.9515
+  },
+  "width": 2582,
+  "height": 1682,
+  "sampleSpacingArcsec": 3,
+  "sampleEncoding": "signed int16 big-endian meters; -32768 = void",
+  "compressedBytes": 4472577
+}

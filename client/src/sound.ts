@@ -82,6 +82,21 @@ export const SCENE_SFX_FILE: Record<SceneSfxId, string> = {
 export type TravelTone = "still" | "walk" | "metro";
 
 const KEY = "shhr-sound";
+let soundEnabled = (() => {
+  try { return localStorage.getItem(KEY) !== "0"; } catch { return true; }
+})();
+const BACKGROUND_KEY = "shhr-background-muted";
+let backgroundMuted = (() => {
+  try { return localStorage.getItem(BACKGROUND_KEY) === "1"; } catch { return false; }
+})();
+export function isBackgroundMuted(): boolean { return backgroundMuted; }
+export function setBackgroundMuted(muted: boolean) {
+  if (muted === backgroundMuted) return;
+  backgroundMuted = muted;
+  try { localStorage.setItem(BACKGROUND_KEY, muted ? "1" : "0"); } catch { /* storage unavailable */ }
+  if (muted) thunderEl?.pause();
+  restartScene();
+}
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let musicBus: GainNode | null = null;
@@ -91,7 +106,7 @@ let step = 0;
 let rain: AudioBufferSourceNode | null = null;
 let track: HTMLAudioElement | null = null;
 
-export function soundWanted(): boolean { try { return localStorage.getItem(KEY) !== "0"; } catch { return true; } }
+export function soundWanted(): boolean { return soundEnabled; }
 export function soundOn(): boolean { return !!ctx && ctx.state === "running" && soundWanted(); }
 
 function ensure(): AudioContext | null {
@@ -100,20 +115,30 @@ function ensure(): AudioContext | null {
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AC) return null;
   ctx = new AC();
-  master = ctx.createGain(); master.gain.value = 0.55; master.connect(ctx.destination);
+  master = ctx.createGain(); master.gain.value = soundEnabled ? 0.55 : 0; master.connect(ctx.destination);
   musicBus = ctx.createGain(); musicBus.gain.value = 0.32; musicBus.connect(master);
   return ctx;
 }
 
 /** call from a tap: turns sound on (and remembers it) or off */
 export function setSound(on: boolean) {
+  soundEnabled = on;
   try { localStorage.setItem(KEY, on ? "1" : "0"); } catch { /* storage unavailable */ }
+  if (ctx && master) {
+    master.gain.cancelScheduledValues(ctx.currentTime);
+    master.gain.setValueAtTime(on ? 0.55 : 0, ctx.currentTime);
+  }
   if (on) {
     const c = ensure();
     if (!c) return;
     if (c.state === "running") restartScene();
     else void c.resume().then(() => { if (soundWanted()) restartScene(); });
-  } else { silenceTrack(); stopMusic(); void ctx?.suspend(); }
+  } else {
+    silenceTrack();
+    stopMusic();
+    window.speechSynthesis?.cancel();
+    void ctx?.suspend();
+  }
 }
 /** a later tap (after reload) wakes a previously enabled sound */
 export function wakeSound() { if (soundWanted()) { const c = ensure(); if (c && c.state !== "running") void c.resume().then(restartScene); } }
@@ -261,6 +286,7 @@ interface WorldAudio {
   storm: boolean;
   karaoke: boolean;
   sceneSfx?: SceneSfxId;
+  playerFootsteps?: boolean;
 }
 let world: WorldAudio = { minute: 12 * 60, day: 1, month: 11, place: "street", travel: "still", storm: false, karaoke: false };
 let karaokeOn = false;
@@ -419,7 +445,7 @@ function stopMusic() {
 }
 function restartScene() {
   stopMusic();
-  if (!soundOn() || scene === "off" || track) { pauseAmbience(); return; }
+  if (!soundOn() || backgroundMuted || scene === "off" || track) { pauseAmbience(); return; }
   step = 0;
   if (scene === "rain" && !karaokeOn) startRain();
   if (!karaokeOn && !startBed(scene)) tick();
@@ -492,11 +518,19 @@ function ambiencePlan(): { url: string; gain: number }[] {
   if (world.sceneSfx) return one2(SCENE_SFX_FILE[world.sceneSfx], 0.4);
   // real rain (sounds2) instead of the old synth wind when it storms
   if (world.storm) return one2("sfx/nature/rain-real.mp3", 0.5);
-  if (travel === "walk") {
+  // World2 supplies actual footfalls from the character controller. Its
+  // street ambience has no continuous vehicle loop.
+  if (place === "street") {
+    const beds = world.playerFootsteps ? [] : [{ url: soundUrl("sfx/city/traffic-ambience.mp3"), gain: 0.26 }];
+    if (band === "night") beds.push({ url: soundUrl("sfx/nature/crickets-night.mp3"), gain: 0.22 });
+    else beds.push({ url: soundUrl("sfx/nature/birds-morning.mp3"), gain: 0.14 });
+    if (travel === "walk" && !world.playerFootsteps) beds.push({ url: soundUrl("sfx/city/footsteps.mp3"), gain: 0.42 });
+    return beds;
+  }
+  if (travel === "walk" && !world.playerFootsteps) {
     // ROUND-10 street mode: walking a real street you hear BOTH the
     // traffic hum and your own footsteps (two beds, not one or the
     // other); same for a crowd — murmur under the footsteps.
-    if (place === "street") return [{ url: soundUrl("sfx/city/traffic-ambience.mp3"), gain: 0.26 }, { url: soundUrl("sfx/city/footsteps.mp3"), gain: 0.42 }];
     if (place === "crowd" || place === "social") return [{ url: soundUrl("sfx/voices/crowd-murmur.mp3"), gain: 0.3 }, { url: soundUrl("sfx/city/footsteps.mp3"), gain: 0.38 }];
     return one("sfx/city/footsteps.mp3", 0.42);
   }
@@ -511,7 +545,6 @@ function ambiencePlan(): { url: string; gain: number }[] {
   if ((place === "park" || place === "mountain") && summer) return one("sfx/nature/cicadas.mp3", 0.36);
   if (place === "mountain") return one("sfx/nature/wind.mp3", 0.3);
   if (place === "park") return one("sfx/nature/birds-morning.mp3", 0.3);
-  if (place === "street") return one("sfx/city/traffic-ambience.mp3", 0.26);
   return [];
 }
 function pauseAmbience() {
@@ -522,7 +555,7 @@ function pauseAmbience() {
   ambKey = "";
 }
 function applyAmbience() {
-  if (!ctx || !master || !soundOn() || track) { pauseAmbience(); return; }
+  if (!ctx || !master || !soundOn() || backgroundMuted || track) { pauseAmbience(); return; }
   if (!ambBus) { ambBus = ctx.createGain(); ambBus.gain.value = 0.22; ambBus.connect(master); }
   if (musicBus) rampGain(musicBus, world.travel === "metro" && !karaokeOn ? 0.16 : 0.32, 0.45);
   const plan = ambiencePlan();
@@ -554,11 +587,11 @@ function stopThunder() {
   if (thunderTimer) { window.clearInterval(thunderTimer); thunderTimer = null; }
 }
 function syncThunder() {
-  const on = soundOn() && world.storm && !track && !karaokeOn;
+  const on = soundOn() && !backgroundMuted && world.storm && !track && !karaokeOn;
   if (!on) { stopThunder(); return; }
   if (thunderTimer) return;
   const boom = () => {
-    if (!soundOn() || !world.storm || !ctx || !master) return;
+    if (!soundOn() || backgroundMuted || !world.storm || !ctx || !master) return;
     if (!thunderEl) {
       thunderEl = new Audio();
       thunderEl.setAttribute("data-thunder", "1");
@@ -573,7 +606,7 @@ function syncThunder() {
   window.setTimeout(boom, 1600);
 }
 function ensureKaraokePlaying() {
-  if (!ctx || !musicBus || !karaokeOn) return;
+  if (!ctx || !musicBus || !karaokeOn || backgroundMuted) return;
   if (!karaokeEl) {
     karaokeEl = new Audio();
     karaokeEl.preload = "auto";
@@ -608,11 +641,12 @@ function stopKaraoke() {
   karaokeEl.pause();
   if (karaokeGain && ctx) karaokeGain.gain.setValueAtTime(0, ctx.currentTime);
 }
-export function setWorld(next: { scene: SoundScene; minute: number; day: number; month: number; place: PlaceTone; travel: TravelTone; storm: boolean; karaoke: boolean; sceneSfx?: SceneSfxId }) {
-  world = { minute: next.minute, day: next.day, month: next.month, place: next.place, travel: next.travel, storm: next.storm, karaoke: next.karaoke, sceneSfx: next.sceneSfx };
+export function setWorld(next: WorldAudio & { scene: SoundScene }) {
+  const { scene: nextScene, ...audio } = next;
+  world = audio;
   if (!next.karaoke && karaokeOn) stopKaraoke();
   karaokeOn = next.karaoke;
-  setScene(next.scene);
+  setScene(nextScene);
   if (karaokeOn) ensureKaraokePlaying();
   applyAmbience();
   syncThunder();
@@ -697,6 +731,10 @@ export function sfx(name: Sfx) {
   else if (name === "chime") { tone(NOTE(76), t, 0.6, "sine", 0.18, master, 0.005); tone(NOTE(72), t + 0.32, 0.9, "sine", 0.18, master, 0.005); } // synth fallback — the real metro-ding.mp3 (sounds2) plays via SFX2_FILE when it loads
   else if (name === "arrive") { for (const [i, n] of [72, 76, 79, 84].entries()) tone(NOTE(n), t + i * 0.09, 0.35, "triangle", 0.09, master, 0.005); }
   else if (name === "fail") { tone(NOTE(55), t, 0.25, "sawtooth", 0.05, master, 0.005); tone(NOTE(52), t + 0.16, 0.35, "sawtooth", 0.05, master, 0.005); }
+  else if (name === "horn") {
+    tone(395, t, 0.27, "triangle", 0.13, master, 0.015);
+    tone(494, t + 0.012, 0.25, "triangle", 0.085, master, 0.02);
+  }
   else if (name === "mahjong") { tone(NOTE(72), t, 0.08, "square", 0.06, master, 0.003); tone(NOTE(72), t + 0.11, 0.08, "square", 0.05, master, 0.003); } // synth knock — MAHJONG_SFX_FILE is still null, see the placeholder above
 }
 
@@ -723,3 +761,113 @@ export function stopTrack() {
   restartScene();
 }
 export function trackPlaying(): boolean { return !!track && !track.paused; }
+
+export function playVehicleImpact(severity: number) {
+  if (!soundOn() || !ctx || !master) return;
+  const now = ctx.currentTime;
+  const strength = Math.min(1, severity / 7);
+  tone(66 - 19 * strength, now, 0.19 + strength * 0.1, "triangle", 0.22 * strength, master, 0.004);
+  noiseHit(now + 0.012, 0.09 + strength * 0.09, 0.11 * strength, 280 + strength * 550);
+}
+
+const FOOTSTEP_OFFSETS = [0, 0.49, 0.94, 1.43] as const;
+let footstepBuffer: AudioBuffer | undefined;
+let loadingFootsteps: Promise<void> | undefined;
+let footstepIndex = 0;
+export function playPlayerFootstep(running: boolean) {
+  if (!ctx || !master || !soundOn()) return;
+  if (!footstepBuffer) {
+    const audio = ctx;
+    loadingFootsteps ??= fetch(soundUrl("sfx/city/footsteps.mp3"))
+      .then((response) => {
+        if (!response.ok) throw new Error("Footstep sample unavailable");
+        return response.arrayBuffer();
+      })
+      .then((bytes) => audio.decodeAudioData(bytes))
+      .then((buffer) => { footstepBuffer = buffer; })
+      .catch(() => {});
+    return;
+  }
+  const step = ctx.createBufferSource();
+  const gain = ctx.createGain();
+  const now = ctx.currentTime;
+  step.buffer = footstepBuffer;
+  step.playbackRate.value = (running ? 1.15 : 1.0) + (footstepIndex % 2) * 0.035;
+  const offset = FOOTSTEP_OFFSETS[footstepIndex++ % FOOTSTEP_OFFSETS.length]!;
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(running ? 0.52 : 0.39, now + 0.01);
+  gain.gain.linearRampToValueAtTime(0, now + 0.18);
+  step.connect(gain).connect(master);
+  step.onended = () => { step.disconnect(); gain.disconnect(); };
+  step.start(now, offset, 0.21);
+}
+
+type TransportSound = "car" | "motorcycle" | "electric" | "bicycle" | "helicopter" | "plane" | "rail" | "boat";
+
+/** One reusable voice for each transport source, on the application's mute bus. */
+export function createTransportAudio() {
+  let voice: { kind: TransportSound; engine: OscillatorNode; harmonic: OscillatorNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
+  let nextUpdate = 0;
+  let nextClick = 0;
+  const dispose = () => {
+    if (!voice) return;
+    voice.engine.stop();
+    voice.harmonic.stop();
+    voice.gain.disconnect();
+    voice = null;
+  };
+  return {
+    update(kind: TransportSound | null, speedKmh: number, volume = 1) {
+      if (!ctx || !master || !soundOn() || kind === null || volume < 0.002) {
+        dispose();
+        return;
+      }
+      const now = ctx.currentTime;
+      if (kind === "bicycle") {
+        dispose();
+        if (speedKmh < 1 || now < nextClick) return;
+        nextClick = now + Math.max(0.06, 0.25 - speedKmh / 125);
+        noiseHit(now, 0.019, 0.032 * volume, 2400);
+        return;
+      }
+      if (voice?.kind !== kind) {
+        dispose();
+        const engine = ctx.createOscillator();
+        engine.type = kind === "electric" || kind === "plane" ? "sine" : "triangle";
+        const harmonic = ctx.createOscillator();
+        harmonic.type = kind === "car" || kind === "motorcycle" || kind === "rail" ? "sawtooth" : "triangle";
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.Q.value = 0.36;
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        engine.connect(filter);
+        harmonic.connect(filter);
+        filter.connect(gain);
+        gain.connect(master);
+        engine.start();
+        harmonic.start();
+        voice = { kind, engine, harmonic, filter, gain };
+        nextUpdate = 0;
+      }
+      if (now < nextUpdate) return;
+      nextUpdate = now + 0.045;
+      const speed = Math.min(160, Math.max(0, speedKmh));
+      const base = kind === "motorcycle" ? 48 + speed * 1.7
+        : kind === "electric" ? 82 + speed * 3.1
+        : kind === "helicopter" ? 23 + speed * 0.065
+        : kind === "plane" ? 67 + speed * 0.16
+        : kind === "boat" ? 29 + speed * 0.55
+        : kind === "rail" ? 35 + speed * 1.05
+        : 33 + speed * 1.15;
+      voice.engine.frequency.setTargetAtTime(base, now, 0.08);
+      voice.harmonic.frequency.setTargetAtTime(base * (kind === "helicopter" ? 2.03 : 2.01), now, 0.08);
+      voice.filter.frequency.setTargetAtTime(kind === "electric" ? 310 + speed * 7 : 165 + speed * 5, now, 0.1);
+      const electric = kind === "electric";
+      const idle = electric ? 0 : kind === "car" || kind === "motorcycle" ? 0.14 : 0.38;
+      const load = idle + (1 - idle) * Math.min(1, speed / 72);
+      voice.gain.gain.setTargetAtTime(volume * (electric ? 0.033 : 0.065) * load, now, 0.16);
+    },
+    dispose,
+  };
+}

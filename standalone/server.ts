@@ -8,13 +8,14 @@
 // friends on your LAN join the shared world), DB_PATH (default
 // standalone/data/app.db), WEATHER=off to skip the live weather lookup.
 import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { createClient } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { dirname, extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
@@ -28,6 +29,8 @@ const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? "127.0.0.1";
 const DB_PATH = resolve(process.env.DB_PATH ?? join(HERE, "data", "app.db"));
 const DIST = join(HERE, "dist");
+const FULL_CITY_TILE_DIR = resolve(process.env.FULL_CITY_TILE_DIR ?? join(HERE, "../client/public/world2/cities/full/tiles"));
+const WORLD_ASSET_DIR = resolve(process.env.WORLD_ASSET_DIR ?? join(HERE, "../client/public"));
 const MIGRATIONS = join(HERE, "..", "drizzle");
 
 /* ---- database + migrations (the same drizzle/*.sql files Muse applies) ---- */
@@ -47,7 +50,8 @@ for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sor
   })();
   console.log(`[db] applied ${file}`);
 }
-const db = drizzle(sqlite, { schema });
+sqlite.close();
+const db = drizzle(createClient({ url: pathToFileURL(DB_PATH).href }), { schema });
 
 const ctx: Ctx = {
   db: (() => db) as Ctx["db"],
@@ -72,6 +76,8 @@ const MIME: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".mp3": "audio/mpeg",
+  ".glb": "model/gltf-binary",
 };
 
 const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -190,7 +196,61 @@ async function handleAction(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+function serveFullCityTile(req: IncomingMessage, res: ServerResponse): boolean {
+  let urlPath: string;
+  try { urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]!); }
+  catch { res.writeHead(400); res.end(); return true; }
+  const prefix = "/world2/cities/full/tiles/";
+  if (!urlPath.startsWith(prefix)) return false;
+  const filename = urlPath.slice(prefix.length);
+  if (!/^(-?\d+)_(-?\d+)\.json\.gz$/.test(filename)) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("not found"); return true;
+  }
+  const file = join(FULL_CITY_TILE_DIR, filename);
+  if (!existsSync(file) || statSync(file).isDirectory()) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("not found"); return true;
+  }
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "content-encoding": "gzip",
+    "content-length": statSync(file).size,
+    "cache-control": "public, max-age=31536000, immutable",
+    vary: "accept-encoding",
+  };
+  res.writeHead(200, headers);
+  if (req.method === "HEAD") res.end();
+  else createReadStream(file).pipe(res);
+  return true;
+}
+
+/** Large optional public resources stay outside dist and are fetched on demand. */
+function serveWorldAsset(req: IncomingMessage, res: ServerResponse): boolean {
+  let urlPath: string;
+  try { urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]!); }
+  catch { res.writeHead(400); res.end(); return true; }
+  if (!/^\/(music|models|terrain|world2\/cities)\//.test(urlPath)) return false;
+  const file = resolve(WORLD_ASSET_DIR, `.${urlPath}`);
+  if (file !== WORLD_ASSET_DIR && !file.startsWith(`${WORLD_ASSET_DIR}${sep}`)) {
+    res.writeHead(400); res.end(); return true;
+  }
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("world asset not found"); return true;
+  }
+  const info = statSync(file);
+  res.writeHead(200, {
+    "content-type": MIME[extname(file)] ?? "application/octet-stream",
+    "content-length": info.size,
+    "cache-control": "public, max-age=3600",
+    vary: "accept-encoding",
+  });
+  if (req.method === "HEAD") res.end();
+  else createReadStream(file).pipe(res);
+  return true;
+}
+
 function serveStatic(req: IncomingMessage, res: ServerResponse) {
+  if (serveFullCityTile(req, res)) return;
+  if (serveWorldAsset(req, res)) return;
   if (!existsSync(DIST)) {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     res.end("还没有构建客户端：先运行 npm run build，或用 npm run dev 开发模式。");

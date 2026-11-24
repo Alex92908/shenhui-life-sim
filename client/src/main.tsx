@@ -1,12 +1,13 @@
 import { spaceQueryClient } from "@hatch/space-sdk/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Component, StrictMode, type ReactNode } from "react";
+import { Component, StrictMode, Suspense, lazy, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App, LS_KEY } from "./App";
 import { AdminPage } from "./Admin";
-import { World2App } from "./world2/World2App";
 import { installErrorReporting, reportCrash } from "./analytics";
 import "./theme.css";
+
+const World2App = lazy(() => import("./world2/World2App").then((module) => ({ default: module.World2App })));
 
 // The game is a full-window app: a trackpad pinch (ctrl+wheel in Chrome /
 // Edge / Firefox, gesture events in Safari) must not magnify the page — the
@@ -19,8 +20,8 @@ for (const t of ["gesturestart", "gesturechange"]) document.addEventListener(t, 
 installErrorReporting();
 /* 运营后台：网址后面加 #admin 打开（需要服务器上设置的 ADMIN_TOKEN） */
 const isAdminPage = window.location.hash === "#admin";
-/* 2.0 深圳切片：网址后面加 #world2 打开（Stage 1，不动 1.0 启动页） */
-const isWorld2 = window.location.hash === "#world2";
+/* 2.0 深圳街区是默认入口；旧版大地图仍可通过 #legacy 打开。 */
+const isWorld2 = window.location.hash !== "#legacy";
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
 if (!rootEl) {
@@ -82,7 +83,11 @@ createRoot(rootEl).render(
     <QueryClientProvider client={spaceQueryClient}>
       <div className="hatch-space-root" data-hatch-space-root>
         <RootErrorBoundary>
-          {isAdminPage ? <AdminPage /> : isWorld2 ? <World2App /> : <App />}
+          {isAdminPage ? <AdminPage /> : isWorld2 ? (
+            <Suspense fallback={<div style={{ minHeight: "100dvh", display: "grid", placeItems: "center", background: "#171a1c", color: "#fff", font: "600 16px system-ui" }}>正在载入湾区 3D 世界…</div>}>
+              <World2App />
+            </Suspense>
+          ) : <App />}
         </RootErrorBoundary>
       </div>
     </QueryClientProvider>

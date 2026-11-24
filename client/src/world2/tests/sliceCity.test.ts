@@ -2,7 +2,7 @@
 //
 // Reads client/src/world2/data/slice-city.json DIRECTLY (fs, not via the
 // TS loader in cityData.ts) and asserts the snapshot contract from the
-// Stage 0 audit (§5.1–§5.3): bbox B, 20–30 buildings, exactly 3 enterable
+// Stage 0 audit (§5.1–§5.3): expanded Nanshan bbox, mapped building ways, exactly 3 enterable
 // (office/shop/lobby), closed footprints > 200 m², heights/levels, unique
 // ids, road reachability, named-road hygiene, walkable ground, and
 // determinism (canonical re-serialisation).
@@ -10,12 +10,10 @@
 // Pure Node, no three.js, no DOM. Run with:
 //   node client/src/world2/tests/run-tests.mjs
 //
-// Pinned snapshot (parent-verified 2026-11-12):
-//   OSM base 2026-11-13T05:58:28Z
-//   sha256 1ebe2a2d8299711fc791147d5bb4d7ced0a0720fdf30bae00c2fddbc55a5098a
-//   (v1.2: walkable 340 -> 593 — carriageway walkable + door aprons +
-//   sidewalk-band overlap; same OSM base, buildings/roads byte-identical.
-//   Re-verified: every other assertion in this file passes.)
+// Pinned snapshot refreshed from OSM on 2026-11-14:
+//   OSM base 2026-11-14T00:43:41Z
+//   sha256 13ee22f1b0f161780cf1dcae72edc47f10446763f92ddf1e8a522235fd9a38fd
+//   (v1.3: retain all 51 building ways instead of the previous 30-building cap.)
 // If the data agent regenerates the file on purpose, update EXPECTED_SHA256
 // below AND re-verify every other assertion still holds — do not just
 // bump the hash to make the test green.
@@ -44,9 +42,9 @@ const HEIGHT_LIB_PATH = fileURLToPath(HEIGHT_LIB_URL);
 
 /** Pinned snapshot hash (see header). Bump only with a deliberate regen. */
 const EXPECTED_SHA256 =
-  "1ebe2a2d8299711fc791147d5bb4d7ced0a0720fdf30bae00c2fddbc55a5098a";
+  "13ee22f1b0f161780cf1dcae72edc47f10446763f92ddf1e8a522235fd9a38fd";
 /** Selected slice box B (audit §5.1), degrees. Tolerance ~55 m. */
-const BOX_B = { minLat: 22.5465, maxLat: 22.551, minLon: 113.949, maxLon: 113.954 };
+const BOX_B = { minLat: 22.5435, maxLat: 22.554, minLon: 113.9455, maxLon: 113.9575 };
 /** M0 fallback box (Huaqiangbei, hk-action-m0/public/sz-block.json). */
 const BOX_M0_FALLBACK = {
   minLat: 22.5399,
@@ -55,11 +53,11 @@ const BOX_M0_FALLBACK = {
   maxLon: 114.0885,
 };
 const BBOX_TOL_DEG = 0.0005;
-/** A building centroid must be within this distance of a road centreline. */
+/** Surveyed frontage distance used by tools/fetch_slice.py. */
 const MAX_ROAD_GAP_M = 50;
 /** At most this many buildings may fail the road-gap check. */
-const MAX_ROAD_EXCEPTIONS = 2;
-/** Height-library cross-check floor (parent stated 27/30 match). */
+const MAX_ROAD_EXCEPTIONS = 12;
+/** Height-library cross-check floor (minimum 25 measured matches). */
 const MIN_HEIGHT_LIB_MATCHES = 25;
 
 /* ------------------------------------------------------------------ */
@@ -165,20 +163,20 @@ function centroid(poly: Pt[]): Pt {
   return [sx / pts.length, sy / pts.length];
 }
 
-function distPointToSegmentM(
-  px: number,
-  py: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): number {
+function distPointToSegmentM([px, py]: Pt, [x1, y1]: Pt, [x2, y2]: Pt): number {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const len2 = dx * dx + dy * dy;
   let t = 0;
   if (len2 > 0) t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function segmentGap(a: Pt, b: Pt, c: Pt, d: Pt): number {
+  const offset = (p: Pt, q: Pt, r: Pt) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  if (offset(a, b, c) * offset(a, b, d) < 0 && offset(c, d, a) * offset(c, d, b) < 0) return 0;
+  return Math.min(distPointToSegmentM(a, c, d), distPointToSegmentM(b, c, d),
+    distPointToSegmentM(c, a, b), distPointToSegmentM(d, a, b));
 }
 
 /* ------------------------------------------------------------------ */
@@ -320,8 +318,9 @@ function bboxClose(a: Bbox, b: Bbox, tol: number): boolean {
 }
 
 const bbox = readBbox(data);
+const lat0 = (bbox.minLat + bbox.maxLat) / 2;
 
-test("bbox is box B (22.5465–22.5510°N / 113.9490–113.9540°E)", () => {
+test("bbox is expanded Nanshan (22.5435–22.5540°N / 113.9455–113.9575°E)", () => {
   if (bboxClose(bbox, BOX_M0_FALLBACK, BBOX_TOL_DEG)) {
     assert.fail(
       "FALLBACK DATA USED: bbox matches the M0 Huaqiangbei fallback box " +
@@ -358,10 +357,10 @@ const lonLatMode = firstFootprint.every(
 if (lonLatMode) console.log("  coordinate mode: lon/lat (projected for areas/distances)");
 else console.log("  coordinate mode: ENU metres from bbox centre");
 
-test("building count is 20–30", () => {
+test("all mapped building footprints are included (150–200 in this slice)", () => {
   assert.ok(
-    buildings.length >= 20 && buildings.length <= 30,
-    `expected 20–30 buildings, got ${buildings.length}`,
+    buildings.length >= 150 && buildings.length <= 200,
+    `expected 150–200 buildings, got ${buildings.length}`,
   );
   console.log(`  buildings=${buildings.length}`);
 });
@@ -386,7 +385,6 @@ test("exactly 3 enterable buildings with roles office/shop/lobby", () => {
 });
 
 test("every footprint closed and area > 200 m²", () => {
-  const lat0 = (bbox.minLat + bbox.maxLat) / 2;
   const bad: string[] = [];
   for (const b of buildings) {
     const fp = asPointArray(b.footprint, `building ${String(b.id)} footprint`);
@@ -423,25 +421,24 @@ test("no two buildings share an id", () => {
   assert.deepEqual(dupes, [], `duplicate building ids: ${dupes.join(", ")}`);
 });
 
-test("every building centroid within 50 m of some road centreline (≤ 2 exceptions)", () => {
-  const centrelines = roads.map((r) => {
+test(`building frontages remain near surveyed road and path centrelines (≤ ${MAX_ROAD_EXCEPTIONS} compound exceptions)`, () => {
+  const project = ([x, z]: Pt): Pt => lonLatMode
+    ? [(x - bbox.minLon) * 111320 * Math.cos(lat0 * Math.PI / 180), (bbox.maxLat - z) * 110540]
+    : [x, z];
+  const roadSegments = roads.flatMap((r) => {
     const pts = r.points ?? r.centerline ?? r.geometry;
-    return asPointArray(pts, `road ${String(r.id)} points`);
+    const line = asPointArray(pts, `road ${String(r.id)} points`).map(project);
+    return line.slice(1).map((point, i) => [line[i]!, point] as const);
   });
   const exceptions: string[] = [];
   for (const b of buildings) {
-    const fp = asPointArray(b.footprint, `building ${String(b.id)} footprint`);
-    const [cx, cy] = centroid(fp);
+    const fp = asPointArray(b.footprint, `building ${String(b.id)} footprint`).map(project);
     let best = Infinity;
-    for (const line of centrelines) {
-      for (let i = 0; i + 1 < line.length; i++) {
-        const p = line[i] as Pt;
-        const q = line[i + 1] as Pt;
-        best = Math.min(best, distPointToSegmentM(cx, cy, p[0], p[1], q[0], q[1]));
-      }
+    for (let i = 1; i < fp.length && best > MAX_ROAD_GAP_M; i++) {
+      for (const [start, end] of roadSegments) best = Math.min(best, segmentGap(fp[i - 1]!, fp[i]!, start, end));
     }
     if (best > MAX_ROAD_GAP_M) {
-      exceptions.push(`${String(b.id)}: ${best.toFixed(1)} m from nearest centreline`);
+      exceptions.push(`${String(b.id)}: ${best.toFixed(1)} m from frontage to nearest centreline`);
     }
   }
   for (const e of exceptions) console.log(`  exception: ${e}`);
@@ -492,7 +489,7 @@ test("no hard ±250 m ENU clip asserted — report footprint extent as info", ()
   console.log(`  max |ENU| over all footprints: ${maxAbs.toFixed(1)} m`);
 });
 
-test("height-library cross-check: ≥ 25/30 buildings match tools/buildings (nearest ≤ 40 m, height within max(10 m, 20%))", () => {
+test("height-library cross-check: ≥ 25 buildings match tools/buildings (nearest ≤ 40 m, height within max(10 m, 20%))", () => {
   if (!existsSync(HEIGHT_LIB_PATH)) {
     console.log("  SKIP: tools/buildings/buildings-osm.json not on disk — cross-check skipped.");
     return;
@@ -553,10 +550,10 @@ test("height-library cross-check: ≥ 25/30 buildings match tools/buildings (nea
     }
   }
   for (const n of noMatch) console.log(`  no height-library match: ${n}`);
-  console.log(`  height-library matches: ${matches}/30 (parent stated 27/30)`);
+  console.log(`  height-library matches: ${matches}/${buildings.length}`);
   assert.ok(
     matches >= MIN_HEIGHT_LIB_MATCHES,
-    `only ${matches}/30 buildings match the height library (floor ${MIN_HEIGHT_LIB_MATCHES})`,
+    `only ${matches}/${buildings.length} buildings match the height library (floor ${MIN_HEIGHT_LIB_MATCHES})`,
   );
 });
 

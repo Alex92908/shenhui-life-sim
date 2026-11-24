@@ -17,9 +17,9 @@
 import * as THREE from "three";
 import {
   buildCityData, generateChunkData, buildChunkPayload, payloadTransferables, ROAD_W,
-  type ChunkCityData, type PlayerBuildingData,
+  type ChunkCityData, type PlayerBuildingData, type LandmarksFactory,
 } from "./chunks";
-import { createLandmarks, type LandmarksFactory } from "./landmarks";
+import { createLandmarks } from "./landmarks";
 import { ROADS } from "./roads";
 import type { CityKey } from "./data";
 
@@ -54,6 +54,6 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
     const data = generateChunkData(cityData, msg.key, msg.playerBuildings);
     const payload = buildChunkPayload(data, { cityKey: cityData.cityKey, landmarks, locById: cityData.locById });
     const transfer = payloadTransferables(payload);
-    self.postMessage({ type: "built", key: msg.key, buildId: msg.buildId, payload }, transfer);
+    self.postMessage({ type: "built", key: msg.key, buildId: msg.buildId, payload }, { transfer });
   }
 };

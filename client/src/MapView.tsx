@@ -30,7 +30,6 @@ import { AREA_LABELS } from "./areas";
 import { ACCESSORIES, HAIRS } from "./living";
 import { makeFigure, faceSpecFor, addAccessory, disposeGroup, type FaceSpec } from "./figure";
 import { activitiesAt } from "./activities";
-import { SKYLINE } from "./skyline";
 import * as TSZ from "./terrain-sz";
 import * as THZ from "./terrain-hz";
 import * as THK from "./terrain-hk";
@@ -42,8 +41,9 @@ import { COMMUNITY_PIN_COLOR, type CommunityMapMarker } from "./round2/community
 import { PET_MODEL, stepPetFollow, type Pet, type PetRuntime } from "./round2/pets";
 import { makePostFx, type PostFx } from "./postfx";
 import { makeDesktopFx, applyWetShader, type DesktopFx } from "./round2/desktopfx";
-import { getLang } from "./i18n";
+import { getLang, trText } from "./i18n";
 const tt = (zh: string, en: string) => (getLang() === "zh" ? zh : en);
+const mapText = (zh: string, english?: string) => getLang() === "zh" ? zh : (english || LOC_EN[zh] || trText(zh));
 
 export interface RemotePlayer {
   id: string;
@@ -68,6 +68,8 @@ export function faceKeyFor(faceSpec: FaceSpec | null | undefined, faceSeed: stri
 interface Props {
   cityKey: CityKey;
   selfLocId: string;
+  /** Street-world overview uses the live player position on this miniature. */
+  streetOverview?: { position: { x: number; z: number }; waypoint?: { x: number; z: number; name: string }; onReturn: () => void; onFps: (fps: number) => void };
   /** 省电画质（手机 / 低配）：1x 像素、无阴影、无后期、树更少。只在建图时读取。 */
   lite?: boolean;
   /** A/B map mode: "city" frames the whole city (A); "follow" keeps the camera close on you with the minimap always on (B) */
@@ -289,14 +291,11 @@ const LAND = 0.6; // land deck height; buildings sit on it
 const WORLD = { x: 38, zn: -22, zs: 24 };
 
 /* ---- camera framing ----
-   The miniature spans x −38…38 and z −22…~17 (coast). Desktop "whole city"
-   uses contain: the distance at which every place fits. A phone is too
-   small for that — contain zooms out until the city is a postage stamp
-   in a void. Phones use fill instead, the way Apple Maps and Google Maps
-   do: a neighbourhood around you runs to the edges of the glass, and you
-   pinch out if you want the whole city. CAM_POL is flatter than the old
-   0.92 so the foreground water strip stays a strip. */
-const CAM_POL = 0.68;
+   The miniature spans x −38…38 and z −22…~17 (coast). The city map is the
+   default view on every screen; fit closely enough that the city fills the
+   viewport while retaining a small edge margin. Phones can still pinch into
+   a neighbourhood or tap 街景 to enter street-level play. */
+const CAM_POL = 0.54;
 const LAND_CX = 0;
 const LAND_CZ = -2.5;
 /* each city is framed on where its places are (not the whole 76×46 board):
@@ -850,12 +849,9 @@ export function MapView(p: Props) {
   const playerPickMeshesRef = useRef<THREE.Object3D[]>([]);
   const propsRef = useRef(p);
   propsRef.current = p;
-  /* ROUND-10: street mode is the primary play view; the top-down map is
-     the navigation / minimap layer ("这个反而有点像是小地图"). Desktop
-     starts on the street (the player lives there); phones and lite mode
-     keep the map as the default, where touch steering is weaker. One
-     constant to flip if the default ever wants to change. */
-  const streetDefault = !p.lite && typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer:fine)").matches;
+  /* Preserve 1.0's whole-city bird's-eye as the first screen. Street view
+     remains a deliberate mode switch, so desktop and mobile start alike. */
+  const streetDefault = false;
   const camRef = useRef({ az: 0, pol: CAM_POL, dist: 46, distCur: 46, tx: LAND_CX, tz: LAND_CZ, lastUser: 0, cut: 0 });
   /* Distance that fills the current canvas, recomputed on every resize;
      while autoFit is on (initially, after ⌂ reset, and whenever the
@@ -872,6 +868,10 @@ export function MapView(p: Props) {
      covering the city; remembered per browser. */
   type LabelDensity = "few" | "normal" | "all";
   const [labelDensity, setLabelDensity] = useState<LabelDensity>(() => {
+    // The 2.0 atlas is explicitly a city overview, so start with the same
+    // full landmark labeling the 1.0 city map used. The normal street map
+    // still respects the user's saved density preference.
+    if (p.streetOverview) return "all";
     try { const v = localStorage.getItem("shhr-labels"); if (v === "few" || v === "normal" || v === "all") return v; } catch { /* default */ }
     return typeof window !== "undefined" && (window.innerWidth < 640 || window.innerHeight < 500) ? "few" : "normal"; // a phone screen fits far fewer names
   });
@@ -963,9 +963,14 @@ export function MapView(p: Props) {
     if (clickMarkerRef.current) clickMarkerRef.current.visible = false;
   }, [p.selfLocId, p.cityKey]);
   useEffect(() => {
+    const waypoint = p.streetOverview?.waypoint;
+    if (!p.pinLocId && waypoint) {
+      pinRef.current = { id: "world2-waypoint", ...waypoint };
+      return;
+    }
     const l = p.pinLocId ? resolveLoc(p.cityKey, p.pinLocId) : undefined;
     pinRef.current = l && p.pinLocId ? { id: p.pinLocId, x: l.x, z: l.z, name: document.documentElement.lang === "en" ? (LOC_EN[l.name] ?? l.name) : l.name } : null;
-  }, [p.pinLocId, p.cityKey]);
+  }, [p.pinLocId, p.cityKey, p.streetOverview?.waypoint?.name, p.streetOverview?.waypoint?.x, p.streetOverview?.waypoint?.z]);
   /* B mode: the camera rides close behind you (about a third of the whole-city distance) */
   const FOLLOW_K = 0.34;
   const followRef = useRef(p.mapMode === "follow");
@@ -976,7 +981,7 @@ export function MapView(p: Props) {
      around you (fill) so the buildings reach the edges of the glass. */
   const baseDist = () => {
     const contain = fitDistRef.current || 46;
-    if (!compactRef.current) return Math.max(16, contain * (followRef.current ? FOLLOW_K : 1));
+    if (propsRef.current.streetOverview || !compactRef.current) return Math.max(16, contain * (followRef.current ? FOLLOW_K : 1));
     const fill = fillDistRef.current || 28;
     return followRef.current ? Math.max(14, fill * 0.72) : fill;
   };
@@ -2147,8 +2152,8 @@ export function MapView(p: Props) {
       id: b.id, kind: b.kind, locId: b.locId, name: b.name, color: b.color,
     }));
     const selfLoc = propsRef.current.selfLocId ? resolveLoc(cityKey, propsRef.current.selfLocId) : undefined;
-    const px0 = selfLoc?.x ?? 0;
-    const pz0 = selfLoc?.z ?? 0;
+    const px0 = propsRef.current.streetOverview?.position.x ?? selfLoc?.x ?? 0;
+    const pz0 = propsRef.current.streetOverview?.position.z ?? selfLoc?.z ?? 0;
     manager.buildNow(chunkKeyOf(px0, pz0));
     if (streetRef.current) manager.syncStreet(px0, pz0);
     else manager.loadAll(px0, pz0);
@@ -2613,11 +2618,13 @@ export function MapView(p: Props) {
       b.setAttribute("aria-label", `前往${l.name}`);
       // scenic spots and Summit venues carry their English name under the
       // Chinese one, so a visiting Summit guest can read the city off the map
-      const en = LOC_EN[l.name];
+      const en = mapText(l.short, LOC_EN[l.name]);
       if (en && (l.type === "scenic" || l.type === "fun" || l.type === "apec")) {
-        b.innerHTML = `${l.emoji} ${l.short}<br><span style="font-size:8.5px;font-weight:600;opacity:.62;letter-spacing:.02em">${en}</span>`;
+        b.innerHTML = getLang() === "en"
+          ? `${l.emoji} ${en}`
+          : `${l.emoji} ${l.short}<br><span style="font-size:8.5px;font-weight:600;opacity:.62;letter-spacing:.02em">${en}</span>`;
       } else {
-        b.textContent = `${l.emoji} ${l.short}`;
+        b.textContent = `${l.emoji} ${mapText(l.short, LOC_EN[l.name])}`;
       }
       b.style.cssText =
         "position:absolute;left:0;top:0;transform:translate(-50%,-100%);white-space:nowrap;pointer-events:auto;cursor:pointer;font:700 11px 'Noto Sans SC',sans-serif;line-height:1.3;padding:3px 8px;border-radius:10px;border:1px solid rgba(20,26,32,.55);background:rgba(255,253,248,.93);color:#14202b;box-shadow:0 1px 4px rgba(10,20,30,.25);";
@@ -2652,7 +2659,7 @@ export function MapView(p: Props) {
       if (!r.name || r.lx === undefined || r.lz === undefined) continue;
       const d = mkChip(
         "",
-        r.name,
+        mapText(r.name),
       );
       d.style.cssText += "font:700 10px 'Noto Sans SC',sans-serif;letter-spacing:.18em;color:rgba(255,255,255,.92);text-shadow:0 1px 3px rgba(10,20,30,.8);";
       const lx = r.lx;
@@ -2664,8 +2671,9 @@ export function MapView(p: Props) {
     // woods between game places belong to real neighbourhoods
     for (const a of AREA_LABELS) {
       if (a.c !== cityKey) continue;
-      const d = mkChip("", a.k === "big" ? `🏘️ ${a.n}` : a.n);
-      d.title = `${a.n} · ${a.k === "big" ? "街道 / 片区" : "社区 / 村"}（居民楼、城中村和绿地）`;
+      const areaName = mapText(a.n, a.e ?? undefined);
+      const d = mkChip("", a.k === "big" ? `🏘️ ${areaName}` : areaName);
+      d.title = getLang() === "en" ? `${areaName} · ${a.k === "big" ? "District" : "Neighbourhood"}` : `${a.n} · ${a.k === "big" ? "街道 / 片区" : "社区 / 村"}（居民楼、城中村和绿地）`;
       d.style.cssText += a.k === "big"
         ? "font:800 11px 'Noto Sans SC',sans-serif;letter-spacing:.12em;color:#2f2a1f;text-shadow:0 0 3px #fffaf0,0 0 6px #fffaf0;"
         : "font:600 10px 'Noto Sans SC',sans-serif;letter-spacing:.06em;color:rgba(47,42,31,.88);text-shadow:0 0 3px #fffaf0,0 0 5px #fffaf0;";
@@ -2681,8 +2689,9 @@ export function MapView(p: Props) {
     for (const line of metroLinesForCity(cityKey)) {
       const mid = line.stations[Math.floor(line.stations.length / 2)];
       if (!mid) continue;
-      const d = mkChip("", line.short);
-      d.title = `${line.short} · ${line.stations[0]?.name ?? ""}↔${line.stations[line.stations.length - 1]?.name ?? ""}`;
+      const lineName = mapText(line.short);
+      const d = mkChip("", lineName);
+      d.title = `${lineName} · ${mapText(line.stations[0]?.name ?? "")}↔${mapText(line.stations[line.stations.length - 1]?.name ?? "")}`;
       d.style.cssText += `font:800 9.5px 'Noto Sans SC',sans-serif;padding:2px 7px;border-radius:999px;background:${line.colorCss};color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);`;
       chips.push({ el: d, kind: "road", metro: true, w: 0, h: 0, lastText: "", visible: true, clampDx: 0, clampDy: 0, getPos: () => ({ x: mid.x, y: LAND + 1.1, z: mid.z }) });
     }
@@ -2691,8 +2700,8 @@ export function MapView(p: Props) {
     for (const st of stationMarks) {
       if (st.hasLoc) continue;
       const d = mkChip("", "");
-      d.textContent = `🚇 ${st.name}`;
-      d.title = `${st.name}站 · 点一下去这个站`;
+      d.textContent = `🚇 ${mapText(st.name)}`;
+      d.title = getLang() === "en" ? `${mapText(st.name)} Station · click to travel` : `${st.name}站 · 点一下去这个站`;
       d.style.cssText += "pointer-events:auto;cursor:pointer;font:700 9px 'Noto Sans SC',sans-serif;padding:1px 5px;border-radius:6px;color:#fff;background:rgba(15,23,42,.72);";
       d.addEventListener("click", () => propsRef.current.onSelect(stationLocId(st.name)));
       chips.push({ el: d, kind: "road", station: true, w: 0, h: 0, lastText: "", visible: true, clampDx: 0, clampDy: 0, getPos: () => ({ x: st.x, y: LAND + 0.8, z: st.z }) });
@@ -2701,8 +2710,8 @@ export function MapView(p: Props) {
     for (const pl of cityPlaces) {
       const k = PLACE_KINDS[pl.kind];
       const d = mkChip("", "");
-      d.textContent = `${k.emoji} ${pl.name}`;
-      d.title = `${pl.name} · ${k.label} · 最近站：${pl.st}`;
+      d.textContent = `${k.emoji} ${mapText(pl.name, pl.en)}`;
+      d.title = getLang() === "en" ? `${mapText(pl.name, pl.en)} · ${mapText(k.label)} · nearest station: ${mapText(pl.st)}` : `${pl.name} · ${k.label} · 最近站：${pl.st}`;
       d.style.cssText += `pointer-events:auto;cursor:pointer;font:700 9px 'Noto Sans SC',sans-serif;padding:1px 6px;border-radius:7px;color:#14202b;background:rgba(255,253,248,.88);border:1px solid #${k.color.toString(16).padStart(6, "0")};`;
       d.addEventListener("click", () => propsRef.current.onSelect(`pl:${pl.id}`));
       chips.push({ el: d, kind: "road", place: true, w: 0, h: 0, lastText: "", visible: true, clampDx: 0, clampDy: 0, getPos: () => ({ x: pl.x, y: LAND + 1.0, z: pl.z }) });
@@ -2715,8 +2724,8 @@ export function MapView(p: Props) {
       const nameEl = document.createElement("span");
       const goEl = document.createElement("button"); goEl.type = "button";
       goEl.style.cssText = "border:0;border-radius:999px;background:#fff;color:#e63a1f;font:900 11px 'Noto Sans SC',sans-serif;padding:2px 8px;cursor:pointer;";
-      goEl.textContent = document.documentElement.lang === "en" ? "Go →" : "去这里 →";
-      goEl.addEventListener("click", (e) => { e.stopPropagation(); const pin = pinRef.current; if (pin) propsRef.current.onSelect(pin.id); });
+      goEl.textContent = p.streetOverview ? tt("回到街景", "Return to street") : tt("去这里 →", "Go →");
+      goEl.addEventListener("click", (e) => { e.stopPropagation(); if (propsRef.current.streetOverview) { propsRef.current.streetOverview.onReturn(); return; } const pin = pinRef.current; if (pin) propsRef.current.onSelect(pin.id); });
       const xEl = document.createElement("button"); xEl.type = "button";
       xEl.style.cssText = "border:0;border-radius:999px;background:rgba(0,0,0,.25);color:#fff;font:900 11px sans-serif;width:20px;height:20px;cursor:pointer;";
       xEl.textContent = "✕"; xEl.setAttribute("aria-label", "取消标记");
@@ -3155,7 +3164,7 @@ export function MapView(p: Props) {
         // to the nearest dry land instead of silently doing nothing. The
         // blue ring marker follows clickWalkRef, so it shows at the clamped
         // point. No land within 10 units (far out in the sea): no-op.
-        if (e.pointerType === "mouse" && !propsRef.current.selfEtaAt) {
+        if (e.pointerType === "mouse" && !propsRef.current.streetOverview && !propsRef.current.selfEtaAt) {
           // a new ground click retargets: cancel any walk-to-person and
           // the chat waiting on it (the player changed their mind)
           followActorRef.current = null;
@@ -3289,6 +3298,7 @@ export function MapView(p: Props) {
       if (!document.hidden && rawDt < 1) { prFrames += 1; prTime += rawDt; }
       if (prTime >= 2.5) {
         const fps = prFrames / prTime;
+        propsRef.current.streetOverview?.onFps(fps);
         prFrames = 0; prTime = 0; prWindows += 1;
         // ROUND-7 desktop: the FPS guard for the new effects keeps measuring
         // even after the pixel-ratio ladder is exhausted (3 changes), so a
@@ -3815,6 +3825,11 @@ export function MapView(p: Props) {
             a.tz = clickWalkRef.current.z;
           }
         }
+        if (a.isSelf && propsRef.current.streetOverview) {
+          const position = propsRef.current.streetOverview.position;
+          a.x = a.tx = position.x;
+          a.z = a.tz = position.z;
+        }
         const dx = a.tx - a.x;
         const dz = a.tz - a.z;
         const dist = Math.hypot(dx, dz);
@@ -4078,9 +4093,9 @@ export function MapView(p: Props) {
           // so following never stalls at the map's edge districts.
           const movingNow = self.blend > 0.25;
           const fitD = fitDistRef.current || 46;
-          // phones stay on you: the frame is a neighbourhood, and centring
-          // the whole metro would put that neighbourhood off to one side
-          const centerW = compactRef.current || movingNow || followRef.current || trackSelfRef.current ? 0 : THREE.MathUtils.clamp((cam.distCur - fitD * 0.7) / (fitD * 0.3), 0, 1);
+          // At city overview distance, keep the whole city centered on the
+          // map frame. Zooming in and walking hand control back to the player.
+          const centerW = (compactRef.current && !propsRef.current.streetOverview) || movingNow || followRef.current || trackSelfRef.current ? 0 : THREE.MathUtils.clamp((cam.distCur - fitD * 0.7) / (fitD * 0.3), 0, 1);
           const fr = frameOf(propsRef.current.cityKey);
           const fx = (self.x + leadX) * (1 - centerW) + fr.cx * centerW;
           const fz = (self.z + leadZ) * (1 - centerW) + (fr.cz - fr.h * 0.08) * centerW; // a touch north: the tilted view shows more foreground
@@ -4227,7 +4242,8 @@ export function MapView(p: Props) {
         // ROUND-10: in street mode the cutoff closes in too (20) — far place
         // names must not float over the street fog.
         const labelCut = streetRef.current ? 20 : 32;
-        if ((chip.place || chip.area || chip.station) && !hover && (((chip.place || chip.station) && overview) || Math.hypot(pos.x - cam.tx, pos.z - cam.tz) > labelCut)) {
+        const fullCityAtlas = Boolean(propsRef.current.streetOverview);
+        if (!fullCityAtlas && (chip.place || chip.area || chip.station) && !hover && (((chip.place || chip.station) && overview) || Math.hypot(pos.x - cam.tx, pos.z - cam.tz) > labelCut)) {
           if (chip.visible || chip.el.style.display !== "none") { chip.visible = false; chip.el.style.display = "none"; }
           continue;
         }
@@ -4475,6 +4491,7 @@ export function MapView(p: Props) {
       wheelTarget.removeEventListener("pointermove", onHover);
       wheelTarget.removeEventListener("pointerleave", onHoverOut);
       renderer.dispose();
+      if (p.streetOverview) renderer.forceContextLoss();
       mount.removeChild(renderer.domElement);
       labels.innerHTML = "";
       scene.traverse((o) => {
@@ -4661,6 +4678,7 @@ export function MapView(p: Props) {
   };
 
   const toggleStreetCam = () => {
+    if (p.streetOverview) { p.streetOverview.onReturn(); return; }
     const next = !streetRef.current;
     streetRef.current = next;
     setStreetCam(next);

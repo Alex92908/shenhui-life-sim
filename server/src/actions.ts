@@ -12,8 +12,9 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { and, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import * as schema from "./schema";
+import { WORLD2_SCENIC } from "./world2Scenic";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { cleanName, cleanText } from "./moderation";
 
@@ -39,6 +40,29 @@ const ONLINE_WINDOW_MS = 90_000;
 /** Generous ceiling on what one game day can earn (best identity × 职级 ×
     company × bonus day, a full day of overtime, plus rewards). */
 const MAX_EARN_PER_DAY = 25_000;
+
+// Shared-world ENU converted from the OSM extents used by the full-city tile
+// generator. A location claim must remain inside the city selected by the
+// paid intercity handoff.
+const WORLD2_REGION_EXTENTS: Record<string, [number, number, number, number]> = {
+  sz: [22.40, 113.75, 22.87, 114.66], hk: [22.13, 113.82, 22.58, 114.52],
+  hz: [23.02, 114.32, 23.16, 114.48], dg: [22.55, 113.50, 23.25, 114.30],
+  gz: [22.55, 112.90, 23.95, 114.10], fs: [22.60, 112.35, 23.60, 113.35],
+  zh: [21.80, 112.10, 22.55, 114.00], zs: [22.15, 113.20, 22.90, 113.80],
+  jm: [21.50, 111.90, 23.00, 113.50], zq: [22.35, 111.30, 24.25, 113.05],
+  mo: [22.10, 113.52, 22.23, 113.62],
+};
+function insideWorld2Region(region: string, x: number, z: number): boolean {
+  const extent = WORLD2_REGION_EXTENTS[region];
+  if (!extent) return false;
+  const [minLat, minLon, maxLat, maxLon] = extent;
+  const c = Math.cos((22.54875 * Math.PI) / 180);
+  const minX = (minLon - 113.9515) * 111_320 * c;
+  const maxX = (maxLon - 113.9515) * 111_320 * c;
+  const minZ = (22.54875 - maxLat) * 111_320;
+  const maxZ = (22.54875 - minLat) * 111_320;
+  return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+}
 
 /* 捏脸 (0023): a hand-picked face, stored as compact JSON on players.face.
    Validated + clamped server-side so a forged heartbeat can't store junk
@@ -312,6 +336,32 @@ const profileArgs = {
 };
 
 const CITY_NAMES: Record<string, string> = { sz: "深圳", hz: "惠州", hk: "香港" };
+const world2RegionZ = z.enum(["sz", "hk", "hz", "gz", "dg", "fs", "zh", "zs", "jm", "zq", "mo"]);
+// Keep presence validation aligned with the World2 ride catalog. These are
+// catalog caps, not an authority claim: position is still client simulated.
+const WORLD2_RIDE_SPEED_KMH: Record<string, number> = {
+  "轿车": 40, "出租车": 40, "RoboTaxi 无人出租": 42, "面包车": 38,
+  "配送货车": 35, "货车": 32, "大型货车": 28, "城市公交": 32,
+  "地铁列车": 80, "高铁列车": 120, "绿皮火车": 80, "校车": 30,
+  "救护车": 45, "摩托车": 55, "踏板摩托": 48, "自行车": 22,
+  "电动车": 25, "滑板车": 18, "滑板": 16, "轮滑": 14,
+  "挖掘机": 12, "推土机": 10, "工程自卸车": 18, "拖拉机": 20,
+};
+const WORLD2_HOME_FURNITURE = [
+  { id: "sofa", name: "布沙发", price: 220 },
+  { id: "tv", name: "壁挂电视", price: 360 },
+  { id: "plant", name: "落地绿植", price: 40 },
+  { id: "dining", name: "餐桌", price: 160 },
+  { id: "bed", name: "双人床", price: 260 },
+] as const;
+const world2FurnitureZ = z.enum(["sofa", "tv", "plant", "dining", "bed"]);
+const world2FurnitureIds = new Set<string>(WORLD2_HOME_FURNITURE.map((item) => item.id));
+function parseWorld2Furniture(raw: string | undefined): string[] {
+  try {
+    const values: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(values) ? [...new Set(values.filter((id): id is string => typeof id === "string" && world2FurnitureIds.has(id)))].slice(0, WORLD2_HOME_FURNITURE.length) : [];
+  } catch { return []; }
+}
 
 /* ---- real weather (user: 天色天气应该根据真实的来) ----
    The game's sky, rain and weather readouts follow the REAL current
@@ -478,17 +528,27 @@ async function writeLedger(db: ReturnType<Ctx["db"]>, playerId: string, season: 
   if (!amount && kind !== "season-start") return;
   await (db as any).insert(schema.ledger).values({ playerId, season, kind, amount, balance, note: note ?? null, createdAt: new Date() });
 }
-async function settleMoney(db: ReturnType<Ctx["db"]>, prev: PlayerRow, proposed: number, season: string, gameDay: number) {
+async function settleMoney(db: ReturnType<Ctx["db"]>, prev: PlayerRow, proposed: number, season: string, gameDay: number, acknowledgedBalance?: number) {
   const now = Date.now();
   // first heartbeat after this system went live, or a new season: take the client's figure as the baseline (capped for a new season)
   if (!prev.budgetAt || season !== prev.season) {
     const base = season !== prev.season ? Math.min(proposed, SEASON_START_CAP) : proposed;
     await writeLedger(db, prev.id, season, season !== prev.season ? "season-start" : "baseline", base - (season !== prev.season ? 0 : prev.money), base);
-    return { money: base, reported: base, budget: EARN_CAP, corrected: base !== proposed, cheat: false };
+    return { money: base, reported: base, budget: EARN_CAP, corrected: base !== proposed, cheat: false, serverAdjusted: false };
   }
   const dayDelta = Math.max(0, gameDay - prev.gameDay);
   let budget = Math.min(EARN_CAP, prev.earnBudget + Math.floor((now - prev.budgetAt.getTime()) * EARN_RATE)) + Math.floor(dayDelta * MAX_EARN_PER_DAY * 0.6);
-  const delta = proposed - prev.reportedMoney;
+  // Server-side rewards/debits (welcome gifts, trade settlement, etc.) change
+  // `money` before the client has acknowledged them in `reportedMoney`. If the
+  // client still proposes exactly its last reported balance, return the
+  // authoritative balance without booking that gap as a second earning or
+  // clawing the reward back. The client applies this response; its next
+  // heartbeat acknowledges the new balance and closes the gap.
+  const pendingServerAdjustment = prev.money !== prev.reportedMoney;
+  const acknowledgedCurrentBalance = pendingServerAdjustment && acknowledgedBalance === prev.money;
+  const clientHasNotSeenAdjustment = pendingServerAdjustment && !acknowledgedCurrentBalance;
+  const comparisonBalance = acknowledgedCurrentBalance ? prev.money : prev.reportedMoney;
+  const delta = proposed - comparisonBalance;
   let money = prev.money; let corrected = false;
   if (delta <= 0) { money += delta; await writeLedger(db, prev.id, season, "spend", delta, money); }
   else {
@@ -498,7 +558,14 @@ async function settleMoney(db: ReturnType<Ctx["db"]>, prev: PlayerRow, proposed:
     await writeLedger(db, prev.id, season, "earn", ok, money);
     if (ok < delta) { corrected = true; await writeLedger(db, prev.id, season, "clamped", -(delta - ok), money, `proposed ${proposed}`); }
   }
-  return { money, reported: corrected ? money : proposed, budget: Math.max(0, Math.min(EARN_CAP * 2, budget)), corrected, cheat: delta > EARN_CAP };
+  return {
+    money,
+    reported: corrected ? money : clientHasNotSeenAdjustment ? prev.reportedMoney : proposed,
+    budget: Math.max(0, Math.min(EARN_CAP * 2, budget)),
+    corrected,
+    cheat: delta > EARN_CAP,
+    serverAdjusted: clientHasNotSeenAdjustment,
+  };
 }
 /** Server-granted money (rewards): goes straight onto both balances, so the client's own +amount is not counted twice.
    NOTE: only `money` is bumped — `reportedMoney` is the last balance the
@@ -510,10 +577,17 @@ async function settleMoney(db: ReturnType<Ctx["db"]>, prev: PlayerRow, proposed:
    the heartbeat reply instead (see syncPresence onSuccess). */
 async function creditMoney(db: ReturnType<Ctx["db"]>, playerId: string, amount: number, note: string) {
   const d = db as any;
-  const [p] = await d.select().from(schema.players).where(eq(schema.players.id, playerId)).limit(1);
-  if (!p || !amount) return;
-  await d.update(schema.players).set({ money: p.money + amount }).where(eq(schema.players.id, playerId));
-  await writeLedger(db, playerId, p.season, "reward", amount, p.money + amount, note);
+  if (!amount) return;
+  const [p] = await d.select({ season: schema.players.season }).from(schema.players).where(eq(schema.players.id, playerId)).limit(1);
+  if (!p) return;
+  // Arithmetic updates are serialized by SQLite. A read-then-write here
+  // could lose a concurrent payout/spend and put the ledger out of sync.
+  const [updated] = await d.update(schema.players)
+    .set({ money: sql`${schema.players.money} + ${amount}` })
+    .where(eq(schema.players.id, playerId))
+    .returning({ money: schema.players.money });
+  if (!updated) return;
+  await writeLedger(db, playerId, p.season, amount > 0 ? "reward" : "spend", amount, updated.money, note);
 }
 
 /* ---- 账号：验证码登录、会话、绑定游客进度 ---- */
@@ -1466,6 +1540,524 @@ const SHOP_MENUS: Record<string, { id: string; name: string; price: number }[]> 
 };
 
 export const Actions = {
+  world2Join: defineAction({
+    description: "Registers the same player identity for the streamed 3D world, including all Greater Bay regions.",
+    request: z.object({
+      playerId: pidZ,
+      name: z.string().trim().min(1).max(12),
+      emoji: z.string().min(1).max(8),
+      color: z.number().int().min(0).max(0xffffff),
+      region: world2RegionZ,
+      initialBalance: z.number().int().min(0).max(100_000_000).optional(),
+    }),
+    response: z.object({ ok: z.boolean(), pub: z.string().optional(), balance: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (existing?.banned) return { ok: false, error: BANNED_MSG };
+      const [presence] = await db.select({ region: schema.world2Presence.region }).from(schema.world2Presence)
+        .where(eq(schema.world2Presence.playerId, args.playerId)).limit(1);
+      if (presence && presence.region !== args.region) return { ok: false, error: "需要先完成服务端城际行程才能切换区域" };
+      const now = new Date();
+      const name = cleanName(args.name);
+      const initialBalance = Math.max(0, Math.floor(args.initialBalance ?? 500));
+      await db.insert(schema.players).values({
+        id: args.playerId,
+        name,
+        emoji: args.emoji,
+        color: args.color,
+        cityKey: args.region,
+        locId: "world2",
+        money: initialBalance,
+        reportedMoney: initialBalance,
+        earnBudget: EARN_CAP,
+        budgetAt: now,
+        pub: pubOf(args.playerId),
+        lastSeen: now,
+        createdAt: now,
+      }).onConflictDoUpdate({
+        target: schema.players.id,
+        set: { name, emoji: args.emoji, color: args.color, cityKey: args.region, lastSeen: now, pub: pubOf(args.playerId) },
+      });
+      let [current] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (current && !current.budgetAt && current.money === 0 && current.reportedMoney === 0) {
+        if (args.initialBalance !== undefined) {
+          await db.update(schema.players).set({ money: initialBalance, reportedMoney: initialBalance, earnBudget: EARN_CAP, budgetAt: now }).where(eq(schema.players.id, args.playerId));
+          await writeLedger(db, args.playerId, current.season, "baseline", initialBalance, initialBalance, "World2 initial wallet import");
+        }
+        [current] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      } else if (current && args.initialBalance !== undefined && current.budgetAt && current.money === current.reportedMoney && args.initialBalance > current.money) {
+        const settled = await settleMoney(db, current, args.initialBalance, current.season, current.gameDay);
+        await db.update(schema.players).set({
+          money: settled.money, reportedMoney: settled.reported, earnBudget: settled.budget, budgetAt: now,
+          ...(settled.cheat ? { suspect: 1 } : {}),
+        }).where(eq(schema.players.id, args.playerId));
+        [current] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      }
+      return { ok: true, pub: pubOf(args.playerId), balance: current?.money ?? 500 };
+    },
+  }),
+
+  world2HomeGet: defineAction({
+    description: "Loads the World2 lease and owned furniture for the shared player id and region; imports one bounded local World2 snapshot when the server has no row yet.",
+    request: z.object({
+      playerId: pidZ,
+      region: world2RegionZ,
+      fallback: z.object({ rented: z.boolean(), furniture: z.array(world2FurnitureZ).max(5) }),
+    }),
+    response: z.object({ ok: z.boolean(), rented: z.boolean(), furniture: z.array(world2FurnitureZ), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [player] = await db.select({ banned: schema.players.banned }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (!player || player.banned) return { ok: false, rented: false, furniture: [], error: player ? BANNED_MSG : NO_PLAYER };
+      let [home] = await db.select().from(schema.world2Homes).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region))).limit(1);
+      if (!home) {
+        // One-time migration from the pre-server World2 local save. After this
+        // insert the server row is the source of truth for rent and inventory.
+        const furniture = [...new Set(args.fallback.furniture)];
+        await db.insert(schema.world2Homes).values({ playerId: args.playerId, region: args.region, rented: args.fallback.rented ? 1 : 0, furniture: JSON.stringify(furniture), updatedAt: new Date() }).onConflictDoNothing();
+        [home] = await db.select().from(schema.world2Homes).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region))).limit(1);
+      }
+      return { ok: true, rented: home?.rented === 1, furniture: parseWorld2Furniture(home?.furniture) as Array<"sofa" | "tv" | "plant" | "dining" | "bed"> };
+    },
+  }),
+
+  world2HomeRent: defineAction({
+    description: "Charges the first month's fixed World2 rent on the authoritative player wallet and persists the regional lease once.",
+    request: z.object({ playerId: pidZ, region: world2RegionZ, requestId: z.string().uuid() }),
+    response: z.object({ ok: z.boolean(), rented: z.boolean(), furniture: z.array(world2FurnitureZ), balance: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rent = 280;
+      return await db.transaction(async (tx) => {
+        const [previous] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, args.requestId)).limit(1);
+        if (previous) {
+          if (previous.playerId !== args.playerId || previous.region !== args.region || previous.itemId !== "home-rent") return { ok: false, rented: false, furniture: [], error: "交易编号与住房租赁不匹配" };
+          const [home] = await tx.select().from(schema.world2Homes).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region))).limit(1);
+          const [player] = await tx.select({ money: schema.players.money }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+          return { ok: previous.status === "succeeded", rented: home?.rented === 1, furniture: parseWorld2Furniture(home?.furniture) as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player?.money ?? previous.balance, ...(previous.error ? { error: previous.error } : {}) };
+        }
+        const [player] = await tx.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+        if (!player) return { ok: false, rented: false, furniture: [], error: NO_PLAYER };
+        if (player.banned) return { ok: false, rented: false, furniture: [], error: BANNED_MSG };
+        const [home] = await tx.select().from(schema.world2Homes).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region))).limit(1);
+        const furniture = parseWorld2Furniture(home?.furniture);
+        if (home?.rented === 1) return { ok: true, rented: true, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player.money };
+        const now = new Date();
+        await tx.insert(schema.world2Transactions).values({ requestId: args.requestId, playerId: args.playerId, region: args.region, itemId: "home-rent", status: "pending", price: rent, balance: player.money, createdAt: now });
+        if (player.money < rent) {
+          const error = `首月租金 ¥${rent}，钱不够`;
+          await tx.update(schema.world2Transactions).set({ status: "rejected", balance: player.money, error }).where(eq(schema.world2Transactions.requestId, args.requestId));
+          return { ok: false, rented: false, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player.money, error };
+        }
+        const balance = player.money - rent;
+        const [debited] = await tx.update(schema.players).set({ money: balance, reportedMoney: balance, lastSeen: now }).where(and(eq(schema.players.id, args.playerId), eq(schema.players.money, player.money), eq(schema.players.reportedMoney, player.reportedMoney))).returning({ money: schema.players.money });
+        if (!debited) throw new Error("World2 rent lost its wallet compare-and-swap");
+        await tx.insert(schema.world2Homes).values({ playerId: args.playerId, region: args.region, rented: 1, furniture: JSON.stringify(furniture), updatedAt: now }).onConflictDoUpdate({ target: [schema.world2Homes.playerId, schema.world2Homes.region], set: { rented: 1, updatedAt: now } });
+        await writeLedger(tx as any, args.playerId, player.season, "spend", -rent, balance, `World2 ${args.region} 首月房租`);
+        await tx.update(schema.world2Transactions).set({ status: "succeeded", balance }).where(eq(schema.world2Transactions.requestId, args.requestId));
+        return { ok: true, rented: true, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance };
+      });
+    },
+  }),
+
+  world2HomeBuyFurniture: defineAction({
+    description: "Server-prices and persists one World2 home furniture purchase against the shared player wallet.",
+    request: z.object({ playerId: pidZ, region: world2RegionZ, itemId: world2FurnitureZ, requestId: z.string().uuid() }),
+    response: z.object({ ok: z.boolean(), rented: z.boolean(), furniture: z.array(world2FurnitureZ), balance: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const item = WORLD2_HOME_FURNITURE.find((row) => row.id === args.itemId)!;
+      return await db.transaction(async (tx) => {
+        const [previous] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, args.requestId)).limit(1);
+        if (previous) {
+          if (previous.playerId !== args.playerId || previous.region !== args.region || previous.itemId !== `home:${args.itemId}`) return { ok: false, rented: false, furniture: [], error: "交易编号与家具购买不匹配" };
+          const [home] = await tx.select().from(schema.world2Homes).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region))).limit(1);
+          const [player] = await tx.select({ money: schema.players.money }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+          return { ok: previous.status === "succeeded", rented: home?.rented === 1, furniture: parseWorld2Furniture(home?.furniture) as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player?.money ?? previous.balance, ...(previous.error ? { error: previous.error } : {}) };
+        }
+        const [player] = await tx.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+        if (!player) return { ok: false, rented: false, furniture: [], error: NO_PLAYER };
+        if (player.banned) return { ok: false, rented: false, furniture: [], error: BANNED_MSG };
+        const [home] = await tx.select().from(schema.world2Homes).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region))).limit(1);
+        const furniture = parseWorld2Furniture(home?.furniture);
+        if (home?.rented !== 1) return { ok: false, rented: false, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player.money, error: "先租下这套房子" };
+        if (furniture.includes(args.itemId)) return { ok: true, rented: true, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player.money };
+        const now = new Date();
+        await tx.insert(schema.world2Transactions).values({ requestId: args.requestId, playerId: args.playerId, region: args.region, itemId: `home:${args.itemId}`, status: "pending", price: item.price, balance: player.money, createdAt: now });
+        if (player.money < item.price) {
+          const error = "钱不够";
+          await tx.update(schema.world2Transactions).set({ status: "rejected", balance: player.money, error }).where(eq(schema.world2Transactions.requestId, args.requestId));
+          return { ok: false, rented: true, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance: player.money, error };
+        }
+        const balance = player.money - item.price;
+        const [debited] = await tx.update(schema.players).set({ money: balance, reportedMoney: balance, lastSeen: now }).where(and(eq(schema.players.id, args.playerId), eq(schema.players.money, player.money), eq(schema.players.reportedMoney, player.reportedMoney))).returning({ money: schema.players.money });
+        if (!debited) throw new Error("World2 furniture purchase lost its wallet compare-and-swap");
+        furniture.push(args.itemId);
+        const [savedHome] = await tx.update(schema.world2Homes).set({ furniture: JSON.stringify(furniture), updatedAt: now }).where(and(eq(schema.world2Homes.playerId, args.playerId), eq(schema.world2Homes.region, args.region), eq(schema.world2Homes.rented, 1))).returning({ playerId: schema.world2Homes.playerId });
+        if (!savedHome) throw new Error("World2 furniture purchase lost its home compare-and-swap");
+        await writeLedger(tx as any, args.playerId, player.season, "spend", -item.price, balance, `World2 ${args.region} 买${item.name}`);
+        await tx.update(schema.world2Transactions).set({ status: "succeeded", balance }).where(eq(schema.world2Transactions.requestId, args.requestId));
+        return { ok: true, rented: true, furniture: furniture as Array<"sofa" | "tv" | "plant" | "dining" | "bed">, balance };
+      });
+    },
+  }),
+
+  world2SyncMoney: defineAction({
+    description: "Settles World2 balance proposals against the server player balance and bounded earning budget.",
+    request: z.object({ playerId: pidZ, proposed: z.number().int().min(0).max(100_000_000), acknowledgedBalance: z.number().int().min(0).max(100_000_000).optional() }),
+    response: z.object({ ok: z.boolean(), balance: z.number().optional(), corrected: z.boolean().optional(), serverAdjusted: z.boolean().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [player] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (!player || player.banned) return { ok: false, error: player ? BANNED_MSG : NO_PLAYER };
+      const settled = await settleMoney(db, player, args.proposed, player.season, player.gameDay, args.acknowledgedBalance);
+      const now = new Date();
+      await db.update(schema.players).set({
+        money: settled.money,
+        reportedMoney: settled.reported,
+        earnBudget: settled.budget,
+        budgetAt: now,
+        lastSeen: now,
+        ...(settled.cheat ? { suspect: 1 } : {}),
+      }).where(eq(schema.players.id, args.playerId));
+      return { ok: true, balance: settled.money, corrected: settled.corrected, serverAdjusted: settled.serverAdjusted };
+    },
+  }),
+
+  world2StartOfficeShift: defineAction({
+    description: "Starts or resumes the server-timed World2 office shift for one region.",
+    request: z.object({ playerId: pidZ, region: world2RegionZ }),
+    response: z.object({ ok: z.boolean(), elapsedSeconds: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [player] = await db.select({ banned: schema.players.banned }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (!player || player.banned) return { ok: false, error: player ? BANNED_MSG : NO_PLAYER };
+      const now = new Date();
+      await db.insert(schema.world2Jobs).values({ playerId: args.playerId, region: args.region, startedAt: now })
+        .onConflictDoNothing();
+      let [job] = await db.select().from(schema.world2Jobs).where(and(eq(schema.world2Jobs.playerId, args.playerId), eq(schema.world2Jobs.region, args.region))).limit(1);
+      if (job?.startedAt === null) {
+        await db.update(schema.world2Jobs).set({ startedAt: now }).where(and(eq(schema.world2Jobs.playerId, args.playerId), eq(schema.world2Jobs.region, args.region), isNull(schema.world2Jobs.startedAt)));
+        [job] = await db.select().from(schema.world2Jobs).where(and(eq(schema.world2Jobs.playerId, args.playerId), eq(schema.world2Jobs.region, args.region))).limit(1);
+      }
+      return { ok: true, elapsedSeconds: Math.max(0, Math.floor((now.getTime() - (job?.startedAt?.getTime() ?? now.getTime())) / 1000)) };
+    },
+  }),
+
+  world2ClaimOfficeShift: defineAction({
+    description: "Pays one World2 office shift after at least 24 minutes on the server clock, with an idempotent receipt.",
+    request: z.object({ playerId: pidZ, region: world2RegionZ, requestId: z.string().uuid() }),
+    response: z.object({ ok: z.boolean(), price: z.number().optional(), balance: z.number().optional(), completedShifts: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const requiredMs = 24 * 60 * 1000;
+      return await db.transaction(async (tx) => {
+        const [previous] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, args.requestId)).limit(1);
+        if (previous) {
+          if (previous.playerId !== args.playerId || previous.region !== args.region || previous.itemId !== "office-shift") return { ok: false, error: "交易编号与工资结算不匹配" };
+          const [player] = await tx.select({ money: schema.players.money }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+          const [job] = await tx.select({ completedShifts: schema.world2Jobs.completedShifts }).from(schema.world2Jobs).where(and(eq(schema.world2Jobs.playerId, args.playerId), eq(schema.world2Jobs.region, args.region))).limit(1);
+          return { ok: previous.status === "succeeded", price: previous.price, balance: player?.money ?? previous.balance, completedShifts: job?.completedShifts ?? 0, ...(previous.error ? { error: previous.error } : {}) };
+        }
+        const [player] = await tx.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+        if (!player) return { ok: false, error: NO_PLAYER };
+        if (player.banned) return { ok: false, error: BANNED_MSG };
+        const [job] = await tx.select().from(schema.world2Jobs).where(and(eq(schema.world2Jobs.playerId, args.playerId), eq(schema.world2Jobs.region, args.region))).limit(1);
+        if (!job?.startedAt || Date.now() - job.startedAt.getTime() < requiredMs) return { ok: false, error: "本班还未满 8 小时，请继续在办公室工作" };
+        const now = new Date();
+        const [reservation] = await tx.insert(schema.world2Transactions).values({ requestId: args.requestId, playerId: args.playerId, region: args.region, itemId: "office-shift", status: "pending", price: 480, balance: player.money, createdAt: now })
+          .onConflictDoNothing().returning({ requestId: schema.world2Transactions.requestId });
+        if (!reservation) return { ok: false, error: "工资正在结算，请稍后重试" };
+        const balance = player.money + 480;
+        const [paid] = await tx.update(schema.players).set({ money: balance, reportedMoney: balance, lastSeen: now })
+          .where(and(eq(schema.players.id, args.playerId), eq(schema.players.money, player.money), eq(schema.players.reportedMoney, player.reportedMoney))).returning({ money: schema.players.money });
+        if (!paid) throw new Error("World2 office payout lost its wallet compare-and-swap");
+        const [updatedJob] = await tx.update(schema.world2Jobs).set({ startedAt: null, completedShifts: job.completedShifts + 1 })
+          .where(and(eq(schema.world2Jobs.playerId, args.playerId), eq(schema.world2Jobs.region, args.region), eq(schema.world2Jobs.startedAt, job.startedAt))).returning({ completedShifts: schema.world2Jobs.completedShifts });
+        if (!updatedJob) throw new Error("World2 office payout lost its shift compare-and-swap");
+        await writeLedger(tx as any, args.playerId, player.season, "earn", 480, balance, `World2 ${args.region} 办公室工资`);
+        await tx.update(schema.world2Transactions).set({ status: "succeeded", balance }).where(eq(schema.world2Transactions.requestId, args.requestId));
+        return { ok: true, price: 480, balance, completedShifts: updatedJob.completedShifts };
+      });
+    },
+  }),
+
+  world2BuyFood: defineAction({
+    description: "Server-priced, idempotent World2 shop purchase. The client supplies an item id and request id, never a price or balance.",
+    request: z.object({ playerId: pidZ, region: world2RegionZ, itemId: z.string().min(1).max(32), requestId: z.string().uuid() }),
+    response: z.object({ ok: z.boolean(), price: z.number().optional(), balance: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const item = SHOP_MENUS.tangshui!.find((row) => row.id === args.itemId);
+      if (!item) return { ok: false, error: "这家店没有这道菜" };
+      return await db.transaction(async (tx) => {
+        const replay = async (receipt: typeof schema.world2Transactions.$inferSelect) => {
+          if (receipt.playerId !== args.playerId || receipt.region !== args.region || receipt.itemId !== args.itemId) {
+            return { ok: false, error: "交易编号与购买内容不匹配" };
+          }
+          const [current] = await tx.select({ money: schema.players.money }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+          return {
+            ok: receipt.status === "succeeded",
+            price: receipt.price,
+            balance: current?.money ?? receipt.balance,
+            ...(receipt.error ? { error: receipt.error } : {}),
+          };
+        };
+        const [previous] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, args.requestId)).limit(1);
+        if (previous) return await replay(previous);
+        const [player] = await tx.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+        if (!player) return { ok: false, error: NO_PLAYER };
+        if (player.banned) return { ok: false, error: BANNED_MSG };
+
+        const now = new Date();
+        const [reservation] = await tx.insert(schema.world2Transactions).values({
+          requestId: args.requestId,
+          playerId: args.playerId,
+          region: args.region,
+          itemId: item.id,
+          status: "pending",
+          price: item.price,
+          balance: player.money,
+          createdAt: now,
+        }).onConflictDoNothing().returning({ requestId: schema.world2Transactions.requestId });
+        if (!reservation) {
+          const [duplicate] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, args.requestId)).limit(1);
+          return duplicate ? await replay(duplicate) : { ok: false, error: "交易正在处理，请稍后重试" };
+        }
+
+        if (player.money < item.price) {
+          const error = "钱不够";
+          await tx.update(schema.world2Transactions).set({ status: "rejected", balance: player.money, error })
+            .where(eq(schema.world2Transactions.requestId, args.requestId));
+          return { ok: false, price: item.price, balance: player.money, error };
+        }
+
+        const balance = player.money - item.price;
+        const [debited] = await tx.update(schema.players).set({
+          money: balance,
+          reportedMoney: balance,
+          lastSeen: now,
+        }).where(and(
+          eq(schema.players.id, args.playerId),
+          eq(schema.players.money, player.money),
+          eq(schema.players.reportedMoney, player.reportedMoney),
+          gte(schema.players.money, item.price),
+        )).returning({ money: schema.players.money });
+        if (!debited) {
+          const error = "钱包刚刚变化了，请再点一次";
+          const [current] = await tx.select({ money: schema.players.money }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+          const currentBalance = current?.money ?? player.money;
+          await tx.update(schema.world2Transactions).set({ status: "rejected", balance: currentBalance, error })
+            .where(eq(schema.world2Transactions.requestId, args.requestId));
+          return { ok: false, price: item.price, balance: currentBalance, error };
+        }
+
+        await writeLedger(tx as any, args.playerId, player.season, "spend", -item.price, balance, `在${args.region}社区餐饮店买${item.name}`);
+        await tx.update(schema.world2Transactions).set({ status: "succeeded", balance })
+          .where(eq(schema.world2Transactions.requestId, args.requestId));
+        return { ok: true, price: item.price, balance };
+      });
+    },
+  }),
+
+  world2VisitPlace: defineAction({
+    description: "Records a daily scenic arrival by matching the latest verified presence to a server-owned OpenStreetMap landmark anchor.",
+    request: z.object({ playerId: pidZ, region: world2RegionZ }),
+    response: z.object({ ok: z.boolean(), error: z.string().optional(), alreadyVisited: z.boolean().optional(), placeName: z.string().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [me] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (!me || me.banned) return { ok: false, error: me ? BANNED_MSG : NO_PLAYER };
+      const now = new Date();
+      const [presence] = await db.select().from(schema.world2Presence).where(eq(schema.world2Presence.playerId, me.id)).limit(1);
+      if (!presence || presence.region !== args.region || now.getTime() - presence.updatedAt.getTime() > 15_000) {
+        return { ok: false, error: "先同步你在 3D 街区的当前位置" };
+      }
+      if (!insideWorld2Region(args.region, presence.x, presence.z)) return { ok: false, error: "当前位置不在已加载城市范围内" };
+      let nearest: { id: string; x: number; z: number; name: string } | null = null;
+      let nearestDistance = 30;
+      for (const [id, point] of Object.entries(WORLD2_SCENIC)) {
+        if (point.city !== args.region) continue;
+        const distance = Math.hypot(presence.x - point.x, presence.z - point.z);
+        if (distance < nearestDistance) { nearest = { id, ...point }; nearestDistance = distance; }
+      }
+      if (!nearest) return { ok: false, error: "附近 30 米内没有可打卡的 OSM 景点或公园" };
+      const { day } = bjParts();
+      const [receipt] = await db.insert(schema.world2DailyVisits)
+        .values({ playerId: me.id, day, region: args.region, placeId: nearest.id, createdAt: now })
+        .onConflictDoNothing()
+        .returning({ placeId: schema.world2DailyVisits.placeId });
+      if (!receipt) {
+        const [existing] = await db.select({ placeId: schema.world2DailyVisits.placeId })
+          .from(schema.world2DailyVisits)
+          .where(and(eq(schema.world2DailyVisits.playerId, me.id), eq(schema.world2DailyVisits.day, day)))
+          .limit(1);
+        if (!existing) return { ok: false, error: "到访回执写入失败，请稍后重试" };
+        const previousPlace = WORLD2_SCENIC[existing.placeId];
+        return { ok: true, alreadyVisited: true, placeName: previousPlace?.name ?? nearest.name };
+      }
+      return { ok: true, alreadyVisited: false, placeName: nearest.name };
+    },
+  }),
+
+  world2Heartbeat: defineAction({
+    description: "Authoritative short-lived 3D presence heartbeat with same-region interest filtering and movement sanity checks.",
+    request: z.object({
+      playerId: pidZ,
+      region: world2RegionZ,
+      x: z.number().finite().min(-250_000).max(250_000),
+      z: z.number().finite().min(-250_000).max(250_000),
+      yaw: z.number().finite().min(-100).max(100),
+      vehicle: z.string().max(24).nullable().optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().optional(),
+      players: z.array(z.object({
+        id: z.string(), name: z.string(), emoji: z.string(), color: z.number(),
+        x: z.number(), z: z.number(), yaw: z.number(), vehicle: z.string().nullable(),
+      })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [player] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+      if (!player || player.banned) return { ok: false, error: player ? BANNED_MSG : NO_PLAYER, players: [] };
+      if (!insideWorld2Region(args.region, args.x, args.z)) return { ok: false, error: "位置超出当前城市地图边界", players: [] };
+      const now = new Date();
+      const [previous] = await db.select().from(schema.world2Presence).where(eq(schema.world2Presence.playerId, args.playerId)).limit(1);
+      if (previous && previous.region !== args.region) {
+        return { ok: false, error: "区域切换需先完成服务端城际行程", players: [] };
+      }
+      if (args.vehicle && WORLD2_RIDE_SPEED_KMH[args.vehicle] === undefined) {
+        return { ok: false, error: "载具类型无效，已忽略这次同步", players: [] };
+      }
+      if (previous && previous.region === args.region) {
+        // Use server time and reject rapid repeats. A fixed minimum elapsed
+        // interval lets a caller multiply the movement allowance by spamming
+        // heartbeats; a capped maximum still prevents disconnect-time teleports.
+        const rawElapsed = (now.getTime() - previous.updatedAt.getTime()) / 1000;
+        if (rawElapsed < 0.9) return { ok: false, error: "同步太频繁，请稍后重试", players: [] };
+        const elapsed = Math.min(6, rawElapsed);
+        const maxSpeed = args.vehicle
+          ? (WORLD2_RIDE_SPEED_KMH[args.vehicle]! / 3.6) * 1.15 + 1
+          : 7;
+        if (Math.hypot(args.x - previous.x, args.z - previous.z) > maxSpeed * elapsed + 1.5) {
+          return { ok: false, error: "位置变化过快，已忽略这次同步", players: [] };
+        }
+      }
+      const pose = { region: args.region, x: args.x, z: args.z, yaw: args.yaw, vehicle: args.vehicle ?? null, updatedAt: now };
+      if (previous) {
+        // Compare-and-set prevents an old-region heartbeat that raced a paid
+        // intercity handoff from overwriting the newly authorized region.
+        const [updated] = await db.update(schema.world2Presence).set(pose).where(and(
+          eq(schema.world2Presence.playerId, args.playerId),
+          eq(schema.world2Presence.region, previous.region),
+          eq(schema.world2Presence.updatedAt, previous.updatedAt),
+        )).returning({ playerId: schema.world2Presence.playerId });
+        if (!updated) return { ok: false, error: "位姿已更新，请重新同步", players: [] };
+      } else {
+        const [created] = await db.insert(schema.world2Presence).values({ playerId: args.playerId, ...pose })
+          .onConflictDoNothing().returning({ playerId: schema.world2Presence.playerId });
+        if (!created) return { ok: false, error: "位姿刚刚建立，请重新同步", players: [] };
+      }
+      await db.update(schema.players).set({ lastSeen: now }).where(eq(schema.players.id, args.playerId));
+
+      const cutoff = new Date(now.getTime() - 15_000);
+      const nearby = await db.select().from(schema.world2Presence).where(and(
+        eq(schema.world2Presence.region, args.region),
+        gte(schema.world2Presence.updatedAt, cutoff),
+        gte(schema.world2Presence.x, args.x - 260), lte(schema.world2Presence.x, args.x + 260),
+        gte(schema.world2Presence.z, args.z - 260), lte(schema.world2Presence.z, args.z + 260),
+      )).orderBy(sql`(${schema.world2Presence.x} - ${args.x}) * (${schema.world2Presence.x} - ${args.x}) + (${schema.world2Presence.z} - ${args.z}) * (${schema.world2Presence.z} - ${args.z})`).limit(65);
+      const relevant = nearby
+        .filter((p) => p.playerId !== args.playerId && Math.hypot(p.x - args.x, p.z - args.z) <= 260)
+        .slice(0, 64);
+      const peers = relevant.length
+        ? await db.select({ id: schema.players.id, name: schema.players.name, emoji: schema.players.emoji, color: schema.players.color, pub: schema.players.pub, banned: schema.players.banned })
+            .from(schema.players).where(inArray(schema.players.id, relevant.map((p) => p.playerId)))
+        : [];
+      const byId = new Map(peers.map((p) => [p.id, p]));
+      return {
+        ok: true,
+        players: relevant.flatMap((p) => {
+          const peer = byId.get(p.playerId);
+          return !peer || peer.banned ? [] : [{
+            id: peer.pub ?? pubOf(peer.id), name: peer.name, emoji: peer.emoji, color: peer.color,
+            x: p.x, z: p.z, yaw: p.yaw, vehicle: p.vehicle,
+          }];
+        }),
+      };
+    },
+  }),
+
+  world2IntercityTravel: defineAction({
+    description: "Server-priced intercity fare and atomic presence handoff to a verified regional arrival point.",
+    request: z.object({ playerId: pidZ, from: world2RegionZ, to: world2RegionZ, requestId: z.string().uuid() }),
+    response: z.object({ ok: z.boolean(), balance: z.number().optional(), x: z.number().optional(), z: z.number().optional(), fare: z.number().optional(), error: z.string().optional() }),
+    async handler(ctx, args) {
+      if (args.from === args.to) return { ok: false, error: "你已经在目的地" };
+      const destinations: Record<string, { fare: number; lat: number; lon: number }> = {
+        sz: { fare: 32, lat: 22.54875, lon: 113.9515 }, hz: { fare: 36, lat: 23.0891, lon: 114.4158 },
+        // Ground-level public footway on Lin Cheung Road, by West Kowloon Station.
+        hk: { fare: 48, lat: 22.30621173, lon: 114.16414102 },
+        gz: { fare: 48, lat: 23.1291, lon: 113.2644 }, dg: { fare: 32, lat: 23.0207, lon: 113.7518 }, fs: { fare: 58, lat: 23.0216, lon: 113.121 },
+        zh: { fare: 72, lat: 22.271, lon: 113.5767 }, zs: { fare: 58, lat: 22.517, lon: 113.3926 }, jm: { fare: 82, lat: 22.5787, lon: 113.0815 },
+        zq: { fare: 98, lat: 23.047, lon: 112.4651 }, mo: { fare: 68, lat: 22.193, lon: 113.539 },
+      };
+      const target = destinations[args.to]!;
+      const x = (target.lon - 113.9515) * 111_320 * Math.cos(22.54875 * Math.PI / 180);
+      const z = (22.54875 - target.lat) * 111_320;
+      const db = ctx.db<typeof schema>();
+      return await db.transaction(async (tx) => {
+        const replay = async (receipt: typeof schema.world2Transactions.$inferSelect) => {
+          if (receipt.playerId !== args.playerId || receipt.region !== args.to || receipt.itemId !== `travel:${args.from}:${args.to}`) return { ok: false, error: "交易编号与行程不匹配" };
+          const [player] = await tx.select({ money: schema.players.money }).from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+          const [presence] = await tx.select().from(schema.world2Presence).where(eq(schema.world2Presence.playerId, args.playerId)).limit(1);
+          if (receipt.status === "succeeded" && (!presence || presence.region !== args.to || presence.updatedAt.getTime() - receipt.createdAt.getTime() > 10_000 || Math.hypot(presence.x - x, presence.z - z) > 20)) {
+            return { ok: false, error: "这张城际票已使用，不能重复进站" };
+          }
+          return { ok: receipt.status === "succeeded", balance: player?.money ?? receipt.balance, x, z, fare: receipt.price, ...(receipt.error ? { error: receipt.error } : {}) };
+        };
+        const [previousReceipt] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, args.requestId)).limit(1);
+        if (previousReceipt) return await replay(previousReceipt);
+        const [player] = await tx.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+        if (!player || player.banned) return { ok: false, error: player ? BANNED_MSG : NO_PLAYER };
+        const [presence] = await tx.select().from(schema.world2Presence).where(eq(schema.world2Presence.playerId, args.playerId)).limit(1);
+        if (presence && presence.region !== args.from) return { ok: false, error: "出发城市与服务端位置不符，请重新载入世界" };
+        const now = new Date();
+        const receiptId = args.requestId;
+        const [reserved] = await tx.insert(schema.world2Transactions).values({
+          requestId: receiptId, playerId: args.playerId, region: args.to, itemId: `travel:${args.from}:${args.to}`,
+          status: "pending", price: target.fare, balance: player.money, createdAt: now,
+        }).onConflictDoNothing().returning({ requestId: schema.world2Transactions.requestId });
+        if (!reserved) {
+          const [duplicate] = await tx.select().from(schema.world2Transactions).where(eq(schema.world2Transactions.requestId, receiptId)).limit(1);
+          return duplicate ? await replay(duplicate) : { ok: false, error: "行程正在处理，请稍后重试" };
+        }
+        if (player.money < target.fare) {
+          const error = "车票余额不足";
+          await tx.update(schema.world2Transactions).set({ status: "rejected", balance: player.money, error }).where(eq(schema.world2Transactions.requestId, receiptId));
+          return { ok: false, balance: player.money, fare: target.fare, error };
+        }
+        const balance = player.money - target.fare;
+        const [debited] = await tx.update(schema.players).set({ money: balance, reportedMoney: balance, lastSeen: now })
+          .where(and(eq(schema.players.id, args.playerId), eq(schema.players.money, player.money), eq(schema.players.reportedMoney, player.reportedMoney), gte(schema.players.money, target.fare)))
+          .returning({ money: schema.players.money });
+        if (!debited) {
+          const error = "钱包刚刚变化了，请再点一次";
+          await tx.update(schema.world2Transactions).set({ status: "rejected", error }).where(eq(schema.world2Transactions.requestId, receiptId));
+          return { ok: false, error };
+        }
+        await writeLedger(tx as any, args.playerId, player.season, "spend", -target.fare, balance, `大湾区城际交通 ${args.from}→${args.to}`);
+        await tx.insert(schema.world2Presence).values({ playerId: args.playerId, region: args.to, x, z, yaw: 0, vehicle: null, updatedAt: now })
+          .onConflictDoUpdate({ target: schema.world2Presence.playerId, set: { region: args.to, x, z, yaw: 0, vehicle: null, updatedAt: now } });
+        await tx.update(schema.world2Transactions).set({ status: "succeeded", balance }).where(eq(schema.world2Transactions.requestId, receiptId));
+        return { ok: true, balance, x, z, fare: target.fare };
+      });
+    },
+  }),
+
   joinWorld: defineAction({
     description:
       "Registers (or re-registers) a player in the shared Shenzhen/Huizhou city and returns the current world snapshot.",
@@ -1566,6 +2158,7 @@ export const Actions = {
       locId: z.string().min(1).max(32),
       gameDay: z.number().int().min(1).max(31),
       money: z.number().int().min(-1000000).max(100000000),
+      acknowledgedBalance: z.number().int().min(0).max(100000000).optional(),
       careerIdx: z.number().int().min(0).max(4),
       apecCount: z.number().int().min(0).max(999),
       employer: z.string().min(1).max(24).optional(),
@@ -1583,7 +2176,7 @@ export const Actions = {
       shop: z.object({ kind: z.string(), name: z.string().max(16), locId: z.string().max(64), cityKey: z.enum(["sz", "hz", "hk"]), lvl: z.number().int().min(1).max(5), floor: z.number().int().min(1).max(3), building: z.string().max(32).nullable().optional() }).optional(),
       flat: z.object({ name: z.string().max(16), locId: z.string().max(64), cityKey: z.enum(["sz", "hz", "hk"]) }).optional(),
     }),
-    response: z.object({ world: worldResponse, inbox: z.array(giftShape), me: z.string(), bank: z.object({ money: z.number(), corrected: z.boolean(), shopTill: z.number().optional() }).optional() }),
+    response: z.object({ world: worldResponse, inbox: z.array(giftShape), me: z.string(), bank: z.object({ money: z.number(), corrected: z.boolean(), serverAdjusted: z.boolean().optional(), shopTill: z.number().optional() }).optional() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       /* 防作弊：the simulation runs on the client, so the server checks each
@@ -1600,7 +2193,7 @@ export const Actions = {
         if (args.careerIdx > prev.careerIdx + 1) suspect = 1;
         if (args.stamps !== undefined && args.stamps > prev.stamps + 60) suspect = 1;
       }
-      const bank = prev ? await settleMoney(db, prev, args.money, args.season ?? prev.season, args.gameDay) : null;
+      const bank = prev ? await settleMoney(db, prev, args.money, args.season ?? prev.season, args.gameDay, args.acknowledgedBalance) : null;
       if (bank?.cheat) suspect = 1;
       /* 店铺 / 房子同步（0022）：只写展示字段，不碰 money / reportedMoney。
          店的 till 冲突时保留（不重置）；房子的 tier/style/layout 冲突时保留。 */
@@ -1691,7 +2284,7 @@ export const Actions = {
         world: await loadWorldCached(ctx, args.cityKey),
         inbox: inboxRows.map((g) => ({ id: g.id, fromId: pubOf(g.fromId), fromName: g.fromName, kind: g.kind, company: g.company, amount: g.amount ?? 0, createdAt: g.createdAt.toISOString() })),
         me: pubOf(args.playerId),
-        ...(bank ? { bank: { money: bank.money, corrected: bank.corrected, shopTill } } : {}),
+        ...(bank ? { bank: { money: bank.money, corrected: bank.corrected, serverAdjusted: bank.serverAdjusted, shopTill } } : {}),
       };
     },
   }),
@@ -2921,35 +3514,68 @@ export const Actions = {
 
   claimReward: defineAction({
     description: "Grants a daily reward (sign-in, streak) or the one-time welcome bonus, decided on the server: once per player per Beijing day, at most 3 accounts per device per day, welcome once per player and per device.",
-    request: z.object({ playerId: z.string().min(4).max(64), kind: z.enum(["signin", "streak", "welcome"]), device: z.string().max(64).optional() }),
+    request: z.object({ playerId: z.string().min(4).max(64), kind: z.enum(["signin", "streak", "welcome", "daily-work", "daily-meal", "daily-scenic", "daily-chat"]), device: z.string().max(64).optional() }),
     response: z.object({ ok: z.boolean(), error: z.string().optional(), money: z.number(), energy: z.number(), n: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const [me] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
       const none = { money: 0, energy: 0, n: 0 };
-      if (!me) return { ok: false, error: "先进城", ...none };
-      const dev = cleanDevice(args.device) ?? me.device ?? null;
-      const { day } = bjParts();
-      const keyDay = args.kind === "welcome" ? "once" : day;
-      const [dup] = await db.select().from(schema.rewardClaims).where(and(eq(schema.rewardClaims.playerId, me.id), eq(schema.rewardClaims.kind, args.kind), eq(schema.rewardClaims.day, keyDay))).limit(1);
-      if (dup) return { ok: false, error: args.kind === "welcome" ? "见面礼已经领过了" : "今天已经领过了", ...none };
-      if (dev) {
-        const sameDev = await db.select({ n: sql<number>`count(*)` }).from(schema.rewardClaims).where(and(eq(schema.rewardClaims.device, dev), eq(schema.rewardClaims.kind, args.kind), eq(schema.rewardClaims.day, keyDay)));
-        const cap = args.kind === "welcome" ? 1 : 3;
-        if (Number(sameDev[0]?.n ?? 0) >= cap) return { ok: false, error: args.kind === "welcome" ? "这台设备已经领过见面礼了" : "这台设备今天领奖的账号太多了", ...none };
-      }
-      let n = 1, money = 0, energy = 0;
-      if (args.kind === "signin") { money = 30; energy = 10; }
-      else if (args.kind === "welcome") { money = 100; }
-      else {
-        const y = new Date(`${day}T00:00:00Z`); y.setUTCDate(y.getUTCDate() - 1);
-        const [prev] = await db.select().from(schema.rewardClaims).where(and(eq(schema.rewardClaims.playerId, me.id), eq(schema.rewardClaims.kind, "streak"), eq(schema.rewardClaims.day, y.toISOString().slice(0, 10)))).limit(1);
-        n = (prev?.n ?? 0) + 1;
-        const k = Math.min(7, n); money = 40 + k * 30; energy = k >= 3 ? 10 : 0;
-      }
-      await db.insert(schema.rewardClaims).values({ playerId: me.id, kind: args.kind, day: keyDay, n, money, device: dev, createdAt: new Date() }).onConflictDoNothing();
-      await creditMoney(db, me.id, money, args.kind);
-      return { ok: true, money, energy, n };
+      return await db.transaction(async (tx) => {
+        const [me] = await tx.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
+        if (!me) return { ok: false, error: "先进城", ...none };
+        if (me.banned) return { ok: false, error: BANNED_MSG, ...none };
+        const dev = cleanDevice(args.device) ?? me.device ?? null;
+        const { day } = bjParts();
+        const keyDay = args.kind === "welcome" ? "once" : day;
+        const [dup] = await tx.select().from(schema.rewardClaims).where(and(eq(schema.rewardClaims.playerId, me.id), eq(schema.rewardClaims.kind, args.kind), eq(schema.rewardClaims.day, keyDay))).limit(1);
+        if (dup) return { ok: false, error: args.kind === "welcome" ? "见面礼已经领过了" : "今天已经领过了", ...none };
+        if (dev) {
+          const sameDev = await tx.select({ n: sql<number>`count(*)` }).from(schema.rewardClaims).where(and(eq(schema.rewardClaims.device, dev), eq(schema.rewardClaims.kind, args.kind), eq(schema.rewardClaims.day, keyDay)));
+          const cap = args.kind === "welcome" ? 1 : 3;
+          if (Number(sameDev[0]?.n ?? 0) >= cap) return { ok: false, error: args.kind === "welcome" ? "这台设备已经领过见面礼了" : "这台设备今天领奖的账号太多了", ...none };
+        }
+        const dayStart = new Date(`${day}T00:00:00+08:00`);
+        if (args.kind === "daily-work") {
+          const [officeShift] = await tx.select({ id: schema.world2Transactions.requestId }).from(schema.world2Transactions)
+            .where(and(eq(schema.world2Transactions.playerId, me.id), eq(schema.world2Transactions.itemId, "office-shift"), eq(schema.world2Transactions.status, "succeeded"), gte(schema.world2Transactions.createdAt, dayStart))).limit(1);
+          const [careerShift] = await tx.select({ day: schema.jobShifts.day }).from(schema.jobShifts)
+            .where(and(eq(schema.jobShifts.playerId, me.id), gte(schema.jobShifts.createdAt, dayStart))).limit(1);
+          if (!officeShift && !careerShift) return { ok: false, error: "先完成一班 3D 工作，再来领取任务奖励", ...none };
+        } else if (args.kind === "daily-meal") {
+          const foodIds = Object.values(SHOP_MENUS).flat().map((item) => item.id);
+          const [meal] = await tx.select({ id: schema.world2Transactions.requestId }).from(schema.world2Transactions)
+            .where(and(eq(schema.world2Transactions.playerId, me.id), inArray(schema.world2Transactions.itemId, foodIds), eq(schema.world2Transactions.status, "succeeded"), gte(schema.world2Transactions.createdAt, dayStart))).limit(1);
+          if (!meal) return { ok: false, error: "先在 3D 商店购买一份食物，再来领取任务奖励", ...none };
+        } else if (args.kind === "daily-chat") {
+          const [message] = await tx.select({ id: schema.chatMessages.id }).from(schema.chatMessages)
+            .where(and(eq(schema.chatMessages.playerId, me.id), gte(schema.chatMessages.createdAt, dayStart))).limit(1);
+          if (!message) return { ok: false, error: "先给同城街坊发一条聊天消息，再来领取任务奖励", ...none };
+        } else if (args.kind === "daily-scenic") {
+          const [visit] = await tx.select({ placeId: schema.world2DailyVisits.placeId }).from(schema.world2DailyVisits)
+            .where(and(eq(schema.world2DailyVisits.playerId, me.id), eq(schema.world2DailyVisits.day, day))).limit(1);
+          if (!visit) return { ok: false, error: "先到 3D 街区的景点附近完成服务端打卡，再来领取任务奖励", ...none };
+        }
+        let n = 1, money = 0, energy = 0;
+        if (args.kind === "signin") { money = 30; energy = 10; }
+        else if (args.kind === "welcome") { money = 100; }
+        else if (args.kind === "daily-work") money = 20;
+        else if (args.kind === "daily-meal") money = 15;
+        else if (args.kind === "daily-scenic") money = 25;
+        else if (args.kind === "daily-chat") money = 15;
+        else {
+          const y = new Date(`${day}T00:00:00Z`); y.setUTCDate(y.getUTCDate() - 1);
+          const [prev] = await tx.select().from(schema.rewardClaims).where(and(eq(schema.rewardClaims.playerId, me.id), eq(schema.rewardClaims.kind, "streak"), eq(schema.rewardClaims.day, y.toISOString().slice(0, 10)))).limit(1);
+          n = (prev?.n ?? 0) + 1;
+          const k = Math.min(7, n); money = 40 + k * 30; energy = k >= 3 ? 10 : 0;
+        }
+        // Claim, device cap and wallet credit now commit or roll back together.
+        const [claim] = await tx.insert(schema.rewardClaims)
+          .values({ playerId: me.id, kind: args.kind, day: keyDay, n, money, device: dev, createdAt: new Date() })
+          .onConflictDoNothing()
+          .returning({ playerId: schema.rewardClaims.playerId });
+        if (!claim) return { ok: false, error: args.kind === "welcome" ? "见面礼已经领过了" : "今天已经领过了", ...none };
+        await creditMoney(tx as any, me.id, money, args.kind);
+        return { ok: true, money, energy, n };
+      });
     },
   }),
 
@@ -3205,6 +3831,27 @@ export const Actions = {
     response: z.object({ world: worldResponse }),
     async handler(ctx, args) {
       return { world: await loadWorldCached(ctx, args.cityKey) };
+    },
+  }),
+
+  getGiftInbox: defineAction({
+    description: "Returns unclaimed gifts addressed to this player without mutating presence or wallet state.",
+    request: z.object({ playerId: z.string().min(4).max(64) }),
+    response: z.object({ inbox: z.array(giftShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.gifts)
+        .where(and(eq(schema.gifts.toId, args.playerId), eq(schema.gifts.claimed, 0)))
+        .orderBy(desc(schema.gifts.id)).limit(50);
+      return { inbox: rows.map((gift) => ({
+        id: gift.id,
+        fromId: pubOf(gift.fromId),
+        fromName: gift.fromName,
+        kind: gift.kind,
+        company: gift.company,
+        amount: gift.amount ?? 0,
+        createdAt: gift.createdAt.toISOString(),
+      })) };
     },
   }),
 
@@ -4657,10 +5304,7 @@ export const Actions = {
     },
   }),
 
-  /* ---- round-2 (f): 躺平 / 三和 / 就业指导 ----
-     No endpoint here moves real money. Money amounts (course allowance,
-     trial pay) are computed server-side and returned for the client to
-     apply to its local wallet, like other client-calculated earnings. */
+  /* ---- round-2 (f): 躺平 / 三和 / 就业指导 ---- */
   getLifestyle: defineAction({
     description: "Reads the player's lifestyle state (flat / Sanhe + guidance). Null on first run.",
     request: z.object({ playerId: pidZ }),
@@ -4671,8 +5315,25 @@ export const Actions = {
       if (!me) return { ok: false, error: NO_PLAYER, life: null };
       if (me.banned) return { ok: false, error: BANNED_MSG, life: null };
       const [row] = await db.select().from(schema.lifestyleStates).where(eq(schema.lifestyleStates.playerId, me.id)).limit(1);
-      if (!row) return { ok: true, life: null };
-      try { return { ok: true, life: JSON.parse(row.payload) as Record<string, unknown>, updatedAt: row.updatedAt.getTime() }; } catch { return { ok: true, life: null }; }
+      let life: Record<string, unknown> = {};
+      if (row) { try { life = JSON.parse(row.payload) as Record<string, unknown>; } catch { life = {}; } }
+      const flat = life.flat && typeof life.flat === "object" ? life.flat as Record<string, unknown> : {};
+      const applications = await db.select().from(schema.jobApplications).where(eq(schema.jobApplications.playerId, me.id));
+      const courses = await db.select().from(schema.courseEnrollments).where(eq(schema.courseEnrollments.playerId, me.id));
+      const activeTrials = await db.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.status, "active"))).limit(1);
+      const trial = activeTrials[0];
+      life.flat = {
+        ...flat,
+        employedListingId: applications.find((application) => application.status === "hired")?.listingId ?? null,
+        courses: courses.flatMap((course) => {
+          const definition = COURSES_SERVER[course.courseId];
+          return definition ? [{ id: course.courseId, startDay: course.startDay, days: definition.days, done: course.done === 1, allowancePaid: course.days }] : [];
+        }),
+        skill: courses.reduce((sum, course) => sum + (course.done === 1 ? COURSES_SERVER[course.courseId]?.skillGain ?? 0 : 0), 0),
+        applications: applications.map((application) => ({ listingId: application.listingId, day: application.day, status: application.status })),
+        trial: trial ? { listingId: trial.listingId, startDay: trial.startDay, daysWorked: trial.daysWorked, totalScore: trial.totalScore } : null,
+      };
+      return { ok: true, life, ...(row ? { updatedAt: row.updatedAt.getTime() } : {}) };
     },
   }),
 
@@ -4760,6 +5421,10 @@ export const Actions = {
       const route = COUNSELOR_ROUTES_SERVER.find((r) => r.id === args.routeId);
       if (!route) return { ok: false, error: "这个指导路线找不到了。" };
       await db.insert(schema.guidanceSessions).values({ playerId: me.id, routeId: route.id, createdAt: new Date() });
+      const life = (await loadLife(db, me.id)) ?? { flat: {}, sanhe: {} };
+      life.flat.routeId = route.id;
+      life.flat.guidanceSessions = (typeof life.flat.guidanceSessions === "number" ? life.flat.guidanceSessions : 0) + 1;
+      await saveLife(db, me.id, life);
       return {
         ok: true,
         route: {
@@ -4793,9 +5458,9 @@ export const Actions = {
   }),
 
   courseDay: defineAction({
-    description: "Records one course day (idempotent per player+course+day). Returns the ¥30/day allowance for the client to apply — server-computed, not a ledger credit. On the last day, the course is marked done and the skill gain is returned.",
+    description: "Records one course day (idempotent per player+course+day), credits the server wallet transactionally, and marks course skill gain after the final day.",
     request: z.object({ playerId: pidZ, courseId: z.string().min(1).max(40), day: z.number().int().min(0).max(366) }),
-    response: z.object({ ok: z.boolean(), error: z.string().optional(), allowance: z.number().optional(), done: z.boolean().optional(), skillGain: z.number().optional() }),
+    response: z.object({ ok: z.boolean(), error: z.string().optional(), allowance: z.number().optional(), done: z.boolean().optional(), skillGain: z.number().optional(), balance: z.number().optional() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const me = await r2Player(db, args.playerId);
@@ -4806,31 +5471,46 @@ export const Actions = {
       const [enroll] = await db.select().from(schema.courseEnrollments).where(and(eq(schema.courseEnrollments.playerId, me.id), eq(schema.courseEnrollments.courseId, args.courseId))).limit(1);
       if (!enroll) return { ok: false, error: "你还没报这门课。" };
       if (enroll.done === 1) return { ok: false, error: "这门课你已经结课了。" };
-      try {
-        await db.insert(schema.courseAllowanceDays).values({ playerId: me.id, courseId: args.courseId, day: args.day, createdAt: new Date() });
-      } catch {
-        return { ok: false, error: "今天这门课的补贴已经领过了。" };
-      }
-      const daysDone = enroll.days + 1;
-      const done = daysDone >= course.days;
-      await db.update(schema.courseEnrollments).set({ days: daysDone, done: done ? 1 : 0, allowancePaid: enroll.allowancePaid + course.allowanceDay }).where(and(eq(schema.courseEnrollments.playerId, me.id), eq(schema.courseEnrollments.courseId, args.courseId)));
-      return { ok: true, allowance: course.allowanceDay, done, skillGain: done ? course.skillGain : 0 };
+      if (args.day < enroll.startDay) return { ok: false, error: "课程日期早于报名日期" };
+      return await db.transaction(async (tx) => {
+        const [current] = await tx.select().from(schema.courseEnrollments).where(and(
+          eq(schema.courseEnrollments.playerId, me.id), eq(schema.courseEnrollments.courseId, args.courseId),
+        )).limit(1);
+        if (!current || current.done === 1) return { ok: false, error: "课程已结业或报名已失效" };
+        const [dayReceipt] = await tx.insert(schema.courseAllowanceDays)
+          .values({ playerId: me.id, courseId: args.courseId, day: args.day, createdAt: new Date() })
+          .onConflictDoNothing()
+          .returning({ day: schema.courseAllowanceDays.day });
+        if (!dayReceipt) return { ok: false, error: "今天这门课的补贴已经领过了。" };
+        const daysDone = current.days + 1;
+        const done = daysDone >= course.days;
+        const [updated] = await tx.update(schema.courseEnrollments)
+          .set({ days: daysDone, done: done ? 1 : 0, allowancePaid: current.allowancePaid + course.allowanceDay })
+          .where(and(eq(schema.courseEnrollments.playerId, me.id), eq(schema.courseEnrollments.courseId, args.courseId), eq(schema.courseEnrollments.days, current.days), eq(schema.courseEnrollments.done, 0)))
+          .returning({ courseId: schema.courseEnrollments.courseId });
+        if (!updated) throw new Error("职业培训签到失去进度比较并交换；已回滚签到与补贴");
+        await creditMoney(tx as any, me.id, course.allowanceDay, `职业培训补贴：${args.courseId}`);
+        const [wallet] = await tx.select({ balance: schema.players.money }).from(schema.players).where(eq(schema.players.id, me.id)).limit(1);
+        return { ok: true, allowance: course.allowanceDay, done, skillGain: done ? course.skillGain : 0, balance: wallet?.balance ?? me.money + course.allowanceDay };
+      });
     },
   }),
 
   mockInterview: defineAction({
-    description: "Records a mock interview (score 0–6); gain = 8 + score×2, stored in the lifestyle state. No penalty path.",
-    request: z.object({ playerId: pidZ, score: z.number().int().min(0).max(6), day: z.number().int().min(0).max(366) }),
+    description: "Scores the first three mock-interview answers on the server (0–6); gain = 8 + score×2 and is stored in lifestyle state.",
+    request: z.object({ playerId: pidZ, picks: z.array(z.number().int().min(0).max(2)).length(3), day: z.number().int().min(0).max(366) }),
     response: z.object({ ok: z.boolean(), error: z.string().optional(), interviewReady: z.number().optional() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const me = await r2Player(db, args.playerId);
       if (!me) return { ok: false, error: NO_PLAYER };
       if (me.banned) return { ok: false, error: BANNED_MSG };
+      const answerPoints = [[2, 0, 1], [2, 0, 2], [2, 0, 1]] as const;
+      const score = args.picks.reduce((sum, pick, index) => sum + (answerPoints[index]?.[pick] ?? 0), 0);
       const life = (await loadLife(db, me.id)) ?? { flat: {}, sanhe: {} };
       const flat = life.flat;
       const interviews = (typeof flat.interviews === "number" ? flat.interviews : 0) + 1;
-      const ready = Math.max(0, Math.min(100, (typeof flat.interviewReady === "number" ? flat.interviewReady : 0) + 8 + args.score * 2));
+      const ready = Math.max(0, Math.min(100, (typeof flat.interviewReady === "number" ? flat.interviewReady : 0) + 8 + score * 2));
       flat.interviews = interviews; flat.interviewReady = ready; life.flat = flat;
       await saveLife(db, me.id, life);
       return { ok: true, interviewReady: ready };
@@ -4843,51 +5523,71 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), error: z.string().optional(), trialId: z.number().optional(), requiredReady: z.number().optional() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const me = await r2Player(db, args.playerId);
-      if (!me) return { ok: false, error: NO_PLAYER };
-      if (me.banned) return { ok: false, error: BANNED_MSG };
-      if (isMuted(me)) return { ok: false, error: MUTED_MSG };
-      const listing = JOB_LADDER_SERVER.find((l) => l.id === args.listingId);
-      if (!listing) return { ok: false, error: "这个岗位找不到了。" };
-      const [app] = await db.select().from(schema.jobApplications).where(and(eq(schema.jobApplications.playerId, me.id), eq(schema.jobApplications.listingId, args.listingId))).limit(1);
-      if (!app) return { ok: false, error: "先投简历，才能去试岗。" };
-      if (app.status === "trial") return { ok: false, error: "你已经在试这个岗位了。" };
-      if (app.status === "hired" || app.status === "left") return { ok: false, error: "这个岗位已经走完了。" };
-      const active = await db.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.status, "active"))).limit(1);
-      if (active.length) return { ok: false, error: "你已经在试岗了，先做完当前试岗。" };
-      const life = (await loadLife(db, me.id)) ?? { flat: {}, sanhe: {} };
-      const flat = life.flat;
-      const ready = typeof flat.interviewReady === "number" ? flat.interviewReady : 0;
-      const reqRaw = (listing.requires as { interviewReady?: unknown }).interviewReady;
-      const req = typeof reqRaw === "number" ? reqRaw : 0;
-      if (ready < req) return { ok: false, error: `面试准备还不够（${ready}/${req}），先练练模拟面试再来。`, requiredReady: req };
-      const [row] = await db.insert(schema.trials).values({ playerId: me.id, listingId: args.listingId, startDay: args.day, daysWorked: 0, totalScore: 0, status: "active", createdAt: new Date() }).returning();
-      await db.update(schema.jobApplications).set({ status: "trial" }).where(eq(schema.jobApplications.id, app.id));
-      return { ok: true, trialId: row?.id, requiredReady: req };
+      return await db.transaction(async (tx) => {
+        const me = await r2Player(tx as any, args.playerId);
+        if (!me) return { ok: false, error: NO_PLAYER };
+        if (me.banned) return { ok: false, error: BANNED_MSG };
+        if (isMuted(me)) return { ok: false, error: MUTED_MSG };
+        const listing = JOB_LADDER_SERVER.find((l) => l.id === args.listingId);
+        if (!listing) return { ok: false, error: "这个岗位找不到了。" };
+        const [app] = await tx.select().from(schema.jobApplications).where(and(eq(schema.jobApplications.playerId, me.id), eq(schema.jobApplications.listingId, args.listingId))).limit(1);
+        if (!app) return { ok: false, error: "先投简历，才能去试岗。" };
+        if (app.status === "trial") return { ok: false, error: "你已经在试这个岗位了。" };
+        if (app.status === "hired" || app.status === "left") return { ok: false, error: "这个岗位已经走完了。" };
+        const active = await tx.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.status, "active"))).limit(1);
+        if (active.length) return { ok: false, error: "你已经在试岗了，先做完当前试岗。" };
+        const life = (await loadLife(tx as any, me.id)) ?? { flat: {}, sanhe: {} };
+        const ready = typeof life.flat.interviewReady === "number" ? life.flat.interviewReady : 0;
+        const reqRaw = (listing.requires as { interviewReady?: unknown }).interviewReady;
+        const req = typeof reqRaw === "number" ? reqRaw : 0;
+        if (ready < req) return { ok: false, error: `面试准备还不够（${ready}/${req}），先练练模拟面试再来。`, requiredReady: req };
+        const requirements = listing.requires as { skill?: unknown; course?: unknown };
+        const completedCourses = await tx.select().from(schema.courseEnrollments).where(and(eq(schema.courseEnrollments.playerId, me.id), eq(schema.courseEnrollments.done, 1)));
+        const skill = completedCourses.reduce((sum, course) => sum + (COURSES_SERVER[course.courseId]?.skillGain ?? 0), 0);
+        const requiredSkill = typeof requirements.skill === "number" ? requirements.skill : 0;
+        if (skill < requiredSkill) return { ok: false, error: `职业技能不足（${skill}/${requiredSkill}），先完成一门技能培训。` };
+        if (typeof requirements.course === "string" && !completedCourses.some((course) => course.courseId === requirements.course)) {
+          return { ok: false, error: "先完成该岗位要求的技能培训，再开始试工。" };
+        }
+        const [row] = await tx.insert(schema.trials).values({ playerId: me.id, listingId: args.listingId, startDay: args.day, daysWorked: 0, totalScore: 0, status: "active", createdAt: new Date() }).returning();
+        await tx.update(schema.jobApplications).set({ status: "trial" }).where(and(eq(schema.jobApplications.id, app.id), eq(schema.jobApplications.status, "applied")));
+        return { ok: true, trialId: row?.id, requiredReady: req };
+      });
     },
   }),
 
   trialDay: defineAction({
-    description: "Records one trial day (idempotent per trial+day). Returns the server-computed daily pay for the client to apply.",
-    request: z.object({ playerId: pidZ, listingId: z.string().min(1).max(40), score: z.number().int().min(0).max(100), day: z.number().int().min(0).max(366) }),
-    response: z.object({ ok: z.boolean(), error: z.string().optional(), daysWorked: z.number().optional(), pay: z.number().optional() }),
+    description: "Records one trial day (idempotent per trial+day), derives the work score from server-side interview readiness, and credits the server wallet atomically.",
+    request: z.object({ playerId: pidZ, listingId: z.string().min(1).max(40), day: z.number().int().min(0).max(366) }),
+    response: z.object({ ok: z.boolean(), error: z.string().optional(), daysWorked: z.number().optional(), score: z.number().optional(), pay: z.number().optional(), balance: z.number().optional() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const me = await r2Player(db, args.playerId);
-      if (!me) return { ok: false, error: NO_PLAYER };
-      if (me.banned) return { ok: false, error: BANNED_MSG };
-      const listing = JOB_LADDER_SERVER.find((l) => l.id === args.listingId);
-      if (!listing) return { ok: false, error: "这个岗位找不到了。" };
-      const [trial] = await db.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.listingId, args.listingId), eq(schema.trials.status, "active"))).limit(1);
-      if (!trial) return { ok: false, error: "你没有在进行的试岗。" };
-      try {
-        await db.insert(schema.trialDays).values({ trialId: trial.id, day: args.day, score: args.score, createdAt: new Date() });
-      } catch {
-        return { ok: false, error: "今天这一天的试岗已经记过了。" };
-      }
-      const pay = listingPayServer(listing, me.cityKey);
-      await db.update(schema.trials).set({ daysWorked: trial.daysWorked + 1, totalScore: trial.totalScore + args.score }).where(eq(schema.trials.id, trial.id));
-      return { ok: true, daysWorked: trial.daysWorked + 1, pay };
+      return await db.transaction(async (tx) => {
+        const me = await r2Player(tx as any, args.playerId);
+        if (!me) return { ok: false, error: NO_PLAYER };
+        if (me.banned) return { ok: false, error: BANNED_MSG };
+        const listing = JOB_LADDER_SERVER.find((l) => l.id === args.listingId);
+        if (!listing) return { ok: false, error: "这个岗位找不到了。" };
+        const [trial] = await tx.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.listingId, args.listingId), eq(schema.trials.status, "active"))).limit(1);
+        if (!trial) return { ok: false, error: "你没有在进行的试岗。" };
+        const [lifeRow] = await tx.select().from(schema.lifestyleStates).where(eq(schema.lifestyleStates.playerId, me.id)).limit(1);
+        let readiness = 0;
+        if (lifeRow) { try { const flat = (JSON.parse(lifeRow.payload) as { flat?: { interviewReady?: unknown } }).flat; readiness = typeof flat?.interviewReady === "number" ? flat.interviewReady : 0; } catch { /* treat corrupt optional save as no practice */ } }
+        const score = Math.max(45, Math.min(95, Math.round(48 + readiness * 0.42)));
+        const [dayReceipt] = await tx.insert(schema.trialDays)
+          .values({ trialId: trial.id, day: args.day, score, createdAt: new Date() })
+          .onConflictDoNothing()
+          .returning({ day: schema.trialDays.day });
+        if (!dayReceipt) return { ok: false, error: "今天这一天的试岗已经记过了。" };
+        const pay = listingPayServer(listing, me.cityKey);
+        const [updatedTrial] = await tx.update(schema.trials).set({ daysWorked: trial.daysWorked + 1, totalScore: trial.totalScore + score })
+          .where(and(eq(schema.trials.id, trial.id), eq(schema.trials.daysWorked, trial.daysWorked), eq(schema.trials.status, "active")))
+          .returning({ id: schema.trials.id });
+        if (!updatedTrial) throw new Error("试工签到失去状态比较并交换；已回滚签到与工资");
+        await creditMoney(tx as any, me.id, pay, `试工工资：${listing.title[0]}`);
+        const [wallet] = await tx.select({ balance: schema.players.money }).from(schema.players).where(eq(schema.players.id, me.id)).limit(1);
+        return { ok: true, daysWorked: trial.daysWorked + 1, score, pay, balance: wallet?.balance ?? me.money + pay };
+      });
     },
   }),
 
@@ -4897,20 +5597,62 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), error: z.string().optional(), hired: z.boolean().optional(), avgScore: z.number().optional(), identityId: z.string().nullable().optional() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const me = await r2Player(db, args.playerId);
-      if (!me) return { ok: false, error: NO_PLAYER };
-      if (me.banned) return { ok: false, error: BANNED_MSG };
-      const listing = JOB_LADDER_SERVER.find((l) => l.id === args.listingId);
-      if (!listing) return { ok: false, error: "这个岗位找不到了。" };
-      const [trial] = await db.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.listingId, args.listingId), eq(schema.trials.status, "active"))).limit(1);
-      if (!trial) return { ok: false, error: "你没有在进行的试岗。" };
-      if (trial.daysWorked < 3) return { ok: false, error: `试岗还差 ${3 - trial.daysWorked} 天才能出结果。` };
-      const avg = Math.round(trial.totalScore / trial.daysWorked);
-      const hired = avg >= 60;
-      await db.update(schema.trials).set({ status: hired ? "hired" : "left" }).where(eq(schema.trials.id, trial.id));
-      const [app] = await db.select().from(schema.jobApplications).where(and(eq(schema.jobApplications.playerId, me.id), eq(schema.jobApplications.listingId, args.listingId))).limit(1);
-      if (app) await db.update(schema.jobApplications).set({ status: hired ? "hired" : "left" }).where(eq(schema.jobApplications.id, app.id));
-      return { ok: true, hired, avgScore: avg, identityId: hired ? ((listing as { identityId?: string }).identityId ?? null) : null };
+      return await db.transaction(async (tx) => {
+        const me = await r2Player(tx as any, args.playerId);
+        if (!me) return { ok: false, error: NO_PLAYER };
+        if (me.banned) return { ok: false, error: BANNED_MSG };
+        const listing = JOB_LADDER_SERVER.find((l) => l.id === args.listingId);
+        if (!listing) return { ok: false, error: "这个岗位找不到了。" };
+        const [trial] = await tx.select().from(schema.trials).where(and(eq(schema.trials.playerId, me.id), eq(schema.trials.listingId, args.listingId), eq(schema.trials.status, "active"))).limit(1);
+        if (!trial) return { ok: false, error: "你没有在进行的试岗。" };
+        if (trial.daysWorked < 3) return { ok: false, error: `试岗还差 ${3 - trial.daysWorked} 天才能出结果。` };
+        const avg = Math.round(trial.totalScore / trial.daysWorked);
+        const hired = avg >= 60;
+        const [closed] = await tx.update(schema.trials).set({ status: hired ? "hired" : "left" })
+          .where(and(eq(schema.trials.id, trial.id), eq(schema.trials.status, "active"))).returning({ id: schema.trials.id });
+        if (!closed) return { ok: false, error: "试工结果刚刚已结算，请刷新状态" };
+        await tx.update(schema.jobApplications).set({ status: hired ? "hired" : "left" }).where(and(
+          eq(schema.jobApplications.playerId, me.id), eq(schema.jobApplications.listingId, args.listingId), eq(schema.jobApplications.status, "trial"),
+        ));
+        if (hired) {
+          const life = (await loadLife(tx as any, me.id)) ?? { flat: {}, sanhe: {} };
+          life.flat.unemployedSinceDay = 0;
+          life.flat.checkinDay = 0;
+          life.flat.checkinDone = false;
+          life.flat.employedListingId = args.listingId;
+          await saveLife(tx as any, me.id, life);
+        }
+        return { ok: true, hired, avgScore: avg, identityId: hired ? ((listing as { identityId?: string }).identityId ?? null) : null };
+      });
+    },
+  }),
+
+  workJobShift: defineAction({
+    description: "Completes one paid shift for a hired job. The server derives season and game day from the player record, records an idempotent receipt, and credits the wallet atomically.",
+    request: z.object({ playerId: pidZ, listingId: z.string().min(1).max(40) }),
+    response: z.object({ ok: z.boolean(), error: z.string().optional(), pay: z.number().optional(), balance: z.number().optional(), day: z.number().optional() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      return await db.transaction(async (tx) => {
+        const me = await r2Player(tx as any, args.playerId);
+        if (!me) return { ok: false, error: NO_PLAYER };
+        if (me.banned) return { ok: false, error: BANNED_MSG };
+        if (isMuted(me)) return { ok: false, error: MUTED_MSG };
+        const listing = JOB_LADDER_SERVER.find((job) => job.id === args.listingId);
+        if (!listing) return { ok: false, error: "这个岗位找不到了。" };
+        const [application] = await tx.select().from(schema.jobApplications).where(and(
+          eq(schema.jobApplications.playerId, me.id), eq(schema.jobApplications.listingId, args.listingId), eq(schema.jobApplications.status, "hired"),
+        )).limit(1);
+        if (!application) return { ok: false, error: "需要先完成试工并通过录用，才能上这个班。" };
+        const pay = listingPayServer(listing, me.cityKey);
+        const [receipt] = await tx.insert(schema.jobShifts).values({
+          playerId: me.id, season: me.season, day: me.gameDay, listingId: listing.id, pay, createdAt: new Date(),
+        }).onConflictDoNothing().returning({ day: schema.jobShifts.day });
+        if (!receipt) return { ok: false, error: "今天的班次已经结算过了。" };
+        await creditMoney(tx as any, me.id, pay, `上班工资：${listing.title[0]}`);
+        const [wallet] = await tx.select({ balance: schema.players.money }).from(schema.players).where(eq(schema.players.id, me.id)).limit(1);
+        return { ok: true, pay, balance: wallet?.balance ?? me.money + pay, day: me.gameDay };
+      });
     },
   }),
 

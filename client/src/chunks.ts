@@ -37,7 +37,7 @@ import { createLandmarks, mergeStaticGeometries, collectKept, Kit, type DecorDes
 import { releaseCpuAfterUpload } from "./round2/texCpuRelease";
 import { getLocations, resolveLoc, type CityKey, type Loc } from "./data";
 import { SKYLINE } from "./skyline";
-import { ROADS as REAL_ROADS, type MapRoad } from "./roads";
+import { type MapRoad } from "./roads";
 import * as TSZ from "./terrain-sz";
 import * as THZ from "./terrain-hz";
 import * as THK from "./terrain-hk";
@@ -455,8 +455,9 @@ function tileBoxUVs(geo: THREE.BufferGeometry, w: number, h: number, d: number):
   ];
   for (const [start, repU, repV] of faces) {
     for (let i = 0; i < 4; i++) {
-      arr[(start + i) * 2] *= repU;
-      arr[(start + i) * 2 + 1] *= repV;
+      const u = (start + i) * 2;
+      arr[u] = (arr[u] ?? 0) * repU;
+      arr[u + 1] = (arr[u + 1] ?? 0) * repV;
     }
   }
   // top (+y, verts 8-11) and bottom (-y, verts 12-15): plain wall patch
@@ -590,6 +591,12 @@ export function geometryToArrays(geo: THREE.BufferGeometry): GeometryArrays {
 }
 export function geometryFromArrays(a: GeometryArrays): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
+  // Corrupt or stale tile payloads can contain NaN coordinates. Keep them
+  // from poisoning Three.js bounds/frustum culling for the whole scene.
+  if (a.position.length % 3 !== 0 || a.position.some((value) => !Number.isFinite(value))) {
+    geo.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
+    return geo;
+  }
   geo.setAttribute("position", new THREE.BufferAttribute(a.position, 3));
   geo.setAttribute("normal", new THREE.BufferAttribute(a.normal, 3));
   if (a.uv) geo.setAttribute("uv", new THREE.BufferAttribute(a.uv, 2));
@@ -1225,13 +1232,14 @@ export type ChunkState = "queued" | "generating" | "ready";
     stays up as a placeholder until the full build lands, so the chunk
     never shows a hole. */
 export type ChunkDetail = "full" | "simple";
-export interface ChunkRecord extends ChunkBuildResult {
+export interface ChunkRecord extends Omit<ChunkBuildResult, "group"> {
   key: string;
   cx: number;
   cz: number;
   state: ChunkState;
   detail: ChunkDetail;
   buildId: number;
+  group: THREE.Group | null;
   simpleGroup: THREE.Group | null;
 }
 
@@ -1272,7 +1280,6 @@ export class ChunkManager {
   private lastMode: "map" | "street" = "map";
   private lastPx = 0;
   private lastPz = 0;
-  private lastWanted = new Set<string>();
   constructor(
     private build: (key: string) => ChunkBuildResult,
     private onUnload: (rec: ChunkRecord) => void,
@@ -1356,7 +1363,6 @@ export class ChunkManager {
         this.buildSimpleRecord(key);
       }
     }
-    this.lastWanted = new Set(this.contentKeys.filter((k) => d(k) <= SIMPLE_KEEP_R));
     this.queue.sort((a, b) => this.dist2(a, px, pz) - this.dist2(b, px, pz));
   }
   /** Map mode: every content chunk goes full. Simple chunks upgrade (their
@@ -1376,7 +1382,6 @@ export class ChunkManager {
         this.upgradeRecord(rec);
       }
     }
-    this.lastWanted = new Set(this.contentKeys);
     this.queue.sort((a, b) => this.dist2(a, px, pz) - this.dist2(b, px, pz));
   }
   /** Re-run the last sync (after contentKeys changed, e.g. a player shop

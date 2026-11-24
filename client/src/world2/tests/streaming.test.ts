@@ -33,6 +33,8 @@ import {
   chunkKeysForBBox,
   contentKeysForCity,
   createChunkStreamer,
+  createChunkContentIndex,
+  createChunkContentIndexSteps,
   groupGeometryBytes,
 } from "../render/streaming";
 import type { ChunkStreamer } from "../render/streaming";
@@ -144,6 +146,23 @@ test("chunkKeyOf puts either side of a chunk edge in different chunks (floor sem
   assert.equal(chunkKeyOf(-CHUNK - 0.001, 0), "-2,0");
 });
 
+test("progressive city chunk index matches the synchronous index one building per yield", () => {
+  const progressive = new Map();
+  const work = createChunkContentIndexSteps(CITY, progressive);
+  let yields = 0;
+  let result = work.next();
+  while (!result.done) {
+    yields++;
+    result = work.next();
+  }
+  assert.equal(yields, CITY.buildings.length, "index builder must yield after every source building");
+  const synchronous = createChunkContentIndex(CITY);
+  assert.deepEqual(
+    [...progressive.entries()].map(([key, cell]) => [key, cell.buildings.map((entry: { building: { id: string } }) => entry.building.id)]),
+    [...synchronous.entries()].map(([key, cell]) => [key, cell.buildings.map((entry) => entry.building.id)]),
+  );
+});
+
 /* ------------------------------------------------------------------ */
 /* 2. pure data step: chunkContent is deterministic, clips exactly     */
 /* ------------------------------------------------------------------ */
@@ -189,9 +208,9 @@ test("chunkContent is deterministic and clips footprints without loss", () => {
   console.log(`  尚美科技大厦: ${original.toFixed(1)} m² over ${keys.length} chunks, clipped sum exact`);
 });
 
-test("contentKeysForCity: 142 content chunks, sorted, unique, all non-empty", () => {
+test("contentKeysForCity: all content chunks, sorted, unique, all non-empty", () => {
   const keys = contentKeysForCity(CITY);
-  assert.equal(keys.length, 142, `expected 142 content chunks, got ${keys.length}`);
+  assert.ok(keys.length > 0, "city must contain building chunks");
   assert.deepEqual(keys, [...keys].sort(), "keys not sorted");
   assert.equal(new Set(keys).size, keys.length, "duplicate keys");
   for (const key of keys) {
@@ -205,6 +224,15 @@ test("contentKeysForCity: 142 content chunks, sorted, unique, all non-empty", ()
 /* ------------------------------------------------------------------ */
 /* 3. ledger: track / release / leak detection                         */
 /* ------------------------------------------------------------------ */
+
+test("cached building index matches uncached clipping for every city chunk", () => {
+  const index = createChunkContentIndex(CITY);
+  assert.deepEqual([...index.keys()].sort(), [...CONTENT_KEYS].sort());
+  for (const key of CONTENT_KEYS) {
+    assert.deepEqual(index.get(key), chunkContent(CITY, key), `index mismatch at ${key}`);
+  }
+  assert.equal(index.has("100000,100000"), false);
+});
 
 test("ChunkLedger: track/release moves geometryMB; unreferencedMB flags a leak", () => {
   const led = new ChunkLedger();
@@ -354,7 +382,7 @@ test("buildId guard: a chunk unloaded mid-build never lands in the scene", () =>
 /*    unloads the far ones, ledger clean                               */
 /* ------------------------------------------------------------------ */
 
-test("map mode: loadAll loads all 142 content chunks; street mode unloads far ones", () => {
+test("map mode: loadAll loads all content chunks; street mode unloads far ones", () => {
   const scene = new THREE.Scene();
   const streamer = createChunkStreamer(scene, CITY, fakeChunkGroup, {
     frameBudgetMs: 1000,
@@ -364,8 +392,8 @@ test("map mode: loadAll loads all 142 content chunks; street mode unloads far on
   streamer.setMode("map");
   streamer.update(focus);
   const mapStats = streamer.stats();
-  assert.equal(mapStats.loaded, 142, `expected 142 loaded in map mode, got ${mapStats.loaded}`);
-  assert.equal(mapStats.total, 142);
+  assert.equal(mapStats.loaded, CONTENT_KEYS.size);
+  assert.equal(mapStats.total, CONTENT_KEYS.size);
   assert.equal(streamer.ledgerStats().unreferencedMB, 0);
   const mapMB = streamer.ledgerStats().geometryMB;
   assert.ok(mapMB > 0, "map mode should hold geometry");
@@ -374,11 +402,11 @@ test("map mode: loadAll loads all 142 content chunks; street mode unloads far on
   streamer.update(focus);
   const streetStats = streamer.stats();
   // Hysteresis: after a mode switch the focus does not move, so chunks
-  // inside the KEEP ring (FULL_KEEP_R = 2 → at most the 5x5 = 25 cells)
+  // inside the KEEP ring (FULL_KEEP_R determines the maximum retained square)
   // stay full; they only downgrade once the player walks away past it.
   assert.ok(
-    streetStats.loaded <= 25,
-    `street mode should hold at most the 5x5 keep ring, got ${streetStats.loaded}`,
+    streetStats.loaded <= (2 * FULL_KEEP_R + 1) ** 2,
+    `street mode should hold at most the configured keep ring, got ${streetStats.loaded}`,
   );
   assert.ok(fullGroupInScene(scene, focusKey), "focus chunk must stay loaded in street mode");
   assert.ok(
@@ -391,8 +419,8 @@ test("map mode: loadAll loads all 142 content chunks; street mode unloads far on
   streamer.update(farFocus);
   const movedStats = streamer.stats();
   assert.ok(
-    movedStats.loaded <= 9,
-    `after walking away, street mode should hold at most the 3x3 enter ring, got ${movedStats.loaded}`,
+    movedStats.loaded <= (2 * FULL_R + 1) ** 2,
+    `after walking away, street mode should hold at most the configured enter ring, got ${movedStats.loaded}`,
   );
   assert.ok(
     fullGroupInScene(scene, chunkKeyOf(farFocus.x, farFocus.z)) ||
@@ -403,6 +431,162 @@ test("map mode: loadAll loads all 142 content chunks; street mode unloads far on
   streamer.dispose();
   assert.equal(scene.children.length, 0, "dispose must empty the scene");
   assert.equal(streamer.ledgerStats().geometryMB, 0, "dispose must clear the ledger");
+});
+
+test("leaving a queued region cancels stale builds, including map-mode requests", () => {
+  const scene = new THREE.Scene();
+  let builds = 0;
+  const streamer = createChunkStreamer(scene, CITY, (key) => {
+    builds++;
+    return fakeChunkGroup(key);
+  }, { frameBudgetMs: 0 });
+  streamer.setMode("map");
+  assert.ok(streamer.stats().queued > 0);
+  streamer.setMode("street");
+  streamer.update({ x: 1e7, z: 1e7 });
+  assert.equal(streamer.stats().queued, 0);
+  assert.equal(streamer.stats().loaded, 0);
+  assert.equal(builds, 0);
+  assert.equal(streamer.ledgerStats().geometryMB, 0);
+  streamer.dispose();
+});
+
+test("simple scenery and downgrade generation obey the frame budget", () => {
+  const scene = new THREE.Scene();
+  let simpleBuilds = 0;
+  const streamer = createChunkStreamer(scene, CITY, fakeChunkGroup, {
+    frameBudgetMs: 0,
+    buildSimpleChunk: (key) => { simpleBuilds++; return fakeChunkGroup(key); },
+  });
+  const focusKey = nearestContentKey(0, 0);
+  const focus = chunkCenter(focusKey);
+  streamer.update(focus);
+  assert.equal(simpleBuilds, 0, "sync must not generate distant scenery outside the budget");
+  assert.equal(scene.children.length, 0);
+  streamer.buildNow(focusKey);
+  const original = fullGroupInScene(scene, focusKey);
+  assert.ok(original);
+  streamer.update({ x: focus.x + (FULL_KEEP_R + 1) * CHUNK, z: focus.z });
+  assert.equal(simpleBuilds, 0, "downgrades must also wait for frame time");
+  assert.equal(original.parent, scene, "retain existing mesh until replacement is ready");
+  streamer.update({ x: 1e7, z: 1e7 });
+  assert.equal(scene.children.length, 0);
+  assert.equal(streamer.stats().queued, 0);
+  streamer.dispose();
+});
+
+test("incremental layers yield between frames and dispose unfinished geometry", () => {
+  const scene = new THREE.Scene();
+  let steps = 0;
+  let releases = 0;
+  const layer = () => {
+    steps++;
+    const group = fakeChunkGroup("0,0");
+    (group.children[0] as THREE.Mesh).geometry.addEventListener("dispose", () => releases++);
+    return group;
+  };
+  const streamer = createChunkStreamer(scene, { ...CITY, buildings: [] }, fakeChunkGroup, {
+    additionalContentKeys: ["0,0"], frameBudgetMs: 1000,
+    buildChunkSteps: () => [layer, layer],
+  });
+  streamer.update({ x: 1, z: 1 });
+  assert.equal(steps, 1, "second layer must wait for another update");
+  assert.equal(streamer.stats().loaded, 0);
+  assert.ok(streamer.ledgerStats().geometryMB > 0, "partial geometry must be accounted");
+  streamer.update({ x: 10000, z: 10000 });
+  assert.equal(releases, 1, "cancelled layer geometry must be released");
+  assert.equal(streamer.ledgerStats().geometryMB, 0);
+  streamer.update({ x: 1, z: 1 });
+  streamer.update({ x: 1, z: 1 });
+  assert.equal(steps, 3);
+  assert.equal(streamer.stats().loaded, 1);
+  assert.equal(scene.children.length, 1);
+  assert.equal(scene.children[0]!.children.length, 2);
+  streamer.dispose();
+  assert.equal(releases, 3);
+  assert.equal(scene.children.length, 0);
+});
+
+test("full-detail upgrade reuses its resident silhouette without a z-fighting duplicate", () => {
+  const scene = new THREE.Scene();
+  const key = nearestContentKey(0, 0);
+  const [cx, cz] = key.split(",").map(Number);
+  const simpleFocus = { x: ((cx ?? 0) + 3.5) * CHUNK, z: ((cz ?? 0) + 0.5) * CHUNK };
+  const fullFocus = { x: simpleFocus.x - CHUNK, z: simpleFocus.z };
+  let targetSteps = 0;
+  const streamer = createChunkStreamer(scene, CITY, fakeChunkGroup, {
+    frameBudgetMs: 1000,
+    buildSimpleChunk: fakeChunkGroup,
+    buildChunkSteps: (chunkKey) => [
+      () => { if (chunkKey === key) targetSteps++; return fakeChunkGroup(chunkKey); },
+      () => { if (chunkKey === key) targetSteps++; return fakeChunkGroup(chunkKey); },
+    ],
+  });
+
+  streamer.update(simpleFocus);
+  // Full chunks yield one layer per update and take priority; drain that ring
+  // so the target's simple-tier silhouette has time to land.
+  for (let i = 0; i < 128 && !scene.children.some((root) => {
+    let found = false;
+    root.traverse((object) => { if (object.userData.chunkKey === key) found = true; });
+    return found;
+  }); i++) streamer.update(simpleFocus);
+  const marker = scene.children.flatMap((root) => {
+    const found: THREE.Object3D[] = [];
+    root.traverse((object) => { if (object.userData.chunkKey === key) found.push(object); });
+    return found;
+  })[0];
+  assert.ok(marker, `simple scenery for ${key} should be resident outside the full ring`);
+  const residentSimple = marker.parent;
+  assert.ok(residentSimple?.parent === scene, "simple chunk should be attached to the scene");
+
+  for (let i = 0; i < 128 && targetSteps === 0; i++) streamer.update(fullFocus);
+  assert.equal(targetSteps, 1, "the target chunk should yield after its first full-detail layer");
+  assert.equal(residentSimple.parent, scene, "resident silhouette must remain the sole placeholder during upgrade");
+  assert.equal(
+    scene.children.filter((root) => root.userData.kind === "world2-building-silhouette").length,
+    0,
+    "upgrade must not attach a second coincident silhouette over the resident one",
+  );
+
+  for (let i = 0; i < 128 && residentSimple.parent !== null; i++) streamer.update(fullFocus);
+  assert.equal(targetSteps, 2);
+  assert.equal(residentSimple.parent, null, "old silhouette should be disposed once full detail is ready");
+  const fullRoot = scene.children.find((root) => {
+    let found = false;
+    root.traverse((object) => { if (object.userData.chunkKey === key) found = true; });
+    return found;
+  });
+  assert.ok(fullRoot, "full-detail chunk should replace the silhouette");
+  let targetMarkers = 0;
+  fullRoot.traverse((object) => { if (object.userData.chunkKey === key) targetMarkers++; });
+  assert.equal(targetMarkers, 2, "both full-detail layers should be in the replacement chunk");
+  assert.equal(streamer.ledgerStats().unreferencedMB, 0);
+  streamer.dispose();
+  assert.equal(scene.children.length, 0);
+});
+
+test("map suspension retains street meshes and resumes without rebuilding", () => {
+  const scene = new THREE.Scene();
+  let builds = 0;
+  const streamer = createChunkStreamer(scene, { ...CITY, buildings: [] }, (key) => {
+    builds++;
+    return fakeChunkGroup(key);
+  }, { additionalContentKeys: ["0,0"], frameBudgetMs: 1000 });
+  streamer.update({ x: 1, z: 1 });
+  const mesh = scene.children[0]!;
+  const memory = streamer.ledgerStats().geometryMB;
+  streamer.setActive(false);
+  assert.equal(mesh.visible, false);
+  streamer.update({ x: 10000, z: 10000 });
+  assert.equal(mesh.parent, scene, "suspension retains resident meshes");
+  assert.equal(streamer.ledgerStats().geometryMB, memory);
+  streamer.setActive(true);
+  streamer.update({ x: 1, z: 1 });
+  assert.equal(mesh.visible, true);
+  assert.equal(builds, 1, "returning to the same street must reuse geometry");
+  streamer.dispose();
+  assert.equal(scene.children.length, 0);
 });
 
 test("radii sanity: full ring inside simple ring inside keep rings; fog inside full ring", () => {

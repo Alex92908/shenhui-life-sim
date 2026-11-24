@@ -17,6 +17,23 @@ export interface PerfStats {
   unreferencedMB: number;
   chunksLoaded: number;
   chunksSimple: number;
+  renderMs?: number;
+  warmupMs?: number;
+  warmupTextures?: number;
+  warmupMaterials?: number;
+  warmupFailures?: number;
+  sceneSyncMs?: number;
+  cameraRayMs?: number;
+  cameraUpdateMs?: number;
+  sceneRoots?: { name: string; meshes: number; geometries: number; textures: number }[];
+  renderWidth?: number;
+  renderHeight?: number;
+  phaseMs?: Record<string, number>;
+  maxChunkStepMs?: number;
+  maxChunkStepIndex?: number;
+  debugPosition?: { x: number; z: number } | null;
+  streamQueued?: number;
+  streamTotal?: number;
 }
 
 /** localStorage ring buffer for 5 s perf samples (max 200 entries). */
@@ -27,6 +44,7 @@ export const PERF_SAMPLE_INTERVAL_MS = 5000;
 export interface PerfHud {
   element: HTMLElement;
   setVisible(v: boolean): void;
+  toggleVisible(): boolean;
   sample(stats: PerfStats): void;
   dispose(): void;
 }
@@ -66,13 +84,18 @@ export function createPerfHud(): PerfHud {
     "top:8px",
     "left:8px",
     "z-index:9999",
-    "font:12px/1.5 monospace",
+    "font:clamp(9px,2.5vw,12px)/1.45 monospace",
     "color:#e8f0e8",
     "background:rgba(10,16,12,0.72)",
     "padding:8px 10px",
     "border-radius:6px",
     "pointer-events:none",
-    "white-space:pre",
+    "white-space:pre-wrap",
+    "overflow-wrap:anywhere",
+    "box-sizing:border-box",
+    "max-width:calc(100vw - 16px)",
+    "max-height:46vh",
+    "overflow:auto",
     "display:none",
   ].join(";");
   el.textContent = "world2 perf — sampling…";
@@ -84,11 +107,16 @@ export function createPerfHud(): PerfHud {
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "F3") {
       e.preventDefault();
-      visible = !visible;
-      el.style.display = visible ? "block" : "none";
+      toggleVisible();
     }
   };
   window.addEventListener("keydown", onKey);
+
+  const toggleVisible = () => {
+    visible = !visible;
+    el.style.display = visible ? "block" : "none";
+    return visible;
+  };
 
   return {
     element: el,
@@ -96,14 +124,25 @@ export function createPerfHud(): PerfHud {
       visible = v;
       el.style.display = v ? "block" : "none";
     },
+    toggleVisible,
     sample(stats: PerfStats): void {
       const heap = stats.heapMB === null ? "n/a" : `${stats.heapMB.toFixed(1)} MB`;
+      const phaseLine = stats.phaseMs
+        ? Object.entries(stats.phaseMs).map(([name, ms]) => `${name} ${ms.toFixed(1)}`).join(" · ")
+        : "n/a";
       el.textContent =
         `FPS ${stats.fps.toFixed(0)}  frame P95 ${stats.frameMsP95.toFixed(1)} ms\n` +
         `draw calls ${stats.drawCalls}  triangles ${(stats.triangles / 1000).toFixed(0)}k\n` +
+        `render buffer ${stats.renderWidth ?? "?"} × ${stats.renderHeight ?? "?"}\n` +
+        `render ${stats.renderMs?.toFixed(1) ?? "n/a"} ms · GPU warm ${stats.warmupMs?.toFixed(1) ?? "n/a"} ms (${stats.warmupTextures ?? 0} tex/${stats.warmupMaterials ?? 0} mats, ${stats.warmupFailures ?? 0} errors)\n` +
+        `scene sync ${stats.sceneSyncMs?.toFixed(1) ?? "n/a"} ms · camera ray ${stats.cameraRayMs?.toFixed(1) ?? "n/a"} · camera ${stats.cameraUpdateMs?.toFixed(1) ?? "n/a"} ms\n` +
+        `updates ${phaseLine} ms\n` +
         `JS heap ${heap}\n` +
         `chunk geometry ${stats.geometryMB.toFixed(2)} MB  unreferenced ${stats.unreferencedMB.toFixed(2)} MB\n` +
-        `chunks full ${stats.chunksLoaded}  simple ${stats.chunksSimple}`;
+        `chunks full ${stats.chunksLoaded}  simple ${stats.chunksSimple}` +
+        (stats.streamQueued !== undefined ? `  queued ${stats.streamQueued}/${stats.streamTotal ?? "?"}` : "") +
+        (stats.debugPosition ? `\nplayer x ${stats.debugPosition.x.toFixed(0)}  z ${stats.debugPosition.z.toFixed(0)}` : "") +
+        (stats.maxChunkStepMs !== undefined ? `\nchunk build max ${stats.maxChunkStepMs.toFixed(1)} ms · step ${stats.maxChunkStepIndex ?? "?"}` : "");
       const now = performance.now();
       if (now - lastWrite >= PERF_SAMPLE_INTERVAL_MS) {
         lastWrite = now;
