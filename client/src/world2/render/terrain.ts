@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { enuToLatLon, fetchGzipBytes, latLonToEnu, type SliceCity } from "../cityData";
 import { createMappedCoast, type CoastData } from "./mappedCoast";
 import { paintSurface, surfaceCanvas, whenSurfaceReady } from "./surfaceKit";
+import { makeWaterSurface } from "./waterSurface";
 
 interface DemMetadata {
   bbox: { minLat: number; maxLat: number; minLon: number; maxLon: number };
@@ -26,6 +27,7 @@ export interface SrtmTerrain extends THREE.Group {
   surveyHeight(elevationM: number): number;
   updateHorizon(x: number, z: number): void;
   setOverview(overview: boolean): void;
+  setAtmosphere?(daylight: number, twilight: number, horizonColor: THREE.Color): void;
   disposeCoast(): void;
 }
 
@@ -177,13 +179,15 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   const referenceElevation = sample(city.origin.lat, city.origin.lon);
   const positions = new Float32Array(rows * cols * 3);
   const colors = new Float32Array(rows * cols * 3);
-  // Keep the coarse DEM backdrop from becoming two giant flat swaths of
-  // saturated green and sand. The actual parks/shore surfaces are supplied
-  // by OSM ground-cover meshes; terrain colours should read as quiet earth.
-  const colorLow = new THREE.Color(0x748572);
-  const colorMid = new THREE.Color(0x89917f);
-  const colorHigh = new THREE.Color(0x9c9a8c);
-  const cityBase = new THREE.Color(0x9b9c93);
+  // Lush subtropical Greater Bay Area mountain forest, highland granite ridges,
+  // and exposed steep-slope cliff rock across all 11 cities (Baiyun Mtn, Wutong Mtn,
+  // Victoria Peak, Seven Star Crags karst, Zhuhai coastal hills, Luofu hills).
+  const colorLow = new THREE.Color(0x4e7c44);
+  const colorMid = new THREE.Color(0x36643a);
+  const colorHigh = new THREE.Color(0x697d54);
+  const colorCliff = new THREE.Color(0x8a8274);
+  const colorShore = new THREE.Color(0xc4b592);
+  const cityBase = new THREE.Color(0xa6a49a);
   for (let row = 0; row < rows; row++) {
     const z = Math.min(maxZ, minZ + row * SAMPLE_STEP_M);
     for (let col = 0; col < cols; col++) {
@@ -234,7 +238,26 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   geometry.setAttribute("uv", new THREE.BufferAttribute(nearUvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const material = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide });
+  // Slope-based cliff rock & coastal shore refinement for realistic 11-city mountains
+  const nearNormals = geometry.attributes.normal as THREE.BufferAttribute;
+  const nearColorAttr = geometry.attributes.color as THREE.BufferAttribute;
+  const slopeScratch = new THREE.Color();
+  for (let vi = 0; vi < nearNormals.count; vi++) {
+    const h = positions[vi * 3 + 1]!;
+    if (h <= 0.1) continue;
+    const ny = nearNormals.getY(vi);
+    slopeScratch.setRGB(nearColorAttr.getX(vi), nearColorAttr.getY(vi), nearColorAttr.getZ(vi));
+    if (h < 4.5) {
+      slopeScratch.lerp(colorShore, (1 - h / 4.5) * 0.45);
+    }
+    if (ny < 0.84) {
+      const rockBlend = Math.min(0.88, ((0.84 - ny) / 0.34));
+      slopeScratch.lerp(colorCliff, rockBlend);
+    }
+    nearColorAttr.setXYZ(vi, slopeScratch.r, slopeScratch.g, slopeScratch.b);
+  }
+  nearColorAttr.needsUpdate = true;
+  const material = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
   const nearTerrain = new THREE.Mesh(geometry, material);
   nearTerrain.name = "SRTM near terrain";
   nearTerrain.receiveShadow = true;
@@ -345,20 +368,25 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   if (farLandIndices.length) farGeometry.addGroup(0, farLandIndices.length, 0);
   if (farWaterIndices.length) farGeometry.addGroup(farLandIndices.length, farWaterIndices.length, 1);
   farGeometry.computeVertexNormals();
-  const landMaterial = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide, fog: false });
-  const waterMaterial = new THREE.MeshPhysicalMaterial({
-    vertexColors: true,
-    map: makeWaterTexture(8),
-    color: 0xffffff,
-    roughness: 0.34,
-    metalness: 0.035,
-    clearcoat: 0.22,
-    clearcoatRoughness: 0.28,
-    emissive: 0x17475a,
-    emissiveIntensity: 0.12,
-    side: THREE.DoubleSide,
-    fog: false,
-  });
+  // Apply slope-aware cliff rock outcrops to the regional 11-city mountain backdrop too
+  const farNormals = farGeometry.attributes.normal as THREE.BufferAttribute;
+  const farColorAttr = farGeometry.attributes.color as THREE.BufferAttribute;
+  const farSlopeScratch = new THREE.Color();
+  for (let vi = 0; vi < farNormals.count; vi++) {
+    const h = farPositions[vi * 3 + 1]!;
+    if (h <= 0.5) continue;
+    const ny = farNormals.getY(vi);
+    if (ny < 0.86) {
+      farSlopeScratch.setRGB(farColorAttr.getX(vi), farColorAttr.getY(vi), farColorAttr.getZ(vi));
+      farSlopeScratch.lerp(colorCliff, Math.min(0.82, (0.86 - ny) / 0.30));
+      farColorAttr.setXYZ(vi, farSlopeScratch.r, farSlopeScratch.g, farSlopeScratch.b);
+    }
+  }
+  farColorAttr.needsUpdate = true;
+  const landMaterial = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide, fog: false });
+  const waterMaterial = makeWaterSurface("sea");
+  waterMaterial.vertexColors = true;
+  waterMaterial.fog = false;
   const farTerrain = new THREE.Mesh(farGeometry, [landMaterial, waterMaterial]);
   farTerrain.name = "SRTM regional mountain backdrop";
   farTerrain.userData.source = "NASA SRTM coarse terrain LOD";
@@ -408,10 +436,27 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   const bay = new THREE.Mesh(new THREE.BufferGeometry(), bayMaterial);
   bay.name = "SRTM coastal water";
   bay.visible = false;
-  const hill = new THREE.Color(0x71866f);
-  const haze = new THREE.Color(0xa7c5d7);
+  const valleyGreen = new THREE.Color(0x2a5432);
+  const slopeForest = new THREE.Color(0x447141);
+  const ridgeScrub = new THREE.Color(0x64785b);
+  const graniteCliff = new THREE.Color(0x83827b);
+  const ridgeSunTint = new THREE.Color(0xfff1d6);
+  const shadowTint = new THREE.Color(0x2b4560);
+  const haze = new THREE.Color(0xa6cde8);
   const hillColor = new THREE.Color();
+  const horizonHeightBuf = new Float32Array(horizonSize * horizonSize);
+  const horizonDistBuf = new Float32Array(horizonSize * horizonSize);
   const terrain = new THREE.Group() as SrtmTerrain;
+  terrain.setAtmosphere = (daylight: number, twilight: number, horizonColor: THREE.Color) => {
+    // Sync mountain horizon tint with time-of-day (warm golden-violet sunset, dark silhouette at night, zero extra CPU!)
+    const lum = 0.24 + daylight * 0.76 + twilight * 0.14;
+    horizonMaterial.color.setRGB(
+      lum * (1 + twilight * 0.16),
+      lum * (1 + twilight * 0.02),
+      lum * (1.02 - twilight * 0.08 + (1 - daylight) * 0.22),
+    );
+    haze.copy(horizonColor);
+  };
   const mappedData = await mappedCoastData;
   const coast = mappedData ? createMappedCoast(mappedData) : null;
   terrain.disposeCoast = () => coast?.dispose();
@@ -453,16 +498,56 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       const raw = local ? sample(lat, lon) : sampleFar(lat, lon);
       const y = Math.max(0, raw - referenceElevation);
       const distance = Math.hypot(px - x, pz - z);
-      const i = (row * horizonSize + col) * 3;
+      const cellIdx = row * horizonSize + col;
+      const i = cellIdx * 3;
       horizonPositions[i] = px;
       // Distant silhouettes stay behind the separately simulated street
       // relief, and low land stays below the city datum.
       const visibleRelief = THREE.MathUtils.smoothstep(distance, 310, 620);
       const lowlandRelief = THREE.MathUtils.smoothstep(distance, 450, 1_250);
       const upland = THREE.MathUtils.smoothstep(y, 48, 160);
-      horizonPositions[i + 1] = y * THREE.MathUtils.lerp(lowlandRelief, visibleRelief, upland) - 0.6;
+      const shapedY = y * THREE.MathUtils.lerp(lowlandRelief, visibleRelief, upland) - 0.6;
+      horizonPositions[i + 1] = shapedY;
       horizonPositions[i + 2] = pz;
-      hillColor.copy(hill).lerp(haze, THREE.MathUtils.smoothstep(distance, 700, 8_000) * 0.76);
+      horizonHeightBuf[cellIdx] = y;
+      horizonDistBuf[cellIdx] = distance;
+    }
+    // Second pass: finite-difference mountain normals + Lingnan subtropical biome + sun-ridge relief + Rayleigh haze
+    for (let row = 0; row < horizonSize; row++) for (let col = 0; col < horizonSize; col++) {
+      const cellIdx = row * horizonSize + col;
+      const i = cellIdx * 3;
+      const y = horizonHeightBuf[cellIdx]!;
+      const distance = horizonDistBuf[cellIdx]!;
+      const hL = horizonHeightBuf[row * horizonSize + Math.max(0, col - 1)]!;
+      const hR = horizonHeightBuf[row * horizonSize + Math.min(horizonSize - 1, col + 1)]!;
+      const hU = horizonHeightBuf[Math.max(0, row - 1) * horizonSize + col]!;
+      const hD = horizonHeightBuf[Math.min(horizonSize - 1, row + 1) * horizonSize + col]!;
+      const dxSlope = (hL - hR) / (HORIZON_STEP * 2);
+      const dzSlope = (hU - hD) / (HORIZON_STEP * 2);
+      const nLen = Math.hypot(dxSlope, 1, dzSlope);
+      const nx = dxSlope / nLen;
+      const ny = 1 / nLen;
+      const nz = dzSlope / nLen;
+      // Biome elevation gradient: deep emerald foothill -> sunlit pine slope -> high-altitude ridge scrub
+      if (y < 90) {
+        hillColor.copy(valleyGreen).lerp(slopeForest, Math.min(1, y / 90));
+      } else {
+        hillColor.copy(slopeForest).lerp(ridgeScrub, Math.min(1, (y - 90) / 180));
+      }
+      // Steep coastal granite outcrops on ridges/cliffs
+      if (ny < 0.88) {
+        hillColor.lerp(graniteCliff, Math.min(0.75, (0.88 - ny) / 0.28));
+      }
+      // Directional sun-ridge shading (sunlit warm flank vs deep cool shadowed valley)
+      const sunDot = THREE.MathUtils.clamp(nx * 0.62 + ny * 0.68 + nz * 0.38, 0, 1);
+      if (sunDot > 0.54) {
+        hillColor.lerp(ridgeSunTint, (sunDot - 0.54) * 0.44);
+      } else {
+        hillColor.lerp(shadowTint, (0.54 - sunDot) * 0.72);
+      }
+      // Subtle coastal Rayleigh perspective haze (capped at 0.42 so sunlit ridges & valleys stay rich and crisp!)
+      const hazeFactor = THREE.MathUtils.smoothstep(distance, 1_400, 11_000) * 0.42;
+      hillColor.lerp(haze, hazeFactor);
       hillColor.toArray(horizonColors, i);
     }
     horizonPosition.needsUpdate = horizonColor.needsUpdate = true;

@@ -174,10 +174,10 @@ export function clipPolylineToRect(
   return runs;
 }
 
-const ASPHALT = 0x626564;
-const SIDEWALK = 0xcdc5b7;
-const MARKING = 0xf2f0e6;
-const CENTER_LINE = 0xe8c84a;
+const ASPHALT = 0x4c5156;
+const SIDEWALK = 0xd5cdc0;
+const MARKING = 0xf5f4ee;
+const CENTER_LINE = 0xecc846;
 
 /** Layer heights above the ground plane (y = 0): stacked to avoid z-fighting. */
 export const ROAD_Y = 0.036;
@@ -432,6 +432,71 @@ function ribbonGeometry(
   return geo;
 }
 
+/** Overlay realistic tire-wear tracks, tar micro-patches, and curb weathering
+ * onto the shared road/sidewalk canvas so streets never look like flat plastic. */
+function overlayStreetWear(canvas: HTMLCanvasElement, kind: "asphalt" | "concrete"): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx || typeof ctx.createLinearGradient !== "function" || typeof ctx.ellipse !== "function") return;
+  const size = canvas.width;
+  if (kind === "asphalt") {
+    // Subtle twin tire-wear tracks (slightly darker, smoother rubber paths)
+    for (const trackX of [size * 0.26, size * 0.74]) {
+      const grad = ctx.createLinearGradient(trackX - size * 0.14, 0, trackX + size * 0.14, 0);
+      grad.addColorStop(0, "rgba(26, 28, 30, 0)");
+      grad.addColorStop(0.5, "rgba(22, 24, 26, 0.22)");
+      grad.addColorStop(1, "rgba(26, 28, 30, 0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(trackX - size * 0.14, 0, size * 0.28, size);
+    }
+    // Subtle weathered tar-repair blotches & coarse aggregate speckles
+    let s = 0x51a7c3;
+    const rnd = () => {
+      s = (Math.imul(s ^ (s >>> 15), s | 1) + 0x6d2b79f5) | 0;
+      return ((s ^ (s >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let k = 0; k < 14; k++) {
+      const px = rnd() * size;
+      const py = rnd() * size;
+      const rx = 10 + rnd() * 24;
+      const ry = 8 + rnd() * 22;
+      ctx.fillStyle = rnd() > 0.45 ? "rgba(28, 30, 32, 0.14)" : "rgba(210, 206, 198, 0.08)";
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Fine dark bitumen crack lines (subtle, realistic)
+    ctx.strokeStyle = "rgba(18, 20, 22, 0.26)";
+    ctx.lineWidth = 1.2;
+    for (let c = 0; c < 3; c++) {
+      let cx = rnd() * size;
+      let cy = rnd() * size;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      for (let seg = 0; seg < 6; seg++) {
+        cx += (rnd() - 0.5) * 28;
+        cy += (rnd() - 0.5) * 28;
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+  } else {
+    // Sidewalk concrete: crisp paver joints + subtle curb edge weathering
+    ctx.strokeStyle = "rgba(74, 70, 62, 0.26)";
+    ctx.lineWidth = 1.5;
+    for (let p = 0; p < size; p += 64) {
+      ctx.beginPath();
+      ctx.moveTo(p, 0); ctx.lineTo(p, size);
+      ctx.moveTo(0, p); ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    const edgeGrad = ctx.createLinearGradient(0, 0, size * 0.16, 0);
+    edgeGrad.addColorStop(0, "rgba(55, 52, 46, 0.18)");
+    edgeGrad.addColorStop(1, "rgba(55, 52, 46, 0)");
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(0, 0, size * 0.16, size);
+  }
+}
+
 /** Small deterministic tileable surface grain, generated locally at runtime. */
 function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
   const size = 256;
@@ -449,9 +514,9 @@ function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = (y * size + x) * 4;
-      const grain = Math.floor(random() * (kind === "asphalt" ? 27 : 17)) - (kind === "asphalt" ? 13 : 8);
-      const joint = kind === "concrete" && (x % 64 < 2 || y % 64 < 2) ? -13 : 0;
-      const value = Math.max(0, Math.min(255, (kind === "asphalt" ? 211 : 237) + grain + joint));
+      const grain = Math.floor(random() * (kind === "asphalt" ? 33 : 19)) - (kind === "asphalt" ? 16 : 9);
+      const joint = kind === "concrete" && (x % 64 < 2 || y % 64 < 2) ? -14 : 0;
+      const value = Math.max(0, Math.min(255, (kind === "asphalt" ? 206 : 235) + grain + joint));
       image.data[i] = value;
       image.data[i + 1] = value;
       image.data[i + 2] = value;
@@ -460,19 +525,20 @@ function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
   }
   context.putImageData(image, 0, 0);
   paintSurface(canvas, kind);
+  overlayStreetWear(canvas, kind);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   return texture;
 }
 
 // Two surface textures shared by live road materials. Their lifetime follows
 // material disposal, including empty/clipped-away chunks and cancelled builds.
 const roadDetailOptions = (kind: "asphalt" | "concrete") => kind === "asphalt"
-  ? { strength: 3.4, grain: 0.06, baseRoughness: 0.9, aoDepth: 0.35, seed: 0xa5f1 }
-  : { strength: 2.4, grain: 0.04, baseRoughness: 0.86, aoDepth: 0.5, seed: 0xc07c };
+  ? { strength: 4.8, grain: 0.08, baseRoughness: 0.86, aoDepth: 0.42, seed: 0xa5f1 }
+  : { strength: 2.8, grain: 0.05, baseRoughness: 0.85, aoDepth: 0.52, seed: 0xc07c };
 const roadSurfaces = new Map<string, { texture: THREE.CanvasTexture; detail: DetailMaps; refs: number; materials: Set<THREE.MeshStandardMaterial> }>();
 function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): THREE.MeshStandardMaterial {
   let entry = roadSurfaces.get(kind);
@@ -487,6 +553,7 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
     whenSurfaceReady(kind, () => {
       const canvas = heldEntry.texture.image as HTMLCanvasElement;
       if (!paintSurface(canvas, kind)) return;
+      overlayStreetWear(canvas, kind);
       heldEntry.texture.needsUpdate = true;
       const next = detailMapsFromCanvas(canvas, roadDetailOptions(kind));
       disposeDetailMaps(heldEntry.detail);
@@ -497,9 +564,16 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
   }
   entry.refs++;
   const held = entry;
-  const material = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness, map: held.texture });
-  applyDetailMaps(material, held.detail, kind === "asphalt" ? 0.8 : 0.7, 0.8);
-  material.roughness = roughness / 0.9; // keep each road type's overall roughness
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness,
+    metalness: kind === "asphalt" ? 0.08 : 0.03,
+    envMapIntensity: kind === "asphalt" ? 1.28 : 1.05,
+    map: held.texture,
+  });
+  applyDetailMaps(material, held.detail, kind === "asphalt" ? 1.15 : 0.9, 0.92);
+  material.roughness = roughness / 0.92; // keep each road type's overall roughness
   held.materials.add(material);
   let released = false;
   material.addEventListener("dispose", () => {

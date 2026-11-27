@@ -295,6 +295,8 @@ export interface ChunkStreamer {
   readonly mode: "street" | "map";
   /** Suspend updates and hide resident meshes without discarding the cache. */
   setActive(active: boolean): void;
+  /** Toggle outer simple-tier silhouette chunks (suppressed when Pro Blocks cover the area). */
+  setSimpleVisible?(visible: boolean): void;
   setMode(mode: "street" | "map"): void;
   /** Street-mode sync at the focus; also runs the frame budget. */
   update(focus: { x: number; z: number }): void;
@@ -338,6 +340,7 @@ export function createChunkStreamer(
   let lastFocus = { x: 0, z: 0 };
   let disposed = false;
   let active = true;
+  let simpleVisible = true;
   let cityIndexBuildRaf = 0;
   let cityIndexBuildGeneration = 0;
   let cityIndexBuilding = false;
@@ -728,7 +731,14 @@ export function createChunkStreamer(
       active = value;
       for (const record of records.values()) {
         if (record.group) record.group.visible = value;
-        if (record.simpleGroup) record.simpleGroup.visible = value;
+        if (record.simpleGroup) record.simpleGroup.visible = value && simpleVisible;
+      }
+    },
+    setSimpleVisible(visible: boolean): void {
+      if (simpleVisible === visible) return;
+      simpleVisible = visible;
+      for (const record of records.values()) {
+        if (record.simpleGroup) record.simpleGroup.visible = active && visible;
       }
     },
     setMode(m: "street" | "map"): void {
@@ -783,12 +793,22 @@ export function createChunkStreamer(
         cityIndexBuilding = false;
         cityIndexBuildElapsedMs = performance.now() - cityIndexBuildStartedAt;
         city = nextCity;
+        const prevIndex = contentIndex;
         contentIndex = nextIndex;
         contentKeys = [...new Set([...contentIndex.keys(), ...extraKeys()])].sort();
         contentSet = new Set(contentKeys);
+        const chunkBuildingSig = (idx: Map<string, { buildings: ChunkBuilding[] }>, k: string) => {
+          const list = idx.get(k)?.buildings;
+          if (!list || list.length === 0) return "";
+          return list.map((b) => b.building.id).sort().join("|");
+        };
         for (const record of [...records.values()]) {
           if (!contentSet.has(record.key)) {
             unloadRecord(record);
+            continue;
+          }
+          // Skip rebuilding chunks whose clipped building set is identical
+          if (record.state === "ready" && chunkBuildingSig(prevIndex, record.key) === chunkBuildingSig(nextIndex, record.key)) {
             continue;
           }
           // Keep the mesh visible until its replacement is ready to publish.

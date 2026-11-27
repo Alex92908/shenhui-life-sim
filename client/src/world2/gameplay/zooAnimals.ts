@@ -1,27 +1,60 @@
 import * as THREE from "three";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import type { SliceGreenArea } from "../cityData";
+import { PEAKS } from "../data/shenzhenWide";
 import { createGLTFLoader } from "./modelLoader";
 
-/** 深圳野生动物园 attraction pin. Animals stay inside this radius. */
-const ZOO = { x: 2313.2, z: -5371.2 };
-const ROAM = 48;
-const SHOW = 80;
-const LOAD = 220;
+/**
+ * 深圳野生动物园 (Shenzhen Safari Park) sits NORTH of Lishui Road (丽水路 is around z = -5370).
+ * Moving the safari park center 165m north into the park interior (z = -5535) and building
+ * fenced exhibition paddocks keeps giraffes, lions, zebras and wolves strictly inside the
+ * safari park and off Lishui Road / Peking University Graduate School bus stop!
+ */
+const ZOO_ENTRANCE = { x: 2313.2, z: -5412.0 };
+const ZOO_PARK_CENTER = { x: 2313.2, z: -5535.0 };
+const SHOW = 135;
+const LOAD = 280;
 
-const SPECIES = [
-  { file: "Deer.glb", height: 1.25, count: 3, speed: 0.9 },
-  { file: "Stag.glb", height: 1.4, count: 1, speed: 1.0 },
-  { file: "Horse.glb", height: 1.55, count: 2, speed: 1.3 },
-  { file: "Cow.glb", height: 1.35, count: 2, speed: 0.6 },
-  { file: "Bull.glb", height: 1.4, count: 1, speed: 0.65 },
-  { file: "Alpaca.glb", height: 1.15, count: 2, speed: 0.75 },
-  { file: "Donkey.glb", height: 1.1, count: 2, speed: 0.8 },
-  { file: "Pig.glb", height: 0.55, count: 2, speed: 0.55 },
-  { file: "Zebra.glb", height: 1.3, count: 2, speed: 1.15 },
-  { file: "Giraffe.glb", height: 2.6, count: 2, speed: 0.7 },
-  { file: "Fox.glb", height: 0.42, count: 2, speed: 1.1 },
-  { file: "Wolf.glb", height: 0.75, count: 2, speed: 1.2 },
-  { file: "Lion.glb", height: 1.05, count: 2, speed: 0.85 },
+/** Distinct themed exhibition zones inside Shenzhen Safari Park (north of Lishui Rd). */
+const ZOO_ZONES = {
+  herbivore: { name: "食草动物区", x: 2278.0, z: -5515.0, radius: 26 },
+  savanna: { name: "非洲草原区", x: 2348.0, z: -5520.0, radius: 26 },
+  predator: { name: "猛兽谷", x: 2315.0, z: -5582.0, radius: 22 },
+  primate: { name: "猿猴群岛", x: 2262.0, z: -5572.0, radius: 18 },
+} as const;
+
+type ZoneKey = keyof typeof ZOO_ZONES;
+
+const SPECIES: ReadonlyArray<{
+  file: string;
+  height: number;
+  count: number;
+  speed: number;
+  zone: ZoneKey;
+}> = [
+  { file: "Giraffe.glb", height: 3.1, count: 3, speed: 0.72, zone: "savanna" },
+  { file: "Zebra.glb", height: 1.4, count: 3, speed: 1.12, zone: "savanna" },
+  { file: "Alpaca.glb", height: 1.18, count: 3, speed: 0.78, zone: "savanna" },
+  { file: "Horse.glb", height: 1.6, count: 3, speed: 1.25, zone: "savanna" },
+  { file: "Deer.glb", height: 1.28, count: 4, speed: 0.92, zone: "herbivore" },
+  { file: "Stag.glb", height: 1.45, count: 2, speed: 1.0, zone: "herbivore" },
+  { file: "Cow.glb", height: 1.38, count: 2, speed: 0.6, zone: "herbivore" },
+  { file: "Bull.glb", height: 1.44, count: 2, speed: 0.65, zone: "herbivore" },
+  { file: "Donkey.glb", height: 1.12, count: 2, speed: 0.8, zone: "herbivore" },
+  { file: "Pig.glb", height: 0.58, count: 3, speed: 0.58, zone: "herbivore" },
+  { file: "Lion.glb", height: 1.14, count: 3, speed: 0.88, zone: "predator" },
+  { file: "Wolf.glb", height: 0.82, count: 3, speed: 1.18, zone: "predator" },
+  { file: "Fox.glb", height: 0.48, count: 3, speed: 1.08, zone: "predator" },
+  { file: "Monkey.glb", height: 0.72, count: 4, speed: 1.2, zone: "primate" },
+];
+
+const MOUNTAIN_SPECIES = [
+  { file: "Monkey.glb", height: 0.68, speed: 1.28, tint: null },
+  { file: "Deer.glb", height: 1.24, speed: 1.05, tint: null },
+  { file: "Fox.glb", height: 0.46, speed: 1.12, tint: null },
+  { file: "Pig.glb", height: 0.66, speed: 0.85, tint: 0x4f3e32 }, // Wild boar (野猪)
+  { file: "Snake.glb", height: 0.16, speed: 0.62, tint: null },
+  { file: "Pigeon.glb", height: 0.3, speed: 1.55, tint: null, flying: true },
 ] as const;
 
 interface Animal {
@@ -32,9 +65,12 @@ interface Animal {
   walking: boolean;
   position: THREE.Vector3;
   home: THREE.Vector3;
+  roamRadius: number;
   target: THREE.Vector3 | null;
   wait: number;
   speed: number;
+  flying?: boolean;
+  phase: number;
 }
 
 const loader = createGLTFLoader();
@@ -43,21 +79,152 @@ function exactClip(clips: THREE.AnimationClip[], name: string): THREE.AnimationC
   return clips.find((clip) => (clip.name.split("|").pop() ?? clip.name) === name);
 }
 
-/** Quaternius animals that walk only inside the safari park. Foxes and wolves stay here. */
-export function createZoo(scene: THREE.Scene, groundAt: (x: number, z: number) => number) {
+function buildSafariParkEnclosure(groundAt: (x: number, z: number) => number): {
+  group: THREE.Group;
+  dispose: () => void;
+} {
+  const group = new THREE.Group();
+  group.name = "shenzhen-safari-park-grounds";
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+
+  const turfMat = new THREE.MeshStandardMaterial({ color: 0x4f7842, roughness: 0.92 });
+  const savannaMat = new THREE.MeshStandardMaterial({ color: 0x8f8254, roughness: 0.94 });
+  const fenceWoodMat = new THREE.MeshStandardMaterial({ color: 0x6e4f35, roughness: 0.85 });
+  const gateStoneMat = new THREE.MeshStandardMaterial({ color: 0xd8cbb8, roughness: 0.8 });
+  const gateRoofMat = new THREE.MeshStandardMaterial({ color: 0x2d6b4e, roughness: 0.65 });
+  materials.push(turfMat, savannaMat, fenceWoodMat, gateStoneMat, gateRoofMat);
+
+  const discGeo = new THREE.CircleGeometry(1, 28);
+  discGeo.rotateX(-Math.PI / 2);
+  const postGeo = new THREE.CylinderGeometry(0.11, 0.13, 1.35, 8);
+  const railGeo = new THREE.BoxGeometry(1, 0.1, 0.08);
+  const pillarGeo = new THREE.BoxGeometry(1.4, 5.8, 1.4);
+  const lintelGeo = new THREE.BoxGeometry(12.5, 1.3, 1.8);
+  geometries.push(discGeo, postGeo, railGeo, pillarGeo, lintelGeo);
+
+  // Entrance gate arch facing Lishui Rd on the south edge of the park
+  const gateY = groundAt(ZOO_ENTRANCE.x, ZOO_ENTRANCE.z);
+  for (const side of [-4.6, 4.6]) {
+    const pillar = new THREE.Mesh(pillarGeo, gateStoneMat);
+    pillar.position.set(ZOO_ENTRANCE.x + side, gateY + 2.9, ZOO_ENTRANCE.z);
+    group.add(pillar);
+  }
+  const lintel = new THREE.Mesh(lintelGeo, gateRoofMat);
+  lintel.position.set(ZOO_ENTRANCE.x, gateY + 6.1, ZOO_ENTRANCE.z);
+  group.add(lintel);
+
+  // Build grass/savanna ground pads and wooden paddock fences for each zone
+  for (const [key, zone] of Object.entries(ZOO_ZONES) as [ZoneKey, (typeof ZOO_ZONES)[ZoneKey]][]) {
+    const zy = groundAt(zone.x, zone.z);
+    const pad = new THREE.Mesh(discGeo, key === "savanna" ? savannaMat : turfMat);
+    pad.position.set(zone.x, zy + 0.03, zone.z);
+    pad.scale.set(zone.radius + 2.5, 1, zone.radius + 2.5);
+    pad.receiveShadow = true;
+    group.add(pad);
+
+    const fenceR = zone.radius + 1.8;
+    const segments = 24;
+    for (let i = 0; i < segments; i++) {
+      const a0 = (i / segments) * Math.PI * 2;
+      const a1 = ((i + 1) / segments) * Math.PI * 2;
+      const x0 = zone.x + Math.cos(a0) * fenceR;
+      const z0 = zone.z + Math.sin(a0) * fenceR;
+      const x1 = zone.x + Math.cos(a1) * fenceR;
+      const z1 = zone.z + Math.sin(a1) * fenceR;
+      const py = groundAt(x0, z0);
+
+      const post = new THREE.Mesh(postGeo, fenceWoodMat);
+      post.position.set(x0, py + 0.67, z0);
+      group.add(post);
+
+      const segLen = Math.hypot(x1 - x0, z1 - z0);
+      const midX = (x0 + x1) / 2;
+      const midZ = (z0 + z1) / 2;
+      const yaw = Math.atan2(x1 - x0, z1 - z0);
+      for (const h of [0.48, 0.98]) {
+        const rail = new THREE.Mesh(railGeo, fenceWoodMat);
+        rail.scale.set(segLen, 1, 1);
+        rail.position.set(midX, py + h, midZ);
+        rail.rotation.y = yaw + Math.PI / 2;
+        group.add(rail);
+      }
+    }
+  }
+
+  return {
+    group,
+    dispose() {
+      group.removeFromParent();
+      geometries.forEach((g) => g.dispose());
+      materials.forEach((m) => m.dispose());
+    },
+  };
+}
+
+/** Quaternius & regional wildlife: safari park animals stay inside their fenced zoo paddocks; mountain monkeys, wild boars, snakes and forest birds stay on elevated mountain peaks and deep woodlands away from streets. */
+export function createZoo(
+  scene: THREE.Scene,
+  groundAt: (x: number, z: number) => number,
+  initialAreas: SliceGreenArea[] = [],
+) {
   const animals: Animal[] = [];
+  const mountainAnimals: Animal[] = [];
+  let enclosure: ReturnType<typeof buildSafariParkEnclosure> | null = null;
   let disposed = false;
   let started = false;
+  let mountainTemplatesLoaded = false;
+  const mountainTemplates = new Map<string, { template: THREE.Object3D; clips: THREE.AnimationClip[] }>();
+  let habitatSites: { x: number; z: number; radius: number }[] = [];
 
-  const place = (index: number, total: number): [number, number] => {
-    const ring = 14 + (index % 4) * 9;
-    const angle = (index / total) * Math.PI * 2;
-    return [ZOO.x + Math.cos(angle) * ring, ZOO.z + Math.sin(angle) * ring];
+  const updateHabitats = (areas: SliceGreenArea[]) => {
+    const sites: { x: number; z: number; radius: number }[] = PEAKS.map((peak) => ({
+      x: peak.x,
+      z: peak.z,
+      radius: 34,
+    }));
+    for (const area of areas) {
+      if (!/^(wood|forest|nature_reserve)$/i.test(area.kind) || area.footprint.length < 4) continue;
+      const ring = area.footprint.slice(0, -1);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [px, pz] of ring) {
+        minX = Math.min(minX, px);
+        maxX = Math.max(maxX, px);
+        minZ = Math.min(minZ, pz);
+        maxZ = Math.max(maxZ, pz);
+      }
+      // Only spawn mountain/forest wildlife on genuinely large or elevated mountain woodlands,
+      // never on small roadside greenbelts or university campus lawns.
+      const span = Math.min(maxX - minX, maxZ - minZ);
+      if (span < 110) continue;
+      const cx = ring.reduce((sum, p) => sum + p[0], 0) / ring.length;
+      const cz = ring.reduce((sum, p) => sum + p[1], 0) / ring.length;
+      if (groundAt(cx, cz) < 12 && span < 220) continue;
+      sites.push({ x: cx, z: cz, radius: 22 });
+    }
+    habitatSites = sites;
   };
+  updateHabitats(initialAreas);
 
   const load = () => {
-    let index = 0;
-    const total = SPECIES.reduce((sum, species) => sum + species.count, 0);
+    if (!enclosure) {
+      enclosure = buildSafariParkEnclosure(groundAt);
+      scene.add(enclosure.group);
+    }
+    const slotByZone: Record<ZoneKey, number> = {
+      herbivore: 0,
+      savanna: 0,
+      predator: 0,
+      primate: 0,
+    };
+    const totalByZone: Record<ZoneKey, number> = {
+      herbivore: 0,
+      savanna: 0,
+      predator: 0,
+      primate: 0,
+    };
+    for (const s of SPECIES) totalByZone[s.zone] += s.count;
+
     for (const species of SPECIES) {
       void loader.loadAsync(`./models/world/animals/${species.file}`).then((gltf) => {
         if (disposed) return;
@@ -78,13 +245,35 @@ export function createZoo(scene: THREE.Scene, groundAt: (x: number, z: number) =
         });
         const idleClip = gltf.animations.length ? (exactClip(gltf.animations, "Idle") ?? gltf.animations[0]) : undefined;
         const walkClip = idleClip ? (exactClip(gltf.animations, "Walk") ?? idleClip) : undefined;
+        const zone = ZOO_ZONES[species.zone];
+        const zoneTotal = Math.max(1, totalByZone[species.zone]);
         for (let n = 0; n < species.count; n++) {
-          const slot = index++;
-          const [x, z] = place(slot, total);
+          const slot = slotByZone[species.zone]++;
+          const ring = 5 + (slot % 3) * 5.5;
+          const angle = (slot / zoneTotal) * Math.PI * 2;
+          const x = zone.x + Math.cos(angle) * ring;
+          const z = zone.z + Math.sin(angle) * ring;
           const model = skeletonClone(template);
+          // Parametric Animal Variation: subtle body scale (juvenile / adult / alpha) and coat shade per individual
+          const scaleVar = 0.88 + (n % 3) * 0.11;
+          const coatShades = [0xffffff, 0xf2e4d4, 0xd8c6b2, 0xe8d8c8] as const;
+          const shadeHex = coatShades[n % coatShades.length]!;
+          if (shadeHex !== 0xffffff) {
+            model.traverse((obj) => {
+              const mesh = obj as THREE.Mesh;
+              if (!mesh.isMesh) return;
+              const tint = (m: THREE.Material) => {
+                const cloned = (m as THREE.MeshStandardMaterial).clone();
+                if (cloned.color) cloned.color.multiply(new THREE.Color(shadeHex));
+                return cloned;
+              };
+              mesh.material = Array.isArray(mesh.material) ? mesh.material.map(tint) : tint(mesh.material);
+            });
+          }
           const group = new THREE.Group();
           group.name = `zoo-${species.file}`;
           group.position.set(x, groundAt(x, z), z);
+          group.scale.setScalar(scaleVar);
           group.add(model);
           scene.add(group);
           const mixer = idleClip && walkClip ? new THREE.AnimationMixer(model) : null;
@@ -98,80 +287,198 @@ export function createZoo(scene: THREE.Scene, groundAt: (x: number, z: number) =
             walk,
             walking: false,
             position: new THREE.Vector3(x, group.position.y, z),
-            home: new THREE.Vector3(x, 0, z),
+            home: new THREE.Vector3(zone.x, 0, zone.z),
+            roamRadius: zone.radius - 2.2,
             target: null,
             wait: Math.random() * 2,
             speed: species.speed,
+            phase: Math.random() * Math.PI * 2,
           });
         }
       }).catch((error: unknown) => console.warn(`[world2] zoo model unavailable: ${species.file}`, error));
     }
   };
 
+  const spawnMountainSite = (site: { x: number; z: number; radius: number }) => {
+    for (let i = 0; i < MOUNTAIN_SPECIES.length; i++) {
+      const spec = MOUNTAIN_SPECIES[i]!;
+      const loaded = mountainTemplates.get(spec.file);
+      if (!loaded) continue;
+      const count = spec.file === "Monkey.glb" || spec.file === "Pigeon.glb" ? 2 : 1;
+      for (let c = 0; c < count; c++) {
+        const angle = ((i * 2 + c) / 6) * Math.PI * 2;
+        const r = 3 + c * 3.5;
+        const x = site.x + Math.cos(angle) * r;
+        const z = site.z + Math.sin(angle) * r;
+        const model = skeletonClone(loaded.template);
+        if (spec.tint !== null) {
+          model.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (!mesh.isMesh) return;
+            mesh.material = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((m) => {
+              const cloned = (m as THREE.MeshStandardMaterial).clone();
+              cloned.color.setHex(spec.tint!);
+              return cloned;
+            });
+          });
+        }
+        const group = new THREE.Group();
+        group.name = `mountain-${spec.file}`;
+        const fly = "flying" in spec && spec.flying === true;
+        const y = groundAt(x, z) + (fly ? 2.4 : 0);
+        group.position.set(x, y, z);
+        group.add(model);
+        scene.add(group);
+        const idleClip = loaded.clips.length ? (exactClip(loaded.clips, "Idle") ?? loaded.clips[0]) : undefined;
+        const walkClip = idleClip ? (exactClip(loaded.clips, "Walk") ?? idleClip) : undefined;
+        const mixer = idleClip && walkClip ? new THREE.AnimationMixer(model) : null;
+        const idle = mixer && idleClip ? mixer.clipAction(idleClip) : null;
+        const walk = mixer && walkClip ? mixer.clipAction(walkClip) : null;
+        (fly ? walk : idle)?.play();
+        mountainAnimals.push({
+          group,
+          mixer,
+          idle,
+          walk,
+          walking: fly,
+          position: new THREE.Vector3(x, y, z),
+          home: new THREE.Vector3(site.x, 0, site.z),
+          roamRadius: site.radius,
+          target: null,
+          wait: Math.random() * 1.5,
+          speed: spec.speed,
+          flying: fly,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+  };
+
+  const spawnedSites = new Set<string>();
+  const ensureMountainTemplates = () => {
+    if (mountainTemplatesLoaded) return;
+    mountainTemplatesLoaded = true;
+    for (const spec of MOUNTAIN_SPECIES) {
+      void loader.loadAsync(`./models/world/animals/${spec.file}`).then((gltf) => {
+        if (disposed) return;
+        const tpl = gltf.scene;
+        tpl.updateMatrixWorld(true);
+        const bounds = new THREE.Box3().setFromObject(tpl);
+        const size = bounds.getSize(new THREE.Vector3());
+        const factor = spec.height / Math.max(size.y, 0.01);
+        const center = bounds.getCenter(new THREE.Vector3());
+        tpl.scale.multiplyScalar(factor);
+        tpl.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+        tpl.traverse((object) => {
+          const mesh = object as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+        });
+        mountainTemplates.set(spec.file, { template: tpl, clips: gltf.animations });
+        spawnedSites.clear();
+        for (const a of mountainAnimals) {
+          a.mixer?.stopAllAction();
+          scene.remove(a.group);
+        }
+        mountainAnimals.length = 0;
+      }).catch((error: unknown) => console.warn(`[world2] mountain wildlife unavailable: ${spec.file}`, error));
+    }
+  };
+
+  const tickAnimal = (animal: Animal, dt: number, focus: { x: number; z: number }) => {
+    animal.phase += dt;
+    const visible = Math.hypot(animal.position.x - focus.x, animal.position.z - focus.z) < SHOW;
+    animal.group.visible = visible;
+    if (!visible) return;
+    if (!animal.target) {
+      animal.wait -= dt;
+      if (animal.wait <= 0) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 3.0 + Math.random() * Math.min(11, animal.roamRadius * 0.65);
+        let x = animal.home.x + Math.cos(angle) * radius;
+        let z = animal.home.z + Math.sin(angle) * radius;
+        const fromCenter = Math.hypot(x - animal.home.x, z - animal.home.z);
+        if (fromCenter > animal.roamRadius) {
+          x = animal.home.x + ((x - animal.home.x) / fromCenter) * animal.roamRadius;
+          z = animal.home.z + ((z - animal.home.z) / fromCenter) * animal.roamRadius;
+        }
+        if (Math.hypot(x - animal.position.x, z - animal.position.z) > 1.2) {
+          animal.target = new THREE.Vector3(x, 0, z);
+        } else animal.wait = 1.2;
+      }
+    }
+    let walking = Boolean(animal.flying);
+    if (animal.target) {
+      const dx = animal.target.x - animal.position.x;
+      const dz = animal.target.z - animal.position.z;
+      const distance = Math.hypot(dx, dz);
+      const step = Math.min(distance, dt * animal.speed);
+      animal.position.x += (dx / Math.max(distance, 1e-5)) * step;
+      animal.position.z += (dz / Math.max(distance, 1e-5)) * step;
+      animal.group.rotation.y = Math.atan2(dx, dz);
+      walking = distance > 0.08 || Boolean(animal.flying);
+      if (distance <= 0.08) {
+        animal.target = null;
+        animal.wait = animal.flying ? 0.2 : 1.8 + Math.random() * 3.5;
+      }
+    }
+    const groundY = groundAt(animal.position.x, animal.position.z);
+    animal.position.y = groundY + (animal.flying ? 2.2 + Math.sin(animal.phase * 2.4) * 0.55 : 0);
+    animal.group.position.copy(animal.position);
+    if (animal.mixer && animal.idle && animal.walk && walking !== animal.walking) {
+      const next = walking ? animal.walk : animal.idle;
+      const prev = walking ? animal.idle : animal.walk;
+      prev.fadeOut(0.2);
+      next.reset().fadeIn(0.2).play();
+      animal.walking = walking;
+    } else if (!animal.mixer) {
+      animal.walking = walking;
+      if (walking) {
+        animal.group.position.y += Math.abs(Math.sin(animal.phase * 6)) * 0.04;
+      }
+    }
+    animal.mixer?.update(dt);
+  };
+
   return {
+    setAreas(areas: SliceGreenArea[]) {
+      if (disposed) return;
+      updateHabitats(areas);
+    },
     update(dt: number, focus: { x: number; z: number }) {
-      const parkDistance = Math.hypot(focus.x - ZOO.x, focus.z - ZOO.z);
+      const parkDistance = Math.hypot(focus.x - ZOO_PARK_CENTER.x, focus.z - ZOO_PARK_CENTER.z);
       if (!started && parkDistance < LOAD) {
         started = true;
         load();
       }
-      for (const animal of animals) {
-        const visible = Math.hypot(animal.position.x - focus.x, animal.position.z - focus.z) < SHOW;
-        animal.group.visible = visible;
-        if (!visible) continue;
-        if (!animal.target) {
-          animal.wait -= dt;
-          if (animal.wait <= 0) {
-            const angle = Math.random() * Math.PI * 2;
-            const radius = 4 + Math.random() * 10;
-            let x = animal.home.x + Math.cos(angle) * radius;
-            let z = animal.home.z + Math.sin(angle) * radius;
-            const fromPark = Math.hypot(x - ZOO.x, z - ZOO.z);
-            if (fromPark > ROAM) {
-              x = ZOO.x + ((x - ZOO.x) / fromPark) * ROAM;
-              z = ZOO.z + ((z - ZOO.z) / fromPark) * ROAM;
-            }
-            if (Math.hypot(x - animal.position.x, z - animal.position.z) > 1.4) {
-              animal.target = new THREE.Vector3(x, 0, z);
-            } else animal.wait = 1.5;
-          }
-        }
-        let walking = false;
-        if (animal.target) {
-          const dx = animal.target.x - animal.position.x;
-          const dz = animal.target.z - animal.position.z;
-          const distance = Math.hypot(dx, dz);
-          const step = Math.min(distance, dt * animal.speed);
-          animal.position.x += (dx / Math.max(distance, 1e-5)) * step;
-          animal.position.z += (dz / Math.max(distance, 1e-5)) * step;
-          animal.group.rotation.y = Math.atan2(dx, dz);
-          walking = distance > 0.08;
-          if (!walking) {
-            animal.target = null;
-            animal.wait = 2 + Math.random() * 4;
-          }
-        }
-        animal.position.y = groundAt(animal.position.x, animal.position.z);
-        animal.group.position.copy(animal.position);
-        if (animal.mixer && animal.idle && animal.walk && walking !== animal.walking) {
-          const next = walking ? animal.walk : animal.idle;
-          const prev = walking ? animal.idle : animal.walk;
-          prev.fadeOut(0.2);
-          next.reset().fadeIn(0.2).play();
-          animal.walking = walking;
-        } else if (!animal.mixer) {
-          animal.walking = walking;
-        }
-        animal.mixer?.update(dt);
+      if (enclosure) {
+        enclosure.group.visible = parkDistance < SHOW + 85;
       }
+      for (const site of habitatSites) {
+        if (Math.hypot(focus.x - site.x, focus.z - site.z) < LOAD) {
+          ensureMountainTemplates();
+          const key = `${Math.round(site.x)},${Math.round(site.z)}`;
+          if (!spawnedSites.has(key) && mountainTemplates.size > 0) {
+            spawnedSites.add(key);
+            spawnMountainSite(site);
+          }
+        }
+      }
+      for (const animal of animals) tickAnimal(animal, dt, focus);
+      for (const animal of mountainAnimals) tickAnimal(animal, dt, focus);
     },
     dispose() {
       disposed = true;
-      for (const animal of animals) {
+      enclosure?.dispose();
+      enclosure = null;
+      for (const animal of [...animals, ...mountainAnimals]) {
         animal.mixer?.stopAllAction();
         scene.remove(animal.group);
       }
       animals.length = 0;
+      mountainAnimals.length = 0;
     },
   };
 }

@@ -27,7 +27,27 @@ export interface SliceBuilding {
   levels: number;
   /** Surveyed public entrance on the exterior wall, in shared world metres. */
   entrance?: [number, number];
-  venue?: { name: string; layout: "cafe" | "market" | "mall" | "classroom" | "clinic" | "library" };
+  venue?: {
+    name: string;
+    layout:
+      | "cafe"
+      | "market"
+      | "mall"
+      | "classroom"
+      | "clinic"
+      | "library"
+      | "officeLobby"
+      | "restaurant"
+      | "hotel"
+      | "cinema"
+      | "gym"
+      | "ktv"
+      | "dojo"
+      | "policeStation"
+      | "courthouse"
+      | "teahouse"
+      | "apartment";
+  };
   /** Optional mapped OSM facade/roof tags. These describe the real building; absent means unknown. */
   material?: string | null;
   roofShape?: string | null;
@@ -363,9 +383,17 @@ export function mergeFullCityTiles(base: SliceCity, tiles: readonly SliceCity[])
     minLon: Math.min(out.minLon, tile.bbox.minLon), maxLon: Math.max(out.maxLon, tile.bbox.maxLon),
   }), { ...base.bbox });
   const walkable = [...base.walkable];
-  const seen = new Set(walkable.map((ring) => JSON.stringify(ring)));
+  const ringKey = (ring: readonly [number, number][]) => {
+    const n = ring.length;
+    if (n === 0) return "0";
+    const a = ring[0]!;
+    const m = ring[n >> 1]!;
+    const z = ring[n - 1]!;
+    return `${n}:${Math.round(a[0] * 10)},${Math.round(a[1] * 10)}:${Math.round(m[0] * 10)},${Math.round(m[1] * 10)}:${Math.round(z[0] * 10)},${Math.round(z[1] * 10)}`;
+  };
+  const seen = new Set(walkable.map(ringKey));
   for (const tile of tiles) for (const ring of tile.walkable) {
-    const identity = JSON.stringify(ring);
+    const identity = ringKey(ring);
     if (!seen.has(identity)) { seen.add(identity); walkable.push(ring); }
   }
   return {

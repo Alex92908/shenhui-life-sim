@@ -17,20 +17,63 @@ type Furniture = { x: number; z: number; yaw: number; kind: "bench" | "waste_bas
 type StreetLabel = { x: number; z: number; yaw: number; name: string; gateWidth?: number };
 type LabelObject = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | THREE.Sprite;
 
-export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, groundHeight: (x: number, z: number) => number, physics: PhysicsWorld) {
+export function createStreetAmenities(
+  scene: THREE.Scene,
+  baseCity: SliceCity,
+  groundHeight: (x: number, z: number) => number,
+  physics: PhysicsWorld,
+  excludeLampAt?: (x: number, z: number) => boolean,
+) {
   const root = new THREE.Group();
   root.name = "streamed-street-lamps-and-entrances";
   scene.add(root);
   const shaft = new THREE.CylinderGeometry(0.062, 0.108, 1, 12);
   const box = new THREE.BoxGeometry(1, 1, 1);
+  const bulbGeo = new THREE.SphereGeometry(0.18, 10, 8);
+  const poolGeo = new THREE.PlaneGeometry(13.5, 13.5);
+  poolGeo.rotateX(-Math.PI / 2);
+  const poolCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+  if (poolCanvas && typeof poolCanvas.getContext === "function") {
+    poolCanvas.width = 128;
+    poolCanvas.height = 128;
+    const ctx = poolCanvas.getContext("2d");
+    if (ctx) {
+      const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+      grad.addColorStop(0, "rgba(255, 228, 168, 0.72)");
+      grad.addColorStop(0.42, "rgba(255, 204, 128, 0.34)");
+      grad.addColorStop(0.75, "rgba(255, 185, 100, 0.10)");
+      grad.addColorStop(1, "rgba(255, 175, 85, 0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 128, 128);
+    }
+  }
+  const poolTex = poolCanvas ? new THREE.CanvasTexture(poolCanvas) : null;
+  if (poolTex) poolTex.colorSpace = THREE.SRGBColorSpace;
   const metal = new THREE.MeshStandardMaterial({ color: 0x586269, roughness: 0.65, metalness: 0.35 });
-  const lens = new THREE.MeshStandardMaterial({ color: 0xe9e3cf, roughness: 0.63, emissive: 0xffdb9b });
+  const lens = new THREE.MeshStandardMaterial({ color: 0xe9e3cf, roughness: 0.45, emissive: 0xffd992, emissiveIntensity: 0.08 });
+  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe8b0, transparent: true, opacity: 0, toneMapped: false });
+  const poolMat = new THREE.MeshBasicMaterial({
+    ...(poolTex ? { map: poolTex } : { color: 0xffd992 }),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
   const masonry = new THREE.MeshStandardMaterial({ color: 0xcbbba4, roughness: 0.9 });
   const striped = new THREE.MeshStandardMaterial({ color: 0xce643e, roughness: 0.8 });
   const timber = new THREE.MeshStandardMaterial({ color: 0x9b6f4f, roughness: 0.86 });
   const poles = new THREE.InstancedMesh(shaft, metal, 150);
   const arms = new THREE.InstancedMesh(box, metal, 150);
   const heads = new THREE.InstancedMesh(box, lens, 150);
+  const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, 150);
+  const pools = new THREE.InstancedMesh(poolGeo, poolMat, 150);
+  pools.renderOrder = 2;
+  const lampLights = Array.from({ length: 4 }, () => {
+    const light = new THREE.PointLight(0xffdfb0, 0, 28, 2);
+    scene.add(light);
+    return light;
+  });
   const stone = new THREE.InstancedMesh(box, masonry, 150);
   const gateTrim = new THREE.InstancedMesh(box, metal, 150);
   const barriers = new THREE.InstancedMesh(box, striped, 30);
@@ -38,7 +81,7 @@ export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, g
   const seats = new THREE.InstancedMesh(box, masonry, 24);
   const frames = new THREE.InstancedMesh(box, metal, 144);
   const slats = new THREE.InstancedMesh(box, timber, 216);
-  const batches = [poles, arms, heads, stone, gateTrim, barriers, shelters, seats, frames, slats];
+  const batches = [poles, arms, heads, bulbs, pools, stone, gateTrim, barriers, shelters, seats, frames, slats];
   for (const mesh of batches) {
     mesh.count = 0;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -231,23 +274,50 @@ export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, g
     get count() { return { lamps: poles.count, entrances: entranceCount, busStops: seats.count, furniture: furnitureCount }; },
     update(x: number, z: number, daylight: number, visible: boolean) {
       root.visible = visible;
-      if (!visible) return;
+      if (!visible) {
+        for (const light of lampLights) light.intensity = 0;
+        return;
+      }
       const nextLabel = pendingLabels.shift();
       if (nextLabel) addLabel(nextLabel);
-      lens.emissiveIntensity = daylight >= 19 || daylight < 6 ? 0.9 : 0.08;
-      const c = `${Math.floor(x / 24)},${Math.floor(z / 24)}`;
+      const isNight = daylight >= 17.8 || daylight < 6.2;
+      lens.emissiveIntensity = isNight ? 2.6 : 0.08;
+      bulbMat.opacity = isNight ? 0.98 : 0;
+      poolMat.opacity = isNight ? 0.92 : 0;
+      bulbs.visible = isNight;
+      pools.visible = isNight;
+      const c = `${Math.floor(x / 18)},${Math.floor(z / 18)}:${isNight ? 1 : 0}`;
       if (c === last) return;
       last = c;
       const distance = (p: { x: number; z: number }) => (p.x - x) ** 2 + (p.z - z) ** 2;
-      const list = nearby(lamps, x, z, 3).filter((lamp) => distance(lamp) < 180 ** 2).sort((a, b) => distance(a) - distance(b)).slice(0, 150);
+      const list = nearby(lamps, x, z, 3)
+        .filter((lamp) => distance(lamp) < 180 ** 2 && !excludeLampAt?.(lamp.x, lamp.z))
+        .sort((a, b) => distance(a) - distance(b))
+        .slice(0, 150);
       list.forEach((lamp, i) => {
         const dx = Math.cos(lamp.yaw), dz = -Math.sin(lamp.yaw);
         const ground = groundHeight(lamp.x, lamp.z);
+        const hx = lamp.x + dx * 1.17;
+        const hz = lamp.z + dz * 1.17;
         instance(poles, i, lamp.x, ground + lamp.height / 2, lamp.z, 1, lamp.height, 1, lamp.yaw);
         instance(arms, i, lamp.x + dx * 0.64, ground + lamp.height - 0.12, lamp.z + dz * 0.64, 1.28, 0.075, 0.075, lamp.yaw);
-        instance(heads, i, lamp.x + dx * 1.17, ground + lamp.height - 0.19, lamp.z + dz * 1.17, 0.50, 0.105, 0.23, lamp.yaw);
+        instance(heads, i, hx, ground + lamp.height - 0.19, hz, 0.50, 0.105, 0.23, lamp.yaw);
+        instance(bulbs, i, hx, ground + lamp.height - 0.28, hz, 1, 1, 1, 0);
+        instance(pools, i, hx, ground + 0.09, hz, 1, 1, 1, 0);
       });
-      poles.count = arms.count = heads.count = list.length;
+      poles.count = arms.count = heads.count = bulbs.count = pools.count = list.length;
+      lampLights.forEach((light, i) => {
+        const lamp = isNight ? list[i] : undefined;
+        if (!lamp || distance(lamp) > 48 ** 2) {
+          light.intensity = 0;
+          return;
+        }
+        const dx = Math.cos(lamp.yaw), dz = -Math.sin(lamp.yaw);
+        const ground = groundHeight(lamp.x, lamp.z);
+        light.position.set(lamp.x + dx * 1.17, ground + lamp.height - 0.35, lamp.z + dz * 1.17);
+        light.intensity = 22;
+        light.distance = 28;
+      });
 
       let stoneCount = 0, trimCount = 0, armCount = 0;
       const nearbyGates = new Set(nearby(gates, x, z, 2).filter((g) => distance(g) < 130 ** 2).sort((a, b) => distance(a) - distance(b)).slice(0, 30));
@@ -361,7 +431,9 @@ export function createStreetAmenities(scene: THREE.Scene, baseCity: SliceCity, g
       furnitureColliders.clear();
       for (const [entry, label] of streetLabels) removeLabel(entry, label);
       labelPlane.dispose();
+      for (const light of lampLights) scene.remove(light);
       for (const mesh of batches) mesh.dispose();
+      bulbGeo.dispose(); poolGeo.dispose(); poolTex?.dispose(); bulbMat.dispose(); poolMat.dispose();
       shaft.dispose(); box.dispose(); metal.dispose(); lens.dispose(); masonry.dispose(); striped.dispose(); timber.dispose();
     },
   };

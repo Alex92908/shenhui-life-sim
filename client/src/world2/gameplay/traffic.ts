@@ -8,10 +8,10 @@ import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from ".
 import { DETAILED_SEDAN_URL, finishSedan } from "./sedanFinish";
 import { roadLaneCount, roadWidth } from "../render/roads";
 
-type TrafficVehicleId = "sedan" | "taxi" | "robotaxi" | "van" | "delivery" | "truck" | "heavytruck" | "motorcycle" | "bus" | "schoolbus" | "bicycle" | "ebike" | "ambulance";
+type TrafficVehicleId = "sedan" | "taxi" | "robotaxi" | "van" | "delivery" | "truck" | "heavytruck" | "motorcycle" | "bus" | "bicycle" | "ebike";
 const TRAFFIC_ROSTER: TrafficVehicleId[] = [
-  "sedan", "taxi", "robotaxi", "van", "delivery", "truck", "heavytruck",
-  "motorcycle", "bus", "schoolbus", "ambulance", "bicycle", "ebike",
+  "sedan", "ebike", "taxi", "robotaxi", "van", "delivery", "truck", "heavytruck",
+  "motorcycle", "bus", "bicycle", "ebike",
 ];
 const MODEL_URLS: Record<TrafficVehicleId, string> = {
   sedan: DETAILED_SEDAN_URL,
@@ -23,15 +23,13 @@ const MODEL_URLS: Record<TrafficVehicleId, string> = {
   heavytruck: "./models/world/vehicles/heavy_truck.glb",
   motorcycle: "./models/vehicles/sport-touring-motorcycle-street.glb",
   bus: "./models/world/vehicles/city_bus.glb",
-  schoolbus: "./models/world/vehicles/SchoolBus.glb",
   bicycle: "./models/vehicles/city-bicycle.glb",
   ebike: "./models/vehicles/vino-scooter-street.glb",
-  ambulance: "./models/world/vehicles/Ambulance.glb",
 };
 const MODEL_LENGTHS: Record<TrafficVehicleId, number> = {
   sedan: 3.8, taxi: 3.8, robotaxi: 3.8, van: 4.4, delivery: 4.4,
-  truck: 5.6, heavytruck: 9.4, motorcycle: 2.1, bus: 7.65, schoolbus: 6.2,
-  bicycle: 1.8, ebike: 1.8, ambulance: 5.3,
+  truck: 5.6, heavytruck: 9.4, motorcycle: 2.1, bus: 7.65,
+  bicycle: 1.8, ebike: 1.8,
 };
 const loader = createGLTFLoader();
 const TWO_WHEEL_NAMES: Partial<Record<TrafficVehicleId, string>> = {
@@ -310,6 +308,7 @@ export function createTraffic(
       visual: null as THREE.Group | null,
       crankAngle: 0,
       lidar: null as THREE.Group | null,
+      nightLights: null as THREE.Group | null,
       wheelRig: null as ReturnType<typeof createVehicleWheelRig> | null,
     };
     if (physics && collisionShape && (narrow || motorcycle)) {
@@ -328,6 +327,41 @@ export function createTraffic(
   const jacketGeometry = new THREE.CapsuleGeometry(0.123, 0.105, 4, 8);
   const skin = new THREE.MeshStandardMaterial({ color: 0x99714d, roughness: 0.87 });
   const jacket = new THREE.MeshStandardMaterial({ color: 0x37475a, roughness: 0.98 });
+  const lampLensGeo = new THREE.BoxGeometry(0.22, 0.11, 0.05);
+  const headLampMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
+  const tailLampMat = new THREE.MeshBasicMaterial({ color: 0xff2418, toneMapped: false });
+  const trafficBeamCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+  if (trafficBeamCanvas) {
+    trafficBeamCanvas.width = 96;
+    trafficBeamCanvas.height = 192;
+    const trafficBeamCtx = trafficBeamCanvas.getContext("2d");
+    if (trafficBeamCtx) {
+      const grad = trafficBeamCtx.createLinearGradient(0, 192, 0, 0);
+      grad.addColorStop(0, "rgba(255, 244, 195, 0.44)");
+      grad.addColorStop(0.5, "rgba(255, 238, 175, 0.18)");
+      grad.addColorStop(1, "rgba(255, 232, 160, 0)");
+      trafficBeamCtx.fillStyle = grad;
+      trafficBeamCtx.beginPath();
+      trafficBeamCtx.moveTo(34, 192);
+      trafficBeamCtx.lineTo(62, 192);
+      trafficBeamCtx.lineTo(94, 0);
+      trafficBeamCtx.lineTo(2, 0);
+      trafficBeamCtx.closePath();
+      trafficBeamCtx.fill();
+    }
+  }
+  const trafficBeamTex = trafficBeamCanvas ? new THREE.CanvasTexture(trafficBeamCanvas) : null;
+  if (trafficBeamTex) trafficBeamTex.colorSpace = THREE.SRGBColorSpace;
+  const trafficBeamGeo = new THREE.PlaneGeometry(4.4, 9.5);
+  trafficBeamGeo.rotateX(-Math.PI / 2);
+  const trafficBeamMat = new THREE.MeshBasicMaterial({
+    ...(trafficBeamTex ? { map: trafficBeamTex } : { color: 0xfff2c0 }),
+    transparent: true,
+    opacity: trafficBeamTex ? 0.78 : 0.22,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
   const attachTrafficRider = (actor: (typeof actors)[number]) => {
     const seat = actor.bindings?.seat;
     const contacts = actor.bindings?.contacts;
@@ -444,6 +478,25 @@ export function createTraffic(
         if (detailed) {
           finishSedan(model, visual, modelId === "taxi" ? "taxi" : modelId === "robotaxi" ? "robotaxi" : "private", MODEL_LENGTHS[modelId]);
         }
+        if (modelId === "ebike") {
+          // Mount a crisp insulated delivery food box (Meituan yellow / Eleme blue / Dingdong green) on street e-bikes
+          const brandColors = [0xfacc15, 0x0284c7, 0x16a34a] as const;
+          const brandColor = brandColors[actors.indexOf(actor) % brandColors.length]!;
+          const boxGroup = new THREE.Group();
+          const boxMat = new THREE.MeshStandardMaterial({ color: brandColor, roughness: 0.42, metalness: 0.08 });
+          const trimMat = new THREE.MeshStandardMaterial({ color: 0x181f29, roughness: 0.65, metalness: 0.25 });
+          const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+          const box = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.41, 0.43), boxMat);
+          box.position.set(0, 0.22, 0);
+          box.castShadow = true;
+          const lid = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.05, 0.45), trimMat);
+          lid.position.set(0, 0.43, 0);
+          const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.048, 0.44), stripeMat);
+          stripe.position.set(0, 0.24, 0);
+          boxGroup.add(box, stripe, lid);
+          boxGroup.position.set(0, 0.72, -0.58);
+          visual.add(boxGroup);
+        }
         batchVehicleBody(model);
         if (actor.bindings?.fork) actor.wheelRig.bindFrontAxleTo(actor.bindings.fork);
         actor.visual = visual;
@@ -452,6 +505,38 @@ export function createTraffic(
           if (mesh.isMesh) mesh.castShadow = false;
         });
         actor.group.add(visual);
+        if (modelId !== "bicycle") {
+          const lamps = new THREE.Group();
+          lamps.name = "traffic-night-lights";
+          const single = modelId === "motorcycle" || modelId === "ebike";
+          const halfW = single ? 0 : Math.max(0.24, actor.width * 0.34);
+          const halfL = MODEL_LENGTHS[modelId] * 0.5 + 0.02;
+          const lampY = Math.min(0.88, Math.max(0.42, actor.height * 0.42));
+          const hlL = new THREE.Mesh(lampLensGeo, headLampMat);
+          hlL.position.set(-halfW, lampY, halfL);
+          lamps.add(hlL);
+          if (!single) {
+            const hlR = new THREE.Mesh(lampLensGeo, headLampMat);
+            hlR.position.set(halfW, lampY, halfL);
+            lamps.add(hlR);
+          }
+          const tlL = new THREE.Mesh(lampLensGeo, tailLampMat);
+          tlL.position.set(-halfW, lampY * 0.95, -halfL);
+          lamps.add(tlL);
+          if (!single) {
+            const tlR = new THREE.Mesh(lampLensGeo, tailLampMat);
+            tlR.position.set(halfW, lampY * 0.95, -halfL);
+            lamps.add(tlR);
+          }
+          const cone = new THREE.Mesh(trafficBeamGeo, trafficBeamMat);
+          cone.position.set(0, 0.042, halfL + 4.6);
+          cone.scale.set(single ? 0.55 : 1, 1, single ? 0.7 : 1);
+          cone.renderOrder = 3;
+          lamps.add(cone);
+          lamps.visible = false;
+          actor.group.add(lamps);
+          actor.nightLights = lamps;
+        }
         if (modelId === "robotaxi") {
           const lidar = new THREE.Group();
           lidar.position.set(0, Math.max(1.35, size.y * scale * 0.8), -0.05);
@@ -565,8 +650,9 @@ export function createTraffic(
         finish(result.value);
       }
     },
-    update(dt: number, focus?: { x: number; z: number }, exterior = true, pedestrians: readonly { x: number; z: number }[] = []) {
+    update(dt: number, focus?: { x: number; z: number }, exterior = true, pedestrians: readonly { x: number; z: number }[] = [], hour = 12) {
       elapsed += Math.max(0, dt);
+      const isNight = hour < 6.3 || hour >= 17.7;
       // Limit dynamic vehicle shadows to a single nearby traffic actor.
       // The player vehicle retains its own shadow independent of this budget.
       let closest = Infinity;
@@ -613,25 +699,56 @@ export function createTraffic(
         if (actor.distance >= actor.route.length - 0.001 && !nextRoute.get(actor.route)) {
           targetSpeed = 0;
           actor.stoppedAtEnd += dt;
-          // Leave a mapped one-way edge only after it has moved out of the
-          // player's surroundings. Reuse the actor on another visible route.
-          if (actor.stoppedAtEnd > 3.5 && !actor.group.visible && focus) {
-            const replacements = directions.filter((route) => route !== actor.route && route.length > 35 && nextRoute.get(route));
-            let best: { route: Route; distance: number; score: number } | null = null;
-            for (const route of replacements) {
-              const point = routePoint(route, 12, laneFor(route, actor.cycle));
-              const distance = Math.hypot(point[0] - focus.x, point[1] - focus.z);
-              const score = Math.abs(136 - distance);
-              if (distance > 128 && (!best || score < best.score)) best = { route, distance: 12, score };
-            }
-            if (best) {
-              actor.route = best.route;
-              actor.distance = best.distance;
+          // Unstick dead-end vehicles after 2.2s (even if visible) by smoothly
+          // turning around onto the reverse direction or nearest connected route.
+          if (actor.stoppedAtEnd > 2.2 && focus) {
+            const endPose = pointOnRoute(actor.route, actor.route.length, laneFor(actor.route, actor.cycle));
+            const reverse = directions.find((r) => {
+              if (r === actor.route || r.length < 15) return false;
+              const start = r.points[0]!;
+              return Math.hypot(start[0] - endPose.x, start[1] - endPose.z) < 28;
+            });
+            if (reverse) {
+              actor.route = reverse;
+              actor.distance = 0;
               actor.connector.set(0, 0);
-              actor.turnFromYaw = null;
+              actor.turnFromYaw = endPose.yaw;
+            } else {
+              const replacements = directions.filter((route) => route !== actor.route && route.length > 35 && nextRoute.get(route));
+              let best: { route: Route; distance: number; score: number } | null = null;
+              for (const route of replacements) {
+                const point = routePoint(route, 12, laneFor(route, actor.cycle));
+                const distance = Math.hypot(point[0] - focus.x, point[1] - focus.z);
+                const score = Math.abs(110 - distance);
+                if (distance > 75 && (!best || score < best.score)) best = { route, distance: 12, score };
+              }
+              if (best) {
+                actor.route = best.route;
+                actor.distance = best.distance;
+                actor.connector.set(0, 0);
+                actor.turnFromYaw = null;
+              }
             }
             actor.stoppedAtEnd = 0;
           }
+        } else if (actor.currentSpeed < 0.15 && targetSpeed < 0.15) {
+          // Anti-gridlock watchdog: if two cars or a junction deadlock for > 4.5s,
+          // release the jam so traffic always flows like a living city.
+          actor.stoppedAtEnd += dt;
+          if (actor.stoppedAtEnd > 4.5) {
+            actor.stoppedAtEnd = 0;
+            const next = nextRoute.get(actor.route);
+            if (next) {
+              actor.route = next;
+              actor.distance = Math.min(next.length * 0.25, 8);
+              actor.currentSpeed = actor.speed * 0.6;
+            } else {
+              actor.distance = Math.min(actor.route.length, actor.distance + 6.5);
+              actor.currentSpeed = actor.speed * 0.6;
+            }
+          }
+        } else {
+          actor.stoppedAtEnd = 0;
         }
         for (const signal of activeSignals) {
           const dx = signal.x - pose.x;
@@ -712,12 +829,30 @@ export function createTraffic(
           if (blocked) {
             actor.currentSpeed = 0;
             if (actor.collisionEnabled) {
-              actor.route = previousRoute;
-              actor.distance = previousDistance;
-              actor.turnFromYaw = previousTurn;
-              actor.connector.set(cx, cz);
-              actor.group.position.set(previousX, 0, previousZ);
-              actor.group.rotation.y = previousYaw;
+              actor.stoppedAtEnd += dt;
+              if (actor.stoppedAtEnd > 2.2) {
+                // Smoothly overtake/clear parked car or obstacle instead of freezing forever
+                actor.stoppedAtEnd = 0;
+                const jumpDist = actor.distance + 7.5;
+                if (jumpDist < actor.route.length) {
+                  actor.distance = jumpDist;
+                  actor.currentSpeed = actor.speed * 0.55;
+                } else {
+                  const next = nextRoute.get(actor.route);
+                  if (next) {
+                    actor.route = next;
+                    actor.distance = Math.min(next.length * 0.25, 6);
+                    actor.currentSpeed = actor.speed * 0.55;
+                  }
+                }
+              } else {
+                actor.route = previousRoute;
+                actor.distance = previousDistance;
+                actor.turnFromYaw = previousTurn;
+                actor.connector.set(cx, cz);
+                actor.group.position.set(previousX, 0, previousZ);
+                actor.group.rotation.y = previousYaw;
+              }
             } else {
               // A new actor must never appear inside the parked player car.
               // Move the pending spawn along the road and retry next frame.
@@ -727,6 +862,7 @@ export function createTraffic(
           }
         }
         actor.group.visible = show;
+        if (actor.nightLights) actor.nightLights.visible = show && isNight;
         const detailedDriver = actor.cabinDriver && show && distanceSquared < 35 ** 2;
         if (detailedDriver) attachTrafficRider(actor);
         if (actor.cabinDriver && actor.rider) actor.rider.group.visible = detailedDriver;
@@ -791,6 +927,158 @@ export function createTraffic(
       const phase = elapsed % 12;
       return axis === 0 ? phase < 4.8 : phase >= 6 && phase < 10.8;
     },
+    /**
+     * Real-time L4 perception: detects upcoming red lights, leading vehicles in-lane,
+     * and adjacent lane clearance for safe adaptive cruise & overtaking.
+     */
+    getAutopilotPerception(pos: { x: number; z: number }, heading: number): {
+      redLightDist: number | null;
+      leadVehicleDist: number | null;
+      leadVehicleSpeedKmh: number;
+      leadVehicleLateral: number;
+      leftLaneClear: boolean;
+      rightLaneClear: boolean;
+    } {
+      const fwdX = Math.cos(heading);
+      const fwdZ = Math.sin(heading);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const yaw = Math.atan2(fwdX, fwdZ);
+
+      let redLightDist: number | null = null;
+      const phase = elapsed % 12;
+      for (const signal of activeSignals) {
+        const dx = signal.x - pos.x;
+        const dz = signal.z - pos.z;
+        const forward = dx * fwdX + dz * fwdZ;
+        const lateral = Math.abs(dx * rightX + dz * rightZ);
+        if (forward < 1.5 || forward > 22 || lateral > 7.5) continue;
+        const axis = Math.abs(Math.cos(yaw - signal.yaw)) >= Math.SQRT1_2 ? 0 : 1;
+        const green = axis === 0 ? phase < 4.8 : phase >= 6 && phase < 10.8;
+        if (!green && (redLightDist === null || forward < redLightDist)) {
+          redLightDist = forward;
+        }
+      }
+
+      let leadVehicleDist: number | null = null;
+      let leadVehicleSpeedKmh = 0;
+      let leadVehicleLateral = 0;
+      let leftLaneClear = true;
+      let rightLaneClear = true;
+
+      for (const actor of actors) {
+        if (!actor.group.visible) continue;
+        const dx = actor.group.position.x - pos.x;
+        const dz = actor.group.position.z - pos.z;
+        const forward = dx * fwdX + dz * fwdZ;
+        const lateral = dx * rightX + dz * rightZ; // + = right, - = left
+        const halfLen = (actor.cycle ? 1.8 : actor.modelId === "bus" || actor.modelId === "heavytruck" ? 8.5 : 4.4) * 0.5 + 1.2;
+        const clearForward = forward - halfLen;
+        if (forward > -4 && forward < 26) {
+          if (Math.abs(lateral) < 2.35 && forward > 0.5) {
+            const dist = Math.max(0.5, clearForward);
+            if (leadVehicleDist === null || dist < leadVehicleDist) {
+              leadVehicleDist = dist;
+              leadVehicleSpeedKmh = actor.currentSpeed * 3.6;
+              leadVehicleLateral = lateral;
+            }
+          }
+          if (lateral <= -1.8 && lateral >= -5.2 && forward > -6 && forward < 22) {
+            leftLaneClear = false;
+          }
+          if (lateral >= 1.8 && lateral <= 5.2 && forward > -6 && forward < 22) {
+            rightLaneClear = false;
+          }
+        }
+      }
+
+      return {
+        redLightDist,
+        leadVehicleDist,
+        leadVehicleSpeedKmh,
+        leadVehicleLateral,
+        leftLaneClear,
+        rightLaneClear,
+      };
+    },
+    /**
+     * GTA-style street carjacking: finds the nearest visible ambient NPC vehicle within maxDist,
+     * pulls it out of ambient traffic, and returns its exact pose + matching player ride type.
+     */
+    hijackNearestVehicle(playerPos: { x: number; z: number }, maxDist = 6.2): {
+      x: number;
+      z: number;
+      heading: number;
+      rideTypeName: string;
+      label: string;
+    } | null {
+      let bestIdx = -1;
+      let bestDist = maxDist;
+      for (let i = 0; i < actors.length; i++) {
+        const a = actors[i]!;
+        if (!a.group.visible) continue;
+        const d = Math.hypot(a.group.position.x - playerPos.x, a.group.position.z - playerPos.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) return null;
+      const target = actors[bestIdx]!;
+      const x = target.group.position.x;
+      const z = target.group.position.z;
+      // Convert traffic yaw (sin/cos) to vehicle body heading (cos/sin)
+      const yaw = target.group.rotation.y;
+      const heading = Math.atan2(Math.cos(yaw), Math.sin(yaw));
+      const modelId = target.modelId;
+      // Remove ambient actor cleanly so player's hijacked vehicle takes its exact spot
+      target.group.visible = false;
+      if (target.collisionBody) {
+        options.physics?.world.removeRigidBody(target.collisionBody);
+        target.collisionBody = null;
+      }
+      target.route = null;
+      const rideTypeName =
+        modelId === "motorcycle" ? "摩托车"
+        : modelId === "ebike" ? "电动车"
+        : modelId === "bicycle" ? "自行车"
+        : modelId === "van" ? "面包车"
+        : modelId === "delivery" ? "配送货车"
+        : modelId === "truck" ? "货车"
+        : modelId === "heavytruck" ? "大型货车"
+        : modelId === "robotaxi" ? "RoboTaxi 无人出租"
+        : modelId === "taxi" ? "出租车"
+        : modelId === "bus" ? "城市公交"
+        : "轿车";
+      const label =
+        modelId === "taxi" ? "出租车"
+        : modelId === "robotaxi" ? "RoboTaxi 无人出租"
+        : modelId === "bus" ? "城市公交"
+        : modelId === "van" || modelId === "delivery" ? "厢式货车"
+        : modelId === "truck" || modelId === "heavytruck" ? "重型货车"
+        : modelId === "motorcycle" ? "街车摩托"
+        : modelId === "ebike" ? "电动踏板车"
+        : modelId === "bicycle" ? "单车"
+        : "路人轿车";
+      return { x, z, heading, rideTypeName, label };
+    },
+    /** Live traffic congestion hotspots for traffic-aware A* navigation routing. */
+    getCongestionZones(): { x: number; z: number; radius: number; penalty: number }[] {
+      const zones: { x: number; z: number; radius: number; penalty: number }[] = [];
+      for (const actor of actors) {
+        if (!actor.group.visible) continue;
+        // Stopped or slow-moving traffic adds real congestion cost to its road segment
+        const isSlow = actor.stoppedAtEnd > 0.35 || actor.speed < 4.5;
+        zones.push({
+          x: actor.group.position.x,
+          z: actor.group.position.z,
+          radius: isSlow ? 32 : 22,
+          penalty: isSlow ? 2.4 : 0.75,
+        });
+        if (zones.length >= 48) break;
+      }
+      return zones;
+    },
     dispose() {
       disposed = true;
       routeBuildGeneration++;
@@ -812,6 +1100,8 @@ export function createTraffic(
       }
       for (const template of templates.values()) disposeModel(template);
       headGeometry.dispose(); jacketGeometry.dispose(); skin.dispose(); jacket.dispose();
+      lampLensGeo.dispose(); headLampMat.dispose(); tailLampMat.dispose();
+      trafficBeamGeo.dispose(); trafficBeamMat.dispose(); trafficBeamTex?.dispose();
     },
   };
 }

@@ -22,6 +22,11 @@ export function whenSurfaceReady(kind: SurfaceKind, apply: () => void): void {
   waiters.set(kind, list);
 }
 
+const POLYHAVEN_OVERRIDES: Partial<Record<SurfaceKind, string>> = {
+  asphalt: "/textures/polyhaven/asphalt_diff.jpg",
+  concrete: "/textures/ambientcg/plaza_concrete_color.jpg",
+};
+
 function preload(kind: SurfaceKind): void {
   if (typeof Image === "undefined") return;
   const image = new Image();
@@ -31,7 +36,7 @@ function preload(kind: SurfaceKind): void {
     waiters.delete(kind);
     for (const apply of pending) apply();
   };
-  image.src = `/models/world/surfaces/${kind}.png?v=2`;
+  image.src = POLYHAVEN_OVERRIDES[kind] ?? `/models/world/surfaces/${kind}.png?v=2`;
 }
 
 for (const kind of ["asphalt", "concrete", "grass", "forest", "sand", "rock", "water"] as const) preload(kind);
@@ -62,18 +67,18 @@ export function surfaceCanvas(kind: SurfaceKind): THREE.Texture {
     return fallback;
   }
   const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = kind === "asphalt" || kind === "concrete" ? 512 : 256;
+  canvas.height = kind === "asphalt" || kind === "concrete" ? 512 : 256;
   const context = canvas.getContext("2d");
   if (context) {
     context.fillStyle = "#eceae4";
-    context.fillRect(0, 0, 256, 256);
+    context.fillRect(0, 0, canvas.width, canvas.height);
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.userData.surfaceKit = kind;

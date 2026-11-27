@@ -1,7 +1,15 @@
 import type { SliceCity } from "../cityData";
-import { planExplorationRoute, type Position, type RouteMode } from "./explorationRoute";
+import { planSmartExplorationRoute, type CongestionZone, type Position, type RouteMode, type RouteStrategy } from "./explorationRoute";
 
-type Request = { baseUrl: string; keys: string[]; from: Position; to: Position; mode: RouteMode };
+type Request = {
+  baseUrl: string;
+  keys: string[];
+  from: Position;
+  to: Position;
+  mode: RouteMode;
+  strategy?: RouteStrategy;
+  congestion?: CongestionZone[];
+};
 
 async function roadsFor(baseUrl: string, key: string) {
   const response = await fetch(new URL(`world2/cities/full/tiles/${key.replace(",", "_")}.json.gz`, baseUrl));
@@ -23,7 +31,8 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       const group = await Promise.all(data.keys.slice(i, i + 5).map((key) => roadsFor(data.baseUrl, key)));
       for (const tile of group) roads.push(...tile);
     }
-    self.postMessage({ path: planExplorationRoute(roads, data.from, data.to, data.mode) });
+    const result = planSmartExplorationRoute(roads, data.from, data.to, data.mode, data.strategy ?? "fastest", data.congestion ?? []);
+    self.postMessage({ path: result.path, distanceM: result.distanceM, etaSec: result.etaSec, strategy: result.strategy });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : "无法规划路线" });
   }

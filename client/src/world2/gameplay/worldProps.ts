@@ -6,14 +6,19 @@ import { roadWidth, sidewalkWidth } from "../render/roads";
 import { footprintBBox } from "../render/buildings";
 
 const ASSETS = [
-  { url: "./models/world/vegetation/old_olive_tree.glb", height: 5.2 },
-  { url: "./models/world/vegetation/maple_tree.glb", height: 6.0 },
-  { url: "./models/world/vegetation/roadside-shrub.glb", height: 0.72 },
+  { url: "./models/world/vegetation/gba-terminalia.glb", height: 7.4 },
+  { url: "./models/world/vegetation/gba-royal-palm.glb", height: 8.6 },
+  { url: "./models/world/vegetation/gba-banyan.glb", height: 7.2 },
+  { url: "./models/world/vegetation/gba-kapok-pink.glb", height: 6.8 },
+  { url: "./models/world/vegetation/gba-flamboyant.glb", height: 6.4 },
+  { url: "./models/world/vegetation/roadside-shrub.glb", height: 0.76 },
+  { url: "./models/world/vegetation/roadside-shrub.glb", height: 0.92 },
 ] as const;
-const TREE_ASSET_COUNT = 2;
+const TREE_ASSET_COUNT = 5;
 const SHRUB = TREE_ASSET_COUNT;
-const ROADSIDE_PLANTING_CAP = 150;
-const WORLD_VEGETATION_CAP = 260;
+const ROUND_BUSH = TREE_ASSET_COUNT + 1;
+const ROADSIDE_PLANTING_CAP = 145;
+const WORLD_VEGETATION_CAP = 230;
 const loader = createGLTFLoader();
 // Streaming changes the visible tile set as you move. Re-decoding the same
 // vegetation GLBs for every tile replacement creates fresh GPU textures and can
@@ -204,7 +209,7 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
           const bedLength = /^(primary|secondary|tertiary|residential)$/.test(road.kind)
             && clearance > 2.0 && d > 7 && length - d > 7 ? (shrub ? 6.5 : 3.2) : undefined;
           occupied.push([x, z]);
-          const placement = { x, z, yaw: Math.atan2(dx, dz), scale: shrub ? 0.78 + (key % 28) / 100 : 0.77 + (key % 36) / 100, asset: shrub ? SHRUB : key % TREE_ASSET_COUNT, bedLength };
+          const placement = { x, z, yaw: Math.atan2(dx, dz), scale: shrub ? 0.78 + (key % 28) / 100 : 0.82 + (key % 38) / 100, asset: shrub ? (key % 3 === 0 ? ROUND_BUSH : SHRUB) : key % TREE_ASSET_COUNT, bedLength };
           placements.push(placement);
           yield placement;
         } else yield null;
@@ -387,7 +392,7 @@ export function createWorldProps(
   const addPlacement = (p: PropPlacement) => {
     if (!clearPoints.every((point) => Math.hypot(p.x - point.x, p.z - point.z) > point.radius)) return;
     const group = new THREE.Group();
-    group.name = p.asset === SHRUB ? "street-shrub-bed" : "street-tree";
+    group.name = (p.asset === SHRUB || p.asset === ROUND_BUSH) ? "street-shrub-bed" : "street-tree";
     group.position.set(p.x, 0, p.z);
     group.rotation.y = p.yaw;
     const vegetation = new THREE.Group();
@@ -532,6 +537,21 @@ export function createWorldProps(
         template.scale.multiplyScalar(factor);
         const fitted = new THREE.Box3().setFromObject(template);
         template.position.set(-fitted.getCenter(new THREE.Vector3()).x, -fitted.min.y, -fitted.getCenter(new THREE.Vector3()).z);
+        // Ensure alpha-cutout foliage renders crisp double-sided without slow alpha-blend sorting
+        template.traverse((child) => {
+          if (child instanceof THREE.Mesh) {
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            for (const m of mats) {
+              const std = m as THREE.MeshStandardMaterial;
+              if (std && std.map && (std.transparent || /leaf|frond|foliage/i.test(std.name))) {
+                std.transparent = false;
+                std.alphaTest = 0.42;
+                std.side = THREE.DoubleSide;
+                std.needsUpdate = true;
+              }
+            }
+          }
+        });
         return template;
       });
       sharedAssetLoads.set(index, load);
@@ -582,9 +602,9 @@ export function createWorldProps(
       if (now < nextVisibilityAt) return;
       nextVisibilityAt = now + 240;
       const nearby = actors.map((actor) => ({ actor, d: Math.hypot(actor.x - focus.x, actor.z - focus.z) }))
-        .filter(({ actor, d }) => d < 96 && templates.has(actor.asset))
-        .sort((a, b) => a.d - b.d).slice(0, 76);
-      const shadowSet = new Set(nearby.filter(({ actor }) => actor.asset !== SHRUB).slice(0, 12).map(({ actor }) => actor));
+        .filter(({ actor, d }) => d < 118 && templates.has(actor.asset))
+        .sort((a, b) => a.d - b.d).slice(0, 108);
+      const shadowSet = new Set(nearby.filter(({ actor }) => actor.asset < SHRUB).slice(0, 12).map(({ actor }) => actor));
       const nearbySet = new Set(nearby.map(({ actor }) => actor));
       installQueue = nearby.flatMap(({ actor }) => actor.installed ? [] : [actor]);
       if (shopfrontGroup && shopfrontTemplate) {

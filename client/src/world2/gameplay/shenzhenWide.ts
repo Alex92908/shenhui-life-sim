@@ -14,6 +14,7 @@ import {
   type WidePlace,
 } from "../data/shenzhenWide";
 import { sliceBounds, type RealPlace } from "./realPlaces";
+import { GBA_LANDMARK_SITES } from "../render/gbaLandmarks";
 
 export interface PointSolid {
   x: number;
@@ -33,7 +34,7 @@ function insideSlice(city: SliceCity, x: number, z: number, pad = 0): boolean {
   return x >= bounds.minX - pad && x <= bounds.maxX + pad && z >= bounds.minZ - pad && z <= bounds.maxZ + pad;
 }
 
-const CITY_WIDE = [...SHENZHEN_PLACES, ...HUIZHOU_PLACES, ...HONGKONG_PLACES, ...HUIZHOU_PINS, ...HONGKONG_PINS, ...HUIZHOU_AREAS, ...HONGKONG_AREAS];
+const CITY_WIDE = [...GBA_LANDMARK_SITES, ...SHENZHEN_PLACES, ...HUIZHOU_PLACES, ...HONGKONG_PLACES, ...HUIZHOU_PINS, ...HONGKONG_PINS, ...HUIZHOU_AREAS, ...HONGKONG_AREAS];
 const SUMMITS = new Set(PEAKS.map((peak) => peak.name));
 
 /** Visit points. Solid buildings are met on their south face, so the player is not inside the box. */
@@ -42,6 +43,9 @@ export function resolveCityVisits(city: SliceCity, slicePlaces: RealPlace[]): Wi
   for (const place of CITY_WIDE) {
     if (insideSlice(city, place.x, place.z, 40)) continue;
     const duplicated = slicePlaces.some((spot) => {
+      const distance = Math.hypot(spot.x - place.x, spot.z - place.z);
+      return distance < 90 || (distance < 280 && nameOverlaps(spot.name, place.name));
+    }) || visits.some((spot) => {
       const distance = Math.hypot(spot.x - place.x, spot.z - place.z);
       return distance < 90 || (distance < 280 && nameOverlaps(spot.name, place.name));
     });

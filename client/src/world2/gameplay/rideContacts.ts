@@ -87,7 +87,7 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
       rightGrip: contactAt("steering-right", -0.88, 0.99, 0.26),
       leftPedal: contactAt("dead-pedal", -1.02, 0.42, 0.53),
       rightPedal: contactAt("accelerator", -1.04, 0.42, 0.31),
-      saddle: contactAt("driver-seat", -0.43, 0.665, 0.40),
+      saddle: contactAt("driver-seat", -0.43, 0.58, 0.40),
     };
     mountPoint = bikeContacts.saddle.position.clone();
   }

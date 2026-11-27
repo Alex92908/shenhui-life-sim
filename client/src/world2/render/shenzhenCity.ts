@@ -10,6 +10,7 @@ import { HUIZHOU_COAST, HUIZHOU_PLACES } from "../data/huizhouWide";
 import { ARTERIES, BRIDGES, CITY_GROUND_M, COAST, ISLANDS, METRO_RIBBONS, PEAKS, RIVERS, SHENZHEN_PLACES, SLICE_BOX, WATERS, type WidePlace } from "../data/shenzhenWide";
 import type { SliceBuilding, SliceCity } from "../cityData";
 import { buildBuildings, createBuildingMaterials, disposeBuildingMaterials, FACADE_TILE, type BuildingMaterials } from "./buildings";
+import { GBA_LANDMARK_SITES, upgradeGroupWithBlenderLandmark } from "./gbaLandmarks";
 
 export interface ShenzhenCity {
   update(focus: { x: number; z: number }, overview: boolean, regionalStreet: boolean): void;
@@ -298,7 +299,7 @@ export function createShenzhenCity(
   // while this regional layer is a separate coarse reconstruction of many of
   // the same OSM buildings. Give detailed geometry a 900 m ownership envelope
   // so coarse façades cannot shimmer against it during movement or camera turns.
-  const detailRadius = { value: 900 };
+  const detailRadius = { value: 1650 };
   const maskFacadeMaterial = (material: THREE.Material) => {
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uCityDetailRects = { value: detailRects };
@@ -409,9 +410,14 @@ if (distance(vCityWorldPosition.xz, uCityDetailFocus) < uCityDetailRadius) disca
     root.add(mesh);
     track(geo, mat);
   }
+  const hasBespokeLandmarkNear = (x: number, z: number) =>
+    GBA_LANDMARK_SITES.some((site) => (site.x - x) ** 2 + (site.z - z) ** 2 < 240 * 240);
   for (const place of [...SHENZHEN_PLACES, ...HUIZHOU_PLACES, ...HONGKONG_PLACES]) {
     if (place.kind === "peak") continue;
     if (insideBox(place.x, place.z, 40)) continue;
+    // Skip coarse regional landmark if a bespoke 1:1 GBA landmark already occupies this parcel
+    // (prevents duplicate Ferris wheels, Ping An, KK100, Diwang, etc.).
+    if (hasBespokeLandmarkNear(place.x, place.z)) continue;
     const group = place.shape ? landmark(place, pack) : modeledContent(place) ? contentPlace(place, pack) : null;
     if (!group) continue;
     group.position.set(place.x, 0, place.z);
@@ -896,6 +902,7 @@ function landmark(place: WidePlace, pack: FacadePack): THREE.Group {
     block(span * 1.05, podiumH, span * 0.75, 0, podiumH / 2, 0, pack.shop);
     block(span * 0.72, height - podiumH, span * 0.5, 0, podiumH + (height - podiumH) / 2, 0, pack.civic);
   }
+  upgradeGroupWithBlenderLandmark(group, place);
   return group;
 }
 
@@ -908,6 +915,7 @@ function signboard(
   track: (geometry?: THREE.BufferGeometry, material?: THREE.Material, texture?: THREE.Texture) => void,
 ): THREE.Group {
   const group = new THREE.Group();
+  group.name = "landmark-signboard";
   const name = place.name.replace(/\s*·\s*/g, "").slice(0, 8);
   const width = Math.min(7.2, Math.max(2.6, [...name].length * 0.78));
   const geometry = new THREE.PlaneGeometry(width, 1.05);

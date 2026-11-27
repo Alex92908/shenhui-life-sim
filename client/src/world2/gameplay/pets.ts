@@ -3,9 +3,18 @@ import { createGLTFLoader } from "./modelLoader";
 import type { Vec3Like } from "./character";
 
 const ANIMALS = [
-  { id: "shiba", name: "小柴", url: "./models/world/animals/ShibaInu.glb", offset: { x: -2.2, z: 1.2 }, height: 0.92 },
-  { id: "husky", name: "阿雪", url: "./models/world/animals/Husky.glb", offset: { x: 2.1, z: -1.3 }, height: 0.92 },
-  { id: "cat", name: "小橘", url: "./models/world/animals/Cat.glb", offset: { x: 0.4, z: 2.4 }, height: 0.38 },
+  { id: "shiba", kind: "dog", name: "小柴", url: "./models/world/animals/ShibaInu.glb", offset: { x: -2.2, z: 1.2 }, height: 0.92, coatTint: 0xffffff, scaleMult: 1.0 },
+  { id: "husky", kind: "dog", name: "阿雪", url: "./models/world/animals/Husky.glb", offset: { x: 2.1, z: -1.3 }, height: 0.92, coatTint: 0xffffff, scaleMult: 1.0 },
+  { id: "cat", kind: "cat", name: "小橘", url: "./models/world/animals/Cat.glb", offset: { x: 0.4, z: 2.4 }, height: 0.38, coatTint: 0xffb366, scaleMult: 1.0 },
+  { id: "cat-courtyard", kind: "cat", name: "花花 (三花猫)", url: "./models/world/animals/Cat.glb", offset: { x: -24, z: 18 }, height: 0.36, coatTint: 0xffe6cc, scaleMult: 0.94 },
+  { id: "shiba-street", kind: "dog", name: "旺财 (黑金柴)", url: "./models/world/animals/ShibaInu.glb", offset: { x: 32, z: -22 }, height: 0.90, coatTint: 0x8c6d53, scaleMult: 1.04 },
+  { id: "husky-park", kind: "dog", name: "大白 (雪地萨摩/白哈)", url: "./models/world/animals/Husky.glb", offset: { x: -38, z: -30 }, height: 0.94, coatTint: 0xf2f7ff, scaleMult: 1.06 },
+  { id: "cat-zoo", kind: "cat", name: "园喵 (玄猫)", url: "./models/world/animals/Cat.glb", offset: { x: 18, z: 34 }, height: 0.38, coatTint: 0x454954, scaleMult: 1.02 },
+  { id: "shiba-plaza", kind: "dog", name: "阿黄 (赤金柴犬)", url: "./models/world/animals/ShibaInu.glb", offset: { x: -12, z: -15 }, height: 0.91, coatTint: 0xffc278, scaleMult: 0.96 },
+  { id: "husky-avenue", kind: "dog", name: "雷霆 (棕红阿拉斯加)", url: "./models/world/animals/Husky.glb", offset: { x: 15, z: 26 }, height: 0.98, coatTint: 0xc48b71, scaleMult: 1.12 },
+  { id: "cat-alley", kind: "cat", name: "咪咪 (英短银渐层)", url: "./models/world/animals/Cat.glb", offset: { x: -34, z: 8 }, height: 0.37, coatTint: 0xcbd6e2, scaleMult: 0.92 },
+  { id: "shiba-market", kind: "dog", name: "富贵 (白柴)", url: "./models/world/animals/ShibaInu.glb", offset: { x: 46, z: 14 }, height: 0.89, coatTint: 0xf7f2eb, scaleMult: 0.95 },
+  { id: "cat-shop", kind: "cat", name: "招财猫阿金 (金渐层)", url: "./models/world/animals/Cat.glb", offset: { x: -8, z: 28 }, height: 0.39, coatTint: 0xffcc66, scaleMult: 1.08 },
 ] as const;
 const loader = createGLTFLoader();
 
@@ -53,13 +62,24 @@ export function createPets(scene: THREE.Scene, nav: PetNav, spawn: Vec3Like, sav
       if (disposed) { disposeObject(model); return; }
       const bounds = new THREE.Box3().setFromObject(model);
       const size = bounds.getSize(new THREE.Vector3());
-      const factor = def.height / Math.max(size.y, 0.01);
+      const factor = (def.height * def.scaleMult) / Math.max(size.y, 0.01);
       const center = bounds.getCenter(new THREE.Vector3());
       model.scale.multiplyScalar(factor);
       model.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
       model.traverse((object) => {
         const mesh = object as THREE.Mesh;
-        if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          if (def.coatTint !== 0xffffff) {
+            const tintMat = (m: THREE.Material) => {
+              const cloned = (m as THREE.MeshStandardMaterial).clone();
+              if (cloned.color) cloned.color.multiply(new THREE.Color(def.coatTint));
+              return cloned;
+            };
+            mesh.material = Array.isArray(mesh.material) ? mesh.material.map(tintMat) : tintMat(mesh.material);
+          }
+        }
       });
       const group = new THREE.Group();
       group.position.set(x, 0, z);
@@ -170,7 +190,7 @@ export function createPets(scene: THREE.Scene, nav: PetNav, spawn: Vec3Like, sav
       bondMap[pet.id] = pet.bond;
       return {
         bond: pet.bond,
-        text: pet.id === "cat"
+        text: pet.id.startsWith("cat")
           ? (pet.bond >= 30 ? `${pet.name}认出你了，绕着你的腿走 · 亲密度 ${pet.bond}` : `${pet.name}用头蹭了蹭你的手 · 亲密度 ${pet.bond}`)
           : (pet.bond >= 30 ? `${pet.name}认出你了，摇着尾巴跟上来 · 亲密度 ${pet.bond}` : `${pet.name}蹭了蹭你的手 · 亲密度 ${pet.bond}`),
       };

@@ -113,9 +113,101 @@ def lobby():
         block("Lobby downlight", x, 3.12, 0.22, 0.18, 0.03, 0.1, "f0e2c0", 0)
 
 
+def lingnan_qilou():
+    # Cantonese Qilou (骑楼) arcade entrance: carved stone piers, traditional cornice & wooden lattice transom.
+    for side in [-1, 1]:
+        block("Qilou column plinth", side * 1.30, 0.25, 0.08, 0.36, 0.50, 0.34, "8f8779")
+        block("Qilou column shaft", side * 1.30, 1.72, 0.08, 0.28, 2.44, 0.28, "dfd6c3")
+        block("Qilou capital", side * 1.30, 3.02, 0.10, 0.36, 0.18, 0.34, "bfb49f")
+        block("Teak door frame", side * 0.52, 1.38, -0.06, 0.94, 2.72, 0.065, "633d28")
+        block("Pane glass", side * 0.52, 1.56, -0.03, 0.74, 1.82, 0.02, "5a7d84")
+        block("Carved waist rail", side * 0.52, 0.52, -0.02, 0.76, 0.36, 0.025, "7a4b31")
+        block("Brass pull", side * 0.16, 1.05, 0.025, 0.032, 0.28, 0.06, "d1ad58")
+    # Manchurian window (满洲窗) colorful transom lattice
+    block("Transom frame", 0, 2.94, -0.02, 2.18, 0.34, 0.05, "593622")
+    for idx, col in enumerate(["b83b2b", "2d6e5e", "d9a441", "2d6e5e", "b83b2b"]):
+        block("Manchurian glass", -0.80 + idx * 0.40, 2.94, -0.01, 0.34, 0.24, 0.02, col, 0)
+    block("Arcade beam", 0, 3.18, 0.36, 3.08, 0.24, 0.72, "d6cbb5")
+    block("Qilou cornice", 0, 3.36, 0.48, 3.24, 0.12, 0.88, "9c8f7a", 0.025)
+    block("Plaque board", 0, 3.22, 0.74, 1.95, 0.32, 0.06, "241c18")
+    block("Plaque trim", 0, 3.22, 0.77, 1.85, 0.24, 0.02, "cfa455", 0)
+    block("Stone threshold", 0, 0.03, 0.22, 2.86, 0.06, 0.58, "878176")
+
+
+def hk_neon_shop():
+    # Hong Kong / Macau street shopfront: tiled pilasters, stainless shutter box, projecting neon sign box.
+    for side in [-1, 1]:
+        for row in range(8):
+            tile_col = "275c54" if row % 2 == 0 else "317067"
+            block("Mosaic pilaster", side * 1.26, 0.20 + row * 0.38, 0.03, 0.26, 0.36, 0.22, tile_col, 0.008)
+        block("Aluminum door leaf", side * 0.52, 1.44, -0.07, 0.94, 2.82, 0.055, "c5ccd0")
+        block("Shop glazing", side * 0.52, 1.54, -0.035, 0.78, 2.34, 0.02, "4a6e78")
+        block("Push bar", side * 0.52, 1.02, 0.015, 0.76, 0.045, 0.05, "d8dfe3", 0)
+    block("Roller shutter box", 0, 3.04, 0.14, 2.76, 0.28, 0.32, "9aa3a8")
+    block("Signboard cabinet", 0, 3.36, 0.22, 2.92, 0.42, 0.24, "1d242b")
+    block("Signboard face", 0, 3.36, 0.35, 2.80, 0.34, 0.03, "f7e3b5", 0)
+    block("Neon accent top", 0, 3.53, 0.37, 2.82, 0.035, 0.035, "e84a5f", 0)
+    block("Neon accent bottom", 0, 3.19, 0.37, 2.82, 0.035, 0.035, "3fc1c9", 0)
+    block("Terrazzo step", 0, 0.025, 0.20, 2.72, 0.05, 0.52, "9e9b93")
+
+
+def residential_entry():
+    # Pearl River Delta residential building entry: security gate, intercom pillar, warm canopy.
+    for side in [-1, 1]:
+        block("Tile jamb", side * 1.24, 1.52, 0.03, 0.28, 3.02, 0.24, "c9bba3")
+        block("Steel gate leaf", side * 0.52, 1.44, -0.07, 0.94, 2.84, 0.06, "3c4245")
+        block("Gate window", side * 0.52, 1.62, -0.035, 0.68, 2.12, 0.02, "627d87")
+        for bar in range(3):
+            block("Security grille", side * 0.52, 0.85 + bar * 0.55, -0.015, 0.70, 0.025, 0.025, "555d61", 0)
+        block("Gate handle", side * 0.16, 1.06, 0.02, 0.03, 0.26, 0.06, "c4b9a5")
+    # Access control intercom on right jamb
+    block("Intercom panel", 1.24, 1.28, 0.16, 0.11, 0.22, 0.03, "262b2e", 0)
+    block("Intercom screen", 1.24, 1.31, 0.18, 0.07, 0.08, 0.01, "7ad0e6", 0)
+    block("Entry canopy", 0, 3.10, 0.52, 2.96, 0.14, 1.18, "8c7b65", 0.025)
+    block("Canopy soffit light", 0, 3.02, 0.48, 0.52, 0.025, 0.18, "ffe6b3", 0)
+    block("Entry step", 0, 0.03, 0.24, 2.76, 0.06, 0.62, "999286")
+
+
+def civic_portal():
+    # Public / institutional portal (schools, clinics, civic halls): colonnade piers & warm stone cornice.
+    for side in [-1, 1]:
+        block("Civic pier base", side * 1.32, 0.28, 0.08, 0.38, 0.56, 0.36, "949189")
+        block("Civic pier", side * 1.32, 1.78, 0.06, 0.32, 2.48, 0.30, "d6d3cb")
+        block("Civic door frame", side * 0.53, 1.46, -0.07, 0.96, 2.88, 0.07, "4c5861")
+        block("Civic glass", side * 0.53, 1.56, -0.03, 0.78, 2.38, 0.025, "7da1b0")
+        block("Horizontal push bar", side * 0.53, 1.04, 0.02, 0.76, 0.04, 0.05, "d7dce0", 0)
+    block("Civic architrave", 0, 3.12, 0.14, 3.12, 0.24, 0.42, "c2beb4")
+    block("Civic canopy", 0, 3.30, 0.46, 3.28, 0.14, 1.05, "78858f", 0.02)
+    block("Red emblem bar", 0, 3.44, 0.20, 1.60, 0.14, 0.08, "9e2b25")
+    block("Granite ramp", 0, 0.03, 0.28, 2.95, 0.06, 0.72, "8c8a84")
+
+
+def arcade_convenience():
+    # Modern 24h convenience / chain store entrance: bright fascia band, glass sliding doors.
+    for side in [-1, 1]:
+        block("Store frame", side * 1.25, 1.52, 0.02, 0.22, 3.04, 0.22, "e6e4de")
+        block("Sliding glass door", side * 0.52, 1.44, -0.05, 0.96, 2.84, 0.04, "8ab4c4")
+        block("Door safety band", side * 0.52, 1.25, -0.025, 0.94, 0.10, 0.015, "2b8a78", 0)
+    block("Lightbox fascia", 0, 3.18, 0.24, 2.96, 0.44, 0.38, "f5f2eb")
+    block("Fascia stripe top", 0, 3.34, 0.44, 2.94, 0.08, 0.02, "e06d3b", 0)
+    block("Fascia stripe mid", 0, 3.24, 0.44, 2.94, 0.08, 0.02, "2b8a78", 0)
+    block("Fascia stripe low", 0, 3.14, 0.44, 2.94, 0.08, 0.02, "e8b84b", 0)
+    block("Welcome mat", 0, 0.02, 0.22, 2.40, 0.04, 0.52, "3b444b")
+
+
 masonry()
 export("Nanshan storefront", "nanshan-storefront.glb")
 awning()
 export("Nanshan awning", "nanshan-awning.glb")
 lobby()
 export("Nanshan lobby", "nanshan-lobby.glb")
+lingnan_qilou()
+export("GBA Lingnan Qilou", "gba-qilou.glb")
+hk_neon_shop()
+export("GBA HK Neon Shop", "gba-hk-shop.glb")
+residential_entry()
+export("GBA Residential Entry", "gba-residential.glb")
+civic_portal()
+export("GBA Civic Portal", "gba-civic.glb")
+arcade_convenience()
+export("GBA Convenience Store", "gba-convenience.glb")

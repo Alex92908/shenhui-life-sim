@@ -7,27 +7,50 @@ import type { PhysicsWorld } from "../physics";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
 import { alignRideSeat } from "./rideContacts";
 import { buildAirportServices, nearestAirportService, type AirportBoardingStatus, type AirportService, type AirportStage } from "./terminalServices";
-import { CAFE_TABLES, elementsCirculation, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
+import { elementsCirculation, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
 import type { MetroGrade, RailService } from "../data/metroAccess";
 import { buildMetroStationInterior, type METRO_STAFF, type MetroLiftFloor, type MetroStationZone } from "./metroStationInterior";
 import type { MetroBoardingStatus } from "./metroBoarding";
 
 const ROOM_MODELS = {
   sofa: "./models/world/interiors/home-designer/modular-l-sofa.glb",
+  sofaClassic: "./models/world/interiors/sofa_02.glb",
   table: "./models/world/interiors/coffee_table_round_01.glb",
   desk: "./models/world/interiors/home-designer/adjustable-desk.glb",
+  metalDesk: "./models/world/interiors/metal_office_desk.glb",
   bookshelf: "./models/world/interiors/wooden_bookshelf_worn.glb",
   bed: "./models/world/interiors/home-designer/bed-07.glb",
   dining: "./models/world/interiors/home-designer/dining-table.glb",
   plant: "./models/world/interiors/home-designer/potted-plant.glb",
   tvConsole: "./models/world/interiors/home-designer/tv-console.glb",
   kitchenSink: "./models/world/interiors/home-designer/kitchen-sink.glb",
+  kitchenCabinet: "./models/world/interiors/home-designer/kitchen-cabinet.glb",
+  modernCoffeeTable: "./models/world/interiors/home-designer/modern-coffee-table.glb",
+  floorLamp: "./models/world/interiors/home-designer/pbr-floor-lamp.glb",
+  steelShelves: "./models/world/interiors/home-designer/steel-frame-shelves.glb",
   vanity: "./models/world/interiors/home-designer/bathroom-vanity.glb",
   toilet: "./models/world/interiors/home-designer/bathroom-toilet.glb",
+  // Curated studio-grade filmset PBR GLBs from home-designer (all audited: Draco+KTX2/WebP, multi-texture)
+  barCounterWood: "./models/world/interiors/home-designer/bar_counter_wood.glb",
+  backBarBottles: "./models/world/interiors/home-designer/back_bar_bottles.glb",
+  espressoMachine: "./models/world/interiors/home-designer/espresso_machine.glb",
+  cakeDisplay: "./models/world/interiors/home-designer/cake_display.glb",
+  dinerBooth: "./models/world/interiors/home-designer/diner_booth.glb",
+  cafeTableSet: "./models/world/interiors/home-designer/cafe_table_set.glb",
+  barStool: "./models/world/interiors/home-designer/bar_stool.glb",
+  drinkFridge: "./models/world/interiors/home-designer/drink_fridge.glb",
+  posRegister: "./models/world/interiors/home-designer/pos_register.glb",
+  menuChalkboard: "./models/world/interiors/home-designer/menu_chalkboard.glb",
+  conferenceTable: "./models/world/interiors/home-designer/conference_table.glb",
+  whiteboard: "./models/world/interiors/home-designer/whiteboard.glb",
+  waterDispenser: "./models/world/interiors/home-designer/water_dispenser.glb",
+  diningChair: "./models/world/interiors/home-designer/dining_chair_02_1k.glb",
+  officeChair: "./models/world/interiors/home-designer/office_chair.glb",
+  serverRack: "./models/world/interiors/home-designer/server_rack.glb",
 } as const;
 const roomModelLoader = createGLTFLoader();
-const MAX_ROOM_FURNITURE_BYTES = 32 * 1024 * 1024;
-const MAX_ROOM_FURNITURE_TRIANGLES = 120_000;
+const MAX_ROOM_FURNITURE_BYTES = 48 * 1024 * 1024;
+const MAX_ROOM_FURNITURE_TRIANGLES = 350_000;
 
 export type InteriorRole = "office" | "shop" | "lobby" | "home";
 
@@ -365,6 +388,37 @@ function woodFloor(w: number, d: number) {
   return texture;
 }
 
+function marbleFloor(w: number, d: number, dark = false) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = dark ? "#1e242d" : "#eee9df";
+  ctx.fillRect(0, 0, 512, 512);
+  // Subtle natural marble veins + gold/stone tile grid
+  ctx.strokeStyle = dark ? "rgba(212,175,55,0.22)" : "rgba(155,142,124,0.24)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= 512; i += 128) {
+    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+  }
+  for (let v = 0; v < 18; v++) {
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.06)" : "rgba(120,108,92,0.10)";
+    ctx.lineWidth = 1.2 + (v % 3) * 0.6;
+    ctx.beginPath();
+    const y0 = (v * 37) % 512;
+    ctx.moveTo(0, y0);
+    ctx.bezierCurveTo(160, y0 + 28, 340, y0 - 24, 512, y0 + 14);
+    ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(w / 3.2, d / 3.2);
+  texture.anisotropy = 4;
+  return texture;
+}
+
 function lobbyFurniture(w: number, d: number): THREE.Group {
   const g = new THREE.Group();
   // Sofa + coffee table + notice board (the public / residential lobby).
@@ -499,10 +553,20 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       }
       shell.add(box(w, h - 2.5, 0.2, wallColor, 0, (h + 2.5) / 2, -d / 2));
     }
-    if (def.role === "home") {
+    if (def.role === "home" || def.layout === "cafe" || def.layout === "library" || def.layout === "classroom" || def.layout === "dojo" || def.layout === "teahouse" || def.layout === "apartment" || def.layout === "villaResort" || def.layout === "styleNordic" || def.layout === "styleJapanese" || def.layout === "styleChinese") {
       const floor = shell.children[0] as THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
       floor.material.color.setHex(0xffffff);
       floor.material.map = woodFloor(w, d);
+      floor.material.roughness = 0.36;
+      floor.material.envMapIntensity = 1.25;
+    } else if (def.layout === "hotel" || def.layout === "mall" || def.layout === "officeLobby" || def.layout === "techOffice" || def.layout === "barLounge" || def.layout === "restaurant" || def.layout === "clinic" || def.layout === "cinema" || def.layout === "gym" || def.layout === "ktv" || def.layout === "policeStation" || def.layout === "courthouse" || def.layout === "villaGlass" || def.layout === "styleLuxury" || def.layout === "styleIndustrial" || def.layout === "convenienceStore" || def.layout === "borderPort" || def.layout === "nightMarketDiner" || def.layout === "barberFashion" || def.layout === "carShowroom" || def.layout === "esportsLounge" || def.layout === "bankHall" || def.layout === "undergroundParking" || def.role === "office" || def.role === "lobby") {
+      const floor = shell.children[0] as THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+      const isDark = def.layout === "cinema" || def.layout === "hotel" || def.layout === "ktv" || def.layout === "gym" || def.layout === "barLounge" || def.layout === "styleIndustrial" || def.layout === "styleLuxury" || def.layout === "esportsLounge" || def.layout === "undergroundParking" || def.layout === "carShowroom";
+      floor.material.color.setHex(0xffffff);
+      floor.material.map = marbleFloor(w, d, isDark);
+      floor.material.roughness = isDark ? 0.18 : 0.24;
+      floor.material.metalness = 0.08;
+      floor.material.envMapIntensity = 1.55;
     }
     group.add(shell);
     const { physics } = opts;
@@ -835,20 +899,268 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     if (room.def.transit) return;
     if (room.def.layout) {
       if (room.def.layout === "cafe") {
-        CAFE_TABLES.forEach(({ x, z }, index) => loadRoomModel(room, ROOM_MODELS.dining, `cafe-table:${index}`, {
-          x, z, width: 1.15, depth: 1.15, height: 0.78,
-        }));
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.barCounterWood, "cafe-bar:0", { x: 0.6, z: rearZ + 1.65, width: 3.6, depth: 0.95, height: 1.08 });
+        loadRoomModel(room, ROOM_MODELS.espressoMachine, "cafe-espresso:0", { x: 1.45, y: 1.05, z: rearZ + 1.62, width: 0.72, depth: 0.52, height: 0.58 });
+        loadRoomModel(room, ROOM_MODELS.cakeDisplay, "cafe-cake:0", { x: -1.75, z: rearZ + 1.65, width: 1.15, depth: 0.68, height: 1.22 });
+        loadRoomModel(room, ROOM_MODELS.posRegister, "cafe-pos:0", { x: 0.25, y: 1.05, z: rearZ + 1.65, width: 0.42, depth: 0.36, height: 0.38 });
+        loadRoomModel(room, ROOM_MODELS.menuChalkboard, "cafe-menu:0", { x: -2.6, z: rearZ + 1.45, width: 0.72, depth: 0.48, height: 1.25, yaw: 0.25 });
+        [-0.4, 0.7, 1.8].forEach((bx, idx) =>
+          loadRoomModel(room, ROOM_MODELS.barStool, `cafe-stool:${idx}`, { x: bx, z: rearZ + 2.48, width: 0.46, depth: 0.46, height: 0.78 }),
+        );
+        loadRoomModel(room, ROOM_MODELS.dinerBooth, "cafe-booth:0", { x: -room.def.size.w / 2 + 1.25, z: 1.5, width: 1.65, depth: 1.25, height: 1.05, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.dinerBooth, "cafe-booth:1", { x: room.def.size.w / 2 - 1.25, z: 1.5, width: 1.65, depth: 1.25, height: 1.05, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.cafeTableSet, "cafe-set:0", { x: -1.4, z: 1.2, width: 1.45, depth: 1.45, height: 0.82 });
+        loadRoomModel(room, ROOM_MODELS.cafeTableSet, "cafe-set:1", { x: 1.6, z: 1.2, width: 1.45, depth: 1.45, height: 0.82 });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "cafe-lamp:0", { x: -room.def.size.w / 2 + 0.9, z: rearZ + 0.9, width: 0.48, depth: 0.48, height: 1.75 });
+        loadRoomModel(room, ROOM_MODELS.plant, "cafe-plant:0", { x: room.def.size.w / 2 - 0.95, z: rearZ + 0.95, width: 0.85, depth: 0.85, height: 1.4 });
+      }
+      if (room.def.layout === "barLounge") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.barCounterWood, "bar-counter:0", { x: 0, z: rearZ + 1.85, width: 4.4, depth: 1.0, height: 1.1 });
+        loadRoomModel(room, ROOM_MODELS.backBarBottles, "bar-bottles:0", { x: 0, z: rearZ + 0.55, width: 3.6, depth: 0.55, height: 2.15 });
+        loadRoomModel(room, ROOM_MODELS.drinkFridge, "bar-fridge:0", { x: 3.2, z: rearZ + 0.72, width: 0.92, depth: 0.78, height: 1.98 });
+        [-1.5, -0.5, 0.5, 1.5].forEach((bx, idx) =>
+          loadRoomModel(room, ROOM_MODELS.barStool, `bar-stool:${idx}`, { x: bx, z: rearZ + 2.75, width: 0.46, depth: 0.46, height: 0.82 }),
+        );
+        loadRoomModel(room, ROOM_MODELS.dinerBooth, "bar-booth:0", { x: -room.def.size.w / 2 + 1.35, z: 1.4, width: 1.85, depth: 1.3, height: 1.05, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.dinerBooth, "bar-booth:1", { x: room.def.size.w / 2 - 1.35, z: 1.4, width: 1.85, depth: 1.3, height: 1.05, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.cafeTableSet, "bar-table:0", { x: 0, z: 1.55, width: 1.55, depth: 1.55, height: 0.82 });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "bar-lamp:0", { x: -room.def.size.w / 2 + 0.85, z: rearZ + 0.9, width: 0.48, depth: 0.48, height: 1.75 });
+        loadRoomModel(room, ROOM_MODELS.plant, "bar-plant:0", { x: room.def.size.w / 2 - 0.95, z: 2.8, width: 0.85, depth: 0.85, height: 1.4 });
+      }
+      if (room.def.layout === "techOffice") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.conferenceTable, "tech-conf:0", { x: 0, z: rearZ + 2.4, width: 3.6, depth: 1.55, height: 0.78 });
+        [-1.1, 1.1].forEach((cx, i) => {
+          loadRoomModel(room, ROOM_MODELS.officeChair, `tech-conf-chair-n:${i}`, { x: cx, z: rearZ + 1.42, width: 0.65, depth: 0.65, height: 1.02 });
+          loadRoomModel(room, ROOM_MODELS.officeChair, `tech-conf-chair-s:${i}`, { x: cx, z: rearZ + 3.38, width: 0.65, depth: 0.65, height: 1.02, yaw: Math.PI });
+        });
+        loadRoomModel(room, ROOM_MODELS.whiteboard, "tech-wb:0", { x: 0, z: rearZ + 0.42, width: 1.85, depth: 0.45, height: 1.75 });
+        [-3.4, 3.4].forEach((dx, i) => {
+          loadRoomModel(room, ROOM_MODELS.desk, `tech-desk:${i}`, { x: dx, z: 1.4, width: 1.65, depth: 0.88, height: 0.78 });
+          loadRoomModel(room, ROOM_MODELS.officeChair, `tech-chair:${i}`, { x: dx, z: 2.25, width: 0.65, depth: 0.65, height: 1.02, yaw: Math.PI });
+        });
+        loadRoomModel(room, ROOM_MODELS.serverRack, "tech-rack:0", { x: -room.def.size.w / 2 + 0.85, z: rearZ + 0.85, width: 0.82, depth: 0.95, height: 2.15 });
+        loadRoomModel(room, ROOM_MODELS.waterDispenser, "tech-water:0", { x: room.def.size.w / 2 - 0.75, z: rearZ + 0.85, width: 0.45, depth: 0.45, height: 1.28 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "tech-shelf:0", { x: room.def.size.w / 2 - 0.65, z: 1.6, width: 1.55, depth: 0.48, height: 2.05, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.plant, "tech-plant:0", { x: -room.def.size.w / 2 + 0.95, z: 2.8, width: 0.85, depth: 0.85, height: 1.4 });
       }
       if (room.def.layout === "library") {
         [-4.5, 4.5].forEach((x, i) => loadRoomModel(room, ROOM_MODELS.dining, `library-table:${i}`, {
           x, z: 2.15, width: 2.1, depth: 1.25, height: 0.8,
         }));
+        loadRoomModel(room, ROOM_MODELS.bookshelf, "library-shelf:0", {
+          x: -room.def.size.w / 2 + 0.9, z: 0.2, width: 2.4, depth: 0.75, height: 2.35, yaw: Math.PI / 2,
+        });
       }
       if (room.def.layout === "officeLobby") {
         [-5.5, 5.5].forEach((x, i) => {
           loadRoomModel(room, ROOM_MODELS.sofa, `office-seat:${i}`, { x, z: 0.6, width: 2.65, depth: 1.4, height: 1.07 });
-          loadRoomModel(room, ROOM_MODELS.table, `office-table:${i}`, { x, z: 2.02, width: 1.12, depth: 0.87, height: 0.52 });
+          loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, `office-table:${i}`, { x, z: 2.02, width: 1.22, depth: 0.82, height: 0.46 });
+          loadRoomModel(room, ROOM_MODELS.plant, `office-plant:${i}`, { x: x * 1.12, z: -2.2, width: 0.9, depth: 0.9, height: 1.45 });
         });
+        loadRoomModel(room, ROOM_MODELS.waterDispenser, "office-water:0", { x: 4.2, z: -room.def.size.d / 2 + 0.9, width: 0.45, depth: 0.45, height: 1.28 });
+      }
+      if (room.def.layout === "hotel") {
+        [-3.8, 3.8].forEach((x, i) => {
+          loadRoomModel(room, ROOM_MODELS.sofa, `hotel-sofa:${i}`, { x, z: 1.1, width: 2.6, depth: 1.2, height: 0.95 });
+          loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, `hotel-table:${i}`, { x, z: 2.2, width: 1.25, depth: 0.82, height: 0.48 });
+          loadRoomModel(room, ROOM_MODELS.floorLamp, `hotel-lamp:${i}`, { x: x + (i === 0 ? -1.45 : 1.45), z: 1.1, width: 0.48, depth: 0.48, height: 1.75 });
+          loadRoomModel(room, ROOM_MODELS.plant, `hotel-plant:${i}`, { x: x * 1.18, z: -1.6, width: 0.95, depth: 0.95, height: 1.5 });
+        });
+      }
+      if (room.def.layout === "restaurant") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.barCounterWood, "rest-bar:0", { x: 0, z: rearZ + 1.55, width: 4.2, depth: 0.95, height: 1.08 });
+        loadRoomModel(room, ROOM_MODELS.backBarBottles, "rest-bottles:0", { x: 0, z: rearZ + 0.52, width: 3.4, depth: 0.52, height: 2.05 });
+        loadRoomModel(room, ROOM_MODELS.drinkFridge, "rest-fridge:0", { x: 3.1, z: rearZ + 0.72, width: 0.88, depth: 0.76, height: 1.92 });
+        loadRoomModel(room, ROOM_MODELS.dinerBooth, "rest-booth:0", { x: -room.def.size.w / 2 + 1.25, z: 0.4, width: 1.75, depth: 1.25, height: 1.05, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.dinerBooth, "rest-booth:1", { x: room.def.size.w / 2 - 1.25, z: 0.4, width: 1.75, depth: 1.25, height: 1.05, yaw: -Math.PI / 2 });
+        for (const [i, x] of ([-2.4, 2.4] as const).entries()) {
+          loadRoomModel(room, ROOM_MODELS.dining, `rest-table:${i}`, { x, z: 2.25, width: 1.55, depth: 1.25, height: 0.78 });
+          loadRoomModel(room, ROOM_MODELS.diningChair, `rest-chair-a:${i}`, { x: x - 0.95, z: 2.25, width: 0.52, depth: 0.52, height: 0.88, yaw: Math.PI / 2 });
+          loadRoomModel(room, ROOM_MODELS.diningChair, `rest-chair-b:${i}`, { x: x + 0.95, z: 2.25, width: 0.52, depth: 0.52, height: 0.88, yaw: -Math.PI / 2 });
+        }
+        loadRoomModel(room, ROOM_MODELS.plant, "rest-plant:0", { x: -room.def.size.w / 2 + 1.1, z: rearZ + 1.1, width: 0.9, depth: 0.9, height: 1.4 });
+      }
+      if (room.def.layout === "clinic") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.desk, "clinic-desk:0", { x: -3.0, z: rearZ + 1.55, width: 1.85, depth: 0.92, height: 0.82 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "clinic-chair:0", { x: -3.0, z: rearZ + 0.78, width: 0.65, depth: 0.65, height: 1.02 });
+        loadRoomModel(room, ROOM_MODELS.bed, "clinic-bed:0", { x: 2.6, z: rearZ + 1.85, width: 1.95, depth: 1.15, height: 0.95, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.bed, "clinic-bed:1", { x: 2.6, z: 1.6, width: 1.95, depth: 1.15, height: 0.95, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.waterDispenser, "clinic-water:0", { x: -room.def.size.w / 2 + 0.75, z: 2.2, width: 0.45, depth: 0.45, height: 1.28 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "clinic-shelf:0", { x: -room.def.size.w / 2 + 0.65, z: 0.2, width: 1.45, depth: 0.45, height: 1.98, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.plant, "clinic-plant:0", { x: 3.9, z: rearZ + 0.9, width: 0.8, depth: 0.8, height: 1.3 });
+      }
+      if (room.def.layout === "classroom") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.whiteboard, "class-wb:0", { x: 0, z: rearZ + 0.42, width: 2.1, depth: 0.45, height: 1.82 });
+        loadRoomModel(room, ROOM_MODELS.desk, "class-podium:0", { x: -2.4, z: rearZ + 1.55, width: 1.55, depth: 0.82, height: 0.84 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "class-chair:0", { x: -2.4, z: rearZ + 0.82, width: 0.62, depth: 0.62, height: 1.0 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "class-shelf:0", { x: room.def.size.w / 2 - 0.65, z: 0, width: 2.1, depth: 0.55, height: 2.1, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.waterDispenser, "class-water:0", { x: -room.def.size.w / 2 + 0.75, z: rearZ + 0.85, width: 0.45, depth: 0.45, height: 1.28 });
+      }
+      if (room.def.layout === "mall") {
+        [-2.8, 2.8].forEach((x, i) => {
+          loadRoomModel(room, ROOM_MODELS.sofaClassic, `mall-bench:${i}`, { x, z: 0.4, width: 2.2, depth: 0.95, height: 0.85 });
+          loadRoomModel(room, ROOM_MODELS.plant, `mall-plant:${i}`, { x, z: -1.4, width: 0.95, depth: 0.95, height: 1.5 });
+        });
+      }
+      if (room.def.layout === "apartment") {
+        loadRoomModel(room, ROOM_MODELS.sofa, "apt-sofa:0", { x: -room.def.size.w * 0.22, z: 2.35, width: 2.5, depth: 1.25, height: 0.95, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "apt-coffee-table:0", { x: -room.def.size.w * 0.22, z: 1.05, width: 1.25, depth: 0.72, height: 0.44 });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "apt-floor-lamp:0", { x: -room.def.size.w * 0.22 - 1.55, z: 2.35, width: 0.48, depth: 0.48, height: 1.72 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "apt-shelves:0", { x: room.def.size.w / 2 - 0.55, z: -0.6, width: 1.65, depth: 0.48, height: 2.05, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.kitchenCabinet, "apt-kitchen-cab:0", { x: room.def.size.w * 0.22, z: -room.def.size.d / 2 + 0.52, width: 1.85, depth: 0.68, height: 0.9 });
+        loadRoomModel(room, ROOM_MODELS.bed, "apt-bed:0", { x: -room.def.size.w * 0.26, z: -room.def.size.d / 2 + 1.55, width: 2.1, depth: 1.8, height: 1.15 });
+        loadRoomModel(room, ROOM_MODELS.dining, "apt-dining:0", { x: room.def.size.w * 0.24, z: 1.45, width: 1.4, depth: 1.1, height: 0.78 });
+        loadRoomModel(room, ROOM_MODELS.plant, "apt-plant:0", { x: room.def.size.w * 0.36, z: 2.4, width: 0.85, depth: 0.85, height: 1.35 });
+      }
+      if (room.def.layout === "ktv") {
+        loadRoomModel(room, ROOM_MODELS.sofa, "ktv-sofa:0", { x: 0, z: 2.1, width: 3.4, depth: 1.4, height: 0.95, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.table, "ktv-table:0", { x: 0, z: 0.85, width: 1.45, depth: 0.95, height: 0.52 });
+      }
+      if (room.def.layout === "policeStation") {
+        [-3.2, 3.2].forEach((x, i) => {
+          loadRoomModel(room, ROOM_MODELS.metalDesk, `police-desk:${i}`, { x, z: 0.3, width: 1.75, depth: 0.88, height: 0.82 });
+        });
+      }
+      if (room.def.layout === "teahouse" || room.def.layout === "dojo") {
+        loadRoomModel(room, ROOM_MODELS.bookshelf, "heritage-shelf:0", { x: 0, z: -room.def.size.d / 2 + 0.55, width: 2.8, depth: 0.65, height: 2.25 });
+        loadRoomModel(room, ROOM_MODELS.plant, "heritage-plant:0", { x: -room.def.size.w / 2 + 1.1, z: 1.8, width: 0.9, depth: 0.9, height: 1.4 });
+      }
+      if (room.def.layout === "villaResort" || room.def.layout === "villaGlass") {
+        const rearZ = -room.def.size.d / 2;
+        const halfW = room.def.size.w / 2;
+        loadRoomModel(room, ROOM_MODELS.sofa, "villa-sofa:0", { x: -1.6, z: 1.9, width: 3.1, depth: 1.45, height: 0.98, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "villa-coffee:0", { x: -1.6, z: 0.45, width: 1.45, depth: 0.85, height: 0.45 });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "villa-lamp:0", { x: -3.55, z: 1.9, width: 0.52, depth: 0.52, height: 1.82 });
+        loadRoomModel(room, ROOM_MODELS.barCounterWood, "villa-island:0", { x: 3.2, z: rearZ + 2.1, width: 3.2, depth: 0.95, height: 1.02 });
+        loadRoomModel(room, ROOM_MODELS.backBarBottles, "villa-wine:0", { x: 3.2, z: rearZ + 0.6, width: 2.8, depth: 0.52, height: 2.1 });
+        [2.3, 3.2, 4.1].forEach((bx, i) =>
+          loadRoomModel(room, ROOM_MODELS.barStool, `villa-stool:${i}`, { x: bx, z: rearZ + 2.95, width: 0.46, depth: 0.46, height: 0.78 }),
+        );
+        loadRoomModel(room, ROOM_MODELS.dining, "villa-dining:0", { x: 3.2, z: 1.85, width: 1.85, depth: 1.25, height: 0.78 });
+        loadRoomModel(room, ROOM_MODELS.diningChair, "villa-chair:0", { x: 2.15, z: 1.85, width: 0.52, depth: 0.52, height: 0.88, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.diningChair, "villa-chair:1", { x: 4.25, z: 1.85, width: 0.52, depth: 0.52, height: 0.88, yaw: -Math.PI / 2 });
+        if (room.def.layout === "villaGlass") {
+          loadRoomModel(room, ROOM_MODELS.desk, "villa-study-desk:0", { x: -halfW + 1.65, z: rearZ + 1.8, width: 1.75, depth: 0.92, height: 0.78 });
+          loadRoomModel(room, ROOM_MODELS.officeChair, "villa-study-chair:0", { x: -halfW + 1.65, z: rearZ + 1.0, width: 0.64, depth: 0.64, height: 1.02 });
+        } else {
+          loadRoomModel(room, ROOM_MODELS.bed, "villa-bed:0", { x: -halfW + 1.85, z: rearZ + 2.1, width: 2.2, depth: 1.95, height: 1.15 });
+        }
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "villa-shelf:0", { x: halfW - 0.65, z: 0.2, width: 1.8, depth: 0.5, height: 2.15, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.plant, "villa-plant:0", { x: -halfW + 0.95, z: 2.8, width: 0.95, depth: 0.95, height: 1.55 });
+        loadRoomModel(room, ROOM_MODELS.plant, "villa-plant:1", { x: halfW - 0.95, z: 2.8, width: 0.95, depth: 0.95, height: 1.55 });
+      }
+      if (room.def.layout === "styleNordic" || room.def.layout === "styleLuxury" || room.def.layout === "styleJapanese" || room.def.layout === "styleChinese") {
+        const rearZ = -room.def.size.d / 2;
+        const halfW = room.def.size.w / 2;
+        loadRoomModel(room, ROOM_MODELS.sofa, "style-sofa:0", { x: -1.35, z: 2.05, width: 2.75, depth: 1.32, height: 0.96, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "style-coffee:0", { x: -1.35, z: 0.72, width: 1.32, depth: 0.78, height: 0.44 });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "style-lamp:0", { x: -3.05, z: 2.05, width: 0.48, depth: 0.48, height: 1.76 });
+        loadRoomModel(room, room.def.layout === "styleChinese" || room.def.layout === "styleJapanese" ? ROOM_MODELS.bookshelf : ROOM_MODELS.steelShelves, "style-shelf:0", {
+          x: halfW - 0.62, z: -0.4, width: 2.1, depth: 0.58, height: 2.15, yaw: -Math.PI / 2,
+        });
+        loadRoomModel(room, ROOM_MODELS.dining, "style-dining:0", { x: 2.35, z: 1.65, width: 1.55, depth: 1.15, height: 0.78 });
+        loadRoomModel(room, ROOM_MODELS.diningChair, "style-chair:0", { x: 1.45, z: 1.65, width: 0.5, depth: 0.5, height: 0.88, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.diningChair, "style-chair:1", { x: 3.25, z: 1.65, width: 0.5, depth: 0.5, height: 0.88, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.kitchenCabinet, "style-cab:0", { x: 2.25, z: rearZ + 0.58, width: 1.95, depth: 0.68, height: 0.92 });
+        loadRoomModel(room, ROOM_MODELS.bed, "style-bed:0", { x: -2.25, z: rearZ + 1.65, width: 2.1, depth: 1.85, height: 1.12 });
+        loadRoomModel(room, ROOM_MODELS.plant, "style-plant:0", { x: -halfW + 0.95, z: 2.4, width: 0.9, depth: 0.9, height: 1.45 });
+        loadRoomModel(room, ROOM_MODELS.plant, "style-plant:1", { x: halfW - 0.95, z: rearZ + 1.05, width: 0.88, depth: 0.88, height: 1.42 });
+      }
+      if (room.def.layout === "styleIndustrial") {
+        const rearZ = -room.def.size.d / 2;
+        const halfW = room.def.size.w / 2;
+        loadRoomModel(room, ROOM_MODELS.barCounterWood, "ind-bar:0", { x: 1.9, z: rearZ + 1.75, width: 3.2, depth: 0.92, height: 1.06 });
+        loadRoomModel(room, ROOM_MODELS.espressoMachine, "ind-esp:0", { x: 2.55, y: 1.04, z: rearZ + 1.72, width: 0.7, depth: 0.5, height: 0.56 });
+        loadRoomModel(room, ROOM_MODELS.backBarBottles, "ind-bottles:0", { x: 1.9, z: rearZ + 0.55, width: 2.8, depth: 0.52, height: 2.05 });
+        [1.1, 2.0, 2.9].forEach((bx, i) =>
+          loadRoomModel(room, ROOM_MODELS.barStool, `ind-stool:${i}`, { x: bx, z: rearZ + 2.58, width: 0.46, depth: 0.46, height: 0.78 }),
+        );
+        loadRoomModel(room, ROOM_MODELS.sofa, "ind-sofa:0", { x: -2.0, z: 1.85, width: 2.65, depth: 1.3, height: 0.95, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "ind-coffee:0", { x: -2.0, z: 0.52, width: 1.3, depth: 0.78, height: 0.44 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "ind-shelf:0", { x: -halfW + 0.62, z: -0.2, width: 2.0, depth: 0.52, height: 2.15, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.desk, "ind-desk:0", { x: 2.4, z: 1.85, width: 1.65, depth: 0.88, height: 0.78 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "ind-chair:0", { x: 2.4, z: 2.65, width: 0.64, depth: 0.64, height: 1.02, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "ind-lamp:0", { x: -3.6, z: 1.85, width: 0.48, depth: 0.48, height: 1.78 });
+      }
+      if (room.def.layout === "convenienceStore") {
+        const rearZ = -room.def.size.d / 2;
+        const halfW = room.def.size.w / 2;
+        loadRoomModel(room, ROOM_MODELS.drinkFridge, "cvs-fridge:0", { x: 1.6, z: rearZ + 0.72, width: 0.92, depth: 0.78, height: 1.98 });
+        loadRoomModel(room, ROOM_MODELS.drinkFridge, "cvs-fridge:1", { x: 2.75, z: rearZ + 0.72, width: 0.92, depth: 0.78, height: 1.98 });
+        loadRoomModel(room, ROOM_MODELS.cakeDisplay, "cvs-oden:0", { x: -0.6, z: rearZ + 1.55, width: 1.15, depth: 0.68, height: 1.18 });
+        loadRoomModel(room, ROOM_MODELS.posRegister, "cvs-pos:0", { x: -2.4, y: 0.96, z: rearZ + 1.5, width: 0.44, depth: 0.36, height: 0.38 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "cvs-shelf:0", { x: -halfW + 0.65, z: 1.1, width: 2.1, depth: 0.52, height: 2.0, yaw: Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "cvs-shelf:1", { x: halfW - 0.65, z: 1.1, width: 2.1, depth: 0.52, height: 2.0, yaw: -Math.PI / 2 });
+        [-1.0, 0, 1.0].forEach((bx, i) =>
+          loadRoomModel(room, ROOM_MODELS.barStool, `cvs-stool:${i}`, { x: bx, z: 2.6, width: 0.46, depth: 0.46, height: 0.78 }),
+        );
+      }
+      if (room.def.layout === "borderPort") {
+        const rearZ = -room.def.size.d / 2;
+        const halfW = room.def.size.w / 2;
+        loadRoomModel(room, ROOM_MODELS.desk, "port-customs:0", { x: -3.2, z: rearZ + 1.6, width: 1.85, depth: 0.9, height: 0.85 });
+        loadRoomModel(room, ROOM_MODELS.desk, "port-customs:1", { x: 3.2, z: rearZ + 1.6, width: 1.85, depth: 0.9, height: 0.85 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "port-chair:0", { x: -3.2, z: rearZ + 0.82, width: 0.62, depth: 0.62, height: 1.0 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "port-chair:1", { x: 3.2, z: rearZ + 0.82, width: 0.62, depth: 0.62, height: 1.0 });
+        loadRoomModel(room, ROOM_MODELS.steelShelves, "port-dutyfree:0", { x: halfW - 0.65, z: 2.1, width: 2.1, depth: 0.52, height: 2.05, yaw: -Math.PI / 2 });
+        loadRoomModel(room, ROOM_MODELS.plant, "port-plant:0", { x: -halfW + 0.9, z: 2.6, width: 0.9, depth: 0.9, height: 1.5 });
+      }
+      if (room.def.layout === "nightMarketDiner") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.barCounterWood, "diner-bar:0", { x: 0, z: rearZ + 1.55, width: 4.1, depth: 0.95, height: 1.06 });
+        loadRoomModel(room, ROOM_MODELS.drinkFridge, "diner-fridge:0", { x: 3.1, z: rearZ + 0.72, width: 0.9, depth: 0.76, height: 1.95 });
+        loadRoomModel(room, ROOM_MODELS.menuChalkboard, "diner-menu:0", { x: -3.1, z: rearZ + 1.25, width: 0.72, depth: 0.48, height: 1.25, yaw: 0.25 });
+        [-2.4, 0, 2.4].forEach((tx, i) => {
+          loadRoomModel(room, ROOM_MODELS.cafeTableSet, `diner-tbl:${i}`, { x: tx, z: 1.55, width: 1.5, depth: 1.5, height: 0.82 });
+        });
+      }
+      if (room.def.layout === "barberFashion") {
+        const rearZ = -room.def.size.d / 2;
+        [-3.0, 0, 3.0].forEach((mx, i) => {
+          loadRoomModel(room, ROOM_MODELS.officeChair, `salon-chair:${i}`, { x: mx, z: rearZ + 1.35, width: 0.68, depth: 0.68, height: 1.04, yaw: Math.PI });
+        });
+        loadRoomModel(room, ROOM_MODELS.sofa, "salon-wait:0", { x: 2.6, z: 2.1, width: 2.35, depth: 1.15, height: 0.92, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "salon-table:0", { x: 2.6, z: 0.95, width: 1.1, depth: 0.68, height: 0.44 });
+        loadRoomModel(room, ROOM_MODELS.floorLamp, "salon-lamp:0", { x: 4.1, z: 2.1, width: 0.48, depth: 0.48, height: 1.78 });
+        loadRoomModel(room, ROOM_MODELS.plant, "salon-plant:0", { x: -4.2, z: 2.5, width: 0.85, depth: 0.85, height: 1.4 });
+      }
+      if (room.def.layout === "carShowroom") {
+        const rearZ = -room.def.size.d / 2;
+        const halfW = room.def.size.w / 2;
+        loadRoomModel(room, ROOM_MODELS.conferenceTable, "show-deal:0", { x: -halfW + 2.2, z: rearZ + 1.85, width: 2.2, depth: 1.15, height: 0.78 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "show-chair:0", { x: -halfW + 2.2, z: rearZ + 1.0, width: 0.64, depth: 0.64, height: 1.02 });
+        loadRoomModel(room, ROOM_MODELS.sofa, "show-lounge:0", { x: halfW - 2.2, z: rearZ + 1.85, width: 2.45, depth: 1.2, height: 0.95 });
+        loadRoomModel(room, ROOM_MODELS.plant, "show-plant:0", { x: -halfW + 0.95, z: 3.0, width: 0.95, depth: 0.95, height: 1.55 });
+        loadRoomModel(room, ROOM_MODELS.plant, "show-plant:1", { x: halfW - 0.95, z: 3.0, width: 0.95, depth: 0.95, height: 1.55 });
+      }
+      if (room.def.layout === "esportsLounge") {
+        const rearZ = -room.def.size.d / 2;
+        [-3.2, -1.1, 1.1, 3.2].forEach((dx, i) => {
+          loadRoomModel(room, ROOM_MODELS.desk, `esport-desk:${i}`, { x: dx, z: rearZ + 1.45, width: 1.45, depth: 0.82, height: 0.78 });
+          loadRoomModel(room, ROOM_MODELS.officeChair, `esport-chair:${i}`, { x: dx, z: rearZ + 2.28, width: 0.65, depth: 0.65, height: 1.05, yaw: Math.PI });
+        });
+        loadRoomModel(room, ROOM_MODELS.drinkFridge, "esport-fridge:0", { x: 5.2, z: rearZ + 0.75, width: 0.88, depth: 0.76, height: 1.95 });
+      }
+      if (room.def.layout === "bankHall") {
+        const rearZ = -room.def.size.d / 2;
+        [-2.2, 0, 2.2].forEach((bx, i) => {
+          loadRoomModel(room, ROOM_MODELS.officeChair, `bank-teller:${i}`, { x: bx, z: rearZ + 0.82, width: 0.62, depth: 0.62, height: 1.0 });
+        });
+        loadRoomModel(room, ROOM_MODELS.sofa, "bank-wait:0", { x: 2.4, z: 1.85, width: 2.65, depth: 1.2, height: 0.95, yaw: Math.PI });
+        loadRoomModel(room, ROOM_MODELS.waterDispenser, "bank-water:0", { x: 4.8, z: rearZ + 1.0, width: 0.45, depth: 0.45, height: 1.28 });
+        loadRoomModel(room, ROOM_MODELS.plant, "bank-plant:0", { x: 4.8, z: 2.4, width: 0.9, depth: 0.9, height: 1.45 });
+      }
+      if (room.def.layout === "undergroundParking") {
+        const rearZ = -room.def.size.d / 2;
+        loadRoomModel(room, ROOM_MODELS.desk, "park-guard:0", { x: 0, z: 2.6, width: 1.65, depth: 0.82, height: 0.85 });
+        loadRoomModel(room, ROOM_MODELS.officeChair, "park-chair:0", { x: 0, z: 1.9, width: 0.62, depth: 0.62, height: 1.0 });
+        loadRoomModel(room, ROOM_MODELS.waterDispenser, "park-water:0", { x: -5.2, z: rearZ + 1.0, width: 0.45, depth: 0.45, height: 1.28 });
       }
       return;
     }
@@ -886,6 +1198,18 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       });
       loadRoomModel(room, ROOM_MODELS.tvConsole, "home:tv-console", {
         x: -4.4, z: back + 0.41, width: 2.2, depth: 0.64, height: 0.55, owned: "tv",
+      });
+      loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "home:coffee-table", {
+        x: -4.4, z: -1.85, width: 1.28, depth: 0.72, height: 0.44, owned: "sofa",
+      });
+      loadRoomModel(room, ROOM_MODELS.floorLamp, "home:floor-lamp", {
+        x: -6.25, z: -0.45, width: 0.46, depth: 0.46, height: 1.72, owned: "sofa",
+      });
+      loadRoomModel(room, ROOM_MODELS.steelShelves, "home:steel-shelves", {
+        x: -6.85, z: -2.4, width: 1.65, depth: 0.46, height: 2.05, yaw: Math.PI / 2,
+      });
+      loadRoomModel(room, ROOM_MODELS.kitchenCabinet, "home:kitchen-cabinet", {
+        x: 1.65, z: back + 0.58, width: 1.65, depth: 0.66, height: 0.88,
       });
     } else if (room.def.role === "lobby") {
       loadRoomModel(room, ROOM_MODELS.sofa, "fallback:sofa", {

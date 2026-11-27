@@ -738,6 +738,48 @@ export function sfx(name: Sfx) {
   else if (name === "mahjong") { tone(NOTE(72), t, 0.08, "square", 0.06, master, 0.003); tone(NOTE(72), t + 0.11, 0.08, "square", 0.05, master, 0.003); } // synth knock — MAHJONG_SFX_FILE is still null, see the placeholder above
 }
 
+export function playCombatSfx(kind: "pistol" | "smg" | "shotgun" | "melee" | "hit" | "reload" | "hurt" | "wasted") {
+  if (!soundOn() || !ctx || !master) return;
+  const t = ctx.currentTime + 0.005;
+  if (kind === "pistol" || kind === "smg" || kind === "shotgun") {
+    const dur = kind === "shotgun" ? 0.24 : kind === "pistol" ? 0.14 : 0.09;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, kind === "shotgun" ? 1.8 : 2.6);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = kind === "shotgun" ? 680 : kind === "pistol" ? 1150 : 1450;
+    filter.Q.value = 0.8;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(kind === "shotgun" ? 0.42 : kind === "pistol" ? 0.28 : 0.20, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(filter).connect(gain).connect(master);
+    src.start(t);
+    tone(kind === "shotgun" ? 95 : 150, t, 0.09, "sawtooth", kind === "shotgun" ? 0.22 : 0.12, master, 0.002);
+  } else if (kind === "melee") {
+    tone(260, t, 0.07, "triangle", 0.11, master, 0.004);
+    tone(140, t + 0.03, 0.08, "sine", 0.09, master, 0.004);
+  } else if (kind === "hit") {
+    tone(120, t, 0.09, "sawtooth", 0.16, master, 0.002);
+    tone(78, t + 0.02, 0.12, "triangle", 0.15, master, 0.003);
+  } else if (kind === "reload") {
+    tone(880, t, 0.04, "square", 0.06, master, 0.002);
+    tone(1120, t + 0.14, 0.05, "square", 0.07, master, 0.002);
+  } else if (kind === "hurt") {
+    tone(160, t, 0.16, "sawtooth", 0.16, master, 0.005);
+    tone(95, t + 0.06, 0.22, "sine", 0.14, master, 0.005);
+  } else if (kind === "wasted") {
+    tone(110, t, 0.9, "sawtooth", 0.15, master, 0.02);
+    tone(73, t + 0.25, 1.3, "sine", 0.18, master, 0.04);
+  }
+}
+
 /* ---- a real song (Livehouse): plays instead of the synth, from a given second ---- */
 export function playTrack(url: string, offsetSec: number, onEnd?: () => void) {
   stopTrack();

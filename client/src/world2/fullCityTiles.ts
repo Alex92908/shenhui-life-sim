@@ -1,9 +1,10 @@
 import type { SliceCity, FullCityTileIndex } from "./cityData";
 
 const CELL_M = 2_000;
-const PREFETCH_M = 500;
+const PREFETCH_M = 320;
+const CENTER_HYSTERESIS_M = 160;
 
-/** Keeps only the current full-detail 2 km cell and its nearest edge neighbor. */
+/** Keeps the current full-detail 2 km cell plus nearby edge/corner neighbors with boundary hysteresis. */
 export class FullCityTileStreamer {
   private readonly known: Set<string>;
   private readonly cache = new Map<string, SliceCity>();
@@ -13,6 +14,9 @@ export class FullCityTileStreamer {
   /** Currently emitted tiles; keep these alive while the next center loads. */
   private activeKeys = new Set<string>();
   private center = "";
+  private centerCx: number | null = null;
+  private centerCz: number | null = null;
+  private stickyNeighbor: string | null = null;
   private viewSignature = "";
   private disposed = false;
   private readonly cellSize: number;
@@ -27,23 +31,50 @@ export class FullCityTileStreamer {
   }
 
   update(position: { x: number; z: number }): void {
-    const cx = Math.floor(position.x / this.cellSize);
-    const cz = Math.floor(position.z / this.cellSize);
+    let cx = Math.floor(position.x / this.cellSize);
+    let cz = Math.floor(position.z / this.cellSize);
+    // Keep the active center cell until the player moves >160 m past its border.
+    // Prevents walking across cell boundaries (especially Shenzhen spawn near 0,0)
+    // from repeatedly tearing down and rebuilding all 58 resident 3D chunks.
+    if (this.centerCx !== null && this.centerCz !== null) {
+      const minX = this.centerCx * this.cellSize - CENTER_HYSTERESIS_M;
+      const maxX = (this.centerCx + 1) * this.cellSize + CENTER_HYSTERESIS_M;
+      const minZ = this.centerCz * this.cellSize - CENTER_HYSTERESIS_M;
+      const maxZ = (this.centerCz + 1) * this.cellSize + CENTER_HYSTERESIS_M;
+      if (position.x >= minX && position.x <= maxX && position.z >= minZ && position.z <= maxZ) {
+        cx = this.centerCx;
+        cz = this.centerCz;
+      }
+    }
     const center = `${cx},${cz}`;
     const centerKnown = this.known.has(center);
+    if (centerKnown) {
+      this.centerCx = cx;
+      this.centerCz = cz;
+    }
     const desired = new Set<string>();
     if (centerKnown) desired.add(center);
-    const dxWest = position.x - cx * this.cellSize;
-    const dxEast = (cx + 1) * this.cellSize - position.x;
-    const dzNorth = position.z - cz * this.cellSize;
-    const dzSouth = (cz + 1) * this.cellSize - position.z;
-    const nearest = [
-      [dxWest, cx - 1, cz], [dxEast, cx + 1, cz],
-      [dzNorth, cx, cz - 1], [dzSouth, cx, cz + 1],
-    ].sort((a, b) => Number(a[0]) - Number(b[0]))[0]!;
-    if (centerKnown && Number(nearest[0]) < PREFETCH_M) {
-      const neighbor = `${nearest[1]},${nearest[2]}`;
-      if (this.known.has(neighbor)) desired.add(neighbor);
+    if (centerKnown) {
+      const dxWest = position.x - cx * this.cellSize;
+      const dxEast = (cx + 1) * this.cellSize - position.x;
+      const dzNorth = position.z - cz * this.cellSize;
+      const dzSouth = (cz + 1) * this.cellSize - position.z;
+      const edges = [
+        { dist: dxWest, key: `${cx - 1},${cz}` },
+        { dist: dxEast, key: `${cx + 1},${cz}` },
+        { dist: dzNorth, key: `${cx},${cz - 1}` },
+        { dist: dzSouth, key: `${cx},${cz + 1}` },
+      ].filter((e) => this.known.has(e.key)).sort((a, b) => a.dist - b.dist);
+      const best = edges[0];
+      const sticky = this.stickyNeighbor ? edges.find((e) => e.key === this.stickyNeighbor) : undefined;
+      if (sticky && sticky.dist < 400 && (!best || best.dist + 80 >= sticky.dist)) {
+        desired.add(sticky.key);
+      } else if (best && best.dist < PREFETCH_M) {
+        this.stickyNeighbor = best.key;
+        desired.add(best.key);
+      } else {
+        this.stickyNeighbor = null;
+      }
     }
     const signature = [...desired].sort().join("|");
     const changed = center !== this.center || signature !== this.viewSignature;

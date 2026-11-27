@@ -335,10 +335,12 @@ export function addBuildingColliders(w: PhysicsWorld, buildings: SliceBuilding[]
   return colliders;
 }
 
-/** Physical counterparts for mapped OSM walls, fences, hedges, and guard rails. */
+/** Physical counterparts for mapped OSM walls and guard rails (shrubs/hedges are drive-through like GTA). */
 export function addStreetLineColliders(w: PhysicsWorld, lines: SliceStreetLine[]): RAPIER.Collider[] {
   const colliders: RAPIER.Collider[] = [];
   for (const line of lines) {
+    // Low park hedges/twigs should never act as indestructible invisible concrete walls!
+    if (line.kind === "hedge") continue;
     for (const run of line.runs ?? [line.points]) for (let i = 0; i + 1 < run.length; i++) {
       const a = run[i]!;
       const b = run[i + 1]!;
@@ -347,11 +349,12 @@ export function addStreetLineColliders(w: PhysicsWorld, lines: SliceStreetLine[]
       const length = Math.hypot(dx, dz);
       if (!Number.isFinite(length) || length < 0.35 || !Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) continue;
 
-      const dimensions = line.kind === "wall"
+      const kindStr = line.kind as string;
+      const dimensions = kindStr === "wall"
         ? { height: 1.24, depth: 0.24 }
-        : line.kind === "hedge"
+        : kindStr === "hedge"
           ? { height: 1.3, depth: 0.9 }
-          : line.kind === "guard_rail"
+          : kindStr === "guard_rail"
             ? { height: 0.95, depth: 0.12 }
             : { height: 1.45, depth: 0.1 };
       // Three's positive Y rotation maps local +X to (cos θ, -sin θ).
@@ -379,6 +382,7 @@ export interface PlayerBody {
   grounded(): boolean;
   clearTerrain(floorY: number): void;
   setMounted?(mounted: boolean): void;
+  setPosition?(x: number, y: number, z: number): void;
   dispose?(): void;
 }
 
@@ -520,6 +524,10 @@ export function createPlayerCapsule(
       previousRenderPosition = currentRenderPosition = { x: p.x, y, z: p.z };
     },
     setMounted(mounted) { body.setEnabled(!mounted); },
+    setPosition(x: number, y: number, z: number) {
+      body.setTranslation({ x, y, z }, true);
+      previousRenderPosition = currentRenderPosition = { x, y, z };
+    },
     dispose() {
       const index = controllers?.indexOf(controller) ?? -1;
       if (index >= 0) controllers?.splice(index, 1);
@@ -601,10 +609,21 @@ export function createVehicle(
       .lockRotations()
       .setCcdEnabled(true),
   );
-  const makeCollider = (s: VehicleSpec) => RAPIER.ColliderDesc.cuboid(s.length / 2, s.height / 2, s.width / 2)
-      .setFriction(0.6)
+  // Rounded bottom/front bevel (r ~0.18m) acts like real approach/departure angles so the car
+  // glides smoothly over 128m ground-tile seams, bridge ramp lips, and gentle SRTM grass hills
+  // instead of snagging like a sharp snowplow blade on invisible 2cm triangle edges!
+  const makeCollider = (s: VehicleSpec) => {
+    const r = Math.min(0.18, s.height * 0.22, s.width * 0.2, s.length * 0.15);
+    return RAPIER.ColliderDesc.roundCuboid(
+      Math.max(0.05, s.length / 2 - r),
+      Math.max(0.05, s.height / 2 - r),
+      Math.max(0.05, s.width / 2 - r),
+      r,
+    )
+      .setFriction(0.12)
       .setRestitution(0)
       .setDensity(Math.max(18, Math.min(160, 1180 / Math.max(0.15, s.width * s.height * s.length))));
+  };
   let collider = w.world.createCollider(makeCollider(spec), body);
   w.markVehicleCollider(collider);
 

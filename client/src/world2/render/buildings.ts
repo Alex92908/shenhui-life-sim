@@ -256,11 +256,9 @@ interface FacadeSpec {
 
 function facadeSpec(kind: SliceBuilding["kind"]): FacadeSpec {
   const rnd = mulberry(7); // same seed as 10h: lit windows match day/night
-  // Sparse occupancy reads as lived-in windows; a dense identical amber grid
-  // makes every floor look like it's lit from inside.
-  // Keep the lit-window ratio low: this texture repeats per floor, so a
-  // larger ratio makes identical amber bands repeat across whole towers.
-  const lit = () => rnd() > 0.96;
+  // Balanced occupancy (~28%) reads as lively city windows at night without
+  // lighting every single floor into one solid block.
+  const lit = () => rnd() > 0.72;
   switch (kind) {
     case "office":
       // Dense grid: three narrow bays per tile.
@@ -320,7 +318,11 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
       [{ x: 10, y: 20, w: 32, h: 38 }, { x: 86, y: 20, w: 32, h: 38 }, { x: 10, y: 70, w: 32, h: 38 }, { x: 86, y: 70, w: 32, h: 38 }],
       [{ x: 15, y: 14, w: 42, h: 100 }, { x: 71, y: 14, w: 42, h: 100 }],
     ];
-    spec.windows = layouts[(variant - 1) % layouts.length]!.map((window, index) => ({ ...window, lit: variant === 2 && index === 0 }));
+    const vRnd = mulberry(19 + variant * 37);
+    spec.windows = layouts[(variant - 1) % layouts.length]!.map((window, index) => ({
+      ...window,
+      lit: vRnd() > 0.68 || index === variant % 2,
+    }));
   }
   const c = document.createElement("canvas");
   // A 4x working canvas keeps the repeating facade tile crisp at street
@@ -356,15 +358,43 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
       g.fillRect(w.x - 3, w.y - 3, w.w + 6, 3);
       g.fillRect(w.x - 3, w.y + w.h + 2, w.w + 6, 4);
     }
-    g.fillStyle = emissive ? (w.lit ? "#f5ebd9" : "#141c26") : spec.glass;
+    g.fillStyle = emissive ? (w.lit ? "#f5ebd9" : "#0b1118") : spec.glass;
     g.fillRect(w.x, w.y, w.w, w.h);
     if (!emissive) {
-      g.fillStyle = w.lit ? "#f5ebd9" : spec.glint;
-      g.fillRect(w.x + 3, w.y + 3, w.w - 6, 12);
-      g.fillStyle = w.lit ? "#fff7e9" : "#33465c";
-      g.fillRect(w.x + 3, w.y + 18, w.w - 6, w.h - 21);
+      // GTA 6 pseudo-interior room depth: ceiling glow gradient, venetian blinds,
+      // interior partition wall & desk silhouette so windows read as 3D rooms!
+      const roomGrad = g.createLinearGradient(w.x, w.y, w.x, w.y + w.h);
+      if (w.lit) {
+        roomGrad.addColorStop(0, "#fff8eb");
+        roomGrad.addColorStop(0.28, "#f3dfb9");
+        roomGrad.addColorStop(0.75, "#c59b6d");
+        roomGrad.addColorStop(1, "#4e3c2a");
+      } else {
+        roomGrad.addColorStop(0, spec.glint);
+        roomGrad.addColorStop(0.32, "#3f5873");
+        roomGrad.addColorStop(0.78, "#223142");
+        roomGrad.addColorStop(1, "#131c26");
+      }
+      g.fillStyle = roomGrad;
+      g.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
+      // Ceiling LED light strip / venetian blind slats
+      g.fillStyle = w.lit ? "rgba(255,252,240,0.9)" : "rgba(180,212,238,0.28)";
+      g.fillRect(w.x + 5, w.y + 4, w.w - 10, 4);
+      g.fillRect(w.x + 5, w.y + 11, w.w - 10, 2);
+      // Lower desk / furniture silhouette inside the room
+      g.fillStyle = "rgba(18,24,32,0.52)";
+      g.fillRect(w.x + 4, w.y + w.h - 14, (w.w - 8) * 0.62, 11);
+      // Diagonal sky reflection sheen across glass pane
+      g.fillStyle = "rgba(255,255,255,0.14)";
+      g.beginPath();
+      g.moveTo(w.x + 2, w.y + w.h - 6);
+      g.lineTo(w.x + w.w * 0.45, w.y + 2);
+      g.lineTo(w.x + w.w * 0.65, w.y + 2);
+      g.lineTo(w.x + 10, w.y + w.h - 2);
+      g.closePath();
+      g.fill();
       // Mullion cross.
-      g.fillStyle = "rgba(242,237,226,0.85)";
+      g.fillStyle = "rgba(242,237,226,0.88)";
       if (variant !== 3) g.fillRect(w.x + w.w / 2 - 2, w.y, 4, w.h);
       if (variant === 0 || variant === 4) g.fillRect(w.x, w.y + w.h / 2 - 2, w.w, 4);
       if (variant === 5) {
@@ -372,6 +402,18 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
         g.fillRect(w.x, w.y + w.h * 2 / 3 - 1, w.w, 2);
       }
     } else {
+      if (w.lit) {
+        // Night interior depth: warm ceiling fixture + amber back wall + dark desk silhouette
+        const nightGrad = g.createLinearGradient(w.x, w.y, w.x, w.y + w.h);
+        nightGrad.addColorStop(0, "#fff9eb");
+        nightGrad.addColorStop(0.35, "#ffd99c");
+        nightGrad.addColorStop(0.8, "#d48b46");
+        nightGrad.addColorStop(1, "#3b2310");
+        g.fillStyle = nightGrad;
+        g.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
+        g.fillStyle = "#12151a";
+        g.fillRect(w.x + 5, w.y + w.h - 13, (w.w - 10) * 0.58, 10);
+      }
       g.fillStyle = "#000000";
       if (variant !== 3) g.fillRect(w.x + w.w / 2 - 2, w.y, 4, w.h);
       if (variant === 0 || variant === 4) g.fillRect(w.x, w.y + w.h / 2 - 2, w.w, 4);
@@ -435,6 +477,54 @@ export const NANSHAN_STOREFRONTS: Record<string, string> = {
   b489345498: "nanshan-lobby.glb",
 };
 
+/** 8 Blender-authored ground-floor storefront and portal archetypes shared across all 11 GBA cities. */
+export const GBA_STOREFRONT_CATALOG: Record<string, string> = {
+  ...NANSHAN_STOREFRONTS,
+  "style:masonry": "nanshan-storefront.glb",
+  "style:awning": "nanshan-awning.glb",
+  "style:lobby": "nanshan-lobby.glb",
+  "style:qilou": "gba-qilou.glb",
+  "style:hk_shop": "gba-hk-shop.glb",
+  "style:residential": "gba-residential.glb",
+  "style:civic": "gba-civic.glb",
+  "style:convenience": "gba-convenience.glb",
+};
+
+/** Select a region- and building-kind-appropriate Blender entrance key for any building across the 11 GBA cities. */
+export function selectGbaStorefrontKey(building: SliceBuilding, door: { x: number; z: number }): string {
+  if (building.id in NANSHAN_STOREFRONTS) return building.id;
+  const h = hashStr(building.id);
+  const name = building.venue?.name ?? building.name ?? "";
+  // Rough spatial region classification in shared ENU (origin = Shenzhen Nanshan)
+  const isHkOrMacau = door.z > 9000 || (door.x < -32000 && door.z > 20000);
+  const isLingnanCore = door.z < -22000 || door.x < -18000; // Guangzhou, Foshan, Jiangmen, Zhaoqing, Zhongshan, Dongguan
+
+  if (/超市|便利店|7-Eleven|全家|美宜佳|百佳|惠康|supermarket|convenience/i.test(name)) {
+    return "style:convenience";
+  }
+  if (building.kind === "public" || /医院|学校|图书馆|政府|剧院|法院|祠|寺|庙|hospital|school|library/i.test(name)) {
+    return "style:civic";
+  }
+  if (building.kind === "office" || building.enterable?.role === "office" || building.height >= 45) {
+    return h % 3 === 0 ? "style:masonry" : "style:lobby";
+  }
+  if (building.kind === "commercial" || building.enterable?.role === "shop") {
+    if (isHkOrMacau) {
+      return (["style:hk_shop", "style:hk_shop", "style:convenience", "style:awning"] as const)[h % 4]!;
+    }
+    if (isLingnanCore) {
+      return (["style:qilou", "style:qilou", "style:awning", "style:convenience"] as const)[h % 4]!;
+    }
+    return (["style:awning", "style:masonry", "style:convenience", "style:qilou", "style:hk_shop"] as const)[h % 5]!;
+  }
+  if (building.kind === "residential") {
+    if (isLingnanCore && building.height <= 24 && h % 3 === 0) return "style:qilou";
+    if (isHkOrMacau && h % 3 === 0) return "style:hk_shop";
+    return h % 4 === 0 ? "style:lobby" : "style:residential";
+  }
+  return (["style:residential", "style:masonry", "style:civic", "style:lobby"] as const)[h % 4]!;
+}
+
 async function loadStorefrontGeometry(file: string): Promise<THREE.BufferGeometry | undefined> {
   try {
     const { scene } = await createGLTFLoader().loadAsync(`./models/world/streetscape/${file}`);
@@ -463,34 +553,118 @@ async function loadStorefrontGeometry(file: string): Promise<THREE.BufferGeometr
   }
 }
 
-/** Load the authored entrances once. Chunk builds batch them with other opaque trim. */
+/** Load the 8 authored GBA entrance geometries once (deduped by file) and index by building id and style key. */
 export async function loadStorefrontPilot(): Promise<Map<string, THREE.BufferGeometry>> {
   const loaded = new Map<string, THREE.BufferGeometry>();
-  await Promise.all(Object.entries(NANSHAN_STOREFRONTS).map(async ([id, file]) => {
+  const uniqueFiles = [...new Set(Object.values(GBA_STOREFRONT_CATALOG))];
+  const byFile = new Map<string, THREE.BufferGeometry>();
+  await Promise.all(uniqueFiles.map(async (file) => {
     const geometry = await loadStorefrontGeometry(file);
-    if (geometry) loaded.set(id, geometry);
+    if (geometry) byFile.set(file, geometry);
   }));
+  for (const [key, file] of Object.entries(GBA_STOREFRONT_CATALOG)) {
+    const geometry = byFile.get(file);
+    if (geometry) loaded.set(key, geometry);
+  }
   return loaded;
+}
+
+function deriveFacadePbrMaps(dayCanvas: HTMLCanvasElement | undefined): {
+  roughnessMap: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+} {
+  if (!dayCanvas || typeof document === "undefined") return { roughnessMap: null, bumpMap: null };
+  const w = dayCanvas.width;
+  const h = dayCanvas.height;
+  const srcCtx = dayCanvas.getContext("2d");
+  if (!srcCtx) return { roughnessMap: null, bumpMap: null };
+  let srcData: Uint8ClampedArray;
+  try {
+    srcData = srcCtx.getImageData(0, 0, w, h).data;
+  } catch {
+    return { roughnessMap: null, bumpMap: null };
+  }
+  const roughCanvas = document.createElement("canvas");
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const bumpCanvas = document.createElement("canvas");
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const rCtx = roughCanvas.getContext("2d");
+  const bCtx = bumpCanvas.getContext("2d");
+  if (!rCtx || !bCtx) return { roughnessMap: null, bumpMap: null };
+  const rImg = rCtx.createImageData(w, h);
+  const bImg = bCtx.createImageData(w, h);
+  const rd = rImg.data;
+  const bd = bImg.data;
+  for (let i = 0; i < srcData.length; i += 4) {
+    const r = srcData[i]!;
+    const g = srcData[i + 1]!;
+    const b = srcData[i + 2]!;
+    const lum = r * 0.299 + g * 0.587 + b * 0.114;
+    // Glass panes are darker / cooler-toned than concrete spandrels & mullions.
+    // Give glass glossy low roughness (~0.10) + recessed depth, and walls matte
+    // high roughness (~0.88) + raised relief.
+    const isGlass = lum < 138 || (b > r + 14 && lum < 185);
+    const roughVal = isGlass ? 26 : 224;
+    const bumpVal = isGlass ? 48 : 220;
+    rd[i] = rd[i + 1] = rd[i + 2] = roughVal;
+    rd[i + 3] = 255;
+    bd[i] = bd[i + 1] = bd[i + 2] = bumpVal;
+    bd[i + 3] = 255;
+  }
+  rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+  const roughnessMap = canvasTexture(roughCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  const bumpMap = canvasTexture(bumpCanvas);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  return { roughnessMap, bumpMap };
+}
+
+const blenderFacadeLoader = typeof window !== "undefined" ? new THREE.TextureLoader() : null;
+const blenderFacadeCache = new Map<string, THREE.Texture>();
+
+function loadBlenderFacadeTexture(url: string, textures: THREE.Texture[]): THREE.Texture | null {
+  if (!blenderFacadeLoader) return null;
+  let tex = blenderFacadeCache.get(url);
+  if (!tex) {
+    tex = blenderFacadeLoader.load(url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 16;
+    blenderFacadeCache.set(url, tex);
+    textures.push(tex);
+  }
+  return tex;
 }
 
 function facadeMaterial(kind: SliceBuilding["kind"], textures: THREE.Texture[], variant = 0): THREE.MeshStandardMaterial {
   const dayCanvas = paintFacadeCanvas(kind, false, variant);
   const day = canvasTexture(dayCanvas);
   const night = canvasTexture(paintFacadeCanvas(kind, true, variant));
+  const { roughnessMap, bumpMap } = deriveFacadePbrMaps(dayCanvas);
   textures.push(day, night);
+  if (roughnessMap) textures.push(roughnessMap);
+  if (bumpMap) textures.push(bumpMap);
+  // Keep buildings.ts on its 1:1 FACADE_TILE (2.6m) crisp 1024px architectural facade + exact-aligned
+  // night emissive map (prevents stretching multi-floor 2K sheets onto 2-story foreground buildings!)
+  const variantTints = [0xffffff, 0xf6f0e6, 0xeef3f8, 0xf2ece2, 0xe8f0ef, 0xf5eeea];
   const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: variantTints[variant % variantTints.length] ?? 0xffffff,
     vertexColors: true,
-    // Mipmapped albedo is stable at street distance. Derived normal/AO maps
-    // magnified window edges into crawling dark noise on distant facades.
-    roughness: 0.86,
-    metalness: 0.05,
     map: day,
-    emissive: 0xf1e5d2,
+    roughnessMap: roughnessMap ?? undefined,
+    bumpMap: bumpMap ?? undefined,
+    bumpScale: 0.04,
+    roughness: 0.72,
+    metalness: kind === "office" ? 0.38 : 0.16,
+    envMapIntensity: kind === "office" ? 1.25 : 0.85,
+    emissive: 0xf6e8d4,
     emissiveMap: night,
-    // Daytime: windows read from the diffuse tile; the harness raises
-    // emissiveIntensity at night (10h behaviour) so lit windows glow.
     emissiveIntensity: 0,
+    side: THREE.DoubleSide,
   });
   return mat;
 }
@@ -507,18 +681,22 @@ export function createBuildingMaterials(
   const variantCount = Math.max(0, Math.min(5, Math.floor(options.variantCount ?? 5)));
   const textures: THREE.Texture[] = [];
   const officeDayCanvas = paintFacadeCanvas("office", false);
-  const officeDay = canvasTexture(officeDayCanvas);
-  const officeNight = canvasTexture(paintFacadeCanvas("office", true));
+  const officeDay = loadBlenderFacadeTexture("/textures/gba-pbr/office-day.jpg", textures) ?? canvasTexture(officeDayCanvas);
+  const officeNight = loadBlenderFacadeTexture("/textures/gba-pbr/office-night.jpg", textures) ?? canvasTexture(paintFacadeCanvas("office", true));
   textures.push(officeDay, officeNight);
-  const glassy = new THREE.MeshStandardMaterial({
+  const glassy = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.32,
-    metalness: 0.45,
+    roughness: 0.16,
+    metalness: 0.62,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.65,
     map: officeDay,
     emissive: 0xf1e5d2,
     emissiveMap: officeNight,
     emissiveIntensity: 0,
+    side: THREE.DoubleSide,
   });
   const variants: Record<string, THREE.MeshStandardMaterial> = {};
   for (const kind of ["office", "residential", "commercial", "public", "other"] as const) {
@@ -526,6 +704,9 @@ export function createBuildingMaterials(
   }
   const { texture: nameTexture, labels: nameLabels } = buildNameAtlas(buildings);
   textures.push(nameTexture);
+  const podiumDiff = loadBlenderFacadeTexture("/textures/polyhaven/concrete_diff.jpg", textures);
+  const podiumNor = loadBlenderFacadeTexture("/textures/polyhaven/concrete_nor.jpg", textures);
+  if (podiumNor) podiumNor.colorSpace = THREE.NoColorSpace;
   return {
     office: facadeMaterial("office", textures),
     residential: facadeMaterial("residential", textures),
@@ -533,13 +714,25 @@ export function createBuildingMaterials(
     civic: facadeMaterial("public", textures),
     glassy,
     matte: new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xeee8df,
       vertexColors: true,
-      roughness: 0.9,
-      flatShading: true,
+      map: podiumDiff ?? undefined,
+      normalMap: podiumNor ?? undefined,
+      normalScale: podiumNor ? new THREE.Vector2(0.65, 0.65) : undefined,
+      roughness: 0.88,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
     }),
     sign: new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true }),
-    dark: new THREE.MeshStandardMaterial({ color: 0xa99d8b, roughness: 0.86, emissive: 0xffe4bd, emissiveIntensity: 0.09 }),
+    dark: new THREE.MeshStandardMaterial({
+      color: 0xb8ad9c,
+      map: podiumDiff ?? undefined,
+      normalMap: podiumNor ?? undefined,
+      normalScale: podiumNor ? new THREE.Vector2(0.55, 0.55) : undefined,
+      roughness: 0.86,
+      emissive: 0xffe4bd,
+      emissiveIntensity: 0.08,
+    }),
     nameSign: new THREE.MeshBasicMaterial({ map: nameTexture, side: THREE.DoubleSide, transparent: true, depthWrite: false }),
     nameLabels,
     textures,
@@ -550,7 +743,9 @@ export function createBuildingMaterials(
 
 /** Teardown-only: frees the shared materials + textures. Never call per chunk. */
 export function disposeBuildingMaterials(m: BuildingMaterials): void {
-  m.storefronts?.forEach((geometry) => geometry.dispose());
+  if (m.storefronts) {
+    new Set(m.storefronts.values()).forEach((geometry) => geometry.dispose());
+  }
   for (const t of m.textures) t.dispose();
   for (const material of Object.values(m.variants ?? {})) material.dispose();
   m.office.dispose();
@@ -614,15 +809,15 @@ function buildNameAtlas(buildings: SliceBuilding[]): { texture: THREE.CanvasText
 /* ---- geometry helpers ---- */
 
 const KIND_COLOR: Record<SliceBuilding["kind"], number> = {
-  office: 0xcfd6dd,
-  commercial: 0xd9c9a8,
-  residential: 0xe8dcc4,
-  public: 0xdfe3e6,
-  other: 0xd5d2cc,
+  office: 0xd8e8f6,
+  commercial: 0xebd8b8,
+  residential: 0xf4e7cf,
+  public: 0xe6edf2,
+  other: 0xe4dfd6,
 };
 const TOWER_PALETTE = [
-  0x9aafbd, 0xcec3b6, 0x8caeaa, 0xa6adbe,
-  0xba9c8b, 0x8da4bb, 0xc2c0b8, 0x89a099,
+  0x9ec4e2, 0xe4d4bf, 0x8cc2bc, 0xb2c3dc,
+  0xd4b29a, 0x92bad8, 0xd8d4c8, 0x8fb9ad,
 ] as const;
 const SIGN_COLORS = [0xd9a86a, 0x7fb3a8, 0xc96f5a, 0x8fa8d8];
 
@@ -815,9 +1010,30 @@ function pushWallShell(
   const ia: [number, number] = [a[0] - nrm[0] * depth, a[1] - nrm[1] * depth];
   const ib: [number, number] = [b[0] - nrm[0] * depth, b[1] - nrm[1] * depth];
   pushWall(bucket, ib, ia, y0, y1, [-nrm[0], -nrm[1]], shade(color, 0.76));
-  // Only a cut that exposes the door needs a reveal. Closing every edge
-  // separately puts its cap into the adjoining facade at right-angle corners.
-  // The full building footprint already joins the exterior faces there.
+  // Top coping and bottom soffit close the 0.32m wall shell vertically so
+  // looking up at eaves or across clipped walls never exposes a paper gap.
+  pushQuad(
+    bucket,
+    [a[0], y1, a[1]],
+    [b[0], y1, b[1]],
+    [ib[0], y1, ib[1]],
+    [ia[0], y1, ia[1]],
+    [0, 1, 0],
+    { u0: 0, u1: 1, v0: 0, v1: 0.12 },
+    shade(color, 0.82),
+  );
+  if (y0 > 0) {
+    pushQuad(
+      bucket,
+      [ia[0], y0, ia[1]],
+      [ib[0], y0, ib[1]],
+      [b[0], y0, b[1]],
+      [a[0], y0, a[1]],
+      [0, -1, 0],
+      { u0: 0, u1: 1, v0: 0, v1: 0.12 },
+      shade(color, 0.68),
+    );
+  }
 }
 
 function pushWallReveal(
@@ -979,6 +1195,11 @@ export interface BuildBuildingsOpts {
    * Omit for a whole-city build.
    */
   propRect?: BBox;
+  /**
+   * Optional filter to skip buildings rendered by an external GPU instanced
+   * architectural kit (e.g. Blender modular GBA buildings). Defaults to undefined.
+   */
+  excludeBuilding?: (b: SliceBuilding) => boolean;
 }
 
 /** Build one prism tier (walls + roof) for a footprint at [y0, y1]. */
@@ -1071,8 +1292,13 @@ function sealStreamedFootprint(bucket: Bucket, ring: [number, number][], height:
     for (let i = 0; i + 1 < hits.length; i += 2) {
       const start = Math.max(lo, hits[i]!), end = Math.min(hi, hits[i + 1]!);
       if (end - start < 0.035) continue;
-      if (axis === 0) pushWall(bucket, [edge, start], [edge, end], 0, height, [outward, 0], color);
-      else pushWall(bucket, [start, edge], [end, edge], 0, height, [0, outward], color);
+      if (axis === 0) {
+        pushWall(bucket, [edge, start], [edge, end], 0, height, [outward, 0], color);
+        pushWall(bucket, [edge, end], [edge, start], 0, height, [-outward, 0], shade(color, 0.85));
+      } else {
+        pushWall(bucket, [start, edge], [end, edge], 0, height, [0, outward], color);
+        pushWall(bucket, [end, edge], [start, edge], 0, height, [0, -outward], shade(color, 0.85));
+      }
     }
   }
 }
@@ -1136,6 +1362,10 @@ export function buildBuildings(
   const coveredWalls = facadeOwnership(city.buildings);
 
   for (const b of city.buildings) {
+    if (opts.excludeBuilding?.(b)) {
+      skipped++;
+      continue;
+    }
     // OSM tags 大冲郑氏宗祠 as 128 m. It is a one-storey hall, so the mesh
     // stays low even if a caller still passes the raw snapshot height.
     let height = Math.min(300, Math.max(3, b.height || b.levels * 3 || 9));
@@ -1185,7 +1415,34 @@ export function buildBuildings(
     }
     if (opts.clipRect) sealStreamedFootprint(buckets.matte, footprint, height, shade(color, 0.82), opts.clipRect);
     if (opts.detail === "overview") {
-      buildTier(buckets, bucket, footprint, 0, height, color, undefined, mappedRoofColor ?? undefined, b.roofShape, coveredWalls.get(b.id));
+      buildTier(buckets, bucket, footprint, 0, height, color, undefined, mappedRoofColor ?? undefined, b.roofShape, coveredWalls.get(b.id), true);
+      // Even in overview/distant LOD chunks, add roof parapet and mechanical crown
+      // so medium-distance buildings read as real architecture rather than flat boxes.
+      if (!b.roofShape || b.roofShape === "flat") {
+        const oc = centroidOf(footprint);
+        for (let i = 0; i < footprint.length; i++) {
+          const a = footprint[i]!;
+          const p = footprint[(i + 1) % footprint.length]!;
+          const el = Math.hypot(p[0] - a[0], p[1] - a[1]);
+          if (el < 2) continue;
+          const nrm = edgeOutward(a, p, oc);
+          pushBox(
+            buckets.matte,
+            (a[0] + p[0]) / 2 + nrm[0] * 0.15,
+            height + 0.42,
+            (a[1] + p[1]) / 2 + nrm[1] * 0.15,
+            el,
+            0.84,
+            0.3,
+            shade(color, 0.72),
+            tangentRy((p[0] - a[0]) / el, (p[1] - a[1]) / el),
+          );
+        }
+        const obb = footprintBBox(footprint);
+        if (supportsRoofFixture(footprint, oc[0], oc[1], 3.2, 3.2) && roofFixtureInChunk(opts.clipRect, oc[0], oc[1], 3.2, 3.2)) {
+          pushBox(buckets.matte, oc[0], height + 1.1, oc[1], Math.min(5.2, (obb.maxX - obb.minX) * 0.28), 2.2, Math.min(4.6, (obb.maxZ - obb.minZ) * 0.28), shade(color, 0.78));
+        }
+      }
       built++;
       continue;
     }
@@ -1221,7 +1478,9 @@ export function buildBuildings(
         doorGap = { ...bestEdge, w: DOOR_W, h: DOOR_H };
       }
     }
-    const authoredDoor = doorGap ? materials.storefronts?.get(b.id) : undefined;
+    const authoredDoor = doorGap && door
+      ? (materials.storefronts?.get(b.id) ?? materials.storefronts?.get(selectGbaStorefrontKey(b, door)))
+      : undefined;
 
     if (isAncestralHall) {
       // Grey-brick walls, a dark tile roof with a ridge, and a red lintel
@@ -1267,20 +1526,52 @@ export function buildBuildings(
     if (propHere) {
       const rnd = mulberry(hashStr(b.id));
       const bb = footprintBBox(footprint);
-      // Roof props: 1-2 AC boxes, + a water tank on towers.
+      // Roof props: GTA6-style rich rooftop life (AC units, elevator penthouses,
+      // helipads on tall office towers, rooftop pools/pergolas on commercial/apartments,
+      // solar water heaters on residential roofs, and aviation warning beacons).
       const flatRoof = !b.roofShape || b.roofShape === "flat";
-      const acN = flatRoof ? 1 + Math.floor(rnd() * 2) : 0;
+      const acN = flatRoof ? 2 + Math.floor(rnd() * 3) : 0;
       for (let i = 0; i < acN; i++) {
         const px = bb.minX + 3 + rnd() * Math.max(1, bb.maxX - bb.minX - 6);
         const pz = bb.minZ + 3 + rnd() * Math.max(1, bb.maxZ - bb.minZ - 6);
         if (supportsRoofFixture(footprint, px, pz, 2.4, 2.2) && roofFixtureInChunk(opts.clipRect, px, pz, 2.4, 2.2)) {
-          pushBox(buckets.matte, px, height + 0.6, pz, 2.2, 1.2, 2.0, 0x9a9d9e);
+          // Metallic HVAC chiller unit with top fan intake & twin exhaust ducts
+          pushBox(buckets.matte, px, height + 0.62, pz, 2.2, 1.24, 2.0, 0x9aa2a8);
+          pushBox(buckets.matte, px, height + 1.28, pz, 1.45, 0.14, 1.45, 0x454f58);
+          pushBox(buckets.matte, px - 0.5, height + 1.38, pz, 0.42, 0.16, 0.42, 0x2e363d);
+          pushBox(buckets.matte, px + 0.5, height + 1.38, pz, 0.42, 0.16, 0.42, 0x2e363d);
+        }
+      }
+      if (flatRoof && supportsRoofFixture(footprint, c[0], c[1], 5.6, 5.6) && roofFixtureInChunk(opts.clipRect, c[0], c[1], 5.6, 5.6)) {
+        if (isTower && b.kind === "office" && height >= 45) {
+          // Rooftop helipad pad + illuminated H marker + red aviation beacon + glowing Shenzhen crown ring
+          pushBox(buckets.matte, c[0], height + 0.18, c[1], 7.2, 0.36, 7.2, 0x3b444c);
+          pushBox(buckets.sign, c[0] - 1.1, height + 0.38, c[1], 0.38, 0.06, 2.8, 0xf7c844);
+          pushBox(buckets.sign, c[0] + 1.1, height + 0.38, c[1], 0.38, 0.06, 2.8, 0xf7c844);
+          pushBox(buckets.sign, c[0], height + 0.38, c[1], 2.2, 0.06, 0.38, 0xf7c844);
+          pushBox(buckets.sign, c[0] + 3.2, height + 1.45, c[1] + 3.2, 0.32, 0.32, 0.32, 0xff3b30);
+          // Rooftop illuminated corporate crown light bar (Shenzhen HSAE / Futian night skyline look)
+          const crownColor = rnd() > 0.5 ? 0xdff6ff : 0xffe9b5;
+          pushBox(buckets.sign, c[0], height + 1.05, c[1] - 3.3, 5.8, 0.55, 0.24, crownColor);
+          pushBox(buckets.sign, c[0], height + 1.05, c[1] + 3.3, 5.8, 0.55, 0.24, crownColor);
+        } else if (b.kind === "commercial" && height >= 16) {
+          // Rooftop sky-lounge pool + twin cooling tower mechanical plant
+          pushBox(buckets.matte, c[0], height + 0.22, c[1], 6.4, 0.44, 4.4, 0xd8cfc0);
+          pushBox(buckets.sign, c[0], height + 0.46, c[1], 5.4, 0.06, 3.4, 0x38b6ff);
+        } else if (b.kind === "residential") {
+          // Elevator machine room + rooftop solar water heater array & greenery planter
+          pushBox(buckets.matte, c[0] - 1.4, height + 1.15, c[1], 2.8, 2.3, 2.6, shade(color, 0.78));
+          pushBox(buckets.matte, c[0] + 1.8, height + 0.55, c[1], 2.2, 0.9, 1.4, 0x2c4257);
+          pushBox(buckets.matte, c[0] + 1.8, height + 0.35, c[1] + 1.8, 2.4, 0.65, 1.1, 0x4b7a47);
         }
       }
       if (isTower) {
         if (flatRoof && supportsRoofFixture(footprint, bb.minX + 4, bb.minZ + 4, 2.6, 2.6) &&
           roofFixtureInChunk(opts.clipRect, bb.minX + 4, bb.minZ + 4, 2.6, 2.6)) {
+          // Mechanical penthouse + twin cooling tower vents + steel telecom mast
           pushBox(buckets.matte, bb.minX + 4, height + 1.3, bb.minZ + 4, 2.4, 2.6, 2.4, 0x7e8a94);
+          pushBox(buckets.matte, bb.minX + 4, height + 2.75, bb.minZ + 4, 1.8, 0.3, 1.8, 0x4c5660);
+          pushBox(buckets.matte, bb.minX + 4, height + 4.4, bb.minZ + 4, 0.16, 3.2, 0.16, 0xb8c2cc);
         }
         // Keep roof equipment inside the mapped mass. We do not synthesize
         // smaller roof crowns without per-building source geometry.
@@ -1356,6 +1647,14 @@ export function buildBuildings(
               pushBox(buckets.matte, x + nx * 0.34, 2.88, z + nz * 0.34, bay * 0.82, 0.08, 0.9, shade(shopColor, 1.12), ry);
               for (const side of [-1, 1]) {
                 pushBox(buckets.matte, x + nx * 0.34 + tx * side * bay * 0.37, 2.48, z + nz * 0.34 + tz * side * bay * 0.37, 0.055, 0.78, 0.055, 0x554b42, ry);
+              }
+              // GTA6 / GBA projecting vertical neon blade sign on commercial facades
+              if (height >= 10 && j === 0) {
+                const neonColors = [0xff4d6d, 0x00e5ff, 0xffbe0b, 0x38b000, 0x9d4edd];
+                const neon = neonColors[(hashStr(b.id) + edge) % neonColors.length]!;
+                const bladeY = Math.min(height - 2.2, 6.4);
+                pushBox(buckets.matte, x + nx * 0.45, bladeY, z + nz * 0.45, 0.14, 2.6, 0.92, 0x1e2630, ry);
+                pushBox(buckets.sign, x + nx * 0.52, bladeY, z + nz * 0.52, 0.2, 2.35, 0.78, neon, ry);
               }
             }
           }

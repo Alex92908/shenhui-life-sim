@@ -22,6 +22,8 @@ import { chatReply, greetLine, memOf, scheduleOf } from "../../npc";
 import type { ChatAction, ChatOutcome, DayContext, MemMap, NpcMem } from "../../npc";
 import { addAccessory } from "../../figure";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
+import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideContacts";
+import { createGLTFLoader } from "./modelLoader";
 import type { SliceFixture, SliceRoad } from "../cityData";
 import { isElevatedRoad, roadWidth, sidewalkWidth } from "../render/roads";
 
@@ -167,6 +169,18 @@ export interface NpcActorState {
   position: Vec3Like;
 }
 
+export type NpcBrawlWeapon = "fist" | "knife" | "staff" | "pistol";
+
+export interface NpcBrawlEvent {
+  attackerName: string;
+  targetName: string;
+  weapon: NpcBrawlWeapon;
+  from: Vec3Like;
+  to: Vec3Like;
+  damage: number;
+  killed: boolean;
+}
+
 export interface NpcGroupOpts {
   scene: THREE.Scene;
   physics?: PhysicsWorld;
@@ -185,12 +199,44 @@ export interface NpcGroupOpts {
   playerName?: string;
   memories?: MemMap;
   onTalk?: (name: string, action: ChatAction, outcome: ChatOutcome) => void;
+  onBrawlHit?: (event: NpcBrawlEvent) => void;
+}
+
+export interface NpcCombatTarget {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  alive: boolean;
 }
 
 export interface NpcGroup {
   readonly actors: NpcActorState[];
   /** Stable live pedestrian positions for traffic yielding (no per-frame copy). */
   pedestrianPositions(): readonly Vec3Like[];
+  combatTargets(): NpcCombatTarget[];
+  hitNpc(id: string, damage: number, impulse: { x: number; z: number }): {
+    hit: boolean;
+    killed: boolean;
+    hp: number;
+    name: string;
+    position: Vec3Like;
+    retaliates: boolean;
+    loot?: { cash: number; weaponId?: string; weaponName?: string };
+  } | null;
+  /** GTA-style hijack of a nearby courier NPC's e-bike (<= maxDist m). */
+  hijackCourierScooter(playerPos: { x: number; z: number }, maxDist?: number): {
+    x: number;
+    z: number;
+    heading: number;
+    riderName: string;
+  } | null;
+  /** Pair two nearby NPCs into a live armed street duel (fist / knife / staff / pistol). */
+  startStreetBrawl(origin: Vec3Like, weapon?: NpcBrawlWeapon): { fighterA: string; fighterB: string; weapon: NpcBrawlWeapon } | null;
+  /** Cause nearby pedestrians to panic, dodge, and sprint away from gunfire/explosions/carjacking. */
+  triggerCombatPanic(origin: { x: number; z: number }, radius: number, isExplosion?: boolean): number;
   update(dt: number): void;
   nearest(pos: Vec3Like, radius: number): NpcActorState | null;
   talk(id: string, action: ChatAction): { reply: string; relDelta: number } | null;
@@ -223,10 +269,262 @@ interface LiveNpc {
   previousRoadNode: string | null;
   collisionBody?: ReturnType<PhysicsWorld["world"]["createRigidBody"]>;
   fall: { until: number; x: number; z: number; angle: number } | null;
+  hp: number;
+  deadUntil: number;
+  rival: LiveNpc | null;
+  brawlWeapon: NpcBrawlWeapon;
+  nextStrikeAt: number;
+  fleeUntil: number;
+  fleeDir: { x: number; z: number } | null;
+  courierScooter: THREE.Group | null;
+  courierBindings: ReturnType<typeof buildRideContacts> | null;
 }
 
-const WALK_SPEED = 1.4;
+const WALK_SPEED = 2.35;
+const COURIER_RIDE_SPEED = 4.6;
+const FLEE_SPEED = 4.6;
 const TALK_RADIUS = 2.5;
+
+const COURIER_SCOOTER_URL = "./models/vehicles/vino-scooter-street.glb";
+const COURIER_BRAND_COLORS = [0xfacc15, 0x0284c7, 0x16a34a] as const; // Meituan yellow, Eleme blue, Dingdong green
+let courierScooterPromise: Promise<THREE.Group | null> | null = null;
+
+function loadCourierScooterTemplate(): Promise<THREE.Group | null> {
+  if (!courierScooterPromise) {
+    const loader = createGLTFLoader();
+    courierScooterPromise = loader.loadAsync(COURIER_SCOOTER_URL).then((gltf) => {
+      const model = gltf.scene;
+      const sourceSize = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+      if (sourceSize.x > sourceSize.z * 1.12) model.rotation.y -= Math.PI / 2;
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const scale = 1.76 / Math.max(size.x, size.z, 0.01);
+      model.scale.multiplyScalar(scale);
+      const fitted = new THREE.Box3().setFromObject(model);
+      const center = fitted.getCenter(new THREE.Vector3());
+      model.position.set(-center.x, -fitted.min.y, -center.z);
+      model.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
+      });
+      const root = new THREE.Group();
+      root.add(model);
+      return root;
+    }).catch(() => null);
+  }
+  return courierScooterPromise;
+}
+
+/** Crisp PBR insulated food delivery box mounted on the rear rack of a courier e-bike. */
+function createCourierDeliveryBox(brandColor: number): THREE.Group {
+  const g = new THREE.Group();
+  const boxMat = new THREE.MeshStandardMaterial({ color: brandColor, roughness: 0.42, metalness: 0.08 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x181f29, roughness: 0.65, metalness: 0.25 });
+  const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const mainBox = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.44), boxMat);
+  mainBox.position.set(0, 0.23, 0);
+  mainBox.castShadow = true;
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.055, 0.46), trimMat);
+  lid.position.set(0, 0.445, 0);
+  const rack = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.04, 0.42), trimMat);
+  rack.position.set(0, 0.02, 0);
+  const reflectiveStripe = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.05, 0.45), stripeMat);
+  reflectiveStripe.position.set(0, 0.25, 0);
+  g.add(rack, mainBox, reflectiveStripe, lid);
+  return g;
+}
+
+/** Attach a courier safety helmet with visor onto the NPC's head bone. */
+function attachCourierHelmet(actorGroup: THREE.Object3D, brandColor: number): void {
+  const head = actorGroup.getObjectByName("mixamorig:Head") ?? actorGroup.getObjectByName("Head");
+  if (!head) return;
+  const helmet = new THREE.Group();
+  const shellMat = new THREE.MeshPhysicalMaterial({
+    color: brandColor,
+    roughness: 0.22,
+    metalness: 0.12,
+    clearcoat: 0.85,
+  });
+  const visorMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0b1220,
+    roughness: 0.08,
+    metalness: 0.45,
+    transparent: true,
+    opacity: 0.82,
+    clearcoat: 1.0,
+  });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.128, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), shellMat);
+  dome.position.set(0, 0.108, -0.005);
+  const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.126, 0.126, 0.068, 14, 1, true, -Math.PI * 0.34, Math.PI * 0.68), visorMat);
+  visor.position.set(0, 0.088, 0.015);
+  helmet.add(dome, visor);
+  head.add(helmet);
+}
+
+const STREET_SHIRT_PALETTE = [
+  0x1e293b, 0x0f766e, 0x991b1b, 0x1d4ed8, 0xd97706, 0x4f46e5, 0x374151, 0x047857, 0xbe123c, 0xf8fafc,
+];
+const STREET_PANTS_PALETTE = [
+  0x111827, 0x1f2937, 0x1e3a5f, 0x3f3f46, 0x292524, 0x334155, 0x44403c,
+];
+const STREET_SKIN_PALETTE = [0xf5d2b8, 0xeac09f, 0xddb08d, 0xc99672, 0xf9dcc4];
+const STREET_HAIR_PALETTE = [0x171717, 0x291e16, 0x3d2817, 0x523a28, 0x1e2430, 0x6b4f35];
+
+function hashName(name: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+/** Attach crisp, low-draw-call PBR street accessories & silhouette diversity
+ *  (8 distinct GBA street archetypes: tech coder, Central executive ponytail/tote,
+ *  streetwear cap/sunglasses, security guard peaked cap, engineer hi-vis vest + hard hat,
+ *  Cantonese tea-goer bucket hat, student headphones + backpack) so NPCs never look like clones. */
+function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gender: "male" | "female" = "male"): void {
+  const head = actorGroup.getObjectByName("mixamorig:Head") ?? actorGroup.getObjectByName("Head");
+  const spine = actorGroup.getObjectByName("mixamorig:Spine2") ?? actorGroup.getObjectByName("Spine2");
+  const archetype = seed % 8;
+  const accentColor = STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]!;
+  const hairCol = STREET_HAIR_PALETTE[(seed >> 11) % STREET_HAIR_PALETTE.length]!;
+
+  // Stronger vivid clothing tint so crowd outfits stand out clearly from the player protagonist
+  const outfitColor = new THREE.Color(accentColor);
+  const pantsColor = new THREE.Color(STREET_PANTS_PALETTE[(seed >> 3) % STREET_PANTS_PALETTE.length]!);
+  actorGroup.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const m of mats) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std || !("color" in std)) continue;
+      const n = (std.name || child.name || "").toLowerCase();
+      if (/(top|shirt|torso|body|jacket|hoodie|sweater|cloth)/i.test(n)) {
+        std.color.lerp(outfitColor, 0.72);
+      } else if (/(bottom|pant|jean|trouser|short|leg)/i.test(n)) {
+        std.color.lerp(pantsColor, 0.65);
+      }
+    }
+  });
+
+  // Female / long-hair silhouette (ponytail or high bun)
+  if (head && (gender === "female" || archetype === 1)) {
+    const hairMat = new THREE.MeshStandardMaterial({ color: hairCol, roughness: 0.78 });
+    if (seed % 2 === 0) {
+      const pony = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.22, 6, 10), hairMat);
+      pony.position.set(0, 0.04, -0.14);
+      pony.rotation.x = 0.28;
+      head.add(pony);
+    } else {
+      const bun = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), hairMat);
+      bun.position.set(0, 0.16, -0.09);
+      head.add(bun);
+    }
+  }
+
+  // Archetype 2 & 3: Aviator sunglasses
+  if (head && (archetype === 2 || archetype === 3 || archetype === 7)) {
+    const glasses = new THREE.Group();
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x11161d, metalness: 0.7, roughness: 0.25 });
+    const lensMat = new THREE.MeshPhysicalMaterial({ color: 0x060b12, roughness: 0.08, metalness: 0.55, clearcoat: 1.0 });
+    for (const sx of [-0.036, 0.036]) {
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.014), lensMat);
+      lens.position.set(sx, 0.085, 0.098);
+      glasses.add(lens);
+    }
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.012), frameMat);
+    bridge.position.set(0, 0.092, 0.102);
+    glasses.add(bridge);
+    head.add(glasses);
+  }
+
+  // Archetype 2: Streetwear baseball cap; Archetype 3: Security peaked cap; Archetype 4: Engineer yellow hard hat; Archetype 5: Bucket hat
+  if (head && archetype === 2) {
+    const capMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.65, metalness: 0.05 });
+    const cap = new THREE.Group();
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.108, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
+    crown.position.set(0, 0.118, -0.006);
+    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.012, 0.095), capMat);
+    brim.position.set(0, 0.128, 0.092);
+    brim.rotation.x = 0.08;
+    cap.add(crown, brim);
+    head.add(cap);
+  } else if (head && archetype === 3) {
+    // Security / patrol peaked cap with gold emblem
+    const navyMat = new THREE.MeshStandardMaterial({ color: 0x0f223d, roughness: 0.55 });
+    const badgeMat = new THREE.MeshStandardMaterial({ color: 0xf4c430, metalness: 0.85, roughness: 0.25 });
+    const cap = new THREE.Group();
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.10, 0.065, 14), navyMat);
+    top.position.set(0, 0.155, 0);
+    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.012, 0.095), new THREE.MeshStandardMaterial({ color: 0x0a0d12, roughness: 0.2 }));
+    brim.position.set(0, 0.125, 0.095);
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.028, 0.012), badgeMat);
+    badge.position.set(0, 0.158, 0.104);
+    cap.add(top, brim, badge);
+    head.add(cap);
+  } else if (head && archetype === 4) {
+    // Construction / utility engineer yellow safety hard hat
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.28, metalness: 0.12 });
+    const hat = new THREE.Group();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.122, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hatMat);
+    dome.position.set(0, 0.115, 0);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.014, 16), hatMat);
+    brim.position.set(0, 0.118, 0.015);
+    hat.add(dome, brim);
+    head.add(hat);
+  } else if (head && archetype === 5) {
+    // Cantonese sun / bucket hat
+    const bucketMat = new THREE.MeshStandardMaterial({ color: 0xd6c7ae, roughness: 0.8 });
+    const hat = new THREE.Group();
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.112, 0.08, 14), bucketMat);
+    crown.position.set(0, 0.145, 0);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.172, 0.012, 16), bucketMat);
+    brim.position.set(0, 0.115, 0);
+    hat.add(crown, brim);
+    head.add(hat);
+  } else if (head && archetype === 7) {
+    // Over-ear wireless headphones
+    const hpMat = new THREE.MeshStandardMaterial({ color: 0x181c24, roughness: 0.35, metalness: 0.6 });
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.012, 8, 18, Math.PI), hpMat);
+    band.position.set(0, 0.095, 0);
+    head.add(band);
+    for (const sx of [-0.105, 0.105]) {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.024, 12), hpMat);
+      cup.rotation.z = Math.PI / 2;
+      cup.position.set(sx, 0.068, 0);
+      head.add(cup);
+    }
+  }
+
+  // Torso vests & bags
+  if (spine && archetype === 4) {
+    // Hi-vis fluorescent neon safety vest
+    const vestMat = new THREE.MeshStandardMaterial({ color: 0xbef264, emissive: new THREE.Color(0x4d7c0f), emissiveIntensity: 0.25, roughness: 0.55 });
+    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.42, 0.23), vestMat);
+    vest.position.set(0, 0.02, 0);
+    spine.add(vest);
+  } else if (spine && (archetype === 0 || archetype === 6 || archetype === 7)) {
+    // Commuter backpack (varied colors)
+    const packMat = new THREE.MeshStandardMaterial({
+      color: archetype === 0 ? 0x1e2530 : archetype === 6 ? 0x991b1b : 0x0f766e,
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.13), packMat);
+    pack.position.set(0, 0.04, -0.155);
+    spine.add(pack);
+  } else if (spine && archetype === 1) {
+    // Executive crossbody tote bag
+    const toteMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.48, metalness: 0.15 });
+    const tote = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.24), toteMat);
+    tote.position.set(0.21, -0.14, 0.02);
+    spine.add(tote);
+  }
+}
 
 export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   const dayCtx: DayContext = { day: 1, cityKey: "sz", playerName: opts.playerName ?? "小文" };
@@ -237,32 +535,53 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   let localCrossings: [number, number][] = [];
 
   const rigs = opts.rigs && opts.rigs.length > 0 ? opts.rigs : [opts.rig];
+  const femaleRig = rigs.find((r) => r.variant === "athletic_man" || r.variant === "michelle");
+  const maleRig = rigs.find((r) => r.variant !== "athletic_man" && r.variant !== "michelle") ?? rigs[0]!;
+  let femaleModelCount = 0;
   for (let i = 0; i < opts.cast.length; i++) {
     const entry = opts.cast[i]!;
     const npc = entry.npc;
     const gender = npc.gender ?? "male";
-    const wantedVariant = gender === "female" ? "michelle" : "remy";
-    const rig = rigs.find((candidate) => candidate.variant === wantedVariant) ?? rigs[i % rigs.length]!;
+    const seed = hashName(npc.name + ":" + i);
+    // Use the real female GLB model for female NPCs like 小美 (capped at 4 instances for 60+ FPS hygiene)
+    const useFemaleRig = gender === "female" && Boolean(femaleRig) && femaleModelCount < 4;
+    if (useFemaleRig) femaleModelCount++;
+    const rig = useFemaleRig ? femaleRig! : maleRig;
+    const isCourier = entry.role === "courier" || /外卖|骑手|跑腿/.test(npc.job);
+    const courierBrandColor = COURIER_BRAND_COLORS[seed % COURIER_BRAND_COLORS.length]!;
     const actor = rig.createActor({
-      shirt: npc.shirt,
-      pants: npc.pants,
+      shirt: isCourier ? (npc.shirt ?? courierBrandColor) : (npc.shirt ?? STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]),
+      pants: npc.pants ?? STREET_PANTS_PALETTE[(seed >> 3) % STREET_PANTS_PALETTE.length],
       faceSeed: npc.name,
       accessory: npc.accessory,
       gender,
-      build: npc.build,
-      height: npc.height,
-      skinTone: npc.skinTone,
-      hairColor: npc.hairColor,
+      build: npc.build ?? (["slim", "average", "broad", "heavy"] as const)[(seed >> 5) % 4],
+      height: npc.height ?? (0.89 + ((seed >> 7) % 19) * 0.01),
+      skinTone: npc.skinTone ?? STREET_SKIN_PALETTE[(seed >> 9) % STREET_SKIN_PALETTE.length],
+      hairColor: npc.hairColor ?? STREET_HAIR_PALETTE[(seed >> 11) % STREET_HAIR_PALETTE.length],
       faceStyle: npc.faceStyle,
       hairStyle: npc.hairStyle,
     });
     // The GLB actor applies outfit colors and accessories too; primitive
     // fallback actors still use the shared 1.0 accessory builder here.
     if (!actor.isGlb) addAccessory(actor.group, npc.accessory);
+    else if (isCourier) attachCourierHelmet(actor.group, courierBrandColor);
+    else attachStreetAccessories(actor.group, seed, gender);
     actor.group.position.set(entry.home.x, 0, entry.home.z);
     // The shopkeeper faces out of the shop, toward the counter.
     if (entry.role === "shopkeeper") actor.setFacing(Math.PI);
     opts.scene.add(actor.group);
+    let courierScooter: THREE.Group | null = null;
+    if (isCourier) {
+      const scooterRoot = new THREE.Group();
+      scooterRoot.name = `courier-ebike-${npc.name}`;
+      scooterRoot.position.set(entry.home.x, 0, entry.home.z);
+      const deliveryBox = createCourierDeliveryBox(courierBrandColor);
+      deliveryBox.position.set(0, 0.72, -0.58);
+      scooterRoot.add(deliveryBox);
+      opts.scene.add(scooterRoot);
+      courierScooter = scooterRoot;
+    }
     const agentId = entry.role === "shopkeeper" ? null : opts.crowd?.addAgent(entry.home.x, entry.home.z) ?? null;
     const person: LiveNpc = {
       entry,
@@ -280,7 +599,30 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       headBaseRotation: null,
       previousRoadNode: null,
       fall: null,
+      hp: 100,
+      deadUntil: 0,
+      rival: null,
+      brawlWeapon: "fist",
+      nextStrikeAt: 0,
+      fleeUntil: 0,
+      fleeDir: null,
+      courierScooter,
+      courierBindings: null,
     };
+    if (courierScooter) {
+      const targetRoot = courierScooter;
+      targetRoot.add(actor.group);
+      actor.group.position.set(0, 0, 0);
+      actor.group.rotation.y = 0;
+      void loadCourierScooterTemplate().then((tpl) => {
+        if (!tpl || !targetRoot.parent) return;
+        const clone = tpl.clone(true);
+        targetRoot.add(clone);
+        targetRoot.updateMatrixWorld(true);
+        const scooterModel = clone.children[0] ?? clone;
+        person.courierBindings = buildRideContacts(targetRoot, scooterModel, "电动车");
+      });
+    }
     live.push(person);
     if (opts.physics) {
       const { rapier, world } = opts.physics;
@@ -318,7 +660,13 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     if (role === "shopkeeper") return null;
     if (localNetworkMode && localNodes.size) {
       const currentKey = nearestRoadNode(n.pos);
-      const options = currentKey ? [...(localNodes.get(currentKey)?.neighbors ?? [])] : [];
+      const currentNode = currentKey ? localNodes.get(currentKey) : undefined;
+      const distToNode = currentNode ? Math.hypot(currentNode.point.x - n.pos.x, currentNode.point.z - n.pos.z) : Infinity;
+      // If the NPC is far from the nearest sidewalk node, walk to that node first
+      if (currentNode && distToNode > 3.5) {
+        return { ...currentNode.point };
+      }
+      const options = currentNode ? [...currentNode.neighbors] : [];
       const forward = options.filter((key) => key !== n.previousRoadNode);
       const pool = forward.length ? forward : options;
       const nextKey = pool[Math.floor(Math.random() * pool.length)];
@@ -326,22 +674,36 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         n.previousRoadNode = currentKey;
         return { ...localNodes.get(nextKey)!.point };
       }
-      return null;
+      // Disconnected node fallback: pick any other node within 12–65m so the NPC never freezes
+      const nearbyNodes = [...localNodes.entries()].filter(([k, node]) => {
+        if (k === currentKey) return false;
+        const d = Math.hypot(node.point.x - n.pos.x, node.point.z - n.pos.z);
+        return d >= 8 && d <= 65;
+      });
+      if (nearbyNodes.length > 0) {
+        const chosen = nearbyNodes[Math.floor(Math.random() * nearbyNodes.length)]!;
+        n.previousRoadNode = currentKey;
+        return { ...chosen[1].point };
+      }
     }
     if (role === "guard" || role === "commuter" || role === "courier") {
-      if (wps.length === 0) return null;
-      const next = wps[n.waypointIdx % wps.length]!;
-      n.waypointIdx += 1;
-      return { ...next };
+      if (wps.length > 0) {
+        const next = wps[n.waypointIdx % wps.length]!;
+        n.waypointIdx += 1;
+        if (Math.hypot(next.x - n.pos.x, next.z - n.pos.z) > 1.5) {
+          return { ...next };
+        }
+      }
     }
-    // Wanderer: a random nearby point (Recast randomPointNear when present).
+    // Wanderer or fallback: a random nearby point (Recast randomPointNear when present).
     if (opts.nav) {
       const p = opts.nav.randomPointNear(n.pos.x, n.pos.z, 30);
-      if (p) return { x: p[0], y: 0, z: p[1] };
-      return null; // off-mesh here — stay put, retry next dwell
+      if (p && Math.hypot(p[0] - n.pos.x, p[1] - n.pos.z) > 1.5) {
+        return { x: p[0], y: 0, z: p[1] };
+      }
     }
     const a = Math.random() * Math.PI * 2;
-    const r = 8 + Math.random() * 20;
+    const r = 8 + Math.random() * 18;
     return { x: n.pos.x + Math.cos(a) * r, y: 0, z: n.pos.z + Math.sin(a) * r };
   };
 
@@ -355,6 +717,171 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   const pedestrianPositions = live.map((n) => n.pos);
   const group: NpcGroup = {
     pedestrianPositions() { return pedestrianPositions; },
+    combatTargets() {
+      const nowMs = performance.now();
+      return live.map((n) => ({
+        id: n.entry.npc.name,
+        name: n.entry.npc.name,
+        x: n.pos.x,
+        y: opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0,
+        z: n.pos.z,
+        hp: n.hp,
+        alive: n.deadUntil <= nowMs,
+      }));
+    },
+    hitNpc(id: string, damage: number, impulse: { x: number; z: number }) {
+      const n = live.find((item) => item.entry.npc.name === id);
+      if (!n) return null;
+      const nowMs = performance.now();
+      if (n.deadUntil > nowMs) return null;
+      n.hp = Math.max(0, n.hp - Math.max(1, damage));
+      const killed = n.hp <= 0;
+      const pushScale = killed ? 6.4 : 3.5;
+      const len = Math.hypot(impulse.x, impulse.z) || 1;
+      const dx = impulse.x / len;
+      const dz = impulse.z / len;
+      const durationMs = killed ? 16_000 : 1_800;
+      n.fall = {
+        until: nowMs + durationMs,
+        x: dx * pushScale,
+        z: dz * pushScale,
+        angle: Math.sign(dx * Math.cos(n.actor.group.rotation.y) - dz * Math.sin(n.actor.group.rotation.y)) || 1,
+      };
+      if (killed) {
+        n.deadUntil = nowMs + durationMs;
+      } else {
+        // Surviving civilians immediately flee away from the attacker
+        n.fleeUntil = nowMs + 10_000;
+        n.fleeDir = { x: dx, z: dz };
+      }
+      n.target = null;
+      n.lastSpeed = 0;
+      const groundY = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
+      let loot: { cash: number; weaponId?: string; weaponName?: string } | undefined;
+      if (killed) {
+        const cash = n.entry.role === "guard" ? 180 + Math.floor(Math.random() * 140)
+          : n.entry.role === "courier" ? 65 + Math.floor(Math.random() * 85)
+          : 45 + Math.floor(Math.random() * 135);
+        let weaponId: string | undefined;
+        let weaponName: string | undefined;
+        if (n.entry.role === "guard") {
+          weaponId = Math.random() < 0.55 ? "pistol_9mm" : "taser_gun";
+          weaponName = weaponId === "pistol_9mm" ? "9mm 战术手枪" : "高压战术电击枪";
+        } else if (n.brawlWeapon === "pistol") {
+          weaponId = "pistol_9mm";
+          weaponName = "9mm 战术手枪";
+        } else if (n.brawlWeapon === "knife") {
+          weaponId = "butterfly_knives";
+          weaponName = "佛山咏春八斩刀";
+        } else if (n.brawlWeapon === "staff") {
+          weaponId = "dragon_pole";
+          weaponName = "少林齐眉长棍";
+        } else if (Math.random() < 0.25) {
+          weaponId = "smg_mp5";
+          weaponName = "MP5 战术冲锋枪";
+        }
+        loot = { cash, weaponId, weaponName };
+      }
+      return {
+        hit: true,
+        killed,
+        hp: n.hp,
+        name: n.entry.npc.name,
+        position: { x: n.pos.x, y: groundY + 1.0, z: n.pos.z },
+        retaliates: !killed && (n.entry.role === "guard" || Math.random() < 0.45),
+        loot,
+      };
+    },
+    hijackCourierScooter(playerPos: { x: number; z: number }, maxDist = 5.2) {
+      const nowMs = performance.now();
+      let best: LiveNpc | null = null;
+      let bestD = maxDist;
+      for (const n of live) {
+        if (!n.courierScooter || n.deadUntil > nowMs) continue;
+        const d = Math.hypot(n.pos.x - playerPos.x, n.pos.z - playerPos.z);
+        if (d < bestD) {
+          bestD = d;
+          best = n;
+        }
+      }
+      if (!best || !best.courierScooter) return null;
+      const x = best.pos.x;
+      const z = best.pos.z;
+      const heading = Math.PI / 2 - best.courierScooter.rotation.y;
+      opts.scene.add(best.actor.group);
+      best.actor.group.position.set(x, opts.groundHeight?.(x, z) ?? 0, z);
+      best.actor.group.rotation.y = best.courierScooter.rotation.y;
+      opts.scene.remove(best.courierScooter);
+      best.courierScooter = null;
+      best.courierBindings = null;
+      best.actor.setBikePedaling(0);
+      // Knock the courier off and send them running in panic
+      const outX = Math.cos(heading + Math.PI / 2);
+      const outZ = Math.sin(heading + Math.PI / 2);
+      best.pos.x += outX * 1.4;
+      best.pos.z += outZ * 1.4;
+      best.fleeUntil = nowMs + 12_000;
+      best.fleeDir = { x: outX, z: outZ };
+      best.target = null;
+      return { x, z, heading, riderName: best.entry.npc.name };
+    },
+    startStreetBrawl(origin: Vec3Like, weapon?: NpcBrawlWeapon) {
+      const nowMs = performance.now();
+      const candidates = live
+        .filter((n) => n.entry.role !== "shopkeeper" && n.deadUntil <= nowMs && !n.fall)
+        .sort(
+          (a, b) =>
+            Math.hypot(a.pos.x - origin.x, a.pos.z - origin.z) -
+            Math.hypot(b.pos.x - origin.x, b.pos.z - origin.z),
+        );
+      if (candidates.length < 2) return null;
+      const a = candidates[0]!;
+      const b = candidates[1]!;
+      const pool: readonly NpcBrawlWeapon[] = ["fist", "knife", "staff", "pistol"];
+      const chosen = weapon ?? pool[Math.floor(Math.random() * pool.length)]!;
+      // Place the two fighters near the player so the street duel is immediately visible
+      const groundY = opts.groundHeight?.(origin.x + 4, origin.z + 4) ?? 0;
+      if (Math.hypot(a.pos.x - origin.x, a.pos.z - origin.z) > 25) {
+        a.pos.x = origin.x + 4.5;
+        a.pos.z = origin.z + 3.0;
+        a.pos.y = groundY;
+      }
+      const sep = chosen === "pistol" ? 7.5 : 2.6;
+      b.pos.x = a.pos.x + sep;
+      b.pos.z = a.pos.z;
+      b.pos.y = opts.groundHeight?.(b.pos.x, b.pos.z) ?? groundY;
+      a.hp = 100;
+      b.hp = 100;
+      a.rival = b;
+      b.rival = a;
+      a.brawlWeapon = chosen;
+      b.brawlWeapon = chosen;
+      a.nextStrikeAt = nowMs + 400;
+      b.nextStrikeAt = nowMs + 950;
+      return { fighterA: a.entry.npc.name, fighterB: b.entry.npc.name, weapon: chosen };
+    },
+    triggerCombatPanic(origin: { x: number; z: number }, radius: number, isExplosion = false): number {
+      const nowMs = performance.now();
+      let panicked = 0;
+      for (const n of live) {
+        if (n.deadUntil > nowMs || n.entry.role === "shopkeeper") continue;
+        const dx = n.pos.x - origin.x;
+        const dz = n.pos.z - origin.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > radius) continue;
+        const len = dist > 0.1 ? dist : 1;
+        const jitter = (Math.random() - 0.5) * 0.7;
+        const cosJ = Math.cos(jitter);
+        const sinJ = Math.sin(jitter);
+        const ux = dx / len;
+        const uz = dz / len;
+        n.fleeDir = { x: ux * cosJ - uz * sinJ, z: ux * sinJ + uz * cosJ };
+        n.fleeUntil = nowMs + (isExplosion ? 12_500 : 8_000) + Math.random() * 3_500;
+        n.target = null;
+        panicked++;
+      }
+      return panicked;
+    },
     get actors(): NpcActorState[] {
       return live.map((n) => ({
         id: n.entry.npc.name,
@@ -387,9 +914,62 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         if (n.fall) {
           n.fall = null;
+          if (n.deadUntil > 0 && n.deadUntil <= nowMs) {
+            n.deadUntil = 0;
+            n.hp = 100;
+          }
           n.dwellUntil = nowMs + 350;
           actorGroup.rotation.z = 0;
           n.collisionBody?.setEnabled(true);
+        }
+        // --- NPC-vs-NPC street brawl / armed duel AI ---
+        if (n.rival) {
+          const opp = n.rival;
+          if (opp.deadUntil > nowMs || opp.hp <= 0) {
+            n.rival = null;
+          } else {
+            const rdx = opp.pos.x - n.pos.x;
+            const rdz = opp.pos.z - n.pos.z;
+            const rdist = Math.hypot(rdx, rdz) || 0.001;
+            const idealRange = n.brawlWeapon === "pistol" ? 7.0 : n.brawlWeapon === "staff" ? 2.4 : 1.7;
+            n.actor.setFacing(Math.atan2(rdx, rdz));
+            if (rdist > idealRange + 0.4) {
+              const chase = 2.6 * dt;
+              n.pos.x += (rdx / rdist) * chase;
+              n.pos.z += (rdz / rdist) * chase;
+              n.lastSpeed = 2.6;
+              n.actor.setState("run");
+            } else {
+              n.lastSpeed = 0;
+              n.actor.setState("idle");
+              if (nowMs >= n.nextStrikeAt && !opp.fall) {
+                n.nextStrikeAt = nowMs + (n.brawlWeapon === "pistol" ? 900 : 1150) + Math.random() * 400;
+                const dmg = n.brawlWeapon === "pistol" ? 30 : n.brawlWeapon === "knife" ? 26 : n.brawlWeapon === "staff" ? 24 : 18;
+                const res = group.hitNpc(opp.entry.npc.name, dmg, { x: rdx, z: rdz });
+                const fromY = (opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0) + 1.05;
+                if (res) {
+                  opts.onBrawlHit?.({
+                    attackerName: n.entry.npc.name,
+                    targetName: opp.entry.npc.name,
+                    weapon: n.brawlWeapon,
+                    from: { x: n.pos.x, y: fromY, z: n.pos.z },
+                    to: res.position,
+                    damage: dmg,
+                    killed: res.killed,
+                  });
+                  if (res.killed) {
+                    n.rival = null;
+                    opp.rival = null;
+                  }
+                }
+              }
+            }
+            const gy = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
+            n.actor.group.position.set(n.pos.x, gy, n.pos.z);
+            n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: gy + 0.79, z: n.pos.z });
+            n.actor.update(dt);
+            continue;
+          }
         }
         // --- movement ---
         if (!localNetworkMode && n.agentId !== null && opts.crowd) {
@@ -408,6 +988,14 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             n.target = null;
             n.dwellUntil = nowMs + (localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
           }
+        } else if (n.fleeUntil > nowMs && n.fleeDir) {
+          // GTA-style panic sprint away from threat (gunfire / explosion / carjacking)
+          const step = FLEE_SPEED * dt;
+          n.pos.x += n.fleeDir.x * step;
+          n.pos.z += n.fleeDir.z * step;
+          n.lastSpeed = FLEE_SPEED;
+          n.actor.setFacing(Math.atan2(n.fleeDir.x, n.fleeDir.z));
+          n.actor.setState("run");
         } else if (n.target) {
           // Kinematic fallback (no Crowd yet): straight line at 1.4 m/s.
           const dx = n.target.x - n.pos.x;
@@ -419,7 +1007,8 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           if (!crossingOpen) {
             n.lastSpeed = 0;
           } else {
-          const step = WALK_SPEED * dt;
+          const moveSpeed = n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED;
+          const step = moveSpeed * dt;
           if (d <= Math.max(step, 0.4)) {
             n.pos.x = n.target.x; n.pos.y = n.target.y; n.pos.z = n.target.z;
             n.target = null;
@@ -428,7 +1017,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           } else {
             n.pos.x += (dx / d) * step;
             n.pos.z += (dz / d) * step;
-            n.lastSpeed = WALK_SPEED;
+            n.lastSpeed = moveSpeed;
             n.actor.setFacing(Math.atan2(dx, dz));
           }
           }
@@ -448,12 +1037,15 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             },
           );
           if (block) {
-            n.pos.x = beforeX; n.pos.z = beforeZ;
+            // Sidestep laterally around parked cars instead of freezing in place
+            const mLen = Math.hypot(moveX, moveZ) || 1;
+            const sideSign = (n.entry.npc.name.charCodeAt(0) % 2 === 0 ? 1 : -1);
+            n.pos.x = beforeX + (-moveZ / mLen) * sideSign * 0.55;
+            n.pos.z = beforeZ + (moveX / mLen) * sideSign * 0.55;
             n.lastSpeed = 0;
-            if (localNetworkMode) {
-              n.target = null;
-              n.dwellUntil = nowMs + 360;
-            }
+            n.target = null;
+            n.previousRoadNode = null;
+            n.dwellUntil = nowMs + 220;
           }
         }
         // --- pick the next destination when idle (after a dwell) ---
@@ -462,11 +1054,39 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           if (next) setTarget(n, next);
         }
         // --- animation + placement ---
-        n.actor.setState(n.lastSpeed > 0.1 ? "walk" : "idle");
+        const isFleeing = n.fleeUntil > nowMs && Boolean(n.fleeDir);
         const groundY = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
-        n.actor.group.position.set(n.pos.x, groundY, n.pos.z);
+        let seatAlign: (() => void) | undefined;
+        if (n.courierScooter) {
+          // Transfer any world yaw written by setFacing() onto the scooter root, keeping rider local yaw = 0
+          if (Math.abs(n.actor.group.rotation.y) > 1e-4) {
+            n.courierScooter.rotation.y = n.actor.group.rotation.y;
+            n.actor.group.rotation.y = 0;
+          }
+          if (n.actor.group.parent !== n.courierScooter) {
+            n.courierScooter.add(n.actor.group);
+            n.actor.group.position.set(0, 0, 0);
+            n.actor.group.rotation.y = 0;
+          }
+          n.courierScooter.position.set(n.pos.x, groundY, n.pos.z);
+          n.courierScooter.updateMatrixWorld(true);
+          if (n.courierBindings?.contacts && n.courierBindings.seat) {
+            const contacts = sampleRideContacts(n.courierBindings.contacts);
+            const seat = n.courierBindings.seat;
+            n.actor.setBikePedaling(1, "电动车", contacts);
+            seatAlign = () => alignRideSeat(n.actor.group, seat);
+          } else {
+            n.actor.setState("sit");
+            n.actor.group.position.set(0, 0.14, -0.18);
+          }
+        } else {
+          if (n.actor.group.parent !== opts.scene) opts.scene.add(n.actor.group);
+          n.actor.setBikePedaling(0);
+          n.actor.setState(isFleeing ? "run" : n.lastSpeed > 0.1 ? "walk" : "idle");
+          n.actor.group.position.set(n.pos.x, groundY, n.pos.z);
+        }
         n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: groundY + 0.79, z: n.pos.z });
-        n.actor.update(dt);
+        n.actor.update(dt, seatAlign);
         if (n.head) {
           if (nowMs < n.speakingUntil) {
             n.headBaseRotation ??= n.head.rotation.clone();
@@ -606,21 +1226,25 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       for (let i = 0; i < live.length; i++) {
         const n = live[i]!;
         if (n.entry.role === "shopkeeper") continue;
-        if (Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) > 460) {
-          const [, node] = ranked[(i * 7) % Math.min(ranked.length, 24)]!;
+        if (Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) > 135) {
+          const [, node] = ranked[(i * 5 + 2) % Math.min(ranked.length, 24)]!;
           n.pos.x = node.point.x; n.pos.y = node.point.y; n.pos.z = node.point.z;
-          n.actor.group.position.set(n.pos.x, 0, n.pos.z);
-          n.collisionBody?.setTranslation({ x: n.pos.x, y: (opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0) + 0.79, z: n.pos.z }, true);
+          const gy = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
+          n.actor.group.position.set(n.pos.x, gy, n.pos.z);
+          n.collisionBody?.setTranslation({ x: n.pos.x, y: gy + 0.79, z: n.pos.z }, true);
         }
         n.target = null;
         n.dwellUntil = 0;
         n.waypointIdx = 0;
+        const next = pickNextTarget(n);
+        if (next) setTarget(n, next);
       }
       return true;
     },
     dispose() {
       for (const n of live) {
         if (n.collisionBody) opts.physics?.world.removeRigidBody(n.collisionBody);
+        if (n.courierScooter) opts.scene.remove(n.courierScooter);
         opts.scene.remove(n.actor.group);
         n.actor.dispose();
       }

@@ -1964,14 +1964,15 @@ export const Actions = {
       await db.update(schema.players).set({ lastSeen: now }).where(eq(schema.players.id, args.playerId));
 
       const cutoff = new Date(now.getTime() - 15_000);
+      const aoiRadius = 150;
       const nearby = await db.select().from(schema.world2Presence).where(and(
         eq(schema.world2Presence.region, args.region),
         gte(schema.world2Presence.updatedAt, cutoff),
-        gte(schema.world2Presence.x, args.x - 260), lte(schema.world2Presence.x, args.x + 260),
-        gte(schema.world2Presence.z, args.z - 260), lte(schema.world2Presence.z, args.z + 260),
+        gte(schema.world2Presence.x, args.x - aoiRadius), lte(schema.world2Presence.x, args.x + aoiRadius),
+        gte(schema.world2Presence.z, args.z - aoiRadius), lte(schema.world2Presence.z, args.z + aoiRadius),
       )).orderBy(sql`(${schema.world2Presence.x} - ${args.x}) * (${schema.world2Presence.x} - ${args.x}) + (${schema.world2Presence.z} - ${args.z}) * (${schema.world2Presence.z} - ${args.z})`).limit(65);
       const relevant = nearby
-        .filter((p) => p.playerId !== args.playerId && Math.hypot(p.x - args.x, p.z - args.z) <= 260)
+        .filter((p) => p.playerId !== args.playerId && Math.hypot(p.x - args.x, p.z - args.z) <= aoiRadius)
         .slice(0, 64);
       const peers = relevant.length
         ? await db.select({ id: schema.players.id, name: schema.players.name, emoji: schema.players.emoji, color: schema.players.color, pub: schema.players.pub, banned: schema.players.banned })

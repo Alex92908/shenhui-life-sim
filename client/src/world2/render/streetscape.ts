@@ -5,6 +5,7 @@ import type { SliceCity, SliceFixture, SliceRoad, SliceStreetLine } from "../cit
 import { createCurbPlacement } from "./curbPlacement";
 import { findIntersections, polylineRibbon, roadWidth, sidewalkWidth } from "./roads";
 import { coverKind, surfaceCanvas } from "./surfaceKit";
+import { attachTidewaterGrassShader } from "./tidewaterGrass";
 
 const lampSpacingFor = (kind: string) => kind === "primary" ? 34 : kind === "secondary" ? 30 : 32;
 
@@ -86,7 +87,9 @@ export function createStreamedStreetBarriers(
     mesh.name = "mapped-hedge";
     matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
     mesh.instanceMatrix.needsUpdate = true;
-    mesh.castShadow = true;
+    // Hedges use high-poly shrub GLB (~1.8M tris across a dense district);
+    // skipping shadow-map passes on low shrubs eliminates millions of shadow tris.
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
     group.add(mesh);
   };
@@ -164,13 +167,13 @@ export function createStreamedStreetBarriers(
       if (kind === "wall") {
         add(kind, cx, 0.62, cz, length, 1.24, 0.24, yaw);
       } else if (kind === "hedge") {
-        const count = Math.max(1, Math.round(length / 1.4));
+        const count = Math.max(1, Math.round(length / 2.6));
         for (let n = 0; n <= count; n++) {
           const t = n / count;
           transform.position.set(ax + dx * t, 0, az + dz * t);
           transform.rotation.set(0, yaw + (n % 2) * 0.5, 0);
-          const width = 0.86 + (n % 3) * 0.08;
-          transform.scale.set(width, 0.92 + (n % 2) * 0.1, width);
+          const width = 1.28 + (n % 3) * 0.1;
+          transform.scale.set(width, 0.94 + (n % 2) * 0.1, width);
           transform.updateMatrix();
           hedgeMatrices.push(transform.matrix.clone());
         }
@@ -545,6 +548,31 @@ export function createStreetscape(
   const signalGroups: THREE.Group[] = [];
   const lampMat = new THREE.MeshStandardMaterial({ color: 0x30383b, metalness: 0.72, roughness: 0.42 });
   const lampHeadMat = new THREE.MeshStandardMaterial({ color: 0x374046, emissive: 0xffd992, emissiveIntensity: 0.03, metalness: 0.3, roughness: 0.35 });
+  const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4a8, transparent: true, opacity: 0, toneMapped: false });
+  const lampPoolCanvas = document.createElement("canvas");
+  lampPoolCanvas.width = 128;
+  lampPoolCanvas.height = 128;
+  const lampPoolCtx = lampPoolCanvas.getContext("2d");
+  if (lampPoolCtx) {
+    const grad = lampPoolCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    grad.addColorStop(0, "rgba(255, 224, 160, 0.55)");
+    grad.addColorStop(0.45, "rgba(255, 200, 120, 0.22)");
+    grad.addColorStop(1, "rgba(255, 180, 90, 0)");
+    lampPoolCtx.fillStyle = grad;
+    lampPoolCtx.fillRect(0, 0, 128, 128);
+  }
+  const lampPoolTex = new THREE.CanvasTexture(lampPoolCanvas);
+  lampPoolTex.colorSpace = THREE.SRGBColorSpace;
+  const lampPoolMat = new THREE.MeshBasicMaterial({
+    map: lampPoolTex,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  ownedMaterials.add(lampBulbMat);
+  ownedMaterials.add(lampPoolMat);
   const busSignMat = new THREE.MeshStandardMaterial({ color: 0x176d68, roughness: 0.56 });
   const concreteMat = new THREE.MeshStandardMaterial({ color: 0x8e918d, roughness: 0.92 });
   const soilMat = new THREE.MeshStandardMaterial({ color: 0x443a2c, roughness: 1 });
@@ -598,16 +626,17 @@ export function createStreetscape(
     const key = `${isWater ? "water" : pitch ? "pitch" : surfaceKey ?? (/sand|beach|bare_rock|scree|mud/i.test(kind) ? "sand" : /flowerbed|flower/i.test(kind) ? "flowerbed" : /scrub|shrub|heath/i.test(kind) ? "scrub" : /wood|forest|nature_reserve/i.test(kind) ? "forest" : /garden|park|grass|meadow|orchard|allotment|common|golf_course|cemetery|recreation_ground|village_green/i.test(kind) ? "green" : kind === "parking" || kind === "pedestrian_area" ? "concrete" : "land")}`;
     let material = groundMaterials.get(key);
     if (!material) {
+      const ck = isWater ? "water" : coverKind(key);
       material = new THREE.MeshStandardMaterial({
-        // OSM landuse areas can be hundreds of metres wide. Use subdued
-        // field and soil hues so they read as ground rather than giant flat
-        // green/yellow cards in the third-person view.
         color: isWater ? 0x4c8d9f : 0xffffff,
-        roughness: isWater ? 0.28 : 1,
-        metalness: isWater ? 0.12 : 0,
-        map: isWater ? surfaceCanvas("water") : surfaceCanvas(coverKind(key)),
+        roughness: isWater ? 0.22 : 0.92,
+        metalness: isWater ? 0.14 : 0,
+        map: surfaceCanvas(ck),
         side: THREE.DoubleSide,
       });
+      if (!isWater && (ck === "grass" || ck === "forest")) {
+        attachTidewaterGrassShader(material, ck === "forest" ? "forest" : key === "scrub" ? "scrub" : "meadow");
+      }
       groundMaterials.set(key, material);
       ownedMaterials.add(material);
     }
@@ -778,6 +807,9 @@ export function createStreetscape(
 
   }
 
+  const lampPoolGeo = new THREE.CircleGeometry(3.8, 18);
+  lampPoolGeo.rotateX(-Math.PI / 2);
+  ownedGeometries.add(lampPoolGeo);
   // Street lights follow the real OSM road lines and stay on mapped sidewalks.
   const roadsideLamps = mappedRoadLampPoints(city, junctions);
   for (const [lampIndex, position] of roadsideLamps.entries()) {
@@ -798,12 +830,17 @@ export function createStreetscape(
     head.name = "procedural-lamp-fallback";
     head.position.set(1.17, position.height - 0.18, 0);
     head.scale.set(0.51, 0.11, 0.24);
-    g.add(shaft, arm, head);
-    if (lampIndex % 4 === 0) {
+    const bulb = new THREE.Mesh(sphere(0.14, 10, 8), lampBulbMat);
+    bulb.position.set(1.17, position.height - 0.25, 0);
+    const pool = new THREE.Mesh(lampPoolGeo, lampPoolMat);
+    pool.position.set(1.17, 0.038, 0);
+    pool.renderOrder = 2;
+    g.add(shaft, arm, head, bulb, pool);
+    if (lampIndex % 2 === 0) {
       lampPoints.push({
         position: g.localToWorld(new THREE.Vector3(1.17, position.height - 0.24, 0)),
-        distance: position.height * 1.9,
-        color: 0xffe8cc,
+        distance: position.height * 2.2,
+        color: 0xffe6bf,
       });
     }
   }
@@ -856,7 +893,12 @@ export function createStreetscape(
       const head = new THREE.Mesh(box, lampHeadMat);
       head.position.set(0.88, 5.78, 0);
       head.scale.set(0.42, 0.11, 0.24);
-      g.add(shaft, arm, head);
+      const bulb = new THREE.Mesh(sphere(0.13, 10, 8), lampBulbMat);
+      bulb.position.set(0.88, 5.71, 0);
+      const pool = new THREE.Mesh(lampPoolGeo, lampPoolMat);
+      pool.position.set(0.88, 0.038, 0);
+      pool.renderOrder = 2;
+      g.add(shaft, arm, head, bulb, pool);
       lampPoints.push({ position: g.localToWorld(new THREE.Vector3(0.88, 5.65, 0)), distance: 10, color: 0xffd9a1 });
       continue;
     }
@@ -1132,23 +1174,27 @@ export function createStreetscape(
           }
         }
       }
-      const night = hour < 5.5 || hour >= 19 ? 1 : 0;
+      const night = hour < 6.2 || hour >= 17.8 ? 1 : 0;
       if (night !== lastNightState) {
         lastNightState = night;
-        lampHeadMat.emissiveIntensity = night * 1.25;
+        lampHeadMat.emissiveIntensity = night * 2.2;
+        lampBulbMat.opacity = night * 0.96;
+        lampPoolMat.opacity = night * 0.85;
       }
       const lampKey = focus ? `${Math.floor(focus.x / 8)},${Math.floor(focus.z / 8)}:${night}:${mapMode}:${exterior}` : "";
       if (lampKey !== lastLampKey) {
         lastLampKey = lampKey;
         const nearest = focus && night && exterior && !mapMode ? lampPoints.map((entry) => ({
           entry, square: (entry.position.x - focus.x) ** 2 + (entry.position.z - focus.z) ** 2,
-        })).filter(({ square }) => square <= 27 ** 2).sort((a, b) => a.square - b.square) : [];
+        })).filter(({ square }) => square <= 42 ** 2).sort((a, b) => a.square - b.square) : [];
         lampLights.forEach((light, index) => {
           const point = nearest[index]?.entry;
-          light.intensity = point ? 1.25 : 0;
+          // Three.js physical decay=2 at ~5.5 m lamp height needs ~22 cd to visibly
+          // cast warm golden light across the pavement, player, and passing cars.
+          light.intensity = point ? 22 : 0;
           if (!point) return;
           light.position.copy(point.position);
-          light.distance = point.distance;
+          light.distance = Math.max(28, point.distance);
           light.color.setHex(point.color);
         });
       }
@@ -1174,6 +1220,7 @@ export function createStreetscape(
       if (shelterTemplate) disposeLoadedObject(shelterTemplate);
       if (trafficSignalTemplate) disposeLoadedObject(trafficSignalTemplate);
       busStopAtlas.texture.dispose();
+      lampPoolTex.dispose();
       for (const geometry of ownedGeometries) geometry.dispose();
       for (const material of ownedMaterials) material.dispose();
     },

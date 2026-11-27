@@ -62,7 +62,17 @@ export function buildGreaterBayWorld(index: RegionWorldIndex, loadCell: (key: st
   group.name = "Greater Bay Area streamed backdrop";
   const cellSize = index.cellSizeM > 0 ? index.cellSizeM : CELL_M;
   const knownCells = new Set(index.cells);
-  const buildingMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, map: facadeMap ?? null, roughness: 0.92, flatShading: true, emissive: 0xbfc7d4, emissiveIntensity: 0.12 });
+  const buildingMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: facadeMap ?? null,
+    roughness: 0.78,
+    metalness: 0.12,
+    flatShading: true,
+    emissive: 0xffe2b8,
+    emissiveMap: facadeMap ?? null,
+    emissiveIntensity: 0.24,
+    side: THREE.DoubleSide,
+  });
   const roadMaterial = new THREE.MeshStandardMaterial({ color: 0x65686a, roughness: 0.95, side: THREE.DoubleSide });
   // Full-detail streaming keeps the base slice, active tile and edge-prefetch
   // neighbors alive during transitions. Avoid silently dropping masks when

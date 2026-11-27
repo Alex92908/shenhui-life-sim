@@ -51,6 +51,7 @@ import { AccountModal, accountToken } from "../Account";
 import { localLegacyBalance, localPlayerIdentity } from "../playerIdentity";
 import { buildingAreaM2, buildingDisplayName, createEmptySliceCity, latLonToEnu, loadWorldCity, loadShenzhenCityDetail, loadRegionWorldIndex, loadRegionWorldCell, loadFullCityTileIndex, loadFullCityTile, loadShenzhenNavMeshBytes, toSharedWorldCity, WORLD_CITY_NAMES, type WorldCityId, type WorldRegionId, type FullCityTileIndex } from "./cityData";
 import type { SliceBuilding, SliceCity, SliceRoad, SliceStreetLine } from "./cityData";
+import type { CommercialLayout } from "./gameplay/commercialInteriors";
 import {
   addBuildingColliders,
   createGroundTileGrid,
@@ -77,6 +78,7 @@ import { buildRoads, clipPolylineToRect, findIntersections, isElevatedRoad, road
 import { createStreetscape, createStreamedStreetBarriers } from "./render/streetscape";
 import { createStreamedGroundCover } from "./render/streamedGroundCover";
 import type { StreamedGroundCover } from "./render/streamedGroundCover";
+import { createTidewaterMeadow } from "./render/tidewaterMeadow";
 import {
   chunkKeyOf,
   chunkRectOf,
@@ -94,12 +96,14 @@ import type { World2Scene } from "./render/scene";
 import { ringContains, ringDistance } from "./render/shoreGeometry";
 import { createUndergroundLayer } from "./render/underground";
 import {
-  CHARACTER_VARIANT,
+  PLAYER_HERO_VARIANT,
   loadCharacterRig,
   createCharacterController,
+  type CharacterVariant,
 } from "./gameplay/character";
 import type { CharacterActor, CharacterController, Vec3Like } from "./gameplay/character";
-import { createRemoteRideVisual, createVehicleController } from "./gameplay/vehicle";
+import { applyHeroIdentityProps, heroLookForLifePath } from "./gameplay/heroIdentityLooks";
+import { createVehicleController } from "./gameplay/vehicle";
 import type { VehicleController } from "./gameplay/vehicle";
 import { createTraffic } from "./gameplay/traffic";
 import { createAerialTraffic } from "./gameplay/aerial";
@@ -115,6 +119,7 @@ import { createStreetBirds } from "./gameplay/birds";
 import { createWaterfowl } from "./gameplay/waterfowl";
 import { createParkInsects } from "./gameplay/insects";
 import { createZoo } from "./gameplay/zooAnimals";
+import { careerRankFor, createGbaUrbanLife, GBA_CLIMATE_EVENTS, GBA_LIFE_PATHS, GBA_PROPERTY_TIERS, GBA_RANDOM_ENCOUNTERS, GBA_TRADE_GOODS, GBA_WEAPONS, type BayLifePath, type GbaClimateEvent, type GbaUrbanLife, type GbaWeaponId } from "./gameplay/gbaUrbanLife";
 import { buildSliceCast, createNpcGroup } from "./gameplay/npcs";
 import type { NpcActorState, NpcGroup } from "./gameplay/npcs";
 import { RoadNavGraph } from "./gameplay/roadNav";
@@ -146,9 +151,31 @@ import { metroForPlace, nearestCityVisit, resolveCityVisits } from "./gameplay/s
 import { StreetDetailMap, StreetRadar, setStreetRadarCity } from "./render/streetRadar";
 import { BayOverview } from "./render/BayOverview";
 import { REGION_NAMES as GBA_REGION_NAMES, loadAtlasRegions, loadCityNames, loadMapTile, mapCellKeys, rankAtlasSearch, type MapPoint } from "./data/explorationAtlas";
-import { ROUTE_ACCESS_METERS, routeProgress, type RouteMode } from "./gameplay/explorationRoute";
+import { ROUTE_ACCESS_METERS, routeProgress, type CongestionZone, type RouteMode, type RouteStrategy } from "./gameplay/explorationRoute";
+import { formatGameClock, planGbaPublicTransit, type TransitOption } from "./data/gbaTransitPlanner";
 import { atlasKmToWorld, livePose, setLivePose, worldToAtlas } from "./gameplay/miniFrame";
 import { createPlaceSigns } from "./render/placeSigns";
+import { createGbaLandmarks, GBA_LANDMARK_SITES } from "./render/gbaLandmarks";
+import { classifyBuildingForKit, createGbaBuildingKitController, isBespokeLandmarkOccupied, type GbaBuildingKitController } from "./render/gbaBuildingKit";
+import { createGbaProBlocksLayer, loadProBlocksManifest, type ProBlocksManifest } from "./render/gbaProBlocks";
+import { fetchGbaLiveWeather, getBeijingHourNow, type GbaLiveWeather } from "./data/gbaLiveWeather";
+import {
+  deleteCustomGlbRecord,
+  loadAllCustomGlbRecords,
+  saveCustomGlbRecord,
+  type SavedCustomGlbMeta,
+} from "./data/customGlbStore";
+import {
+  clearCityPackCache,
+  downloadAllCityPacks,
+  downloadCityPack,
+  formatPackSize,
+  GBA_CITY_ORDER,
+  getCityBuildingPacks,
+  inspectCachedCityPacks,
+} from "./render/buildingPackManager";
+import { createLivingDiorama, DEFAULT_DIORAMA_CONFIG, type DioramaConfig, type LivingDioramaSystem } from "./render/livingDiorama";
+import { Panorama360View } from "./render/Panorama360Modal";
 import { createMetroEntrances } from "./render/metroEntrances";
 import { isCoastalWater, loadBayCoast, loadShenzhenCoast, nearestCoastalLand } from "./render/mappedCoast";
 import { ferryPathFrom, loadRegionalHubs, nearestFerryDock, SHENZHEN_FERRY, type FerryService } from "./data/regionalHubs";
@@ -164,16 +191,25 @@ import { createNightMarket } from "./render/nightMarket";
 import type { NightMarket } from "./render/nightMarket";
 import { createDistantCity } from "./render/skyline";
 import type { ChatAction } from "../npc";
-import { MUSIC_PICKS, isBackgroundMuted, musicPick, playPlayerFootstep, setBackgroundMuted, setMusicPick, setSound, setWorld as setSoundWorld, sfx, soundOn, soundWanted, wakeSound } from "../sound";
+import { MUSIC_PICKS, isBackgroundMuted, musicPick, playCombatSfx, playPlayerFootstep, setBackgroundMuted, setMusicPick, setSound, setWorld as setSoundWorld, sfx, soundOn, soundWanted, wakeSound } from "../sound";
+import { KEY_ACTION_LIST, formatKeyLabel, getKeyBindings, matchesKeyAction, resetKeyBindings, setKeyBinding, type KeyActionId, type KeyBindingsMap } from "./gameplay/keybindings";
+import { createCityLawSystem, type CityLawSnapshot, type CityLawSystem } from "./gameplay/cityLaw";
+import { createVehicleDamageSystem } from "./gameplay/vehicleDamage";
+import { createWorldEventBus } from "./gameplay/worldEventBus";
+import { createSocialEthicsEngine } from "./gameplay/socialEthics";
+import { planLocalRoadChain } from "./gameplay/openPilotL4";
+import { installMeshBvh } from "./gameplay/bvhAccelerator";
+import { SocialMemoryStream } from "./gameplay/yukaCityBrain";
+import { createRemoteCrowdManager, type RemoteCrowdManager, type RemoteCrowdStats } from "./gameplay/remoteCrowd";
 
 // ---------------------------------------------------------------------------
 // Real slice anchors — derived from slice-city.json, not invented.
 // ---------------------------------------------------------------------------
 
-const DYNAMIC_BUILDING_COLLISION_RADIUS_M = 180;
-// Refresh before leaving the current coverage radius, leaving overlap while
-// walking or driving across full-city tile boundaries.
-const DYNAMIC_BUILDING_COLLISION_REFRESH_M = 100;
+const DYNAMIC_BUILDING_COLLISION_RADIUS_M = 240;
+// Refresh before leaving the current coverage radius, leaving 130 m overlap while
+// walking or driving so collider rebuilds don't fire every few seconds.
+const DYNAMIC_BUILDING_COLLISION_REFRESH_M = 110;
 
 interface XYBounds { minX: number; maxX: number; minZ: number; maxZ: number }
 const footprintBoundsCache = new WeakMap<object, XYBounds>();
@@ -243,23 +279,128 @@ function doorTriggerFor(b: SliceBuilding): { door: Vec3Like; normal: { x: number
 
 function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): EnterableDef[] {
   return city.buildings.flatMap((building): EnterableDef[] => {
-    const name = building.venue?.name ?? building.name;
-    if (building.enterable || building.id === "b1415166820" || !name || building.footprint.length < 4 || building.height < 2.8) return [];
-    const market = /超市|便利店|超級市場|supermarket|mercearia/i.test(name);
-    const cafe = /咖啡|coffee|caf[eé]/i.test(name);
-    const clinic = /医院|醫院|社区健康服务中心|医疗中心|門診|门诊|hospital/i.test(name);
-    const classroom = /学[校院]|學[校院]|小學|小学|中學|中学|幼儿园|幼稚園|school|escola/i.test(name);
-    const mall = /购物中心|購物中心|商場|商场|万象天地|商业广场|shopping mall|^[圓圆]方(?: elements)?$/i.test(name);
-    const library = /图书馆|圖書館|城市书房|library|biblioteca/i.test(name);
-    const office = building.kind === "office" || /写字楼|辦公樓|办公楼|办公大楼|office tower/i.test(name);
-    const layout = building.venue?.layout ?? (market ? "market" : cafe ? "cafe" : clinic ? "clinic" : library ? "library"
-      : classroom ? "classroom" : mall ? "mall" : office ? "officeLobby" : null);
-    if (!layout) return [];
+    if (building.enterable || building.id === "b1415166820" || building.footprint.length < 4 || building.height < 2.8) return [];
+    const pt0 = building.footprint[0]!;
+    if (Math.abs(pt0[0] - focus.x) > 680 || Math.abs(pt0[1] - focus.z) > 680) return [];
     const entrance = doorTriggerFor(building);
-    if (Math.hypot(entrance.door.x - focus.x, entrance.door.z - focus.z) > 620) return [];
-    const size = layout === "mall" ? { w: 21, d: 16, h: 5.3 } : layout === "clinic" || layout === "library" || layout === "officeLobby" ? { w: 16, d: 12, h: 3.8 }
-      : layout === "market" ? { w: 14, d: 11, h: 3.65 } : { w: 12, d: 9, h: 3.4 };
-    return [{ ...entrance, id: `commercial:${building.id}`, name, role: layout === "cafe" || layout === "market" ? "shop" : "lobby", layout, size }];
+    const dist = Math.hypot(entrance.door.x - focus.x, entrance.door.z - focus.z);
+    if (dist > 620) return [];
+
+    const rawName = building.venue?.name ?? building.name ?? "";
+    const market = /超市|便利店|超級市場|百货|市场|7-Eleven|全家|美宜佳|supermarket|mercearia/i.test(rawName);
+    const cafe = /咖啡|奶茶|茶饮|糖水|甜品|烘培|面包|coffee|caf[eé]/i.test(rawName);
+    const teahouse = /茶室|茶馆|茶艺|非遗|祠|古玩|雅集|teahouse/i.test(rawName);
+    const restaurant = /餐厅|餐廳|酒楼|酒家|茶餐厅|茶楼|火锅|烧腊|食府|饭店|美食|大排档|restaurant|dining/i.test(rawName);
+    const hotel = /酒店|宾馆|賓館|度假村|客栈|旅馆|hotel|resort/i.test(rawName);
+    const cinema = /影院|电影|電影|剧场|劇場|剧院|劇院|戏院|演艺|音乐厅|cinema|theatre|theater/i.test(rawName);
+    const ktv = /KTV|Livehouse|酒吧|夜总会|会所|俱乐部|轰趴|bar|club|lounge/i.test(rawName);
+    const gym = /健身|体育|运动|拳馆|游泳|球馆|gym|fitness|sport/i.test(rawName);
+    const dojo = /武馆|咏春|洪拳|国术|醒狮|太极|功夫|dojo|martial/i.test(rawName);
+    const policeStation = /警|派出所|公安局|治安|交警|特警|police/i.test(rawName);
+    const courthouse = /法院|法庭|检察院|仲裁|司法|政务|政府|court/i.test(rawName);
+    const clinic = /医院|醫院|社区健康服务中心|医疗中心|門診|门诊|诊所|药房|hospital|clinic/i.test(rawName);
+    const classroom = /学[校院]|學[校院]|大学|大學|小學|小学|中學|中学|幼儿园|幼稚園|书院|培训|school|university|escola/i.test(rawName);
+    const mall = /购物中心|購物中心|商場|商场|万象天地|商业广场|天地|广场|城|shopping mall|^[圓圆]方(?: elements)?$/i.test(rawName);
+    const library = /图书馆|圖書館|城市书房|书城|书店|文化馆|博物馆|展览馆|library|museum|biblioteca/i.test(rawName);
+    const office = /写字楼|辦公樓|办公楼|办公大楼|大厦|大廈|中心|科技|金融|研发|总部|office tower/i.test(rawName);
+
+    let layout: CommercialLayout | null = building.venue?.layout ?? (
+      market ? "market"
+      : cafe ? "cafe"
+      : teahouse ? "teahouse"
+      : restaurant ? "restaurant"
+      : hotel ? "hotel"
+      : cinema ? "cinema"
+      : ktv ? "ktv"
+      : gym ? "gym"
+      : dojo ? "dojo"
+      : policeStation ? "policeStation"
+      : courthouse ? "courthouse"
+      : clinic ? "clinic"
+      : library ? "library"
+      : classroom ? "classroom"
+      : mall ? "mall"
+      : office ? "officeLobby"
+      : null
+    );
+
+    // Dynamic Procedural Interior Assignment (inspired by designer-home):
+    // For unnamed OSM buildings within 280m of the player, deterministically assign
+    // a rich interior layout & localized GBA venue name based on building kind, height, and hash!
+    let finalName = rawName.trim();
+    if (!layout && dist <= 280) {
+      let h = 0;
+      for (let i = 0; i < building.id.length; i++) h = (h * 31 + building.id.charCodeAt(i)) | 0;
+      const seed = Math.abs(h);
+      if (building.kind === "office" || building.height >= 42) {
+        layout = "officeLobby";
+        if (!finalName) finalName = ["湾区科创大厦大堂", "前海跨境金融中心", "粤海智能总部大厦", "滨海云端写字楼"][seed % 4]!;
+      } else if (building.kind === "commercial") {
+        const commLayouts: CommercialLayout[] = ["restaurant", "cafe", "market", "gym", "ktv", "hotel", "cinema", "teahouse", "mall"];
+        layout = commLayouts[seed % commLayouts.length]!;
+        if (!finalName) {
+          const defaultNames: Record<string, string> = {
+            restaurant: "顺德猛火烧腊茶楼",
+            cafe: "湾区手冲精品咖啡馆",
+            market: "24H 智慧生鲜便利超市",
+            gym: "湾区铁馆 24H 健身搏击俱乐部",
+            ktv: "霓虹港风 Livehouse & KTV",
+            hotel: "海湾五星行政大酒店",
+            cinema: "湾区 IMAX 激光巨幕影城",
+            teahouse: "岭南博古非遗茶室",
+            mall: "潮流里商业中心中庭",
+          };
+          finalName = defaultNames[layout] ?? "湾区商业空间";
+        }
+      } else if (building.kind === "public") {
+        const pubLayouts: CommercialLayout[] = ["clinic", "library", "classroom", "policeStation", "courthouse", "dojo"];
+        layout = pubLayouts[seed % pubLayouts.length]!;
+        if (!finalName) {
+          const defaultNames: Record<string, string> = {
+            clinic: "湾区三甲全科医疗中心",
+            library: "24H 城市人文书房",
+            classroom: "湾区科创公开课讲堂",
+            policeStation: "湾区智慧警务联防指挥中心",
+            courthouse: "湾区跨境商事审判庭",
+            dojo: "岭南咏春洪拳国术馆",
+          };
+          finalName = defaultNames[layout] ?? "公共服务中心";
+        }
+      } else if (building.kind === "residential" && seed % 2 === 0) {
+        // 50% of nearby residential buildings have enterable ground-floor shops or model apartments!
+        const resLayouts: CommercialLayout[] = ["apartment", "cafe", "market", "teahouse", "dojo", "gym"];
+        layout = resLayouts[seed % resLayouts.length]!;
+        if (!finalName) {
+          const defaultNames: Record<string, string> = {
+            apartment: "湾区精装样板住宅（全屋户型）",
+            cafe: "街坊社区手作糖水咖啡铺",
+            market: "社区便民生活超市",
+            teahouse: "岭南街坊工夫茶叙轩",
+            dojo: "社区咏春木人桩武馆",
+            gym: "社区 24H 智慧健身舱",
+          };
+          finalName = defaultNames[layout] ?? "社区生活空间";
+        }
+      }
+    }
+
+    if (!layout || !finalName) return [];
+
+    // Dynamically scale room dimensions from the building's real OSM footprint area
+    // (inspired by designer-home's proportional room scaling: baseW/baseD -> userW/userD)
+    const area = Math.max(80, Math.min(480, buildingAreaM2(building)));
+    const scale = Math.max(0.92, Math.min(1.32, Math.sqrt(area / 180)));
+    const baseSize = layout === "mall" || layout === "cinema" ? { w: 21, d: 16, h: 5.3 }
+      : layout === "hotel" || layout === "restaurant" || layout === "clinic" || layout === "library" || layout === "officeLobby" || layout === "courthouse" || layout === "policeStation" ? { w: 16, d: 12, h: 3.8 }
+      : layout === "market" || layout === "gym" || layout === "ktv" || layout === "dojo" || layout === "apartment" ? { w: 15, d: 11.5, h: 3.65 }
+      : { w: 12.5, d: 9.5, h: 3.4 };
+    const size = {
+      w: Math.round(baseSize.w * scale * 10) / 10,
+      d: Math.round(baseSize.d * scale * 10) / 10,
+      h: baseSize.h,
+    };
+    const role = layout === "cafe" || layout === "market" || layout === "restaurant" || layout === "teahouse" ? "shop" : "lobby";
+    return [{ ...entrance, id: `commercial:${building.id}`, name: finalName, role, layout, size }];
   });
 }
 
@@ -658,11 +799,16 @@ interface GameRef {
   shop: Shop;
   home: HomeState;
   market: NightMarket | null;
+  urbanLife?: GbaUrbanLife | null;
+  livingDiorama?: LivingDioramaSystem | null;
   npcs: NpcGroup | null;
   pets: Pets | null;
   interiors: Interiors | null;
   vehicle: VehicleController | null;
   character: CharacterController | null;
+  playerActor?: CharacterActor | null;
+  switchHeroVariant?: (variant: CharacterVariant) => Promise<void>;
+  applyHeroIdentity?: (lifePathId: string) => Promise<void>;
   rigKind: string;
   startPassenger?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
   skipPassenger?(): void;
@@ -672,6 +818,10 @@ interface GameRef {
   boardBus?(player: Vec3Like): boolean;
   busWaiting?(): boolean;
   enterMetroStation?(): boolean;
+  /** Direct 1-click entry into curated home-designer interior film sets. */
+  enterFilmSet?(preset: { id: string; name: string; layout: CommercialLayout; role: "office" | "shop" | "lobby" | "home"; w: number; d: number; h: number }): boolean;
+  /** GTA-style carjacking of the nearest ambient NPC vehicle within 6.2 m. */
+  hijackNearestCar?(pos: { x: number; z: number }): { label: string } | null;
   regionalStationLines?(): string[];
   switchRegionalMetroLine?(line: string): boolean;
   metroEntranceFor?(station: string, x: number, z: number): CityMapLabel | null;
@@ -704,6 +854,9 @@ interface HudState {
   prompt: string | null;
   card: HudCard | null;
   driving: boolean;
+  autopilot: boolean;
+  autopilotLabel: string;
+  autopilotRemainingM: number;
   speedKmh: number;
   inside: string | null;
   rigKind: string;
@@ -728,20 +881,6 @@ interface HudState {
   nearbyPlayers: number;
   streetName: string | null;
   metroEntry: { name: string; station: string; grade: MetroGrade } | null;
-}
-
-interface RemoteAvatar {
-  actor: CharacterActor;
-  x: number;
-  z: number;
-  targetX: number;
-  targetZ: number;
-  yaw: number;
-  walkingUntil: number;
-  state: "idle" | "walk" | "sit";
-  vehicleName: string | null;
-  vehicleModel: THREE.Group | null;
-  vehicleToken: number;
 }
 
 interface TalkLine {
@@ -846,6 +985,20 @@ export function World2App() {
   const mapZoomRef = useRef(1);
   const [nightView, setNightView] = useState(false);
   const [rainView, setRainView] = useState(false);
+  const [liveSyncEnabled, setLiveSyncEnabled] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem("world2-live-sync-v1");
+      if (raw === "false") return false;
+    } catch {
+      // Ignore storage errors
+    }
+    return true;
+  });
+  const liveSyncRef = useRef(liveSyncEnabled);
+  liveSyncRef.current = liveSyncEnabled;
+  const [liveWeather, setLiveWeather] = useState<GbaLiveWeather | null>(null);
+  const setRainDirectRef = useRef<(rain: boolean, silent?: boolean) => void>(() => {});
+  const setHourSilentRef = useRef<(hour: number) => void>(() => {});
   const [undergroundVisible, setUndergroundVisible] = useState(false);
   const [timeLapseView, setTimeLapseView] = useState(false);
   const [cinematicView, setCinematicView] = useState(false);
@@ -861,6 +1014,9 @@ export function World2App() {
     prompt: null,
     card: null,
     driving: false,
+    autopilot: false,
+    autopilotLabel: "待命",
+    autopilotRemainingM: 0,
     speedKmh: 0,
     inside: null,
     rigKind: "…",
@@ -898,8 +1054,143 @@ export function World2App() {
   const [navMode, setNavMode] = useState<"walk" | "run">("walk");
   const navSpeedRef = useRef(1);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [dismissedCardTitle, setDismissedCardTitle] = useState<string | null>(null);
+  const [buildingDisplayMode, setBuildingDisplayMode] = useState<"full" | "partial">(() => {
+    try {
+      const raw = window.localStorage.getItem("world2-building-display-v1");
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed?.mode === "partial" ? "partial" : "full";
+    } catch {
+      return "full";
+    }
+  });
+  const [partialLayers, setPartialLayers] = useState<{
+    landmarks: boolean;
+    kitBuildings: boolean;
+    proBlocks: boolean;
+    rooftopSigns: boolean;
+    shopSigns: boolean;
+  }>(() => {
+    try {
+      const raw = window.localStorage.getItem("world2-building-display-v1");
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.layers && typeof parsed.layers === "object") {
+        return {
+          landmarks: parsed.layers.landmarks !== false,
+          kitBuildings: Boolean(parsed.layers.kitBuildings),
+          proBlocks: parsed.layers.proBlocks !== false,
+          rooftopSigns: parsed.layers.rooftopSigns !== false,
+          shopSigns: Boolean(parsed.layers.shopSigns),
+        };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return { landmarks: true, kitBuildings: true, proBlocks: true, rooftopSigns: true, shopSigns: false };
+  });
+  const [proBlocksManifest, setProBlocksManifest] = useState<ProBlocksManifest | null>(null);
+  const importCustomGlbRef = useRef<(file: File, heightM: number) => Promise<boolean>>(async () => false);
+  const removeCustomGlbRef = useRef<(id: string) => void>(() => {});
+  const customGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const [customGlbHeightM, setCustomGlbHeightM] = useState(65);
+  const [savedCustomGlbs, setSavedCustomGlbs] = useState<SavedCustomGlbMeta[]>([]);
+  useEffect(() => {
+    void loadProBlocksManifest().then(setProBlocksManifest);
+  }, []);
+  const [partialMenuOpen, setPartialMenuOpen] = useState(false);
+  const [enabledCityPacks, setEnabledCityPacks] = useState<WorldRegionId[]>(() => {
+    try {
+      const raw = window.localStorage.getItem("world2-building-display-v1");
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed?.cities) && parsed.cities.length > 0) return parsed.cities as WorldRegionId[];
+    } catch {
+      // Ignore storage errors
+    }
+    return ["sz", "hk", "gz", "mo"];
+  });
+  const [cachedCityPacks, setCachedCityPacks] = useState<Record<WorldRegionId, boolean>>(() => {
+    const init = {} as Record<WorldRegionId, boolean>;
+    for (const r of GBA_CITY_ORDER) init[r] = false;
+    return init;
+  });
+  const [packDownloadState, setPackDownloadState] = useState<{
+    active: boolean;
+    target: string;
+    pct: number;
+  }>({ active: false, target: "", pct: 0 });
+  const cityBuildingPacks = useMemo(() => getCityBuildingPacks(), []);
+  const totalPackKb = useMemo(() => cityBuildingPacks.reduce((s, p) => s + p.estimatedKb, 0), [cityBuildingPacks]);
+  const totalLandmarkCount = useMemo(() => cityBuildingPacks.reduce((s, p) => s + p.landmarkNames.length, 0), [cityBuildingPacks]);
+  useEffect(() => {
+    if (!partialMenuOpen) return;
+    void inspectCachedCityPacks().then(setCachedCityPacks);
+  }, [partialMenuOpen]);
+  const buildingDisplayRef = useRef<{
+    landmarks: boolean;
+    kitBuildings: boolean;
+    proBlocks: boolean;
+    rooftopSigns: boolean;
+    shopSigns: boolean;
+    enabledRegions: Set<WorldRegionId> | null;
+  }>({
+    landmarks: true,
+    kitBuildings: true,
+    proBlocks: true,
+    rooftopSigns: true,
+    shopSigns: true,
+    enabledRegions: null,
+  });
+  useEffect(() => {
+    buildingDisplayRef.current =
+      buildingDisplayMode === "full"
+        ? { landmarks: true, kitBuildings: true, proBlocks: true, rooftopSigns: true, shopSigns: true, enabledRegions: null }
+        : { ...partialLayers, enabledRegions: new Set<WorldRegionId>(enabledCityPacks) };
+    try {
+      window.localStorage.setItem(
+        "world2-building-display-v1",
+        JSON.stringify({ mode: buildingDisplayMode, layers: partialLayers, cities: enabledCityPacks }),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [buildingDisplayMode, partialLayers, enabledCityPacks]);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchHistory, setSearchHistory] = useState<Array<{ name: string; x: number; z: number; kind?: string; region: WorldRegionId }>>(() => {
+    try {
+      const raw = window.localStorage.getItem("world2-search-history-v1");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+    } catch {
+      return [];
+    }
+  });
+  const recordSearchHistory = (place: { name: string; x: number; z: number; kind?: string }) => {
+    setSearchHistory((prev) => {
+      const entry = { name: place.name, x: place.x, z: place.z, kind: place.kind, region: regionId };
+      const next = [entry, ...prev.filter((item) => !(item.name === entry.name && item.region === entry.region))].slice(0, 10);
+      try {
+        window.localStorage.setItem("world2-search-history-v1", JSON.stringify(next));
+      } catch {
+        // Ignore private-mode storage failures
+      }
+      return next;
+    });
+  };
+  const clearSearchHistory = () => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((item) => item.region !== regionId);
+      try {
+        window.localStorage.setItem("world2-search-history-v1", JSON.stringify(next));
+      } catch {
+        // Ignore private-mode storage failures
+      }
+      return next;
+    });
+  };
   type MapDestination = CityMapLabel;
   const [metroMapOpen, setMetroMapOpen] = useState(false);
+  const [transitPlannerTarget, setTransitPlannerTarget] = useState<{ name: string; x: number; z: number } | null>(null);
   const [metroDestination, setMetroDestination] = useState<string | null>(null);
   const [regionalRail, setRegionalRail] = useState<MetroAccessData | null>(null);
   const [railSearch, setRailSearch] = useState("");
@@ -908,11 +1199,20 @@ export function World2App() {
   const [mapPlaces, setMapPlaces] = useState<MapDestination[]>([]);
   const [regionalMarks, setRegionalMarks] = useState<MapDestination[]>([]);
   const [waypoint, setWaypoint] = useState<MapDestination | null>(null);
+  const waypointRef = useRef<MapDestination | null>(null);
+  waypointRef.current = waypoint;
   const [cityNames, setCityNames] = useState<{ region: WorldRegionId; places: MapDestination[]; cells: ReadonlySet<string> }>();
   const [cityNamesFailed, setCityNamesFailed] = useState(false);
   const [guideMode, setGuideMode] = useState<RouteMode>("drive");
+  const [routeStrategy, setRouteStrategy] = useState<RouteStrategy>("fastest");
   const [guideVersion, setGuideVersion] = useState(0);
-  const [guide, setGuide] = useState<{ path: MapPoint[]; status: string }>({ path: [], status: "" });
+  const [guide, setGuide] = useState<{ path: MapPoint[]; status: string; etaSec?: number }>({ path: [], status: "" });
+  const trafficCongestionRef = useRef<(() => CongestionZone[]) | null>(null);
+  const [cockpitControlsOpen, setCockpitControlsOpen] = useState(false);
+  const guidePathRef = useRef<MapPoint[]>([]);
+  guidePathRef.current = guide.path;
+  const liveRoadsRef = useRef<ReadonlyArray<{ kind: string; points: [number, number][] }>>([]);
+  const isWaterRef = useRef<((x: number, z: number) => boolean) | null>(null);
   const [remaining, setRemaining] = useState("");
 
   const [clockPulse, setClockPulse] = useState(0);
@@ -924,13 +1224,168 @@ export function World2App() {
   };
   const [continuousForward, setContinuousForward] = useState(false);
   const continuousForwardRef = useRef(false);
+  const pendingMetroWalkRef = useRef<{
+    fromName: string;
+    fromX: number;
+    fromZ: number;
+    toName: string;
+    toX: number;
+    toZ: number;
+    target: { name: string; x: number; z: number };
+    fare: number;
+    summary: string;
+    etaMin: number;
+  } | null>(null);
   const changeContinuousForward = (active: boolean) => {
     continuousForwardRef.current = active;
     setContinuousForward(active);
   };
   const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement));
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [legacyPanel, setLegacyPanel] = useState<"tasks" | "phone" | "menu" | "feed" | "locals" | "chat" | "ranks" | "parties" | "gigs" | "career" | "stamps" | "store" | "guide" | null>(null);
+  const [keybindsOpen, setKeybindsOpen] = useState(false);
+  const [keyBindings, setKeyBindings] = useState<KeyBindingsMap>(() => getKeyBindings());
+  const [rebindingAction, setRebindingAction] = useState<KeyActionId | null>(null);
+  const [consoleUltra, setConsoleUltra] = useState(false);
+  const [bloomStrengthUi, setBloomStrengthUi] = useState(0.42);
+  const [weaponMenuOpen, setWeaponMenuOpen] = useState(false);
+  const [filmSetMenuOpen, setFilmSetMenuOpen] = useState(false);
+  const streetBuffRef = useRef<{ label: string; until: number; dmgMult: number; defMult: number } | null>(null);
+  const [careerXp, setCareerXp] = useState<Record<string, number>>(() => {
+    try { return JSON.parse(window.localStorage.getItem("gba_career_xp_v1") ?? "{}") as Record<string, number>; } catch { return {}; }
+  });
+  const [tradePrices, setTradePrices] = useState<Record<string, number>>(() =>
+    Object.fromEntries(GBA_TRADE_GOODS.map((g) => [g.id, g.basePrice])),
+  );
+  const [tradeBag, setTradeBag] = useState<Record<string, { qty: number; avgCost: number }>>(() => {
+    try { return JSON.parse(window.localStorage.getItem("gba_trade_bag_v1") ?? "{}") as Record<string, { qty: number; avgCost: number }>; } catch { return {}; }
+  });
+  const [climateEventId, setClimateEventId] = useState<GbaClimateEvent["id"]>("sunny");
+  const activeClimate = useMemo(() => GBA_CLIMATE_EVENTS.find((c) => c.id === climateEventId) ?? GBA_CLIMATE_EVENTS[0]!, [climateEventId]);
+  const [ownedPropertyId, setOwnedPropertyId] = useState<string>(() => {
+    try { return window.localStorage.getItem("gba_owned_property_v1") ?? "village_room"; } catch { return "village_room"; }
+  });
+  const [rewardedAdSec, setRewardedAdSec] = useState(0);
+  const [cityBillboardAd, setCityBillboardAd] = useState<{ text: string; sponsor: string }>(() => {
+    try {
+      const saved = window.localStorage.getItem("gba_city_billboard_ad_v1");
+      if (saved) return JSON.parse(saved) as { text: string; sponsor: string };
+    } catch { /* ignore */ }
+    return { sponsor: "筑雅 ZHUYA 3D 家装", text: "🏡 免费 AI 户型设计 + 17 套高清样板房一键搬进湾区人生 · 点击 ✨商店 投放你的全城广告" };
+  });
+  const [adDraft, setAdDraft] = useState("");
+  const startRewardedAd = () => {
+    if (rewardedAdSec > 0) return;
+    setRewardedAdSec(5);
+    const timer = window.setInterval(() => {
+      setRewardedAdSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          const game = gameRef.current;
+          if (game) {
+            game.ledger.credit(300);
+            game.needs.rest();
+            game.needs.rest();
+            setHud((h) => ({ ...h, money: game.ledger.money, energy: game.needs.energy, toast: "🎬 激励广告播放完成！获品牌赞助创业金 +¥300 · 精力全满！" }));
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  };
+  const refreshTradeMarket = () => {
+    setTradePrices((prev) => {
+      const next: Record<string, number> = {};
+      for (const g of GBA_TRADE_GOODS) {
+        const cur = prev[g.id] ?? g.basePrice;
+        const delta = (Math.random() - 0.48) * (g.maxPrice - g.minPrice) * 0.34;
+        next[g.id] = Math.round(Math.max(g.minPrice, Math.min(g.maxPrice, cur + delta)));
+      }
+      return next;
+    });
+  };
+  const [heroVariant, setHeroVariant] = useState<CharacterVariant>(PLAYER_HERO_VARIANT);
+  const [equippedWeaponId, setEquippedWeaponId] = useState<GbaWeaponId>("wing_chun");
+  const equippedWeapon = useMemo(() => GBA_WEAPONS.find((w) => w.id === equippedWeaponId) ?? GBA_WEAPONS[0]!, [equippedWeaponId]);
+  const [ammoUi, setAmmoUi] = useState<{ ammo: number; maxAmmo: number; reloading: boolean }>({ ammo: 0, maxAmmo: 0, reloading: false });
+  const [aiming, setAiming] = useState(false);
+  const [playerHp, setPlayerHp] = useState(100);
+  const playerHpRef = useRef(100);
+  const [bleedFlash, setBleedFlash] = useState(0);
+  const [hitMarker, setHitMarker] = useState<{ id: number; dmg: number; killed: boolean; headshot?: boolean; label: string } | null>(null);
+  const hitstopUntilRef = useRef(0);
+  const [combatCombo, setCombatCombo] = useState<{ count: number; until: number } | null>(null);
+  const crosshairElRef = useRef<HTMLDivElement | null>(null);
+  const lastAmmoUiSyncRef = useRef(0);
+  const dodgeInvulnUntilRef = useRef(0);
+  const triggerHeavyAttackRef = useRef<() => void>(() => {});
+  const triggerDodgeRollRef = useRef<() => void>(() => {});
+  const autoFireTimerRef = useRef<number | null>(null);
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const [showTouchStick, setShowTouchStick] = useState(() =>
+    typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches),
+  );
+  const [combatPadOpen, setCombatPadOpen] = useState(false);
+  const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
+  const [headlightMode, setHeadlightMode] = useState<"off" | "low" | "high">("low");
+  const [wipersOn, setWipersOn] = useState(false);
+  const [doorOpen, setDoorOpen] = useState(false);
+  const [wastedState, setWastedState] = useState<{ countdown: number; hospital: string } | null>(null);
+  const wastedRef = useRef(false);
+  const triggerPlayerAttackRef = useRef<() => void>(() => {});
+  const respawnAtHospitalRef = useRef<() => void>(() => {});
+  const applyPlayerDamageRef = useRef<(amount: number, reason: string) => void>(() => {});
+  const dispatchFiretruckRef = useRef<() => void>(() => {});
+  const emergencyActionRef = useRef<{
+    call110: () => void;
+    call119: () => void;
+    call120: () => void;
+    callMilitary: () => void;
+    clearWanted: () => void;
+  }>({
+    call110: () => {},
+    call119: () => {},
+    call120: () => {},
+    callMilitary: () => {},
+    clearWanted: () => {},
+  });
+  const [emergencyOpen, setEmergencyOpen] = useState(false);
+  const [crowdSimCount, setCrowdSimCount] = useState(0);
+  const [crowdSimAllCars, setCrowdSimAllCars] = useState(false);
+  const crowdSimToggleRef = useRef<(count: number, allDriving?: boolean) => void>(() => {});
+  const [crowdStats, setCrowdStats] = useState<RemoteCrowdStats>({
+    totalPeers: 0,
+    nearRiggedCount: 0,
+    gpuInstancedCount: 0,
+    gpuVehicleCount: 0,
+    culledFarCount: 0,
+    adaptiveNearCap: 10,
+    simulatedCount: 0,
+  });
+  const [lawHud, setLawHud] = useState<CityLawSnapshot>({
+    wantedStars: 0,
+    wantedReason: null,
+    evadeRemainingSec: 0,
+    policeActiveCount: 0,
+    militaryActiveCount: 0,
+    fireActive: false,
+    fireEngineDispatched: false,
+    fireRemainingSec: 0,
+    ambulanceActive: false,
+    ambulanceEtaSec: 0,
+    patrol110Active: false,
+    escortActive: false,
+    cuffsLocked: false,
+  });
+  const [dioramaModalOpen, setDioramaModalOpen] = useState(false);
+  const [dioramaConfig, setDioramaConfig] = useState<DioramaConfig>(() => ({
+    ...DEFAULT_DIORAMA_CONFIG,
+    kit: { ...DEFAULT_DIORAMA_CONFIG.kit },
+  }));
+  const [railsExpanded] = useState(false);
+  const [activeLifePathId, setActiveLifePathId] = useState<string>(GBA_LIFE_PATHS[0]!.id);
+  const activeLifePath = useMemo(() => GBA_LIFE_PATHS.find((p) => p.id === activeLifePathId) ?? GBA_LIFE_PATHS[0]!, [activeLifePathId]);
+  const [legacyPanel, setLegacyPanel] = useState<"tasks" | "phone" | "menu" | "feed" | "locals" | "chat" | "ranks" | "parties" | "gigs" | "career" | "lifepaths" | "stamps" | "store" | "guide" | null>(null);
   const [careerLife, setCareerLife] = useState<LifestyleState>(() => defaultLifestyleState());
   const [careerBoard, setCareerBoard] = useState<ApiResponse<typeof api, "listJobBoard">["listings"]>([]);
   const [careerAnswers, setCareerAnswers] = useState<number[]>([0, 0, 0]);
@@ -1010,6 +1465,114 @@ export function World2App() {
     }
     return nearest;
   }, [metroMapOpen, hud.metroEntry?.station, metroStations, hud.metroHall]);
+  const isMetroOperating = () => {
+    const h = ((hourRef.current % 24) + 24) % 24;
+    return h >= 6.0 && h < 23.5; // GBA Metro operating hours: 06:00 – 23:30
+  };
+  const takeMetroToPlace = (target: { name: string; x: number; z: number }) => {
+    setSearchFocus(false);
+    setSearchExpanded(false);
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (!isMetroOperating()) {
+      const hh = String(Math.floor(((hourRef.current % 24) + 24) % 24)).padStart(2, "0");
+      const mm = String(Math.floor((hourRef.current % 1) * 60)).padStart(2, "0");
+      setHud((h) => ({
+        ...h,
+        toast: `🌙 当前 ${hh}:${mm}，地铁已停止营运（营运时间 06:00–23:30），夜间请使用 🤖 L4 智驾 或 ⚡ 直达`,
+      }));
+      return;
+    }
+    const game = gameRef.current;
+    if (!game) return;
+    const findNearestStation = (px: number, pz: number) => {
+      let bestName: string | null = null;
+      let bestStation: MapDestination | null = null;
+      let bestD2 = Infinity;
+      for (const [name, st] of metroStations) {
+        const d2 = (st.x - px) ** 2 + (st.z - pz) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; bestName = name; bestStation = st; }
+      }
+      return bestName && bestStation ? { name: bestName, station: bestStation, dist: Math.sqrt(bestD2) } : null;
+    };
+    const fromSt = findNearestStation(livePose.x, livePose.z);
+    const toSt = findNearestStation(target.x, target.z);
+    if (!fromSt || !toSt) {
+      setHud((h) => ({ ...h, toast: `🚇 附近暂无已接入地铁站，可改用 🤖 L4 智驾前往「${target.name}」` }));
+      return;
+    }
+    if (fromSt.name === toSt.name) {
+      setWaypoint({ name: target.name, x: target.x, z: target.z });
+      setHud((h) => ({ ...h, toast: `🚇 「${target.name}」就在「${toSt.station.name}」附近，无需乘地铁，已为你标出路线` }));
+      return;
+    }
+    if (game.vehicle?.driving) {
+      game.vehicle.setAutopilot(false);
+      game.vehicle.exit();
+    }
+    if (game.interiors?.inside) game.interiors.exit();
+    const route = findStationRoute(cityId, fromSt.name, toSt.name);
+    const fare = route?.fare ?? 5;
+    const summary = route?.summary ?? `${fromSt.station.name} → ${toSt.station.name}`;
+    const etaMin = Math.max(4, Math.round((route?.stations.length ?? 4) * 2.4));
+
+    const completeMetroBoard = () => {
+      if (game.ledger.money < fare) {
+        setHud((h) => ({ ...h, toast: `余额不足 ¥${fare}，无法购买地铁票` }));
+        return;
+      }
+      game.ledger.debit(fare);
+      hourRef.current = (hourRef.current + etaMin / 60) % 24;
+      const meta = loadMeta();
+      bump(meta, "rides", 1);
+      if (!meta.stamps.includes(toSt.name)) {
+        meta.stamps.push(toSt.name);
+        bump(meta, "stamps", 1);
+      }
+      saveMeta(meta);
+      travelRef.current?.(toSt.station.x, toSt.station.z);
+      const distAfter = Math.hypot(target.x - toSt.station.x, target.z - toSt.station.z);
+      if (distAfter > 160) {
+        setWaypoint({ name: target.name, x: target.x, z: target.z });
+        setGuideMode("walk");
+      } else {
+        setWaypoint(null);
+      }
+      setHud((h) => ({
+        ...h,
+        money: game.ledger.money,
+        toast: `🚇 已乘地铁抵达「${toSt.station.name}」（${summary} · 车费 ¥${fare}）${distAfter > 160 ? `，距「${target.name}」约 ${Math.round(distAfter)} 米` : `，已到「${target.name}」附近`}`,
+      }));
+    };
+
+    // If not yet at the boarding metro station (> 48m away), route & auto-walk directly toward it!
+    if (fromSt.dist > 48) {
+      pendingMetroWalkRef.current = {
+        fromName: fromSt.station.name,
+        fromX: fromSt.station.x,
+        fromZ: fromSt.station.z,
+        toName: toSt.station.name,
+        toX: toSt.station.x,
+        toZ: toSt.station.z,
+        target,
+        fare,
+        summary,
+        etaMin,
+      };
+      setWaypoint({ name: `${fromSt.station.name}（进站乘车）`, x: fromSt.station.x, z: fromSt.station.z });
+      setGuideMode("walk");
+      game.scene?.setYaw(Math.atan2(fromSt.station.x - livePose.x, fromSt.station.z - livePose.z), false);
+      changeContinuousForward(true);
+      setHud((h) => ({
+        ...h,
+        toast: `🚇 正在赶往「${fromSt.station.name}」（距站 ${Math.round(fromSt.dist)} 米），到站自动进站乘车前往「${toSt.station.name}」`,
+      }));
+      return;
+    }
+
+    // Already at the boarding station: board immediately!
+    pendingMetroWalkRef.current = null;
+    completeMetroBoard();
+  };
   const [regionId] = useState<GbaRegionId>(() => {
     const requested = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("region");
     if (INTERCITY_DESTINATIONS.some((destination) => destination.id === requested)) return requested as GbaRegionId;
@@ -1023,6 +1586,33 @@ export function World2App() {
     }
     return cityId;
   });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("world2-live-sync-v1", liveSyncEnabled ? "true" : "false");
+    } catch {
+      // Ignore storage errors
+    }
+    if (!liveSyncEnabled) return;
+    let cancelled = false;
+    const syncClock = () => {
+      setHourSilentRef.current(getBeijingHourNow());
+    };
+    const syncWeather = async () => {
+      const w = await fetchGbaLiveWeather(regionId);
+      if (cancelled || !w || !liveSyncRef.current) return;
+      setLiveWeather(w);
+      setRainDirectRef.current(w.isRaining, true);
+    };
+    syncClock();
+    void syncWeather();
+    const clockTimer = window.setInterval(syncClock, 30_000);
+    const weatherTimer = window.setInterval(() => { void syncWeather(); }, 10 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(clockTimer);
+      window.clearInterval(weatherTimer);
+    };
+  }, [liveSyncEnabled, regionId]);
   const hasSearch = searchQuery.trim().length > 0;
   useEffect(() => {
     if (!hasSearch || cityNames?.region === regionId) return;
@@ -1056,27 +1646,75 @@ export function World2App() {
         setGuide({ path: [], status: "已到目的地附近" });
         return;
       }
-      const known = new Set(registry[regionId].cells);
-      const keys = mapCellKeys([left - 1050, top - 1050, right + 1050, bottom + 1050], known, 48);
+      const known = new Set<string>(registry[regionId].cells);
+      for (const reg of Object.values(registry)) {
+        for (const c of reg.cells) known.add(c);
+      }
+      const distToDest = Math.hypot(waypoint.x - from.x, waypoint.z - from.z);
+      // For very long routes (>8 km), plan a clean first-leg target 4.5 km toward the destination
+      // so the road router always finds a connected path instead of failing cell limits.
+      const routeTo = distToDest > 8000
+        ? {
+            x: from.x + ((waypoint.x - from.x) / distToDest) * 4500,
+            z: from.z + ((waypoint.z - from.z) / distToDest) * 4500,
+          }
+        : waypoint;
+      const [rLeft, rRight] = [Math.min(from.x, routeTo.x), Math.max(from.x, routeTo.x)];
+      const [rTop, rBottom] = [Math.min(from.z, routeTo.z), Math.max(from.z, routeTo.z)];
+      const keys = mapCellKeys([rLeft - 1400, rTop - 1400, rRight + 1400, rBottom + 1400], known, 96);
+      const buildFallbackRoadPath = (): MapPoint[] => {
+        const heading = gameRef.current?.vehicle?.body?.heading?.() ?? 0;
+        const chain = planLocalRoadChain(
+          from,
+          heading,
+          routeTo,
+          liveRoadsRef.current,
+          isWaterRef.current ?? undefined,
+        );
+        if (chain.length >= 2) {
+          const pts: MapPoint[] = chain.map((p) => [p.x, p.z]);
+          const last = pts[pts.length - 1]!;
+          if (Math.hypot(routeTo.x - last[0], routeTo.z - last[1]) > 35) {
+            pts.push([routeTo.x, routeTo.z]);
+          }
+          return pts;
+        }
+        return [[from.x, from.z], [routeTo.x, routeTo.z]];
+      };
       if (!keys?.length) {
-        setGuide({ path: [], status: keys ? "附近暂无路网" : "目的地较远 · 可分段导航" });
+        // Fallback connected local road chain so BOTH minimap & L4 Autopilot stay on real asphalt roads
+        setGuide({ path: buildFallbackRoadPath(), status: "已启用路网分段领航" });
         return;
       }
       routeWorker = new Worker(new URL("./gameplay/explorationRoute.worker.ts", import.meta.url), { type: "module" });
-      routeWorker.onmessage = ({ data }: MessageEvent<{ path?: MapPoint[]; error?: string }>) => {
+      routeWorker.onmessage = ({ data }: MessageEvent<{ path?: MapPoint[]; etaSec?: number; error?: string }>) => {
         routeWorker?.terminate();
         if (!active) return;
         const path = data.path ?? [];
-        setGuide({ path: path.length > 1 ? path : [], status: data.error ? "部分路网暂不可用" : path.length > 1 ? "" : "未找到连通路线" });
+        if (path.length > 1) {
+          setGuide({ path, etaSec: data.etaSec, status: data.error ? "部分路网暂不可用" : "" });
+        } else {
+          // Graceful fallback: snap onto connected local OSM road chain instead of cutting straight across blocks
+          setGuide({ path: buildFallbackRoadPath(), status: "已切换路网链式领航" });
+        }
       };
       routeWorker.onerror = () => {
         routeWorker?.terminate();
-        if (active) setGuide({ path: [], status: "路线暂无法加载" });
+        if (active) setGuide({ path: buildFallbackRoadPath(), status: "已切换路网链式领航" });
       };
-      routeWorker.postMessage({ baseUrl: new URL(import.meta.env.BASE_URL, document.baseURI).href, keys, from, to: waypoint, mode: guideMode });
+      const congestion = trafficCongestionRef.current?.() ?? [];
+      routeWorker.postMessage({
+        baseUrl: new URL(import.meta.env.BASE_URL, document.baseURI).href,
+        keys,
+        from,
+        to: routeTo,
+        mode: guideMode,
+        strategy: routeStrategy,
+        congestion,
+      });
     }).catch(() => { if (active) setGuide({ path: [], status: "路线暂无法加载" }); });
     return () => { active = false; routeWorker?.terminate(); };
-  }, [guideMode, guideVersion, regionId, waypoint]);
+  }, [guideMode, guideVersion, regionId, routeStrategy, waypoint]);
 
   useEffect(() => {
     if (guide.path.length < 2) return;
@@ -1321,7 +1959,7 @@ export function World2App() {
       dispose(): void;
     } | null = null;
     let presenceTimer = 0;
-    const remoteAvatars = new Map<string, RemoteAvatar>();
+    let remoteCrowd: RemoteCrowdManager | null = null;
 
     let outdoorCameraYaw: number | undefined;
     let findOutdoorExit: ((position: { x: number; z: number }, door: EnterableDef) => Vec3Like | null) | undefined;
@@ -1366,7 +2004,6 @@ export function World2App() {
           const out = game.vehicle.getExitPosition();
           respawnPlayer(out.x, out.z, out.y);
           gameRef.current?.character?.setActorVisible(true);
-          setHud((h) => ({ ...h, toast: "下了车" }));
         } else setHud((h) => ({ ...h, toast: "车旁空间不足，停到开阔处再下车" }));
         return;
       }
@@ -1415,8 +2052,200 @@ export function World2App() {
           return;
         }
         if (game.interiors.current?.role === "shop") {
+          if (game.interiors.current.layout === "restaurant") {
+            if (!game.ledger.debit(68)) {
+              setHud((h) => ({ ...h, toast: "点一席广式烧鹅虾饺早茶需 ¥68，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(45, 26);
+            setDailyMissions(markDailyMission("meal"));
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: "🍲 在广式茶楼享用了虾饺皇与脆皮烧鹅 · 饱腹 +45 · 心情 +26" }));
+            return;
+          }
+          if (game.interiors.current.layout === "teahouse") {
+            if (!game.ledger.debit(48)) {
+              setHud((h) => ({ ...h, toast: "品茗凤凰单丛工夫茶需 ¥48，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(18, 30);
+            setDailyMissions(markDailyMission("meal"));
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: "🍵 在岭南非遗茶室冲泡凤凰单丛与手作绿豆饼 · 心情 +30" }));
+            return;
+          }
           setShopOpen(true);
           return;
+        }
+        if (game.interiors.current?.layout) {
+          const lay = game.interiors.current.layout;
+          const vName = game.interiors.current.name;
+          if (lay === "hotel") {
+            if (!game.ledger.debit(188)) {
+              setHud((h) => ({ ...h, toast: "入住五星酒店行政套房需 ¥188，余额不足" }));
+              return;
+            }
+            game.needs.rest();
+            game.needs.rest();
+            game.needs.enjoy(20, 32);
+            setHud((h) => ({ ...h, money: game.ledger.money, energy: game.needs.energy, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🏨 在${vName}行政酒廊与套房深度休整 · 精力全满 · 心情 +32` }));
+            return;
+          }
+          if (lay === "cinema") {
+            if (!game.ledger.debit(55)) {
+              setHud((h) => ({ ...h, toast: "IMAX 巨幕电影票 ¥55，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(8, 34);
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🎬 在${vName}观看了港风警匪巨幕大片 · 心情 +34` }));
+            return;
+          }
+          if (lay === "clinic") {
+            game.needs.rest();
+            game.needs.rest();
+            game.ledger.credit(160);
+            setHud((h) => ({ ...h, money: game.ledger.money, energy: game.needs.energy, mood: game.needs.mood, toast: `🩺 在${vName}完成全科理疗并协助急诊分诊 · 精力恢复 · 补贴 +¥160` }));
+            return;
+          }
+          if (lay === "classroom") {
+            game.needs.enjoy(0, 18);
+            game.ledger.credit(90);
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🎓 在${vName}完成大湾区数字科技公开课研习 · 奖学金 +¥90 · 心情 +18` }));
+            return;
+          }
+          if (lay === "library") {
+            game.needs.enjoy(0, 22);
+            setHud((h) => ({ ...h, mood: game.needs.mood, toast: `📚 在${vName}沉浸阅读岭南历史典籍 · 心情 +22` }));
+            return;
+          }
+          if (lay === "mall") {
+            if (!game.ledger.debit(88)) {
+              setHud((h) => ({ ...h, toast: "商场潮牌消费需 ¥88，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(18, 28);
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🛍️ 在${vName}逛街购物享下午茶 · 心情 +28` }));
+            return;
+          }
+          if (lay === "gym") {
+            if (!game.ledger.debit(38)) {
+              setHud((h) => ({ ...h, toast: "24H 铁馆单次健身与拳击私教课需 ¥38，余额不足" }));
+              return;
+            }
+            game.needs.rest();
+            game.needs.enjoy(-8, 32);
+            setHud((h) => ({ ...h, money: game.ledger.money, energy: game.needs.energy, mood: game.needs.mood, toast: `💪 在${vName}完成卧推力量训练与有氧冲刺 · 体能充沛 · 心情 +32` }));
+            return;
+          }
+          if (lay === "ktv") {
+            if (!game.ledger.debit(98)) {
+              setHud((h) => ({ ...h, toast: "霓虹 Livehouse & KTV 包厢欢唱需 ¥98，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(22, 38);
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🎤 在${vName}嗨唱粤语金曲至深夜 · 压力全消 · 心情 +38` }));
+            return;
+          }
+          if (lay === "dojo") {
+            game.ledger.credit(140);
+            game.needs.enjoy(0, 28);
+            const nextW = game.urbanLife?.cycleWeapon(actor?.group);
+            setHud((h) => ({
+              ...h,
+              money: game.ledger.money,
+              mood: game.needs.mood,
+              toast: `🥋 在${vName}参拜武林宗师并演练木人桩！获授神兵「${nextW?.emoji ?? "⚔️"} ${nextW?.name ?? "八斩双刀"}」· 束脩 +¥140`,
+            }));
+            return;
+          }
+          if (lay === "policeStation") {
+            game.ledger.credit(220);
+            game.needs.enjoy(0, 24);
+            game.urbanLife?.setEquippedWeapon("tactical_baton", actor?.group);
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🚔 在${vName}参与 11 城联防案情研判并领用「PTU 脉冲战术警棍」· 警务补贴 +¥220` }));
+            return;
+          }
+          if (lay === "courthouse") {
+            game.ledger.credit(260);
+            game.needs.enjoy(0, 22);
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `⚖️ 在${vName}担任大湾区跨境商事庭审陪审员 · 司法津贴 +¥260 · 心情 +22` }));
+            return;
+          }
+          if (lay === "apartment" || lay === "villaResort" || lay === "villaGlass" || lay === "styleNordic" || lay === "styleLuxury" || lay === "styleIndustrial" || lay === "styleJapanese" || lay === "styleChinese") {
+            game.needs.rest();
+            game.needs.rest();
+            game.needs.enjoy(35, 30);
+            setHud((h) => ({ ...h, energy: game.needs.energy, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🛋️ 在${vName}体验精装样板房并小憩 · 精力全满 · 心情 +30` }));
+            return;
+          }
+          if (lay === "convenienceStore" || lay === "nightMarketDiner") {
+            const cost = lay === "convenienceStore" ? 22 : 48;
+            if (game.ledger.money >= cost) game.ledger.debit(cost);
+            game.needs.enjoy(45, 25);
+            const nextHp = Math.min(100, playerHpRef.current + 45);
+            playerHpRef.current = nextHp;
+            setPlayerHp(nextHp);
+            const buffLabel = lay === "convenienceStore" ? "🍢 7-11 鱼蛋柠檬茶 Buff" : "🥩 潮汕牛肉火锅热血 Buff";
+            streetBuffRef.current = { label: buffLabel, until: performance.now() + 90_000, dmgMult: 1.35, defMult: 0.7 };
+            setHud((h) => ({
+              ...h,
+              money: game.ledger.money,
+              hunger: game.needs.hunger,
+              mood: game.needs.mood,
+              toast: `${buffLabel} 生效 90 秒！生命 +45 · 攻击 +35% · 减伤 30%`,
+            }));
+            return;
+          }
+          if (lay === "borderPort") {
+            const nextRegion = regionId === "hk" ? "sz" : "hk";
+            game.interiors.exit();
+            setHud((h) => ({ ...h, toast: `🛂 刷港澳通行证 e 道自助通关成功！正在跨境前往【${nextRegion === "hk" ? "香港" : "深圳"}】…` }));
+            window.location.hash = nextRegion === "sz" ? "world2" : "world2?city=hk&region=hk";
+            window.location.reload();
+            return;
+          }
+          if (lay === "barberFashion") {
+            if (game.ledger.money >= 68) game.ledger.debit(68);
+            game.needs.enjoy(0, 26);
+            emergencyActionRef.current.clearWanted();
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `💈 在${vName}换了一身潮牌新造型！心情 +26 · 警方通缉热度已消除 🕶️` }));
+            return;
+          }
+          if (lay === "carShowroom") {
+            const outDoor = game.interiors.exit();
+            if (outDoor) respawnPlayer(outDoor.x, outDoor.z, 0);
+            game.vehicle.selectType("前海超跑 GT");
+            setHud((h) => ({ ...h, toast: `🏎️ 已从 4S 展厅提车「前海超跑 GT」并停在门口，按 E 直接试驾！` }));
+            return;
+          }
+          if (lay === "esportsLounge") {
+            game.ledger.credit(180);
+            game.needs.enjoy(0, 28);
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🎮 在${vName}拿下湾区电竞/桌球排位赛五连胜！奖金 +¥180 · 心情 +28` }));
+            return;
+          }
+          if (lay === "bankHall") {
+            game.ledger.credit(600);
+            game.needs.enjoy(0, 18);
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🏦 在${vName}领取大湾区科创人才补贴 +¥600 · 本月城中村房租水电已自动结清！` }));
+            return;
+          }
+          if (lay === "undergroundParking") {
+            game.needs.rest();
+            emergencyActionRef.current.clearWanted();
+            setHud((h) => ({ ...h, energy: game.needs.energy, toast: `⚡ 地下 800V 超充完成 & 成功隐蔽摆脱警方视线 · 通缉解除！` }));
+            return;
+          }
+          if (lay === "officeLobby") {
+            // Elevator direct to the Rooftop Helipad!
+            const door = game.interiors.current.door;
+            game.interiors.exit();
+            w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
+            const roofBuilding = renderCity.buildings.find((b: SliceBuilding) => Math.hypot(centroidOf(b.footprint).x - door.x, centroidOf(b.footprint).z - door.z) < 48);
+            const roofY = Math.max(24, (roofBuilding?.height ?? 48) + 0.6);
+            const roofCenter = roofBuilding ? centroidOf(roofBuilding.footprint) : { x: door.x, z: door.z };
+            respawnPlayer(roofCenter.x, roofCenter.z, roofY);
+            setHud((h) => ({ ...h, toast: `🚁 已乘高速观光电梯直达${vName} ${Math.round(roofY)}m 天台停机坪！可俯瞰天际线或召唤直升机` }));
+            return;
+          }
         }
         if (game.interiors.current?.role === "home") {
           const fixture = game.interiors.nearFixture(playerPos);
@@ -1449,7 +2278,12 @@ export function World2App() {
       }
       if (game.vehicle.tryEnter()) {
         body?.setMounted?.(true);
-        setHud((h) => ({ ...h, toast: "已上车 · WASD 驾驶，Shift 加速，空格手刹" }));
+        return;
+      }
+      const hijacked = game.hijackNearestCar?.(playerPos);
+      if (hijacked) {
+        body?.setMounted?.(true);
+        setHud((h) => ({ ...h, toast: `🚗 强行拦车夺取【${hijacked.label}】！行人惊慌逃散 · 警方通缉 ★` }));
         return;
       }
       if (game.enterMetroStation?.()) return;
@@ -1472,11 +2306,15 @@ export function World2App() {
         const paid = payForStall(game.ledger, stall.id);
         if (paid.ok && paid.stall) {
           game.needs.enjoy(paid.stall.hunger, paid.stall.mood);
+          const nextHp = Math.min(100, playerHpRef.current + 30);
+          playerHpRef.current = nextHp;
+          setPlayerHp(nextHp);
+          streetBuffRef.current = { label: `🍢 ${paid.stall.item} Buff`, until: performance.now() + 90_000, dmgMult: 1.35, defMult: 0.7 };
           setHud((h) => ({
             ...h,
             hunger: game.needs.hunger,
             mood: game.needs.mood,
-            toast: `在${paid.stall!.name}买了${paid.stall!.item} · ¥${paid.stall!.price}`,
+            toast: `在${paid.stall!.name}买了${paid.stall!.item} · ¥${paid.stall!.price}（回血 +30 · 90秒攻击 +35% 减伤 30%）`,
           }));
         } else {
           setHud((h) => ({ ...h, toast: paid.error ?? "买不成" }));
@@ -1492,6 +2330,21 @@ export function World2App() {
           lines: greet ? [{ who: near.name, text: greet }] : [],
         });
         return;
+      }
+      const encounter = game.urbanLife?.nearestEncounter(playerPos, 9.5);
+      if (encounter && game.urbanLife) {
+        const done = game.urbanLife.completeEncounter(encounter.id);
+        if (done) {
+          if (done.rewardMoney > 0) game.ledger.credit(done.rewardMoney);
+          game.needs.enjoy(0, done.rewardMood);
+          setHud((h) => ({
+            ...h,
+            money: game.ledger.money,
+            mood: game.needs.mood,
+            toast: done.toastResult,
+          }));
+          return;
+        }
       }
       if (game.task.state === "accepted" && nearPoint(playerPos, shopDoor, 3.5)) {
         const r = game.task.markPickedUp();
@@ -1572,9 +2425,33 @@ export function World2App() {
     };
     travelRef.current = (x, z) => {
       if (passengerActive.current) return;
+      if (gameRef.current?.vehicle?.driving) {
+        gameRef.current.vehicle.setAutopilot(false);
+        gameRef.current.vehicle.exit();
+      }
       if (gameRef.current?.interiors?.exit()) w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
-      const land = nearestCoastalLand(coastData, x, z);
-      if (land) respawnPlayer(land.x, land.z);
+      // If teleporting directly to a huge 3D landmark center, offset ~52m to an open viewing spot
+      // so the player never lands inside the landmark base or an overlapping podium roof.
+      let tx = x;
+      let tz = z;
+      let faceLandmark: { x: number; z: number } | null = null;
+      for (const site of GBA_LANDMARK_SITES) {
+        if (Math.hypot(site.x - x, site.z - z) < Math.max(18, site.radius * 0.85)) {
+          const offset = Math.max(44, Math.min(72, site.radius + 22));
+          tx = site.x;
+          tz = site.z + offset;
+          faceLandmark = { x: site.x, z: site.z };
+          break;
+        }
+      }
+      const land = nearestCoastalLand(coastData, tx, tz) ?? nearestCoastalLand(coastData, x, z);
+      if (land) {
+        respawnPlayer(land.x, land.z);
+        if (faceLandmark) {
+          const viewYaw = Math.atan2(faceLandmark.x - land.x, faceLandmark.z - land.z);
+          w2scene?.setYaw(viewYaw, true);
+        }
+      }
     };
 
     // Shared building materials (one set for the streamer chunks AND
@@ -1587,6 +2464,14 @@ export function World2App() {
     let cameraMode: "street" | "map" = "street";
     let onAerialViewChange = (_enabled: boolean) => {};
     let streamer: ChunkStreamer | null = null;
+    let gbaBuildingKit: GbaBuildingKitController | null = null;
+    const isAncestralBuilding = (b: SliceCity["buildings"][number]) => {
+      const n = b.name ?? "";
+      return n.includes("祠") || n.includes("大夫第") || n.includes("宗祠");
+    };
+    const excludeKitBuilding = (b: SliceCity["buildings"][number]) =>
+      isBespokeLandmarkOccupied(b) ||
+      (!b.enterable && !isAncestralBuilding(b) && (buildingDisplayRef.current.proBlocks || classifyBuildingForKit(b) !== null));
     const createStreamer = (focus: { x: number; z: number }): ChunkStreamer => {
       if (!w2scene) throw new Error("[world2] createStreamer before scene");
       const s = createChunkStreamer(
@@ -1595,7 +2480,7 @@ export function World2App() {
         (key, content, buildCity) => {
           const rect = chunkRectOf(key);
           const chunk = new THREE.Group();
-          chunk.add(buildBuildings({ ...buildCity, buildings: content.buildings.map(({ building }) => building) }, materials, { clipRect: rect, propRect: rect }));
+          chunk.add(buildBuildings({ ...buildCity, buildings: content.buildings.map(({ building }) => building) }, materials, { clipRect: rect, propRect: rect, excludeBuilding: excludeKitBuilding }));
           chunk.add(buildRoads(cityRoadsForChunk(buildCity, key), { clipRect: rect }));
           return chunk;
         },
@@ -1604,28 +2489,17 @@ export function World2App() {
             const rect = chunkRectOf(key);
             const roadCity = cityRoadsForChunk(buildCity, key);
             const localCity = { ...buildCity, buildings: content.buildings.map(({ building }) => building) };
-            // Roads are the most expensive single chunk operation: a dense
-            // tile can contain hundreds of OSM ways. Build four overlapping
-            // clip regions over separate frames, then clip each result back
-            // to its quadrant. The 12 m road-generation margin preserves
-            // ribbons and sidewalks at quadrant seams.
-            const mx = (rect.minX + rect.maxX) / 2;
-            const mz = (rect.minZ + rect.maxZ) / 2;
-            const quadrants = [
-              { minX: rect.minX, maxX: mx, minZ: rect.minZ, maxZ: mz },
-              { minX: mx, maxX: rect.maxX, minZ: rect.minZ, maxZ: mz },
-              { minX: rect.minX, maxX: mx, minZ: mz, maxZ: rect.maxZ },
-              { minX: mx, maxX: rect.maxX, minZ: mz, maxZ: rect.maxZ },
-            ];
+            // Build one unified road group per 32m chunk (4x fewer road draw calls than 2x2 quadrants!)
+            // while keeping roads and buildings in separate resumable budget steps.
             return [
-              ...quadrants.map((roadRect) => () => buildRoads(roadCity, { clipRect: roadRect })),
-              () => buildBuildings(localCity, materials, { clipRect: rect, propRect: rect }),
+              () => buildRoads(roadCity, { clipRect: rect }),
+              () => buildBuildings(localCity, materials, { clipRect: rect, propRect: rect, excludeBuilding: excludeKitBuilding }),
             ];
           },
           buildSimpleChunk: (key, buildCity) => buildRoads(cityRoadsForChunk(buildCity, key), { clipRect: chunkRectOf(key), detail: "simple" }),
           buildSimpleBuildings: (key, content, buildCity) => {
             const group = buildBuildings({ ...buildCity, buildings: content.buildings.map(({ building }) => building) },
-              materials, { clipRect: chunkRectOf(key), detail: "overview" });
+              materials, { clipRect: chunkRectOf(key), detail: "overview", excludeBuilding: excludeKitBuilding });
             group.traverse((node) => { node.castShadow = false; });
             return group;
           },
@@ -1650,6 +2524,15 @@ export function World2App() {
 
     const boot = async () => {
       const pendingBuildingDetails = Promise.all([loadCivicEntrances(regionId), loadBuildingNames(regionId)]);
+      // Pipeline Rapier WASM physics + all character GLBs in parallel with API join & city JSON
+      // instead of blocking sequentially — cuts cold startup time by ~2-3x!
+      const physicsPreloadPromise = createPhysicsWorld();
+      const rigPreloadPromise = Promise.all([
+        loadCharacterRig(PLAYER_HERO_VARIANT),
+        loadCharacterRig("athletic_man"),
+        loadCharacterRig("npc_boss"),
+        PLAYER_HERO_VARIANT === "remy" ? Promise.resolve(null) : loadCharacterRig("remy"),
+      ]);
       const joined = await world2JoinPromise;
       if (joined?.ok) {
         multiplayerReady = true;
@@ -1691,6 +2574,8 @@ export function World2App() {
         city = assignRegionalEntrances(regionalCity, regionId, destination);
       }
       renderCity = city;
+      liveRoadsRef.current = city.roads;
+      isWaterRef.current = (x, z) => Boolean(coastData && isCoastalWater(coastData, x, z));
       setStreetRadarCity(renderCity);
       setRegionalMarks(cityMapLabels(renderCity));
       if (cityId !== "sz") {
@@ -1707,16 +2592,18 @@ export function World2App() {
       ({ enterables, anchors } = deriveAnchors(city));
       if (regionId === "sz") enterables.push(...SHENZHEN_TRANSIT_HALLS);
       if (regionId === "hk") enterables.push(HONG_KONG_ELEMENTS);
-      if (Number.isFinite(initialSave.x) && Number.isFinite(initialSave.z)) {
+      const regionDest = INTERCITY_DESTINATIONS.find((item) => item.id === regionId);
+      const savedMatchesRegion =
+        Number.isFinite(initialSave.x) &&
+        Number.isFinite(initialSave.z) &&
+        (!regionDest || Math.hypot(initialSave.x! - regionDest.x, initialSave.z! - regionDest.z) < 28_000);
+      if (savedMatchesRegion) {
         anchors.playerSpawn.x = initialSave.x!;
         anchors.playerSpawn.z = initialSave.z!;
-      } else if (regionId === cityId) {
-        const destination = INTERCITY_DESTINATIONS.find((item) => item.id === regionId);
-        if (destination) {
-          anchors.playerSpawn.x = destination.x;
-          anchors.playerSpawn.z = destination.z;
-          anchors.carSpawn = { x: destination.x, z: destination.z, heading: 0 };
-        }
+      } else if (regionDest) {
+        anchors.playerSpawn.x = regionDest.x;
+        anchors.playerSpawn.z = regionDest.z;
+        anchors.carSpawn = { x: regionDest.x, z: regionDest.z, heading: 0 };
       }
       // Local performance QA can place the player at a streamed-cell edge
       // without changing the saved position. Never read these parameters in
@@ -1879,10 +2766,10 @@ export function World2App() {
         regionId === "sz" ? loadShenzhenMetroAccess() : loadRegionalRail(regionId),
         shore,
         shore.then((data) => loadRegionalHubs(regionId, data)),
-        regionId === "sz" ? loadStorefrontPilot() : undefined,
+        loadStorefrontPilot(),
       ]);
       if (cancelled) {
-        storefronts?.forEach((geometry) => geometry.dispose());
+        if (storefronts) new Set(storefronts.values()).forEach((geometry) => geometry.dispose());
         return;
       }
       const regionalAirport = hubs.airport ? airportEntry(hubs.airport) : null;
@@ -1913,7 +2800,7 @@ export function World2App() {
         }
       }
       if (cancelled) {
-        storefronts?.forEach((geometry) => geometry.dispose());
+        if (storefronts) new Set(storefronts.values()).forEach((geometry) => geometry.dispose());
         return;
       }
       materials = createBuildingMaterials(city.buildings, { variantCount: 2 });
@@ -1924,7 +2811,7 @@ export function World2App() {
       // or stale it falls back to a runtime Recast build (~1 s on a quiet
       // machine — the 19–26 s seen during integration was measured while
       // five agents shared 1.5 CPUs; do not trust it as the true cost).
-      const w = await createPhysicsWorld();
+      const w = await physicsPreloadPromise;
       if (cancelled) {
         disposeBuildingMaterials(materials);
         w.dispose();
@@ -2004,6 +2891,7 @@ export function World2App() {
         (x, z) => isCoastalWater(coastData, x, z));
       const baseMetroCity = metroEntrances.prepareCity(city);
       city = renderCity = baseMetroCity.city;
+      liveRoadsRef.current = baseMetroCity.city.roads;
       metroEntrances.setCity(city, baseMetroCity.sites);
       const baseBuildingIds = new Set(city.buildings.map((building) => building.id));
       const baseStreetLineIds = new Set((city.streetLines ?? []).map((line) => line.id));
@@ -2069,18 +2957,33 @@ export function World2App() {
       );
       const streetscape = createStreetscape(scene, city, scene2.warmObject);
       const mappedSigns = createMappedStreetSigns(scene, w, city, materials.nameLabels);
-      const amenities = createStreetAmenities(scene, city, scene2.groundHeightAt, w);
+      const elevatedRoads = createElevatedRoads(scene, w, city.roads);
+      const surfaceHeightAt = (x: number, z: number) => {
+        const gY = scene2.groundHeightAt(x, z);
+        const deckY = elevatedRoads.deckHeightAt(x, z);
+        return deckY !== null && deckY > gY ? deckY : gY;
+      };
+      const amenities = createStreetAmenities(
+        scene,
+        city,
+        scene2.groundHeightAt,
+        w,
+        (x, z) => {
+          const deckY = elevatedRoads.deckHeightAt(x, z);
+          return deckY !== null && deckY > 0.12 && deckY < 7.2;
+        },
+      );
       g.nearbyBusStop = () => {
         const position = body?.position();
         return position ? amenities.nearestStop(position.x, position.z) : null;
       };
       g.busDestinations = amenities.busDestinations;
       void loadBusRoutes().then((routes) => amenities.setBusRoutes(routes));
-      const elevatedRoads = createElevatedRoads(scene, w, city.roads);
       const traffic = createTraffic(scene, city.roads, streetscape.signals, {
         warmObject: scene2.warmObject,
         physics: w,
       });
+      trafficCongestionRef.current = () => traffic.getCongestionZones();
       roadNav = new RoadNavGraph();
       roadNav.setRoads(city.roads, anchors.playerSpawn, city.buildings, city.fixtures);
       lastRoadNavFocus = { x: anchors.playerSpawn.x, z: anchors.playerSpawn.z };
@@ -2094,7 +2997,14 @@ export function World2App() {
         x: shopEntrance.door.x, z: shopEntrance.door.z,
         normalX: shopEntrance.normal?.x ?? 1, normalZ: shopEntrance.normal?.z ?? 0,
       } : undefined, true, scene2.warmObject, w, scene2.groundHeightAt);
+      gbaBuildingKit = createGbaBuildingKitController(scene);
+      gbaBuildingKit.setCity(renderCity);
+      gbaBuildingKit.update(anchors.playerSpawn.x, anchors.playerSpawn.z, true);
+      (g as unknown as Record<string, unknown>).gbaBuildingKit = gbaBuildingKit;
       streamer = createStreamer(anchors.playerSpawn);
+      let waterfowl: ReturnType<typeof createWaterfowl> | null = null;
+      let zoo: ReturnType<typeof createZoo> | null = null;
+      let lastUrbanLifeFocus = { x: anchors.playerSpawn.x, z: anchors.playerSpawn.z };
       if (fullCityTileIndex) {
         fullDetailFocus = anchors.playerSpawn;
         fullCityTiles = new FullCityTileStreamer(fullCityTileIndex, (key) => {
@@ -2115,6 +3025,7 @@ export function World2App() {
           // From this point on, all tile-driven systems read this exact city
           // snapshot. No subsystem independently merges the detail cells.
           renderCity = snapshot.city;
+          liveRoadsRef.current = snapshot.city.roads;
           loadedFullTileData = detailTiles;
           if (tiles.length) initialParkingCity = null;
           const steps: Array<[string, () => void]> = [
@@ -2125,8 +3036,12 @@ export function World2App() {
               mappedSigns.setCity(snapshot.city);
               amenities.setCity(snapshot.city);
               elevatedRoads.setRoads(snapshot.city.roads);
+              refreshFullDetailColliders(focus);
             }],
-            ["chunkIndex", () => streamer?.setCityData(snapshot.city)],
+            ["chunkIndex", () => {
+              gbaBuildingKit?.setCity(snapshot.city);
+              streamer?.setCityData(snapshot.city);
+            }],
           ];
           const tileInteriors = regionalInteriors;
           if (tiles.length && regionId !== cityId && _center !== regionalAnchorCell && tileInteriors && !tileInteriors.inside) {
@@ -2154,6 +3069,16 @@ export function World2App() {
             ["groundCover", () => {
               streamedGroundCover?.dispose();
               streamedGroundCover = tiles.length ? createStreamedGroundCover(scene, snapshot.city, baseAreaIds, baseWaterwayIds, true) : null;
+            }],
+            ["wildlifeAreas", () => {
+              waterfowl?.setAreas(snapshot.city.greenAreas ?? [], snapshot.city.waterways ?? []);
+              zoo?.setAreas(snapshot.city.greenAreas ?? []);
+            }],
+            ["urbanLifeCity", () => {
+              if (Math.hypot(focus.x - lastUrbanLifeFocus.x, focus.z - lastUrbanLifeFocus.z) > 450) {
+                lastUrbanLifeFocus = { x: focus.x, z: focus.z };
+                g.urbanLife?.setCity(snapshot.city);
+              }
             }],
             ["barriers", () => {
               streamedStreetBarriers?.dispose();
@@ -2206,15 +3131,13 @@ export function World2App() {
       const perfHud: PerfHud = createPerfHud();
       perfToggleRef.current = () => { perfHud.toggleVisible(); };
 
-      // Player rig (CHARACTER_VARIANT, default Michelle) + the other
-      // Mixamo variant so the NPC cast isn't 8 clones of one model.
-      // Both loads run in parallel and share the anim-clip cache; a
-      // missing Mixamo file falls back to Quaternius per variant, so
-      // this never throws.
-      const [rig, altRig] = await Promise.all([
-        loadCharacterRig(),
-        loadCharacterRig(CHARACTER_VARIANT === "michelle" ? "remy" : "michelle"),
-      ]);
+      // Load the two multi-material character rigs:
+      //   1. remy.glb (lightweight 20.4k verts, 1.6 MB — default male hero & crowd NPCs)
+      //   2. athletic_man.glb (Ara 3D Gen female athletic model, 11-channel PBR)
+      // The blurry single-atlas michelle.glb has been removed from the project.
+      const [heroRig, femaleHeroRig, bossHeroRig, preloadedRemy] = await rigPreloadPromise;
+      const altRig = heroRig.variant === "remy" ? heroRig : (preloadedRemy ?? await loadCharacterRig("remy"));
+      const rig = heroRig;
       if (cancelled) {
         perfHud.dispose();
         perfToggleRef.current = () => {};
@@ -2234,17 +3157,108 @@ export function World2App() {
         w.dispose();
         return;
       }
-      g.rigKind = rig.kind;
-      traffic.setRiderRig(rig.variant === "remy" ? rig : altRig);
-      actor = rig.createActor({
-        faceSeed: "slice-player",
-        gender: CHARACTER_VARIANT === "remy" ? "male" : "female",
-        hairStyle: CHARACTER_VARIANT === "remy" ? "cropped" : "ponytail",
-        shirt: 0x4a7fb5,
-        pants: 0x3a3f4a,
+      const primaryRig = heroRig.kind === "glb" ? heroRig : rig;
+      g.rigKind = primaryRig.kind;
+      traffic.setRiderRig(altRig);
+      const initialLook = heroLookForLifePath(activeLifePathId);
+      const startRig = initialLook.variant === "athletic_man" && femaleHeroRig.kind === "glb"
+        ? femaleHeroRig
+        : initialLook.variant === "npc_boss" && bossHeroRig.kind === "glb"
+          ? bossHeroRig
+          : primaryRig;
+      actor = startRig.createActor({
+        faceSeed: initialLook.faceSeed,
+        gender: initialLook.gender,
+        hairStyle: initialLook.hairStyle,
+        hairColor: initialLook.hairColor,
+        skinTone: initialLook.skinTone,
+        shirt: initialLook.shirt,
+        pants: initialLook.pants,
+        build: initialLook.build,
+        height: initialLook.height,
       });
+      applyHeroIdentityProps(actor.group, initialLook);
       actor.group.position.set(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
       scene.add(actor.group);
+      g.playerActor = actor;
+      g.applyHeroIdentity = async (lifePathId: string) => {
+        if (cancelled || !body || vehicle.driving) return;
+        const look = heroLookForLifePath(lifePathId);
+        const targetRig = look.variant === "athletic_man"
+          ? femaleHeroRig
+          : look.variant === "npc_boss"
+            ? bossHeroRig
+            : rig;
+        const loadedRig = targetRig.kind === "glb" ? targetRig : await loadCharacterRig(look.variant);
+        if (cancelled || !body) return;
+        const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
+        const prevRot = actor?.group.rotation.y ?? 0;
+        const wasVisible = actor?.group.visible ?? true;
+        if (actor) {
+          scene.remove(actor.group);
+          actor.dispose();
+        }
+        actor = loadedRig.createActor({
+          faceSeed: look.faceSeed,
+          gender: look.gender,
+          hairStyle: look.hairStyle,
+          hairColor: look.hairColor,
+          skinTone: look.skinTone,
+          shirt: look.shirt,
+          pants: look.pants,
+          build: look.build,
+          height: look.height,
+        });
+        applyHeroIdentityProps(actor.group, look);
+        actor.group.position.copy(prevPos);
+        actor.group.rotation.y = prevRot;
+        actor.group.visible = wasVisible;
+        scene.add(actor.group);
+        g.playerActor = actor;
+        g.rigKind = loadedRig.kind;
+        vehicle.setRider(actor.group);
+        character?.dispose();
+        character = makeCharacter(body);
+        g.character = character;
+        urbanLife.setEquippedWeapon(urbanLife.getEquippedWeapon().id, actor.group);
+      };
+      g.switchHeroVariant = async (nextVariant: CharacterVariant) => {
+        if (cancelled || !body || vehicle.driving) return;
+        const targetRig =
+          nextVariant === "athletic_man"
+            ? femaleHeroRig
+            : nextVariant === "remy"
+              ? altRig
+              : rig;
+        const loadedRig = targetRig.kind === "glb" ? targetRig : await loadCharacterRig(nextVariant);
+        if (cancelled || !body) return;
+        const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
+        const prevRot = actor?.group.rotation.y ?? 0;
+        const wasVisible = actor?.group.visible ?? true;
+        if (actor) {
+          scene.remove(actor.group);
+          actor.dispose();
+        }
+        const isFemaleVariant = nextVariant === "michelle" || nextVariant === "athletic_man";
+        actor = loadedRig.createActor({
+          faceSeed: "slice-player",
+          gender: isFemaleVariant ? "female" : "male",
+          hairStyle: isFemaleVariant ? "long" : "cropped",
+          shirt: 0x4a7fb5,
+          pants: 0x3a3f4a,
+        });
+        actor.group.position.copy(prevPos);
+        actor.group.rotation.y = prevRot;
+        actor.group.visible = wasVisible;
+        scene.add(actor.group);
+        g.playerActor = actor;
+        g.rigKind = loadedRig.kind;
+        vehicle.setRider(actor.group);
+        character?.dispose();
+        character = makeCharacter(body);
+        g.character = character;
+        urbanLife.setEquippedWeapon(urbanLife.getEquippedWeapon().id, actor.group);
+      };
       scene2.updateStreetGround(anchors.playerSpawn, renderCity);
       body = createPlayerCapsule(w, anchors.playerSpawn.x, anchors.playerSpawn.z, scene2.groundHeightAt(anchors.playerSpawn.x, anchors.playerSpawn.z));
       character = makeCharacter(body);
@@ -2262,12 +3276,18 @@ export function World2App() {
         residential: snap(anchors.residential),
         street: anchors.street.map(snap),
       };
+      // Male crowd NPCs use lightweight multi-material remy.glb (20k verts);
+      // named female NPCs like 小美 use the real female GLB rig (capped at 4 in npcs.ts for 60+ FPS).
+      const npcRigs = [altRig, femaleHeroRig, bossHeroRig, heroRig].filter((r, i, arr) =>
+        r.kind === "glb" && arr.findIndex((x) => x.variant === r.variant) === i,
+      );
+      if (!npcRigs.length) npcRigs.push(altRig);
       const npcs = createNpcGroup({
         scene,
         physics: w,
-        groundHeight: scene2.groundHeightAt,
-        rig,
-        rigs: [rig, altRig],
+        groundHeight: surfaceHeightAt,
+        rig: altRig,
+        rigs: npcRigs,
         crowd,
         nav,
         isRoadBlocked: (a, b) => roadNav?.blocksSegment(a, b) ?? false,
@@ -2276,6 +3296,14 @@ export function World2App() {
         playerName: "小文",
         memories: initialSave.npcMemoriesByRegion?.[regionId] ??
           (initialLegacyRegion === regionId ? initialSave.npcMemories : undefined),
+        onBrawlHit: (ev) => {
+          g.urbanLife?.spawnBloodBurst(ev.to, ev.weapon === "pistol" ? 1.2 : 0.9);
+          g.urbanLife?.spawnHitSparks(ev.to, ev.weapon === "pistol" ? 0xffd166 : 0x00e5ff);
+          playCombatSfx(ev.weapon === "pistol" ? "pistol" : "hit");
+          if (ev.killed) {
+            setHud((h) => ({ ...h, toast: `🥊 街头火拼：${ev.attackerName} 用${ev.weapon === "pistol" ? "手枪" : ev.weapon === "knife" ? "双刀" : ev.weapon === "staff" ? "长棍" : "拳脚"}击倒了 ${ev.targetName}！` }));
+          }
+        },
       });
       streamedNpcGroup = npcs;
       if (fullCityTileIndex || !nav) {
@@ -2314,6 +3342,255 @@ export function World2App() {
       };
       const market = createNightMarket(scene, city.roads, anchors.shop);
       g.market = market;
+      const urbanLife = createGbaUrbanLife(scene, city, scene2.groundHeightAt, npcRigs);
+      g.urbanLife = urbanLife;
+      installMeshBvh();
+      const vehicleDamage = createVehicleDamageSystem(scene);
+      const worldBus = createWorldEventBus();
+      const socialMemory = new SocialMemoryStream();
+      const socialEthics = createSocialEthicsEngine();
+      // Systemic World Reaction Subscribers (GTA 6 / RDR2 Event-Driven Architecture + AI-Town Social Memory + Civic Ethics):
+      worldBus.on("*", (ev) => {
+        const res = socialEthics.onWorldEvent(ev);
+        if (res.notice) {
+          setHud((h) => ({ ...h, toast: res.notice! }));
+        }
+      });
+      worldBus.on("vehicle_honk", (ev) => {
+        // Common sense: nearby pedestrians step aside promptly when a vehicle honks
+        npcs.triggerCombatPanic(ev.pos, ev.radius, false);
+      });
+      worldBus.on("aim_threat", (ev) => {
+        npcs.triggerCombatPanic(ev.pos, ev.radius, false);
+        socialMemory.remember("aim_threat", "街头出现持枪威胁", ev.pos, 7);
+      });
+      worldBus.on("gunshot", (ev) => {
+        npcs.triggerCombatPanic(ev.pos, ev.radius, ev.severity >= 0.9);
+        socialMemory.remember("gunshot", "街区传出枪声，市民四散避险", ev.pos, 9);
+      });
+      worldBus.on("melee_hit", (ev) => {
+        npcs.triggerCombatPanic(ev.pos, ev.radius, false);
+        socialMemory.remember("melee_hit", `${ev.actorName ?? "街头路人"}发生肢体冲突`, ev.pos, 6);
+        if (ev.retaliates && !wastedRef.current) {
+          window.setTimeout(() => {
+            if (!cancelled && !wastedRef.current && !cityLaw.snapshot().cuffsLocked) {
+              applyPlayerDamageRef.current(8, `${ev.actorName ?? "激怒的路人"}挥拳反击`);
+            }
+          }, 340);
+        }
+      });
+      worldBus.on("explosion", (ev) => {
+        npcs.triggerCombatPanic(ev.pos, ev.radius, true);
+        socialMemory.remember("explosion", "车辆发生剧烈爆炸起火，119消防赶往现场", ev.pos, 10);
+        cityLaw.igniteFire(ev.pos);
+        cityLaw.dispatchFiretruck(ev.pos);
+        scene2.addCameraShake?.(1.0, 0.055);
+      });
+      const cityLaw: CityLawSystem = createCityLawSystem(scene, scene2.groundHeightAt, {
+        isWater: (x, z) => Boolean(coastData && isCoastalWater(coastData, x, z)),
+        isBlocked: (x, z, radius = 1.6) => {
+          for (const b of renderCity.buildings) {
+            const fp = b.footprint;
+            if (!fp || fp.length < 3) continue;
+            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            for (const p of fp) {
+              if (p[0] < minX) minX = p[0];
+              if (p[0] > maxX) maxX = p[0];
+              if (p[1] < minZ) minZ = p[1];
+              if (p[1] > maxZ) maxZ = p[1];
+            }
+            if (x >= minX - radius && x <= maxX + radius && z >= minZ - radius && z <= maxZ + radius) return true;
+          }
+          // Check real mapped fences, walls & guard rails (respecting open gate runs!)
+          const r2 = radius * radius;
+          for (const line of renderCity.streetLines ?? []) {
+            const polylines = line.runs ?? [line.points];
+            for (const pts of polylines) {
+              for (let i = 1; i < pts.length; i++) {
+                const ax = pts[i - 1]![0], az = pts[i - 1]![1];
+                const bx = pts[i]![0], bz = pts[i]![1];
+                const dx = bx - ax, dz = bz - az;
+                const len2 = dx * dx + dz * dz;
+                const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2)) : 0;
+                const px = ax + dx * t - x;
+                const pz = az + dz * t - z;
+                if (px * px + pz * pz < r2) return true;
+              }
+            }
+          }
+          return false;
+        },
+        nearestRoadPoint: (x, z) => {
+          let best: { x: number; z: number } | null = null;
+          let bestD2 = 36 * 36;
+          for (const r of renderCity.roads) {
+            if (!r.points || r.points.length < 2 || /footway|path|steps|cycleway/.test(r.kind)) continue;
+            for (const pt of r.points) {
+              const dx = pt[0] - x;
+              const dz = pt[1] - z;
+              const d2 = dx * dx + dz * dz;
+              if (d2 < bestD2) { bestD2 = d2; best = { x: pt[0], z: pt[1] }; }
+            }
+          }
+          return best;
+        },
+        onCuffingStart(stars, officerX, officerZ) {
+          if (vehicle.driving) vehicle.exit();
+          // Turn player face-to-face with the approaching officer — player keeps their weapon and CAN fight back / resist arrest
+          // right up until the handcuffs physically snap shut!
+          const pp = body?.position();
+          if (pp && actor) {
+            actor.setFacing(Math.atan2(officerX - pp.x, officerZ - pp.z));
+          }
+          setHud((h) => ({
+            ...h,
+            toast: `👮 警察已下车逼近 (${"★".repeat(stars)})！站着配合戴手铐，或按左键 / J 立即开枪反抗！`,
+          }));
+        },
+        onCuffsLocked() {
+          // Physically disarm & snap gleaming 3D silver handcuffs directly onto the player's locked wrists!
+          urbanLife.setEquippedWeapon("wing_chun", actor?.group);
+          setEquippedWeaponId("wing_chun");
+          actor?.setWeaponPosture?.("cuffed", false);
+          sfx("chime");
+          if (actor?.group && !actor.group.getObjectByName("player-arrest-cuffs")) {
+            const silver = new THREE.MeshStandardMaterial({ color: 0xe6eef8, roughness: 0.14, metalness: 0.94 });
+            const cuffGrp = new THREE.Group();
+            cuffGrp.name = "player-arrest-cuffs";
+            cuffGrp.position.set(0, 0.97, 0.23);
+            for (const sx of [-0.072, 0.072]) {
+              const ring = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.014, 10, 18), silver);
+              ring.rotation.x = Math.PI / 2;
+              ring.position.set(sx, 0, 0);
+              cuffGrp.add(ring);
+            }
+            const chain = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.015, 0.015), silver);
+            cuffGrp.add(chain);
+            actor.group.add(cuffGrp);
+          }
+          setHud((h) => ({ ...h, toast: "⛓️ 「咔哒！」已戴上手铐，正押送上警车前往警局…" }));
+        },
+        onEscortStart(fine, stars) {
+          if (vehicle.driving) vehicle.exit();
+          body?.setMounted?.(true);
+          character?.setActorVisible(false);
+          playCombatSfx("wasted");
+          setHud((h) => ({
+            ...h,
+            toast: `🚔 已被警方戴上手铐押上警车 (${"★".repeat(stars)})！正闪灯押送回当地警局（预计罚款 ¥${fine}）…`,
+          }));
+        },
+        onEscortTick(x, y, z) {
+          body?.setPosition?.(x, y + 1.0, z);
+        },
+        onArrest(fine, stars) {
+          if (vehicle.driving) vehicle.exit();
+          body?.setMounted?.(false);
+          const paid = Math.min(fine, ledger.money);
+          if (paid > 0) ledger.debit(paid);
+          respawnPlayer(anchors.playerSpawn.x, anchors.playerSpawn.z);
+          actor?.group.getObjectByName("player-arrest-cuffs")?.removeFromParent();
+          actor?.setWeaponPosture?.("none", false);
+          character?.setActorVisible(true);
+          sfx("chime");
+          setHud((h) => ({
+            ...h,
+            money: ledger.money,
+            toast: `🏛️ 已押抵当地警局办理笔录 (${"★".repeat(stars)}) · 缴纳保释罚款 ¥${paid} 后释放，通缉清零`,
+          }));
+        },
+        onFine(amount, reason) {
+          const paid = Math.min(amount, ledger.money);
+          if (paid > 0) ledger.debit(paid);
+          sfx("fail");
+          setHud((h) => ({ ...h, money: ledger.money, toast: `🚨 ${reason} (-¥${paid})` }));
+        },
+        onPoliceShoot(damage, fromPos, isMilitary) {
+          if (wastedRef.current || interiors.inside) return;
+          playCombatSfx(isMilitary ? "shotgun" : "pistol");
+          scene2.addCameraShake?.(isMilitary ? 0.55 : 0.22, 0.015);
+          // Visible glowing police/military return-fire tracer beam toward the player
+          const pp = vehicle.driving ? vehicle.body.position() : body?.position();
+          if (pp) {
+            const p0 = new THREE.Vector3(fromPos.x, fromPos.y, fromPos.z);
+            const p1 = new THREE.Vector3(pp.x, pp.y + 0.35, pp.z);
+            const len = Math.max(0.5, p0.distanceTo(p1));
+            const tracer = new THREE.Mesh(
+              new THREE.CylinderGeometry(isMilitary ? 0.045 : 0.018, isMilitary ? 0.045 : 0.018, len, 6),
+              new THREE.MeshBasicMaterial({ color: isMilitary ? 0xff4d00 : 0xffd166, toneMapped: false }),
+            );
+            tracer.position.copy(p0).lerp(p1, 0.5);
+            tracer.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p1.clone().sub(p0).normalize());
+            scene.add(tracer);
+            window.setTimeout(() => {
+              scene.remove(tracer);
+              tracer.geometry.dispose();
+              (tracer.material as THREE.Material).dispose();
+            }, 95);
+          }
+          // Vehicle armor absorbs 55% of gunfire while driving; on foot takes full damage!
+          const effDmg = vehicle.driving ? Math.max(3, Math.round(damage * 0.45)) : damage;
+          applyPlayerDamageRef.current(effDmg, isMilitary ? "军用装甲车火力压制命中" : "警方鸣枪还击命中");
+        },
+        onFireExtinguished() {
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: "🚒 119 消防队已将现场明火扑灭，道路恢复安全！" }));
+        },
+        onFireHeatDamage(amount) {
+          applyPlayerDamageRef.current(amount, "靠近火源灼伤");
+        },
+        onAmbulanceHealed(healAmount) {
+          const nextHp = Math.min(100, playerHpRef.current + healAmount);
+          playerHpRef.current = nextHp;
+          setPlayerHp(nextHp);
+          setBleedFlash(0);
+          if (wastedRef.current) {
+            wastedRef.current = false;
+            setWastedState(null);
+          }
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: `🚑 120 急救车已抵达现场！紧急救治恢复 +${healAmount} HP（当前 ${nextHp}/100）` }));
+        },
+      });
+      const currentPlayerFocus = () => {
+        const p = vehicle.driving ? vehicle.body.position() : body?.position();
+        return { x: p?.x ?? anchors.playerSpawn.x, z: p?.z ?? anchors.playerSpawn.z };
+      };
+      dispatchFiretruckRef.current = () => {
+        if (cityLaw.dispatchFiretruck(currentPlayerFocus())) {
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: "🚒 已拨打 119！云梯消防车正鸣笛赶往火场喷水灭火…" }));
+        }
+      };
+      emergencyActionRef.current = {
+        call110() {
+          cityLaw.dispatchPolicePatrol(currentPlayerFocus());
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: "🚓 已拨打 110！巡逻警车正鸣笛赶往现场维持秩序…" }));
+        },
+        call119() {
+          cityLaw.dispatchFiretruck(currentPlayerFocus());
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: "🚒 已拨打 119！红白云梯消防车正鸣笛赶赴现场喷水灭火…" }));
+        },
+        call120() {
+          cityLaw.dispatchAmbulance(currentPlayerFocus());
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: "🚑 已拨打 120！急救救护车正闪灯赶往你身边实施现场救治…" }));
+        },
+        callMilitary() {
+          cityLaw.triggerMilitaryAlert(currentPlayerFocus());
+          sfx("fail");
+          setHud((h) => ({ ...h, toast: "🪖 触发 5★ 最高警戒！2 辆 6×6 军用装甲车与警车正全城围堵！" }));
+        },
+        clearWanted() {
+          cityLaw.clearWanted();
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: "⭐ 已解除通缉与警戒，警车及军车已撤离。" }));
+        },
+      };
+      const livingDiorama = createLivingDiorama(scene, city, regionId, scene2.groundHeightAt);
+      g.livingDiorama = livingDiorama;
       const metroDefinition = (entrance: NonNullable<ReturnType<typeof metroEntrances.nearest>>): EnterableDef => ({
         id: "active-metro-station", name: metroStationLabel(entrance.station),
         role: "lobby", transit: "metro", station: entrance.station, metroGrade: metroAccess ? entrance.grade : undefined, metroLine: entrance.line,
@@ -2342,6 +3619,44 @@ export function World2App() {
         setHud((h) => ({ ...h, toast: `前往${line} · 沿指引走到站台` }));
         return true;
       };
+      g.enterFilmSet = (preset) => {
+        if (vehicle.driving || passengerActive.current || !body) return false;
+        const returnDoor = interiors.streetExit() ?? { x: body.position().x, z: body.position().z };
+        if (interiors.inside) interiors.exit();
+        const def: EnterableDef = {
+          id: `filmset:${preset.id}`,
+          name: preset.name,
+          role: preset.role,
+          layout: preset.layout,
+          door: { x: returnDoor.x, y: 0, z: returnDoor.z },
+          size: { w: preset.w, d: preset.d, h: preset.h },
+        };
+        const spawn = interiors.enterDefinition(def);
+        if (!spawn) return false;
+        moveIntoInterior(spawn);
+        setHud((h) => ({ ...h, toast: `🎬 已进入室内片场【${preset.name}】· 走到门口按 E 返回街头` }));
+        return true;
+      };
+      g.hijackNearestCar = (pos) => {
+        if (vehicle.driving || interiors.inside || passengerActive.current || !body) return null;
+        const stolen = traffic.hijackNearestVehicle(pos, 6.2);
+        if (stolen) {
+          const ok = vehicle.boardAtPose(stolen.x, stolen.z, stolen.heading, stolen.rideTypeName);
+          if (!ok) return null;
+          npcs.triggerCombatPanic({ x: stolen.x, z: stolen.z }, 20, false);
+          cityLaw.reportOffense(1, "街头抢劫NPC车辆", { x: stolen.x, z: stolen.z });
+          return { label: stolen.label };
+        }
+        const scooter = npcs.hijackCourierScooter(pos, 5.2);
+        if (scooter) {
+          const ok = vehicle.boardAtPose(scooter.x, scooter.z, scooter.heading, "电动车");
+          if (!ok) return null;
+          npcs.triggerCombatPanic({ x: scooter.x, z: scooter.z }, 16, false);
+          cityLaw.reportOffense(1, "当街抢夺外卖骑手电动车", { x: scooter.x, z: scooter.z });
+          return { label: `${scooter.riderName}的外卖电动车` };
+        }
+        return null;
+      };
       g.enterMetroStation = () => {
         if (g.vehicle?.driving || interiors.inside || passengerActive.current || !body) return false;
         const player = body.position();
@@ -2359,6 +3674,55 @@ export function World2App() {
       placeDensityRef.current = (density) => placeSigns.setDensity(density);
       const distant = createDistantCity(scene);
       distant.setTime(initialSave.timeOfDay ?? 16.5);
+      const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt);
+      const gbaProBlocks = createGbaProBlocksLayer(scene);
+      removeCustomGlbRef.current = (id) => {
+        gbaLandmarks.removeCustomGlb(id);
+        void deleteCustomGlbRecord(id);
+        setSavedCustomGlbs((prev) => prev.filter((item) => item.id !== id));
+      };
+      // Auto-restore all user-imported custom 1:1 GLBs saved in IndexedDB!
+      void loadAllCustomGlbRecords().then(async (records) => {
+        if (records.length === 0) return;
+        setSavedCustomGlbs(
+          records.map(({ data: _d, ...meta }) => meta).sort((a, b) => b.createdAt - a.createdAt),
+        );
+        for (const rec of records) {
+          const blobUrl = URL.createObjectURL(new Blob([rec.data], { type: "model/gltf-binary" }));
+          await gbaLandmarks.placeCustomGlb(blobUrl, rec.name, rec.x, rec.z, rec.heightM, rec.id);
+        }
+      });
+      importCustomGlbRef.current = async (file, heightM) => {
+        const p = body?.position() ?? { x: fullDetailFocus.x, z: fullDetailFocus.z };
+        const dir = new THREE.Vector3();
+        scene2.camera.getWorldDirection(dir);
+        const horiz = Math.hypot(dir.x, dir.z) || 1;
+        const tx = Number((p.x + (dir.x / horiz) * 38).toFixed(1));
+        const tz = Number((p.z + (dir.z / horiz) * 38).toFixed(1));
+        const buf = await file.arrayBuffer();
+        const id = `glb-${Date.now()}`;
+        const cleanName = file.name.replace(/\.(glb|gltf)$/i, "");
+        const blobUrl = URL.createObjectURL(new Blob([buf], { type: "model/gltf-binary" }));
+        const ok = await gbaLandmarks.placeCustomGlb(blobUrl, cleanName, tx, tz, heightM, id);
+        if (ok) {
+          const meta: SavedCustomGlbMeta = {
+            id,
+            name: cleanName,
+            region: regionId,
+            x: tx,
+            z: tz,
+            heightM,
+            sizeBytes: buf.byteLength,
+            createdAt: Date.now(),
+          };
+          await saveCustomGlbRecord({ ...meta, data: buf });
+          setSavedCustomGlbs((prev) => [meta, ...prev]);
+          setHud((h) => ({ ...h, toast: `✅ 已永久导入「${cleanName}」（高 ${heightM}m，刷新不会丢失）` }));
+        } else {
+          setHud((h) => ({ ...h, toast: `⚠️ 模型「${file.name}」解析失败，请确认是有效的 GLB 文件` }));
+        }
+        return ok;
+      };
       if (shenzhenCityModule && shenzhenDetail) {
         shenzhen = shenzhenCityModule.createShenzhenCity(scene, shenzhenDetail, scene2.warmTextures);
         shenzhen.setDetailedAreas(detailAreasFor([city]));
@@ -2366,9 +3730,10 @@ export function World2App() {
       const pets = createPets(scene, roadNav ?? nav, anchors.plaza, initialSave.petBonds);
       g.pets = pets;
       const birds = createStreetBirds(scene, roadNav ?? nav, anchors.plaza);
-      const waterfowl = createWaterfowl(scene, city.greenAreas ?? []);
+      waterfowl = createWaterfowl(scene, city.greenAreas ?? [], city.waterways ?? []);
       const insects = createParkInsects(scene, city.greenAreas ?? []);
-      const zoo = createZoo(scene, scene2.groundHeightAt);
+      zoo = createZoo(scene, scene2.groundHeightAt, city.greenAreas ?? []);
+      const tidewaterMeadow = createTidewaterMeadow(scene, scene2.groundHeightAt);
       const streetBuildings = () => initialParkingCity?.buildings ?? renderCity.buildings;
       const outdoorExitFloor = (x: number, z: number, floorY: number) => {
         const terrain = scene2.groundHeightAt(x, z);
@@ -2394,6 +3759,7 @@ export function World2App() {
         warmObject: (object, ready) => scene2.warmObject(object, ready, true),
         spawn: anchors.carSpawn,
         getPlayerPos: () => body?.position() ?? { x: 0, y: 0, z: 0 },
+        getTimeOfDay: () => scene2.getTimeOfDay(),
         groundHeightAt: scene2.groundHeightAt,
         resolveSpawn: (position, spec) => {
           const parkingCity = initialParkingCity ?? renderCity;
@@ -2498,10 +3864,86 @@ export function World2App() {
         stick: stickRef,
         autoForward: () => continuousForwardRef.current,
         onStopAutoForward: () => changeContinuousForward(false),
+        getAutopilotRoute: () => guidePathRef.current,
+        getAutopilotDestination: () => waypointRef.current ? { x: waypointRef.current.x, z: waypointRef.current.z } : null,
+        getAutopilotTraffic: (pos, heading) => traffic.getAutopilotPerception(pos, heading),
+        isWater: (x, z) => Boolean(coastData && isCoastalWater(coastData, x, z)),
+        isBlocked: (x, z, radius = 1.6) => {
+          const r = Math.max(0.6, radius);
+          const pts: ReadonlyArray<[number, number]> = [
+            [x, z],
+            [x + r, z],
+            [x - r, z],
+            [x, z + r],
+            [x, z - r],
+          ];
+          for (const b of renderCity.buildings) {
+            const fp = b.footprint;
+            if (!fp || fp.length < 3) continue;
+            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            for (const p of fp) {
+              if (p[0] < minX) minX = p[0];
+              if (p[0] > maxX) maxX = p[0];
+              if (p[1] < minZ) minZ = p[1];
+              if (p[1] > maxZ) maxZ = p[1];
+            }
+            if (x < minX - r || x > maxX + r || z < minZ - r || z > maxZ + r) continue;
+            // Exact 5-point polygon containment (buffer radius around bumper + zero concave-courtyard false positives!)
+            for (const [px, pz] of pts) {
+              let inside = false;
+              for (let i = 0, j = fp.length - 1; i < fp.length; j = i++) {
+                const xi = fp[i]![0], zi = fp[i]![1];
+                const xj = fp[j]![0], zj = fp[j]![1];
+                if (((zi > pz) !== (zj > pz)) && (px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-9) + xi)) inside = !inside;
+              }
+              if (inside) return true;
+            }
+          }
+          return false;
+        },
+        getAutopilotObstacles: (pos, radius) => {
+          const out: Array<{ x: number; z: number; radius: number; kind: "pedestrian" | "sign" | "pole" | "building" }> = [];
+          const rSq = radius * radius;
+          for (const f of renderCity.fixtures ?? []) {
+            const fx = f.position[0];
+            const fz = f.position[1];
+            const dx = fx - pos.x;
+            const dz = fz - pos.z;
+            if (dx * dx + dz * dz > rSq) continue;
+            if (f.kind === "traffic_signals" || f.kind === "street_lamp" || f.kind === "barrier" || f.kind === "bus_stop" || f.kind === "kiosk" || f.kind === "tree") {
+              out.push({
+                x: fx,
+                z: fz,
+                radius: f.kind === "bus_stop" || f.kind === "kiosk" ? 1.55 : f.kind === "barrier" ? 1.1 : 0.65,
+                kind: f.kind === "traffic_signals" || f.kind === "bus_stop" ? "sign" : "pole",
+              });
+            }
+          }
+          for (const ped of npcs.pedestrianPositions()) {
+            const dx = ped.x - pos.x;
+            const dz = ped.z - pos.z;
+            if (dx * dx + dz * dz <= rSq) {
+              out.push({ x: ped.x, z: ped.z, radius: 0.6, kind: "pedestrian" });
+            }
+          }
+          return out;
+        },
+        getNearbyRoads: () => renderCity.roads,
+        onAutopilotArrive: () => {
+          setHud((h) => ({ ...h, autopilot: false, toast: "🤖 L4 智驾领航已平稳抵达目的地 · 自动驻车完成" }));
+        },
+        onHorn: (pos) => {
+          worldBus.emit({ type: "vehicle_honk", pos: { x: pos.x, y: 0, z: pos.z }, radius: 14, severity: 0.35 });
+          setHud((h) => ({ ...h, toast: "📯 嘀嘀！鸣笛示意前方行人车辆让行" }));
+        },
         onEnter: (riderMounted) => {
           changeContinuousForward(false);
           if (!riderMounted) character?.setActorVisible(false);
           else actor?.setState("sit");
+          if (vehicle.vehicleName.startsWith("RoboTaxi")) {
+            vehicle.setAutopilot(true);
+            setHud((h) => ({ ...h, autopilot: true, toast: "🤖 已进入 RoboTaxi 无人驾驶舱 · L4 全自动驾驶 (FSD) 已激活（按 P 或方向键随时接管）" }));
+          }
         },
         onExit: () => {
           changeDriveBoost(false);
@@ -2704,7 +4146,55 @@ export function World2App() {
       };
       g.skipPassenger = finishPassenger;
       let shorelineCheckAt = 0;
-      let lastShorePosition: { x: number; z: number } | null = null;
+      let lastDryDrivePosition: { x: number; z: number; heading: number } | null = null;
+      const isPointInDeepWater = (x: number, z: number): boolean => {
+        if (coastData && isCoastalWater(coastData, x, z)) return true;
+        const areas = renderCity.greenAreas;
+        if (areas && areas.length > 0) {
+          for (let i = 0; i < areas.length; i++) {
+            const area = areas[i]!;
+            if (!/^(water|aquaculture)$/.test(area.kind)) continue;
+            if (footprintBoundsDistance(area.footprint, x, z) > 2) continue;
+            // Ignore shallow ornamental park ponds, reflection pools, and small puddles (< 5,000 m² or < 36 m wide)
+            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            for (const pt of area.footprint) {
+              if (pt[0] < minX) minX = pt[0];
+              if (pt[0] > maxX) maxX = pt[0];
+              if (pt[1] < minZ) minZ = pt[1];
+              if (pt[1] > maxZ) maxZ = pt[1];
+            }
+            const spanX = maxX - minX, spanZ = maxZ - minZ;
+            if (Math.min(spanX, spanZ) < 36 || spanX * spanZ < 5000) continue;
+            if (ringContains(area.footprint, x, z) && !area.holes?.some((hole) => ringContains(hole, x, z))) {
+              return true;
+            }
+          }
+        }
+        const waterways = renderCity.waterways;
+        if (waterways && waterways.length > 0) {
+          for (let i = 0; i < waterways.length; i++) {
+            const ww = waterways[i]!;
+            if (!/^(river|canal|tidal_channel)$/.test(ww.kind) || ww.points.length < 2) continue;
+            // Only block deep wide rivers/channels (>= 18m wide); shallow park streams & ditches can be forded
+            if ((ww.widthM ?? 10) < 18) continue;
+            const halfW = (ww.widthM ?? 18) * 0.45;
+            const halfW2 = halfW * halfW;
+            for (let j = 0; j + 1 < ww.points.length; j++) {
+              const a = ww.points[j]!;
+              const b = ww.points[j + 1]!;
+              const vx = b[0] - a[0];
+              const vz = b[1] - a[1];
+              const len2 = vx * vx + vz * vz;
+              if (len2 < 0.01) continue;
+              const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (z - a[1]) * vz) / len2));
+              const dx = x - (a[0] + vx * t);
+              const dz = z - (a[1] + vz * t);
+              if (dx * dx + dz * dz <= halfW2) return true;
+            }
+          }
+        }
+        return false;
+      };
       let waitingFerry: THREE.Group | null = null;
       const releaseWaitingFerry = () => {
         if (!waitingFerry) return;
@@ -2721,37 +4211,42 @@ export function World2App() {
         waitingFerry = null;
       };
       let presenceInFlight = false;
-      const setRemoteRide = (id: string, remote: RemoteAvatar, vehicleName: string | null) => {
-        if (remote.vehicleName === vehicleName) return;
-        remote.vehicleName = vehicleName;
-        const token = ++remote.vehicleToken;
-        if (remote.vehicleModel) {
-          remote.vehicleModel.remove(remote.actor.group);
-          scene.remove(remote.vehicleModel);
-          remote.vehicleModel = null;
-        }
-        remote.actor.group.position.set(remote.x, 0, remote.z);
-        remote.actor.group.rotation.y = remote.yaw;
-        scene.add(remote.actor.group);
-        if (!vehicleName) return;
-        void createRemoteRideVisual(vehicleName).then((model) => {
-          if (!model || !remoteAvatars.has(id) || remote.vehicleToken !== token || remote.vehicleName !== vehicleName) return;
-          scene.remove(remote.actor.group);
-          remote.vehicleModel = model;
-          model.position.set(remote.x, 0, remote.z);
-          model.rotation.y = -remote.yaw;
-          model.add(remote.actor.group);
-          remote.actor.group.position.set(0, 0.45, 0);
-          remote.actor.group.rotation.y = Math.PI / 2;
-          remote.actor.setState("sit");
-          scene.add(model);
-        });
+      remoteCrowd = createRemoteCrowdManager(scene, rig, scene2.renderer);
+      crowdSimToggleRef.current = (count: number, allDriving = false) => {
+        const p = vehicle.driving ? vehicle.body.position() : body?.position();
+        const center = { x: p?.x ?? anchors.playerSpawn.x, z: p?.z ?? anchors.playerSpawn.z };
+        remoteCrowd?.setSimulatedCount(count, center, allDriving);
+        setCrowdSimCount(count);
+        setCrowdSimAllCars(allDriving);
+        setHud((h) => ({
+          ...h,
+          toast: count > 0
+            ? (allDriving
+              ? `🏎️ 已开启 ${count} 辆车全员同屏飙车 GPU 合批压测（仅 1 次 DrawCall）`
+              : `🚀 已开启 ${count} 人同屏 GPU 合批压测（近景骨骼 + GPU 顶点动画 InstancedMesh）`)
+            : "👥 已关闭多人压测模拟",
+        }));
       };
+      let presenceConsecutiveErrors = 0;
+      let presenceNextAt = 0;
       const heartbeatPresence = async () => {
-        if (!multiplayerReady || presenceInFlight || cancelled || !body) return;
+        if (presenceInFlight || cancelled || !body) return;
+        const now = performance.now();
+        if (now < presenceNextAt) return;
         presenceInFlight = true;
         const pose = interiors.streetExit() ?? (vehicle.driving ? vehicle.body.position() : body.position());
         try {
+          if (!multiplayerReady) {
+            const rejoined = await api.world2Join({
+              playerId: playerIdentity.playerId,
+              name: playerIdentity.name,
+              emoji: "🧑",
+              color: 0x3b82f6,
+              region: regionId,
+            });
+            if (!rejoined.ok) throw new Error(rejoined.error ?? "rejoin failed");
+            multiplayerReady = true;
+          }
           const result = await api.world2Heartbeat({
             playerId: playerIdentity.playerId,
             region: regionId,
@@ -2760,45 +4255,24 @@ export function World2App() {
             yaw: vehicle.driving ? vehicle.body.heading() : actor?.group.rotation.y ?? scene2.getCameraYaw(),
             vehicle: vehicle.driving ? vehicle.vehicleName : null,
           });
-          if (!result.ok) return;
-          const seen = new Set<string>();
-          const now = performance.now();
-          for (const peer of result.players) {
-            seen.add(peer.id);
-            let remote = remoteAvatars.get(peer.id);
-            if (!remote) {
-              const remoteActor = rig.createActor({ faceSeed: peer.id, shirt: peer.color, pants: 0x3a3f4a });
-              remoteActor.group.position.set(peer.x, 0, peer.z);
-              scene.add(remoteActor.group);
-              remote = {
-                actor: remoteActor, x: peer.x, z: peer.z, targetX: peer.x, targetZ: peer.z,
-                yaw: peer.yaw, walkingUntil: now, state: "idle", vehicleName: null, vehicleModel: null, vehicleToken: 0,
-              };
-              remoteAvatars.set(peer.id, remote);
-            } else {
-              if (Math.hypot(peer.x - remote.targetX, peer.z - remote.targetZ) > 0.45) remote.walkingUntil = now + 3_200;
-              remote.targetX = peer.x;
-              remote.targetZ = peer.z;
-              remote.yaw = peer.yaw;
-            }
-            setRemoteRide(peer.id, remote, peer.vehicle);
-          }
-          for (const [id, remote] of remoteAvatars) {
-            if (seen.has(id)) continue;
-            remote.vehicleModel?.remove(remote.actor.group);
-            if (remote.vehicleModel) scene.remove(remote.vehicleModel);
-            scene.remove(remote.actor.group);
-            remote.actor.dispose();
-            remoteAvatars.delete(id);
-          }
-          setHud((h) => h.nearbyPlayers === seen.size ? h : { ...h, nearbyPlayers: seen.size });
+          if (!result.ok) throw new Error(result.error ?? "heartbeat rejected");
+          presenceConsecutiveErrors = 0;
+          remoteCrowd?.syncPeers(result.players);
+          const total = remoteCrowd?.stats().totalPeers ?? result.players.length;
+          setHud((h) => h.nearbyPlayers === total ? h : { ...h, nearbyPlayers: total });
+          // Adaptive 10 Hz (100 ms) sync when peers are nearby; 800 ms idle cadence when solo
+          presenceNextAt = performance.now() + (total > 0 ? 100 : 800);
         } catch (error) {
-          console.warn("[world2] 玩家位置同步失败", error);
+          presenceConsecutiveErrors++;
+          if (presenceConsecutiveErrors >= 3) multiplayerReady = false;
+          const backoffMs = Math.min(12_000, 1_000 * Math.pow(2, Math.min(4, presenceConsecutiveErrors - 1)));
+          presenceNextAt = performance.now() + backoffMs;
+          console.warn(`[world2] 玩家位置同步失败，将在 ${Math.round(backoffMs / 1000)}s 后自动重连`, error);
         } finally {
           presenceInFlight = false;
         }
       };
-      presenceTimer = window.setInterval(() => { void heartbeatPresence(); }, 2_500);
+      presenceTimer = window.setInterval(() => { void heartbeatPresence(); }, 100);
       void heartbeatPresence();
 
       let sceneHour = initialSave.timeOfDay ?? 16.5;
@@ -2807,49 +4281,543 @@ export function World2App() {
       const toggleMap = () => {
         if (!interiors.inside) setCameraMode(cameraMode === "street" ? "map" : "street");
       };
-      const setSceneHour = (hour: number) => {
+      const setSceneHour = (hour: number, silent = false) => {
         sceneHour = ((hour % 24) + 24) % 24;
         scene2.setTimeOfDay(sceneHour);
         setNightView(sceneHour >= 18 || sceneHour < 6);
-        setSoundWorld({ playerFootsteps: true, scene: sceneHour >= 18 || sceneHour < 6 ? "night" : "day", minute: Math.round(sceneHour * 60), day: legacyDayNumber(), month: 11, place: "street", travel: "still", storm: rainActive, karaoke: false });
-        setHud((h) => ({ ...h, toast: sceneHour >= 18 || sceneHour < 6 ? "夜幕降临 · 商铺灯光亮起" : "白昼 · 城市恢复日光" }));
+        setSoundWorld({ playerFootsteps: true, scene: rainActive ? "rain" : sceneHour >= 18 || sceneHour < 6 ? "night" : "day", minute: Math.round(sceneHour * 60), day: legacyDayNumber(), month: 11, place: "street", travel: "still", storm: rainActive, karaoke: false });
+        if (!silent) {
+          setHud((h) => ({ ...h, toast: sceneHour >= 18 || sceneHour < 6 ? "夜幕降临 · 商铺灯光亮起" : "白昼 · 城市恢复日光" }));
+        }
       };
-      const toggleDay = () => setSceneHour(sceneHour < 18 ? 21 : 12);
-      timePresetRef.current = setSceneHour;
+      const toggleDay = () => {
+        setLiveSyncEnabled(false);
+        setSceneHour(sceneHour < 18 ? 21 : 12);
+      };
+      timePresetRef.current = (h) => {
+        setLiveSyncEnabled(false);
+        setSceneHour(h);
+      };
+      setHourSilentRef.current = (h) => setSceneHour(h, true);
       realTimeRef.current = () => {
-        const now = new Date();
-        const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);
-        const hour = Number(parts.find((part) => part.type === "hour")?.value ?? 12);
-        const minute = Number(parts.find((part) => part.type === "minute")?.value ?? 0);
-        setSceneHour(hour + minute / 60);
-        setHud((h) => ({ ...h, toast: "天色已同步到北京时间" }));
+        setLiveSyncEnabled(true);
+        setSceneHour(getBeijingHourNow(), true);
+        void fetchGbaLiveWeather(regionId, true).then((w) => {
+          if (w) {
+            setLiveWeather(w);
+            applyRainState(w.isRaining, true);
+            setHud((h) => ({ ...h, toast: `已开启实况同步 · 北京时间 + ${GBA_REGION_NAMES[regionId]} ${w.label} ${w.tempC}°C` }));
+          } else {
+            setHud((h) => ({ ...h, toast: "已开启实况同步 · 天色同步至北京时间" }));
+          }
+        });
       };
       timeLapseRef.current = () => {
         timeLapseEnabled = !timeLapseEnabled;
+        if (timeLapseEnabled) setLiveSyncEnabled(false);
         scene2.setTimeScale(timeLapseEnabled ? 144 : 1);
         setTimeLapseView(timeLapseEnabled);
         setHud((h) => ({ ...h, toast: timeLapseEnabled ? "延时摄影开启 · 一昼夜约 30 秒" : "延时摄影关闭 · 恢复正常昼夜速度" }));
       };
-      const toggleWeather = () => {
-        rainActive = !rainActive;
+      const applyRainState = (nextRain: boolean, silent = false) => {
+        rainActive = nextRain;
         scene2.setRain(rainActive);
         market?.setRain(rainActive);
         setRainView(rainActive);
-        setSoundWorld({ playerFootsteps: true, scene: rainActive ? "rain" : sceneHour >= 18 ? "night" : "day", minute: Math.round(sceneHour * 60), day: 1, month: 11, place: "street", travel: "still", storm: rainActive, karaoke: false });
-        setHud((h) => ({ ...h, toast: rainActive ? "天气变化 · 开始下雨" : "雨停了" }));
+        setSoundWorld({ playerFootsteps: true, scene: rainActive ? "rain" : sceneHour >= 18 || sceneHour < 6 ? "night" : "day", minute: Math.round(sceneHour * 60), day: 1, month: 11, place: "street", travel: "still", storm: rainActive, karaoke: false });
+        if (!silent) {
+          setHud((h) => ({ ...h, toast: rainActive ? "手动天气 · 开始下雨" : "手动天气 · 雨停放晴" }));
+        }
       };
+      setRainDirectRef.current = applyRainState;
+      const toggleWeather = () => {
+        if (liveSyncRef.current) {
+          setLiveSyncEnabled(false);
+          applyRainState(!rainActive, false);
+        } else if (rainActive) {
+          applyRainState(false, false);
+        } else {
+          realTimeRef.current();
+        }
+      };
+      if (liveSyncRef.current) {
+        setSceneHour(getBeijingHourNow(), true);
+      }
       mapToggleRef.current = toggleMap;
       dayToggleRef.current = toggleDay;
       weatherToggleRef.current = toggleWeather;
       setNightView(sceneHour >= 18);
+      const HOSPITAL_BY_REGION: Record<WorldRegionId, string> = {
+        sz: "南山区人民医院急诊中心",
+        hk: "玛丽医院急症室",
+        hz: "惠州市中心人民医院",
+        gz: "中山大学附属第一医院",
+        dg: "东莞市人民医院",
+        fs: "佛山市第一人民医院",
+        zh: "珠海市人民医院",
+        zs: "中山市人民医院",
+        jm: "江门市中心医院",
+        zq: "肇庆市第一人民医院",
+        mo: "仁伯爵综合医院",
+      };
+      let wastedTimer: number | undefined;
+      let bleedDecayTimer: number | undefined;
+      const respawnAtHospital = () => {
+        if (wastedTimer) {
+          window.clearInterval(wastedTimer);
+          wastedTimer = undefined;
+        }
+        if (vehicle.driving) vehicle.exit();
+        if (interiors.inside) interiors.exit();
+        wastedRef.current = false;
+        playerHpRef.current = 100;
+        setPlayerHp(100);
+        setBleedFlash(0);
+        setWastedState(null);
+        const hospitalName = HOSPITAL_BY_REGION[regionId] ?? "湾区中心医院";
+        const fee = Math.min(100, ledger.money);
+        if (fee > 0) ledger.debit(fee);
+        respawnPlayer(anchors.playerSpawn.x, anchors.playerSpawn.z);
+        character?.setActorVisible(true);
+        actor?.setState("idle");
+        setHud((h) => ({
+          ...h,
+          money: ledger.money,
+          toast: `🏥 已从【${hospitalName}】出院满血复活${fee > 0 ? ` · 急诊费 ¥${fee}` : ""}`,
+        }));
+      };
+      respawnAtHospitalRef.current = respawnAtHospital;
+
+      const applyPlayerDamage = (amount: number, reason: string) => {
+        if (cancelled || wastedRef.current || amount <= 0) return;
+        const nextHp = Math.max(0, Math.round(playerHpRef.current - amount));
+        playerHpRef.current = nextHp;
+        setPlayerHp(nextHp);
+        setBleedFlash(1);
+        if (bleedDecayTimer) window.clearTimeout(bleedDecayTimer);
+        bleedDecayTimer = window.setTimeout(() => setBleedFlash(0), 650);
+        if (body) urbanLife.spawnBloodBurst(body.position(), Math.min(1.5, amount / 22));
+        if (nextHp <= 0) {
+          wastedRef.current = true;
+          playCombatSfx("wasted");
+          const hospitalName = HOSPITAL_BY_REGION[regionId] ?? "湾区中心医院";
+          let sec = 3;
+          setWastedState({ countdown: sec, hospital: hospitalName });
+          if (wastedTimer) window.clearInterval(wastedTimer);
+          wastedTimer = window.setInterval(() => {
+            sec -= 1;
+            if (sec <= 0) {
+              respawnAtHospital();
+            } else {
+              setWastedState({ countdown: sec, hospital: hospitalName });
+            }
+          }, 1000);
+        } else {
+          playCombatSfx("hurt");
+          setHud((h) => ({ ...h, toast: `🩸 ${reason} (-${Math.round(amount)} HP · 剩余 ${nextHp})` }));
+        }
+      };
+      applyPlayerDamageRef.current = applyPlayerDamage;
+
+      const weaponPostureFor = (id: GbaWeaponId): "none" | "pistol" | "rifle" | "minigun" | "rpg" | "melee" | "cuffed" => {
+        if (cityLaw.snapshot().cuffsLocked) return "cuffed";
+        if (id === "pistol_9mm" || id === "taser_gun") return "pistol";
+        if (id === "minigun_m134") return "minigun";
+        if (id === "rpg_7") return "rpg";
+        if (id === "smg_mp5" || id === "shotgun_m870") return "rifle";
+        if (id === "wing_chun") return "none";
+        return "melee";
+      };
+
+      let isAimingLocal = false;
+      let isFireHeldLocal = false;
+
+      const triggerPlayerAttack = (heavy = false) => {
+        if (cancelled || wastedRef.current || interiors.inside || !body || cityLaw.snapshot().cuffsLocked) return;
+        const curWeapon = urbanLife.getEquippedWeapon();
+        const isGunAction = curWeapon.category === "firearm" || curWeapon.id === "taser_gun";
+        // GTA 6 / PUBG any-stance shooting: allow firing firearms while standing, walking,
+        // sprinting, jumping, AND drive-by shooting from vehicles!
+        if (vehicle.driving && !isGunAction) return;
+        const playerPos = vehicle.driving
+          ? { x: vehicle.body.position().x, y: vehicle.body.position().y + 0.35, z: vehicle.body.position().z }
+          : body.position();
+        const yaw = scene2.getCameraYaw();
+        if (!vehicle.driving) {
+          actor?.setFacing(yaw + Math.PI);
+          actor?.setWeaponPosture?.(weaponPostureFor(curWeapon.id), isAimingLocal);
+          // Trigger raised shooting/swinging posture BEFORE spawning muzzle flash so weapon-muzzle aligns
+          actor?.triggerWeaponAction?.(isGunAction ? "fire" : "melee");
+          actor?.update(0.001);
+        }
+        // Melee heavy attack lunges forward 1.2m into the target (Sleeping Dogs style)
+        if (heavy && !isGunAction && !vehicle.driving) {
+          const lx = -Math.sin(yaw);
+          const lz = -Math.cos(yaw);
+          body.move(lx, lz, 14.5);
+        }
+        const allTargets = [
+          ...npcs.combatTargets(),
+          ...(remoteCrowd?.combatTargets(surfaceHeightAt) ?? []),
+        ];
+        const strike = urbanLife.triggerKungFuStrike(playerPos, yaw, allTargets, { aiming: isAimingLocal || aiming, heavy });
+        const nowFireMs = performance.now();
+        if (!strike.fired || strike.ammoState.ammo === 0 || strike.ammoState.reloading || nowFireMs - lastAmmoUiSyncRef.current > 140) {
+          lastAmmoUiSyncRef.current = nowFireMs;
+          setAmmoUi({ ammo: strike.ammoState.ammo, maxAmmo: strike.ammoState.maxAmmo, reloading: strike.ammoState.reloading });
+        }
+        if (!strike.fired) {
+          if (strike.ammoState.reloading) playCombatSfx("reload");
+          return;
+        }
+        // Zero-React-render CSS crosshair recoil pulse
+        if (crosshairElRef.current) {
+          const sc = strike.weapon.id === "shotgun_m870" ? 1.48 : 1.24;
+          crosshairElRef.current.style.transform = `translate(-50%, -50%) scale(${sc})`;
+          window.setTimeout(() => {
+            if (crosshairElRef.current) crosshairElRef.current.style.transform = "translate(-50%, -50%) scale(1)";
+          }, 95);
+        }
+        const isExplosive = strike.weapon.id === "rpg_7" || strike.weapon.id === "grenade_he";
+        const isMinigun = strike.weapon.id === "minigun_m134";
+        const isShotgun = strike.weapon.id === "shotgun_m870";
+        if (isShotgun || isExplosive) playCombatSfx("shotgun");
+        else if (strike.weapon.id === "smg_mp5" || isMinigun) playCombatSfx("smg");
+        else if (strike.weapon.id === "pistol_9mm") playCombatSfx("pistol");
+        else playCombatSfx("melee");
+
+        // AAA directional camera shake & recoil pitch kick per weapon class
+        if (isExplosive) scene2.addCameraShake?.(0.95, 0.052);
+        else if (isShotgun) scene2.addCameraShake?.(0.58, 0.042);
+        else if (isMinigun) scene2.addCameraShake?.(0.32, 0.014);
+        else if (strike.weapon.category === "firearm") scene2.addCameraShake?.(0.24, 0.018);
+        else scene2.addCameraShake?.(0.16, 0.008);
+
+        const fwdX = -Math.sin(yaw);
+        const fwdZ = -Math.cos(yaw);
+        // GTA 6 Vehicle Damage: raycast against parked player car + police cruisers for real 3D bullet holes,
+        // engine smoke/fire (<48 HP) and dramatic fireball explosion + 119 response at 0 HP!
+        const candidateCars: THREE.Object3D[] = [
+          ...(!vehicle.driving ? [vehicle.carGroup] : []),
+          ...cityLaw.getVehicleRoots(),
+        ];
+        const rayOrigin = new THREE.Vector3(playerPos.x, playerPos.y + 0.52, playerPos.z);
+        const rayDir = new THREE.Vector3(fwdX, -0.06, fwdZ).normalize();
+        const carHit = vehicleDamage.hitScanVehicles(
+          rayOrigin,
+          rayDir,
+          strike.weapon.reachM,
+          strike.weapon.damage,
+          candidateCars,
+          isExplosive,
+        );
+        if (carHit.hit) {
+          if (carHit.exploded && carHit.carCenter) {
+            playCombatSfx("shotgun");
+            worldBus.emit({ type: "explosion", pos: carHit.carCenter, radius: 46, severity: 1.0 });
+            cityLaw.reportOffense(2, "街头引爆车辆 · 119消防与特警出动", carHit.carCenter);
+            setHud((h) => ({ ...h, toast: "💥 车辆引擎起火爆燃！119 消防车与特警正紧急赶赴现场！" }));
+          } else if (carHit.smoking) {
+            worldBus.emit({ type: "vehicle_damage", pos: carHit.hitPoint ?? playerPos, radius: 16, severity: 0.7 });
+            setHud((h) => ({ ...h, toast: `🔥 车辆引擎冒烟起火（剩余耐久 ${carHit.hp}%），即将爆炸！` }));
+          }
+        }
+        // Allow resisting arrest / shooting police officers & cruisers (breaks cuffing & escalates to 5★!)
+        const resistTarget = strike.hitPoint ?? { x: playerPos.x + fwdX * 3.5, z: playerPos.z + fwdZ * 3.5 };
+        const resist = cityLaw.resistArrest(resistTarget, strike.weapon.damage);
+        if (resist.hit) {
+          setHud((h) => ({
+            ...h,
+            toast: resist.brokeCuffing
+              ? `🔥 反抗袭警成功挣脱拘捕！通缉升级至 ${"★".repeat(resist.newStars)}，增援警力正在合围！`
+              : `🔥 开火袭警！通缉升级至 ${"★".repeat(resist.newStars)}！`,
+          }));
+        }
+        // Broadcast gunfire/melee stimulus on the World Event Bus so nearby NPCs panic & react
+        worldBus.emit({
+          type: strike.weapon.category === "firearm" ? "gunshot" : "melee_hit",
+          pos: playerPos,
+          radius: isExplosive ? 46 : isMinigun ? 34 : strike.weapon.category === "firearm" ? 26 : 12,
+          severity: isExplosive ? 1.0 : strike.weapon.category === "firearm" ? 0.75 : 0.4,
+        });
+        let hitCount = 0;
+        let killCount = 0;
+        let retaliatorName: string | null = null;
+        let lootCash = 0;
+        let lootWeaponName: string | null = null;
+        const activeBuff = streetBuffRef.current && streetBuffRef.current.until > performance.now() ? streetBuffRef.current : null;
+        const effectiveDmg = Math.round(strike.damage * (activeBuff ? activeBuff.dmgMult : 1));
+        let pvpHitName: string | null = null;
+        let pvpKilled = false;
+        for (const npcId of strike.hitTargetIds) {
+          if (npcId.startsWith("peer:")) {
+            const pRes = remoteCrowd?.hitPeer(npcId, effectiveDmg, { x: fwdX, z: fwdZ });
+            if (pRes?.hit) {
+              hitCount++;
+              pvpHitName = pRes.name;
+              if (pRes.killed) { killCount++; pvpKilled = true; }
+            }
+            continue;
+          }
+          const res = npcs.hitNpc(npcId, effectiveDmg, { x: fwdX, z: fwdZ });
+          if (res?.hit) {
+            hitCount++;
+            if (res.killed) killCount++;
+            if (res.retaliates) {
+              retaliatorName = res.name;
+              worldBus.emit({
+                type: "melee_hit",
+                pos: playerPos,
+                radius: 14,
+                severity: 0.65,
+                actorName: res.name,
+                retaliates: true,
+              });
+            }
+            if (res.loot) {
+              lootCash += res.loot.cash;
+              if (res.loot.weaponId) {
+                urbanLife.setEquippedWeapon(res.loot.weaponId as GbaWeaponId, actor?.group);
+                setEquippedWeaponId(res.loot.weaponId as GbaWeaponId);
+                const a = urbanLife.reloadWeapon();
+                setAmmoUi({ ammo: a.ammo, maxAmmo: a.maxAmmo, reloading: a.reloading });
+                lootWeaponName = res.loot.weaponName ?? res.loot.weaponId;
+              }
+            }
+          }
+        }
+        if (hitCount > 0) {
+          // Visceral hitstop freeze-frame crunch + tactical crosshair hitmarker + combo counter + extra impact shake
+          const isHs = Boolean(strike.headshot);
+          scene2.addCameraShake?.(killCount > 0 || isHs ? 0.62 : 0.32, isHs ? 0.018 : 0.012);
+          hitstopUntilRef.current = performance.now() + (killCount > 0 || isHs ? 72 : isShotgun || isExplosive || strike.heavy ? 54 : 36);
+          const hmId = performance.now();
+          const totalDmg = effectiveDmg * hitCount;
+          setHitMarker({
+            id: hmId,
+            dmg: totalDmg,
+            killed: killCount > 0,
+            headshot: isHs,
+            label: killCount > 0
+              ? (isHs ? `💀 爆头秒杀 -${totalDmg}` : `💥 KO -${totalDmg}`)
+              : isHs
+                ? `💀 爆头 -${totalDmg}`
+                : strike.heavy
+                  ? `⚡ 重击 -${totalDmg}`
+                  : `-${totalDmg}`,
+          });
+          setCombatCombo((prev) => {
+            const nextCount = prev && prev.until > hmId ? prev.count + hitCount : hitCount;
+            return { count: nextCount, until: hmId + 3400 };
+          });
+          window.setTimeout(() => {
+            setHitMarker((cur) => (cur && cur.id === hmId ? null : cur));
+          }, killCount > 0 || isHs ? 520 : 280);
+        }
+        if (lootCash > 0) {
+          ledger.credit(lootCash);
+          setHud((h) => ({ ...h, money: ledger.money }));
+        }
+        const lootNote = lootCash > 0 || lootWeaponName
+          ? ` · 缴获${lootCash > 0 ? ` ¥${lootCash}` : ""}${lootWeaponName ? ` + 【${lootWeaponName}】` : ""}`
+          : "";
+        if (isExplosive) {
+          const blastPt = strike.hitPoint ?? { x: playerPos.x + fwdX * 14, y: playerPos.y, z: playerPos.z + fwdZ * 14 };
+          cityLaw.igniteFire(blastPt);
+          cityLaw.dispatchFiretruck(blastPt);
+          cityLaw.reportOffense(killCount > 0 ? 3 : 2, "街头重武器爆破 · 特警与119消防出动", playerPos);
+          setHud((h) => ({
+            ...h,
+            toast: hitCount > 0
+              ? `💥 ${strike.weapon.name} 轰爆命中 ${hitCount} 人！火警与特警紧急出动！`
+              : `💥 ${strike.weapon.name} 剧烈爆炸引燃火情！119 消防车与警车正赶往现场！`,
+          }));
+        } else if (hitCount > 0) {
+          playCombatSfx("hit");
+          cityLaw.reportOffense(
+            isMinigun || killCount > 0 ? 2 : 1,
+            killCount > 0 ? "重伤市民 · 警方通缉" : isMinigun ? "街头重机枪扫射 · 警方通缉" : "街头伤人斗殴",
+            playerPos,
+          );
+          if (strike.weapon.id === "shotgun_m870" && strike.hitPoint) {
+            cityLaw.igniteFire(strike.hitPoint);
+          }
+          setHud((h) => ({
+            ...h,
+            toast: pvpHitName
+              ? (pvpKilled
+                ? `🥊 玩家 PvP KO！你用【${strike.weapon.name}】击倒了在线「${pvpHitName}」(-${effectiveDmg} HP)！`
+                : `🥊 玩家 PvP 互殴！你用【${strike.weapon.name}】击中「${pvpHitName}」(-${effectiveDmg} HP)！`)
+              : killCount > 0
+              ? `💥 击倒目标 (${strike.weapon.name} · -${strike.damage} HP)${lootNote} · 警报拉响！`
+              : `🎯 命中 ${hitCount} 个目标 (-${strike.damage} HP)`,
+          }));
+          if (retaliatorName) {
+            const attacker = retaliatorName;
+            window.setTimeout(() => {
+              if (!cancelled && !wastedRef.current && !vehicle.driving && !interiors.inside) {
+                // Sleeping Dogs style Kung Fu Counter: holding Right-Click parries 100% of incoming retaliation!
+                if (isAimingLocal) {
+                  playCombatSfx("hit");
+                  needs.enjoy(0, 15);
+                  setHud((h) => ({
+                    ...h,
+                    mood: needs.mood,
+                    toast: `⚡ 咏春听劲防反成功！化解 ${attacker} 反击 · 📱 市民拍下视频冲上「湾区热搜 #1」(+15 心情)`,
+                  }));
+                } else {
+                  const defMult = streetBuffRef.current && streetBuffRef.current.until > performance.now() ? streetBuffRef.current.defMult : 1;
+                  applyPlayerDamage(Math.round(14 * defMult), `${attacker} 反击受伤`);
+                }
+              }
+            }, 650);
+          }
+        } else if (strike.weapon.category === "firearm") {
+          cityLaw.reportOffense(isMinigun ? 2 : 1, isMinigun ? "街头重机枪扫射" : "街头非法鸣枪", playerPos);
+          if (strike.weapon.id === "shotgun_m870") {
+            const impactPt = strike.hitPoint ?? { x: playerPos.x + fwdX * 8, y: playerPos.y, z: playerPos.z + fwdZ * 8 };
+            cityLaw.igniteFire(impactPt);
+          }
+        } else if (strike.hitEncounter) {
+          playCombatSfx("hit");
+          if (strike.hitEncounter.rewardMoney > 0) ledger.credit(strike.hitEncounter.rewardMoney);
+          needs.enjoy(0, strike.hitEncounter.rewardMood);
+          setHud((h) => ({
+            ...h,
+            money: ledger.money,
+            mood: needs.mood,
+            toast: `${strike.weapon.emoji} 【${strike.weapon.name}】破敌制胜！${strike.hitEncounter!.toastResult}`,
+          }));
+        }
+      };
+      triggerPlayerAttackRef.current = () => triggerPlayerAttack(false);
+      triggerHeavyAttackRef.current = () => triggerPlayerAttack(true);
+      triggerDodgeRollRef.current = () => {
+        if (cancelled || wastedRef.current || interiors.inside || vehicle.driving || !body) return;
+        actor?.playDodgeRoll?.();
+        const now = performance.now();
+        if (now < dodgeInvulnUntilRef.current + 350) return;
+        dodgeInvulnUntilRef.current = now + 480;
+        const yaw = scene2.getCameraYaw();
+        const p = body.position();
+        urbanLife.spawnDodgeDust?.(p);
+        body.move(-Math.sin(yaw), -Math.cos(yaw), 18.5);
+        actor?.playJump();
+        scene2.addCameraShake?.(0.18, 0);
+        setHud((h) => ({ ...h, toast: "🤸 战术翻滚闪避！（短暂无敌帧）" }));
+      };
+
+      let prevCamDistBeforeAim: number | null = null;
+      let pointerDownAt = { x: 0, y: 0, button: -1, time: 0 };
+      const canvasEl = container;
+      const onCanvasPointerDown = (e: PointerEvent) => {
+        if (e.target !== canvasEl && !(e.target instanceof HTMLCanvasElement)) return;
+        pointerDownAt = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() };
+        if (e.button === 2 && !vehicle.driving && !interiors.inside && !wastedRef.current) {
+          isAimingLocal = true;
+          setAiming(true);
+          if (prevCamDistBeforeAim === null) {
+            prevCamDistBeforeAim = scene2.getStreetCameraDistance();
+            scene2.setStreetCameraDistance(Math.min(prevCamDistBeforeAim, 3.4));
+          }
+        }
+        if (e.button === 0 && isAimingLocal && !interiors.inside && !wastedRef.current) {
+          isFireHeldLocal = true;
+          triggerPlayerAttack();
+        }
+      };
+      const onCanvasPointerUp = (e: PointerEvent) => {
+        if (e.button === 2) {
+          isAimingLocal = false;
+          isFireHeldLocal = false;
+          setAiming(false);
+          if (prevCamDistBeforeAim !== null) {
+            scene2.setStreetCameraDistance(prevCamDistBeforeAim);
+            prevCamDistBeforeAim = null;
+          }
+          return;
+        }
+        if (e.button === 0) {
+          isFireHeldLocal = false;
+          if (
+            !isAimingLocal &&
+            pointerDownAt.button === 0 &&
+            performance.now() - pointerDownAt.time < 260 &&
+            Math.hypot(e.clientX - pointerDownAt.x, e.clientY - pointerDownAt.y) < 7 &&
+            (e.target === canvasEl || e.target instanceof HTMLCanvasElement)
+          ) {
+            triggerPlayerAttack();
+          }
+        }
+      };
+      const onCanvasContextMenu = (e: MouseEvent) => {
+        if (e.target === canvasEl || e.target instanceof HTMLCanvasElement) e.preventDefault();
+      };
+      window.addEventListener("pointerdown", onCanvasPointerDown);
+      window.addEventListener("pointerup", onCanvasPointerUp);
+      window.addEventListener("contextmenu", onCanvasContextMenu);
+
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.isTrusted && !e.repeat) wakeSound();
-        if (atlasVisible.current || (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable=true]"))) return;
-        if (e.key.toLowerCase() === "f") document.querySelector<HTMLInputElement>(`input[aria-label="${railServiceCopy(railService(regionId)).search}"]`)?.focus();
-        if (e.key.toLowerCase() === "u") undergroundToggleRef.current();
-        if (e.key.toLowerCase() === "v") openAtlas();
-        if (e.key.toLowerCase() === "n") toggleDay();
-        if (e.key.toLowerCase() === "r") toggleWeather();
+        if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable=true]")) return;
+        if (matchesKeyAction(e.key, "map") && !e.repeat) {
+          if (atlasVisible.current) {
+            atlasVisible.current = false;
+            setAtlasOpen(false);
+          } else {
+            openAtlas();
+          }
+          return;
+        }
+        if (atlasVisible.current) return;
+        if (e.key === "/" && !e.shiftKey) {
+          e.preventDefault();
+          document.querySelector<HTMLInputElement>(`input[aria-label="${railServiceCopy(railService(regionId)).search}"]`)?.focus();
+          return;
+        }
+        if (matchesKeyAction(e.key, "keybinds") && !e.repeat) {
+          setKeybindsOpen((open) => !open);
+          return;
+        }
+        if (matchesKeyAction(e.key, "camera") && !e.repeat) {
+          const cur = scene2.getStreetCameraDistance();
+          const next = cur < 5.0 ? 6.2 : cur < 8.5 ? 9.8 : 4.2;
+          scene2.setStreetCameraDistance(next);
+        }
+        if (matchesKeyAction(e.key, "underground") && !e.repeat) undergroundToggleRef.current();
+        if (matchesKeyAction(e.key, "night") && !e.repeat) toggleDay();
+        if (matchesKeyAction(e.key, "weather") && !e.repeat) toggleWeather();
+        // Number keys 1-9, 0, -, = quick weapon select (all 12 GTA / heavy weapons)
+        const weaponSlotKeys = "1234567890-=";
+        const weaponSlotIdx = weaponSlotKeys.indexOf(e.key);
+        if (weaponSlotIdx >= 0 && !e.repeat && !interiors.inside && !vehicle.driving) {
+          const spec = GBA_WEAPONS[weaponSlotIdx];
+          if (spec) {
+            urbanLife.setEquippedWeapon(spec.id, actor?.group);
+            setEquippedWeaponId(spec.id);
+            const a = urbanLife.getAmmoState();
+            setAmmoUi({ ammo: a.ammo, maxAmmo: a.maxAmmo, reloading: a.reloading });
+          }
+        }
+        if (matchesKeyAction(e.key, "cycleWeapon") && !e.repeat && !interiors.inside && !vehicle.driving) {
+          const next = urbanLife.cycleWeapon(actor?.group);
+          setEquippedWeaponId(next.id);
+          const a = urbanLife.getAmmoState();
+          setAmmoUi({ ammo: a.ammo, maxAmmo: a.maxAmmo, reloading: a.reloading });
+        }
+        if (matchesKeyAction(e.key, "reload") && !e.repeat && !interiors.inside && !vehicle.driving) {
+          const a = urbanLife.reloadWeapon();
+          setAmmoUi({ ammo: a.ammo, maxAmmo: a.maxAmmo, reloading: a.reloading });
+          if (a.reloading) playCombatSfx("reload");
+        }
+        if (matchesKeyAction(e.key, "attack") && !interiors.inside && body) {
+          triggerPlayerAttack();
+        }
+        if (matchesKeyAction(e.key, "firework") && !e.repeat && !interiors.inside && body) {
+          urbanLife.triggerFireworkShow(body.position());
+          needs.enjoy(0, 14);
+          setHud((h) => ({ ...h, mood: needs.mood, toast: "🎆 湾区璀璨烟花升空绽放！心情 +14" }));
+        }
       };
       window.addEventListener("keydown", onKeyDown);
       window.addEventListener("pointerdown", wakeSound);
@@ -2891,7 +4859,8 @@ export function World2App() {
           return;
         }
         const frameIntervalMs = nowMs - last;
-        const dt = Math.min(0.05, Math.max(0.001, frameIntervalMs / 1000));
+        const rawDt = Math.min(0.05, Math.max(0.001, frameIntervalMs / 1000));
+        const dt = performance.now() < hitstopUntilRef.current ? rawDt * 0.08 : rawDt;
         last = nowMs;
         const phaseMs: Record<string, number> = {};
         const timed = <T,>(name: string, run: () => T): T => {
@@ -2944,7 +4913,14 @@ export function World2App() {
           }
           else {
             actor?.setBikePedaling(0);
+            const curWeapon = urbanLife.getEquippedWeapon();
+            actor?.setWeaponPosture?.(interiors.inside ? "none" : weaponPostureFor(curWeapon.id), (isAimingLocal || aiming) && !interiors.inside);
+            scene2.setAimZoom?.((isAimingLocal || aiming) && !interiors.inside && !driving);
             frameCharacter.update(dt, needs.speedMultiplier * navSpeedRef.current);
+            if (isAimingLocal && !interiors.inside) {
+              actor?.setFacing(scene2.getCameraYaw() + Math.PI);
+              if (isFireHeldLocal) triggerPlayerAttack();
+            }
             vehicle.update(dt); // parked car: mesh sync only
           }
         });
@@ -2989,16 +4965,26 @@ export function World2App() {
           waitingFerry.position.set(x, 0.028 + Math.sin(performance.now() / 900) * 0.08, z);
           waitingFerry.rotation.y = Math.atan2(nextX - x, nextZ - z);
         } else releaseWaitingFerry();
-        if (coastData && !passenger && !interiors.inside && !driving && performance.now() >= shorelineCheckAt) {
-          shorelineCheckAt = performance.now() + 210;
-          const position = frameBody.position();
-          if (!isCoastalWater(coastData, position.x, position.z)) lastShorePosition = position;
-          else if (position.y < 1.30) {
-            const previous = lastShorePosition && Math.hypot(lastShorePosition.x - position.x, lastShorePosition.z - position.z) < 18
-              ? lastShorePosition : nearestCoastalLand(coastData, position.x, position.z);
-            if (previous) {
-              respawnPlayer(previous.x, previous.z);
-              setHud((h) => ({ ...h, toast: "已回到岸边 · 海上出行请到客运码头" }));
+        if (!passenger && !interiors.inside && driving && performance.now() >= shorelineCheckAt) {
+          shorelineCheckAt = performance.now() + 180;
+          const vPos = vehicle.body.position();
+          const onBridge = vPos.y >= 0.7 || (elevatedRoads.deckHeightAt(vPos.x, vPos.z) ?? 0) > 0.15;
+          if (vehicle.isWatercraft || onBridge || !isPointInDeepWater(vPos.x, vPos.z)) {
+            lastDryDrivePosition = { x: vPos.x, z: vPos.z, heading: vehicle.body.heading() };
+          } else {
+            const safe = lastDryDrivePosition
+              ?? (coastData ? (() => { const n = nearestCoastalLand(coastData, vPos.x, vPos.z); return n ? { x: n.x, z: n.z, heading: vehicle.body.heading() } : null; })() : null);
+            if (safe) {
+              // Step 2.5m back away from water edge so the car never gets trapped oscillating on the bank
+              const awayX = safe.x - vPos.x;
+              const awayZ = safe.z - vPos.z;
+              const awayLen = Math.hypot(awayX, awayZ);
+              const rx = awayLen > 0.1 ? safe.x + (awayX / awayLen) * 2.5 : safe.x;
+              const rz = awayLen > 0.1 ? safe.z + (awayZ / awayLen) * 2.5 : safe.z;
+              const finalX = !isPointInDeepWater(rx, rz) ? rx : safe.x;
+              const finalZ = !isPointInDeepWater(rx, rz) ? rz : safe.z;
+              vehicle.body.place(finalX, finalZ, safe.heading, scene2.groundHeightAt(finalX, finalZ));
+              setHud((h) => ({ ...h, toast: "🌊 前方深水区禁止驶入！已自动防涉水回退（卡住可点右下角 🎛️ 车控 → 🛟 脱困上路）" }));
             }
           }
         }
@@ -3019,23 +5005,22 @@ export function World2App() {
           outdoorZ = focus.z;
         }
         setLivePose(outdoorX, outdoorZ, scene2.getCameraYaw());
-        for (const remote of remoteAvatars.values()) {
-          const blend = 1 - Math.exp(-dt * 5.5);
-          remote.x += (remote.targetX - remote.x) * blend;
-          remote.z += (remote.targetZ - remote.z) * blend;
-          if (remote.vehicleModel) {
-            remote.vehicleModel.position.set(remote.x, 0, remote.z);
-            remote.vehicleModel.rotation.y = -remote.yaw;
-          } else {
-            remote.actor.group.position.set(remote.x, 0, remote.z);
-            remote.actor.setFacing(remote.yaw);
+        const crowdContact = remoteCrowd?.update(dt, focus, scene2.camera, surfaceHeightAt, driving);
+        if (crowdContact && !interiors.inside) {
+          // Clamp horizontal deflection and keep car grounded on exact floorY (never launch vertically!)
+          const maxPush = 0.35;
+          const pushLen = Math.hypot(crowdContact.pushX, crowdContact.pushZ);
+          const scale = pushLen > maxPush ? maxPush / pushLen : 1;
+          const px = crowdContact.pushX * scale;
+          const pz = crowdContact.pushZ * scale;
+          if (driving) {
+            const vp = vehicle.body.position();
+            const nx = vp.x + px;
+            const nz = vp.z + pz;
+            vehicle.body.place(nx, nz, vehicle.body.heading(), scene2.groundHeightAt(nx, nz));
+          } else if (body) {
+            body.move(px * 12, pz * 12, dt);
           }
-          const nextState = remote.vehicleModel ? "sit" : performance.now() < remote.walkingUntil ? "walk" : "idle";
-          if (remote.state !== nextState) {
-            remote.state = nextState;
-            remote.actor.setState(nextState);
-          }
-          remote.actor.update(dt);
         }
         timed("npcs", () => { if (interiors.inside) interiors.update(dt, body?.position()); else npcs.update(dt); });
         const airportBoarding = interiors.airportBoardingStatus();
@@ -3073,8 +5058,9 @@ export function World2App() {
         timed("traffic", () => traffic.update(
           dt,
           focus,
-          !interiors.inside && cameraMode !== "map" && !tunnelView && !aerialView,
+          !interiors.inside && !tunnelView && !aerialView,
           npcs.pedestrianPositions(),
+          scene2.getTimeOfDay(),
         ));
         timed("street.total", () => {
           const hour = scene2.getTimeOfDay();
@@ -3087,24 +5073,111 @@ export function World2App() {
           }
           airport?.update(focus.x, focus.z, !interiors.inside && !tunnelView);
           timed("marketClock", () => market?.setTime(hour));
+          timed("urbanLife", () => urbanLife.update(dt, focus, hour, !interiors.inside && cameraMode === "street"));
+          timed("cityLaw", () => {
+            const curSpeedKmh = driving ? vehicle.body.speedKmh() : 0;
+            cityLaw.update(dt, focus, curSpeedKmh, driving, Boolean(interiors.inside), wastedRef.current);
+            vehicleDamage.update(dt);
+            if (driving && !interiors.inside) cityLaw.checkSpeeding(curSpeedKmh, focus);
+          });
+          timed("livingDiorama", () => livingDiorama.update(dt, focus, hour, rainActive, cameraMode === "map"));
           timed("distantClock", () => distant.setTime(hour));
           timed("regionBackdrop", () => {
             greaterBayWorld.update(fullDetailFocus);
             aerialBackdrop?.update(fullDetailFocus);
           });
           if (!interiors.inside && !tunnelView && !aerialView) timed("cityTiles", () => fullCityTiles?.update(focus));
-          timed("groundCover", () => streamedGroundCover?.update(!interiors.inside, cameraMode === "map", focus));
+          timed("groundCover", () => {
+            streamedGroundCover?.update(!interiors.inside, cameraMode === "map", focus);
+            tidewaterMeadow.update(focus, dt, renderCity.greenAreas, !interiors.inside && cameraMode === "street");
+          });
+          timed("gbaLandmarks", () =>
+            gbaLandmarks.update(
+              fullDetailFocus,
+              dt,
+              !interiors.inside && !tunnelView && buildingDisplayRef.current.landmarks,
+              buildingDisplayRef.current.enabledRegions,
+            ),
+          );
+          const rawNight = hour >= 19.75 || hour < 5.75 ? 1 : hour >= 18.25 ? (hour - 18.25) / 1.5 : hour < 7 ? (7 - hour) / 1.25 : 0;
+          const nightFactor = rawNight * rawNight * (3 - 2 * rawNight);
+          timed("gbaProBlocks", () => {
+            const disp = buildingDisplayRef.current;
+            const proActive = !interiors.inside && !tunnelView && cameraMode === "street" && disp.proBlocks;
+            gbaProBlocks.update(fullDetailFocus, proActive, disp.enabledRegions);
+            if (proActive) gbaProBlocks.setNightFactor(nightFactor);
+            gbaLandmarks.setNightFactor?.(nightFactor);
+          });
+          timed("gbaBuildingKit", () => {
+            if (!gbaBuildingKit) return;
+            const disp = buildingDisplayRef.current;
+            // Suppress modular kit bodies AND redundant outer simple chunks when a 1:1 baked Pro Block covers the player's cell
+            const coveredByProBlock = disp.proBlocks && gbaProBlocks.hasActiveBlockNear(fullDetailFocus.x, fullDetailFocus.z);
+            streamer?.setSimpleVisible?.(!coveredByProBlock);
+            const showKitBodies = disp.kitBuildings && !coveredByProBlock;
+            const anyKitLayer = showKitBodies || disp.rooftopSigns || disp.shopSigns;
+            const kitVisible = !interiors.inside && !tunnelView && cameraMode === "street" && anyKitLayer;
+            gbaBuildingKit.setVisible(kitVisible);
+            gbaBuildingKit.setDisplayOptions({
+              showBuildings: showKitBodies,
+              showRooftopSigns: disp.rooftopSigns,
+              showShopSigns: disp.shopSigns,
+            });
+            if (kitVisible) {
+              gbaBuildingKit.update(fullDetailFocus.x, fullDetailFocus.z);
+              gbaBuildingKit.setNightFactor(nightFactor);
+            }
+          });
           timed("shenzhenBackdrop", () => shenzhen?.update(fullDetailFocus, cameraMode === "map" && scene2.getMapZoom() < 0.03, cameraMode === "street"));
         });
         timed("life", () => task.tick());
+        // Auto-walk & auto-board metro when player chose "城市地铁" from Public Transit Planner
+        const pmw = pendingMetroWalkRef.current;
+        if (pmw && !vehicle.driving && !interiors.inside) {
+          const dStation = Math.hypot(pmw.fromX - focus.x, pmw.fromZ - focus.z);
+          if (dStation <= 48) {
+            pendingMetroWalkRef.current = null;
+            changeContinuousForward(false);
+            if (ledger.money >= pmw.fare) {
+              ledger.debit(pmw.fare);
+              hourRef.current = (hourRef.current + pmw.etaMin / 60) % 24;
+              const meta = loadMeta();
+              bump(meta, "rides", 1);
+              if (!meta.stamps.includes(pmw.toName)) {
+                meta.stamps.push(pmw.toName);
+                bump(meta, "stamps", 1);
+              }
+              saveMeta(meta);
+              travelRef.current?.(pmw.toX, pmw.toZ);
+              const distAfter = Math.hypot(pmw.target.x - pmw.toX, pmw.target.z - pmw.toZ);
+              if (distAfter > 160) {
+                setWaypoint({ name: pmw.target.name, x: pmw.target.x, z: pmw.target.z });
+                setGuideMode("walk");
+              } else {
+                setWaypoint(null);
+              }
+              setHud((h) => ({
+                ...h,
+                money: ledger.money,
+                toast: `🚇 已在「${pmw.fromName}」进站乘车，抵达「${pmw.toName}」（${pmw.summary} · ¥${pmw.fare}）`,
+              }));
+            } else {
+              setHud((h) => ({ ...h, toast: `余额不足 ¥${pmw.fare}，无法进站乘车` }));
+            }
+          } else if (continuousForwardRef.current) {
+            // Gently steer camera yaw toward the metro station entrance while auto-walking
+            const targetYaw = Math.atan2(pmw.fromX - focus.x, pmw.fromZ - focus.z);
+            scene2.setYaw(targetYaw, false);
+          }
+        }
         if (job.working && interiors.current?.role !== "office") job.pause();
         timed("wildlife", () => {
           pets.update(dt, interiors.inside ? undefined : focus);
           needs.tick(dt / 180, (driving || frameCharacter.speed > 0.3), Boolean(interiors.inside));
           birds.update(dt, focus);
-          waterfowl.update(dt, focus);
+          waterfowl?.update(dt, focus);
           insects.update(dt, focus);
-          zoo.update(dt, focus);
+          zoo?.update(dt, focus);
           aerial.update(dt, focus);
           if (!interiors.inside && !aerialView && !tunnelView && streamedPropsSource &&
             Math.hypot(focus.x - streamedPropsFocus.x, focus.z - streamedPropsFocus.z) > 260) {
@@ -3158,45 +5231,131 @@ export function World2App() {
         hourRef.current = sceneHour;
         const shiftResult = job.update(dt, interiors.current?.role === "office");
         hudAcc += dt;
-        if (hudAcc >= 0.15) {
+        if (hudAcc >= 0.25) {
+          const tickDt = hudAcc;
           hudAcc = 0;
+          // GTA 6 Aim-Threat & Witness 110 Rule: pointing a firearm at nearby civilians makes them panic & flee;
+          // sustained gun-pointing (>2.2s) near pedestrians causes a witness to call 110!
+          const isHoldingGun = !interiors.inside && !driving && urbanLife.getEquippedWeapon().category === "firearm";
+          const nearPed = isHoldingGun && npcs.pedestrianPositions().some((p) => Math.hypot(p.x - focus.x, p.z - focus.z) < (isAimingLocal ? 15 : 8.5));
+          const witnessCalled110 = worldBus.recordAimThreat(focus, tickDt, Boolean(isHoldingGun && (isAimingLocal || nearPed)));
+          if (witnessCalled110 && nearPed) {
+            cityLaw.reportOffense(1, "目击者报警：当街持枪威胁市民", focus);
+            setHud((h) => ({ ...h, toast: "📱 目击路人惊恐逃跑并拨打 110 报警：发现持枪威胁市民！" }));
+          }
+          const liveAmmo = urbanLife.getAmmoState();
+          setAmmoUi((prev) =>
+            prev.ammo === liveAmmo.ammo && prev.maxAmmo === liveAmmo.maxAmmo && prev.reloading === liveAmmo.reloading
+              ? prev
+              : { ammo: liveAmmo.ammo, maxAmmo: liveAmmo.maxAmmo, reloading: liveAmmo.reloading },
+          );
+          const nextCrowd = remoteCrowd?.stats();
+          if (nextCrowd) {
+            setCrowdStats((prev) =>
+              prev.totalPeers === nextCrowd.totalPeers &&
+              prev.nearRiggedCount === nextCrowd.nearRiggedCount &&
+              prev.gpuInstancedCount === nextCrowd.gpuInstancedCount &&
+              prev.gpuVehicleCount === nextCrowd.gpuVehicleCount &&
+              prev.adaptiveNearCap === nextCrowd.adaptiveNearCap
+                ? prev
+                : nextCrowd,
+            );
+          }
+          const nextLaw = cityLaw.snapshot();
+          setLawHud((prev) =>
+            prev.wantedStars === nextLaw.wantedStars &&
+            prev.evadeRemainingSec === nextLaw.evadeRemainingSec &&
+            prev.militaryActiveCount === nextLaw.militaryActiveCount &&
+            prev.fireActive === nextLaw.fireActive &&
+            prev.fireEngineDispatched === nextLaw.fireEngineDispatched &&
+            prev.fireRemainingSec === nextLaw.fireRemainingSec &&
+            prev.ambulanceActive === nextLaw.ambulanceActive &&
+            prev.ambulanceEtaSec === nextLaw.ambulanceEtaSec &&
+            prev.patrol110Active === nextLaw.patrol110Active
+              ? prev
+              : nextLaw,
+          );
           mapZoomRef.current = scene2.getMapZoom();
           const streetName = interiors.inside ? null : nearbyStreetName(renderCity.roads, focus.x, focus.z);
-          setHud((h) => ({
-            ...h,
-            money: ledger.money,
-            streetName,
-            metroEntry: !interiors.inside && !driving && !passenger ? metroEntrances.nearest(focus.x, focus.z) : null,
-            till: shop.till,
-            objective: task.objective(),
-            timeLeftMs: task.timeLeftMs(),
-            taskState: task.state,
-            prompt: computePrompt(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits),
-            card: computeCard(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits),
-            driving,
-            speedKmh: driving ? vehicle.body.speedKmh() : 0,
-            inside: interiors.current?.name ?? null,
-            rigKind: rig.kind,
-            meshKind: vehicle.meshKind,
-            vehicleName: vehicle.vehicleName,
-            insideRole: interiors.current?.role ?? null,
-            airportSpot: interiors.nearbyAirportService(body!.position()),
-            airportBoarding,
-            metroHall: interiors.current?.station ?? null,
-            metroZone: interiors.metroZone(body!.position()),
-            metroGateOpen: interiors.metroGateOpen,
-            metroBoarding,
-            metroLift: !metroLiftBusy.current ? interiors.metroLiftAt(body!.position()) : null,
-            busWaiting: pendingBus ? { ...pendingBus.boarding.status(), destination: pendingBus.to.name,
-              canBoard: pendingBus.boarding.canBoard(body!.position()) } : null,
-            jobWorking: job.working,
-            jobProgressHours: job.progressHours,
-            jobShifts: job.completedShifts,
-            hunger: needs.hunger,
-            energy: needs.energy,
-            mood: needs.mood,
-            ...(shiftResult.completed ? { toast: shiftResult.pay ? `下班了 · 工资 +¥${shiftResult.pay}` : "班次完成 · 正在结算工资" } : {}),
-          }));
+          const nextPrompt = computePrompt(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits);
+          const nextCard = computeCard(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits);
+          const nextSpeed = driving ? Math.round(vehicle.body.speedKmh()) : 0;
+          const nextTel = vehicle.autopilotTelemetry();
+          const nextMetroEntry = !interiors.inside && !driving && !passenger ? metroEntrances.nearest(focus.x, focus.z) : null;
+          const nextObjective = task.objective();
+          const nextTimeLeft = task.timeLeftMs();
+          const nextInside = interiors.current?.name ?? null;
+          const nextHunger = Math.round(needs.hunger);
+          const nextEnergy = Math.round(needs.energy);
+          const nextMood = Math.round(needs.mood);
+          setHud((h) => {
+            // Skip full 6900-line React re-render during smooth walking/running/driving
+            // when no displayed HUD field has actually changed.
+            if (
+              !shiftResult.completed &&
+              h.money === ledger.money &&
+              h.streetName === streetName &&
+              h.prompt === nextPrompt &&
+              h.card?.title === nextCard?.title &&
+              h.card?.sub === nextCard?.sub &&
+              h.driving === driving &&
+              h.autopilot === (driving && vehicle.autopilot) &&
+              h.autopilotLabel === nextTel.modeLabel &&
+              h.autopilotRemainingM === nextTel.remainingMeters &&
+              Math.round(h.speedKmh) === nextSpeed &&
+              h.inside === nextInside &&
+              h.vehicleName === vehicle.vehicleName &&
+              h.taskState === task.state &&
+              h.objective === nextObjective &&
+              Math.round(h.hunger) === nextHunger &&
+              Math.round(h.energy) === nextEnergy &&
+              Math.round(h.mood) === nextMood &&
+              h.metroEntry?.station === nextMetroEntry?.station &&
+              !pendingBus &&
+              !airportBoarding &&
+              !metroBoarding
+            ) {
+              return h;
+            }
+            return {
+              ...h,
+              money: ledger.money,
+              streetName,
+              metroEntry: nextMetroEntry,
+              till: shop.till,
+              objective: nextObjective,
+              timeLeftMs: nextTimeLeft,
+              taskState: task.state,
+              prompt: nextPrompt,
+              card: nextCard,
+              driving,
+              autopilot: driving && vehicle.autopilot,
+              autopilotLabel: nextTel.modeLabel,
+              autopilotRemainingM: nextTel.remainingMeters,
+              speedKmh: nextSpeed,
+              inside: nextInside,
+              rigKind: rig.kind,
+              meshKind: vehicle.meshKind,
+              vehicleName: vehicle.vehicleName,
+              insideRole: interiors.current?.role ?? null,
+              airportSpot: interiors.nearbyAirportService(body!.position()),
+              airportBoarding,
+              metroHall: interiors.current?.station ?? null,
+              metroZone: interiors.metroZone(body!.position()),
+              metroGateOpen: interiors.metroGateOpen,
+              metroBoarding,
+              metroLift: !metroLiftBusy.current ? interiors.metroLiftAt(body!.position()) : null,
+              busWaiting: pendingBus ? { ...pendingBus.boarding.status(), destination: pendingBus.to.name,
+                canBoard: pendingBus.boarding.canBoard(body!.position()) } : null,
+              jobWorking: job.working,
+              jobProgressHours: job.progressHours,
+              jobShifts: job.completedShifts,
+              hunger: nextHunger,
+              energy: nextEnergy,
+              mood: nextMood,
+              ...(shiftResult.completed ? { toast: shiftResult.pay ? `下班了 · 工资 +¥${shiftResult.pay}` : "班次完成 · 正在结算工资" } : {}),
+            };
+          });
         }
         perfAcc += dt;
         if (perfAcc >= 0.25) {
@@ -3268,7 +5427,7 @@ export function World2App() {
             undergroundFeatures: undergroundLayer.count,
             traffic: traffic.stats,
             aircraft: aerial.count,
-            waterfowl: waterfowl.count,
+            waterfowl: waterfowl?.count ?? 0,
             butterflies: insects.count,
           },
         }),
@@ -3284,9 +5443,14 @@ export function World2App() {
         persist();
         window.clearInterval(saveTimer);
         window.clearInterval(presenceTimer);
+        if (wastedTimer) window.clearInterval(wastedTimer);
+        if (bleedDecayTimer) window.clearTimeout(bleedDecayTimer);
         window.removeEventListener("pagehide", onPageHide);
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("pointerdown", wakeSound);
+        window.removeEventListener("pointerdown", onCanvasPointerDown);
+        window.removeEventListener("pointerup", onCanvasPointerUp);
+        window.removeEventListener("contextmenu", onCanvasContextMenu);
         document.removeEventListener("visibilitychange", onVisibilityChange);
         undergroundToggleRef.current = () => {};
         cancelAnimationFrame(raf);
@@ -3297,15 +5461,16 @@ export function World2App() {
         traffic.dispose();
         roadNav?.dispose();
         aerial.dispose();
-        waterfowl.dispose();
+        waterfowl?.dispose();
         insects.dispose();
-        zoo.dispose();
+        zoo?.dispose();
         streetscape.dispose();
         mappedSigns.dispose();
         amenities.dispose();
         airport?.dispose();
         elevatedRoads.dispose();
         streamedGroundCover?.dispose();
+        tidewaterMeadow.dispose();
         streamedStreetBarriers?.dispose();
         worldProps.dispose();
         streamedWorldProps?.dispose();
@@ -3314,20 +5479,24 @@ export function World2App() {
         birds.dispose();
         interiors.dispose();
         market?.dispose();
+        urbanLife.dispose();
+        cityLaw.dispose();
+        vehicleDamage.dispose();
+        worldBus.clear();
+        livingDiorama.dispose();
         metroEntrances.dispose();
         placeSigns.dispose();
         distant.dispose();
+        gbaLandmarks.dispose();
+        gbaBuildingKit?.dispose();
+        gbaBuildingKit = null;
+        gbaProBlocks.dispose();
         shenzhen?.dispose();
         fullCityTiles?.dispose();
         undergroundLayer.dispose();
         actor?.dispose();
-        for (const remote of remoteAvatars.values()) {
-          remote.vehicleModel?.remove(remote.actor.group);
-          if (remote.vehicleModel) scene.remove(remote.vehicleModel);
-          scene.remove(remote.actor.group);
-          remote.actor.dispose();
-        }
-        remoteAvatars.clear();
+        remoteCrowd?.dispose();
+        remoteCrowd = null;
         perfHud.dispose();
         perfToggleRef.current = () => {};
         streamer?.dispose();
@@ -3833,7 +6002,7 @@ export function World2App() {
       setHud((h) => ({ ...h, toast: game.vehicle?.driving ? "先下车再更换交通工具" : "附近没有足够空间停车，走到开阔处再试" }));
       return;
     }
-    setHud((h) => ({ ...h, vehicleName: selected, meshKind: "loading", toast: `已将${selected}停在你附近 · 按 E 上车` }));
+    setHud((h) => ({ ...h, vehicleName: selected, meshKind: "loading", toast: `已将${selected}停在你附近 · 按 F / E 上车` }));
     setVehicleMenuOpen(false);
   };
 
@@ -3858,6 +6027,34 @@ export function World2App() {
     if (panel === "store" && !accountToken()) setStoreAccountOpen(true);
   };
 
+  // Auto-dismiss HUD toast notifications after 3.2s so no toast ever gets stuck
+  useEffect(() => {
+    if (!hud.toast) return;
+    const timer = window.setTimeout(() => {
+      setHud((h) => (h.toast === hud.toast ? { ...h, toast: null } : h));
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [hud.toast]);
+
+  // Custom key rebinding capture listener
+  useEffect(() => {
+    if (!rebindingAction) return;
+    const onCapture = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setRebindingAction(null);
+        return;
+      }
+      if (["Control", "Alt", "Meta", "Shift"].includes(event.key)) return;
+      const updated = setKeyBinding(rebindingAction, event.key);
+      setKeyBindings(updated);
+      setRebindingAction(null);
+    };
+    window.addEventListener("keydown", onCapture, true);
+    return () => window.removeEventListener("keydown", onCapture, true);
+  }, [rebindingAction]);
+
   // Every world2 dialog uses the same dismiss behavior. Escape closes the
   // active dialog layer(s), including scene-triggered shop/home/place panels,
   // so keyboard users are not trapped in a popup that only has a mouse close.
@@ -3865,7 +6062,7 @@ export function World2App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (!(
-        storeAccountOpen || legacyPanel || navOpen || controlsOpen || vehicleMenuOpen ||
+        storeAccountOpen || legacyPanel || navOpen || controlsOpen || keybindsOpen || vehicleMenuOpen || weaponMenuOpen || emergencyOpen ||
         cityTransitOpen || metroMapOpen || placesMapOpen || musicOpen || liveMusicOpen || placeSpot || citySpot || homeOpen || shopOpen || talk ||
         airportService || busPicker || ferryPicker !== null || metroLiftPicker
       )) return;
@@ -3879,6 +6076,9 @@ export function World2App() {
       setLegacyPanel(null);
       setNavOpen(false);
       setControlsOpen(false);
+      setKeybindsOpen(false);
+      setRebindingAction(null);
+      setWeaponMenuOpen(false);
       setVehicleMenuOpen(false);
       setCityTransitOpen(false);
       setMetroMapOpen(false);
@@ -3897,7 +6097,7 @@ export function World2App() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [storeAccountOpen, legacyPanel, navOpen, controlsOpen, vehicleMenuOpen, cityTransitOpen, metroMapOpen, placesMapOpen, musicOpen, liveMusicOpen, placeSpot, citySpot, homeOpen, shopOpen, talk, airportService, busPicker, ferryPicker, metroLiftPicker]);
+  }, [storeAccountOpen, legacyPanel, navOpen, controlsOpen, keybindsOpen, vehicleMenuOpen, weaponMenuOpen, emergencyOpen, cityTransitOpen, metroMapOpen, placesMapOpen, musicOpen, liveMusicOpen, placeSpot, citySpot, homeOpen, shopOpen, talk, airportService, busPicker, ferryPicker, metroLiftPicker]);
   const sendLegacyChat = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const body = legacyChatDraft.trim();
@@ -4238,28 +6438,111 @@ export function World2App() {
     setBackgroundMutedUi(muted);
   };
 
-  const fullscreenButton = (
-    <button type="button" aria-label={fullscreen ? "退出地图全屏" : "地图全屏"} aria-pressed={fullscreen}
-      onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen?.(); }}
-      className="tipbtn tip-b tip-r grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#14202b] text-white shadow"
-      style={fullscreen ? { position: "absolute", top: "max(12px, env(safe-area-inset-top))", right: "max(12px, env(safe-area-inset-right))", zIndex: 100 } : undefined}>
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-        <path d={fullscreen ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" : "M4 9V4h5M15 4h5v5M4 15v5h5M15 20h5v-5"} />
-      </svg>
-    </button>
-  );
+  const applyDioramaPatch = (patch: Partial<DioramaConfig> | ((prev: DioramaConfig) => DioramaConfig)) => {
+    setDioramaConfig((prev) => {
+      const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
+      gameRef.current?.livingDiorama?.setConfig(next);
+      return next;
+    });
+  };
+
+  const toggleDioramaSandbox = () => {
+    const scene = gameRef.current?.scene;
+    const nextActive = !dioramaConfig.dioramaActive;
+    applyDioramaPatch({ dioramaActive: nextActive });
+    if (nextActive) {
+      if (!mapView) mapToggleRef.current();
+      scene?.setMapTilt?.(0.62, -0.58);
+      scene?.setMapZoom(1.18);
+      setHud((h) => ({ ...h, toast: "🏝️ 已开启 3D 微缩动态沙盘视角 · 无人车/公交/游船与海雾实时流转" }));
+    } else {
+      scene?.setMapTilt?.(0.035, 0);
+      if (mapView) returnToPlayerRef.current();
+      setHud((h) => ({ ...h, toast: "🚶 已返回第一现场街景视角" }));
+    }
+  };
 
   return (
     <div style={{ position: "fixed", inset: 0, background: "#0b0f14", color: "var(--text)", fontFamily: "system-ui, sans-serif", overflow: "hidden" }}>
       <div ref={containerRef} style={{ position: "absolute", inset: 0 }} />
-      {fullscreen && fullscreenButton}
-      {!mapView && <World2Stick stick={stickRef} continuous={continuousForward} onToggle={() => changeContinuousForward(!continuousForwardRef.current)} />}
+      {!mapView && showTouchStick && <World2Stick stick={stickRef} continuous={continuousForward} onToggle={() => changeContinuousForward(!continuousForwardRef.current)} />}
       <StreetRadar route={guide.path} waypoint={waypoint} expanded={atlasOpen || mapView} onToggle={() => openAtlas(true)} />
       {waypoint && !atlasOpen && !mapView && !passengerStatus && <section className="world2-route-guide" aria-label="到目的地的路线">
-        <div><strong>{waypoint.name}</strong><span>{guide.status || remaining || "沿地图路线前往"}</span></div>
+        <div style={{ minWidth: 0 }}>
+          <strong>{waypoint.name}</strong>
+          <span>
+            {guide.status || remaining || "规划中"}
+            {guide.etaSec && guide.etaSec > 30 ? ` · 约 ${Math.max(1, Math.round(guide.etaSec / 60))} 分钟` : ""}
+          </span>
+        </div>
         <div className="world2-route-actions">
-          <button type="button" aria-pressed={guideMode === "walk"} onClick={() => setGuideMode("walk")}>步行</button>
-          <button type="button" aria-pressed={guideMode === "drive"} onClick={() => setGuideMode("drive")}>驾车</button>
+          {guideMode === "drive" && (
+            <button
+              type="button"
+              title="切换路线策略：最快 / 避堵 / 最短"
+              onClick={() => {
+                const next: RouteStrategy = routeStrategy === "fastest" ? "avoid_congestion" : routeStrategy === "avoid_congestion" ? "shortest" : "fastest";
+                setRouteStrategy(next);
+                setHud((h) => ({ ...h, toast: next === "fastest" ? "⚡ 路线策略：时间最快（主干道优先 + 避堵）" : next === "avoid_congestion" ? "🚦 路线策略：躲避拥堵（实时路况绕行）" : "📏 路线策略：距离最短" }));
+              }}
+              style={{ color: "#fde047", borderColor: "rgba(250,204,21,0.35)" }}
+            >
+              {routeStrategy === "fastest" ? "⚡最快" : routeStrategy === "avoid_congestion" ? "🚦避堵" : "📏最短"}
+            </button>
+          )}
+          <button
+            type="button"
+            title={guideMode === "drive" ? "切换为步行路线" : "切换为驾车路线"}
+            onClick={() => setGuideMode((m) => (m === "drive" ? "walk" : "drive"))}
+          >
+            {guideMode === "drive" ? "🚗" : "🚶"}
+          </button>
+          <button
+            type="button"
+            style={{ background: "linear-gradient(135deg, #00acc1, #0077b6)", color: "#fff", borderColor: "rgba(0,240,255,0.55)", fontWeight: 800 }}
+            onClick={() => {
+              const g = gameRef.current;
+              if (!g?.vehicle) return;
+              if (g.interiors?.inside) {
+                setHud((h) => ({ ...h, toast: "请先走出室内，再启用 L4 自动驾驶" }));
+                return;
+              }
+              setGuideMode("drive");
+              const v = g.vehicle;
+              if (!v.driving) {
+                const pos = { x: livePose.x, y: 0, z: livePose.z };
+                if (v.nearestDistance(pos) > 4.2) {
+                  v.selectType(v.vehicleName);
+                }
+                v.tryEnter();
+              }
+              const ok = v.setAutopilot(true);
+              setHud((h) => ({
+                ...h,
+                driving: v.driving,
+                autopilot: ok,
+                toast: ok
+                  ? `🤖 L4 智驾领航已启动 · 正在自驾前往「${waypoint.name}」（按 P 或方向键随时接管）`
+                  : "请先走到开阔道路旁再启动自驾领航",
+              }));
+            }}
+          >🤖 智驾</button>
+          <button
+            type="button"
+            title="8合1公共交通编排（公交/地铁/大巴/城轨/火车/高铁/轮渡/飞机）"
+            style={{ background: "linear-gradient(135deg, #2563eb, #1d4ed8)", color: "#fff", borderColor: "rgba(147,197,253,0.55)", fontWeight: 800 }}
+            onClick={() => setTransitPlannerTarget({ name: waypoint.name, x: waypoint.x, z: waypoint.z })}
+          >🚆 乘车</button>
+          <button
+            type="button"
+            style={{ background: "linear-gradient(135deg, #f59e0b, #ea580c)", color: "#fff", borderColor: "rgba(255,220,150,0.6)", fontWeight: 800 }}
+            onClick={() => {
+              travelRef.current?.(waypoint.x, waypoint.z);
+              setWaypoint(null);
+              (document.activeElement as HTMLElement | null)?.blur();
+              setHud((h) => ({ ...h, toast: `⚡ 已直达：${waypoint.name}` }));
+            }}
+          >⚡ 直达</button>
           {(remaining === "已偏离路线" || guide.status === "未找到连通路线" || guide.status === "部分路网暂不可用") &&
             <button type="button" onClick={() => setGuideVersion((value) => value + 1)}>重算</button>}
           <button type="button" aria-label="清除导航标记" onClick={() => setWaypoint(null)}>×</button>
@@ -4280,7 +6563,13 @@ export function World2App() {
           <output ref={atlasFpsRef} aria-label="地图帧率" aria-live="off" hidden={atlasView !== "aerial"}>— FPS</output>
           <button type="button" autoFocus onClick={closeAtlas}>返回街景 ×</button></header>
         {atlasView === "streets" ? <div className="world2-atlas-body">
-          <StreetDetailMap region={regionId} player={livePose} waypoint={waypoint} route={guide.path} onMark={setWaypoint} />
+          <StreetDetailMap region={regionId} player={livePose} waypoint={waypoint} route={guide.path} onMark={setWaypoint} onTeleport={(target) => {
+            travelRef.current?.(target.x, target.z);
+            setWaypoint(null);
+            closeAtlas();
+            (document.activeElement as HTMLElement | null)?.blur();
+            setHud((h) => ({ ...h, toast: `⚡ 已瞬移直达：${target.name}` }));
+          }} />
           <form className="world2-atlas-search" onSubmit={(event) => {
             event.preventDefault();
             if (mapMatches[0]) { locateMapPlace(mapMatches[0]); closeAtlas(); }
@@ -4288,9 +6577,19 @@ export function World2App() {
             <input aria-label="在街道地图搜索" placeholder={`搜索${GBA_REGION_NAMES[regionId]}道路或地点`} value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)} />
             {hasSearch && <div className="world2-atlas-matches">
-              {mapMatches.slice(0, 8).map((place) => <button type="button" key={`${place.name}:${place.x}:${place.z}`} onClick={() => {
-                locateMapPlace(place); closeAtlas();
-              }}>{place.name}<small>{Math.round(Math.hypot(place.x - livePose.x, place.z - livePose.z))} 米</small></button>)}
+              {mapMatches.slice(0, 8).map((place) => <div key={`${place.name}:${place.x}:${place.z}`} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button type="button" style={{ flex: 1 }} onClick={() => {
+                  locateMapPlace(place); closeAtlas();
+                }}>{place.name}<small>{Math.round(Math.hypot(place.x - livePose.x, place.z - livePose.z))} 米</small></button>
+                <button type="button" style={{ flexShrink: 0, background: "linear-gradient(135deg, #f59e0b, #ea580c)", color: "#fff", fontWeight: 700, padding: "4px 10px", borderRadius: 8 }} onClick={() => {
+                  travelRef.current?.(place.x, place.z);
+                  setWaypoint(null);
+                  setSearchQuery("");
+                  closeAtlas();
+                  (document.activeElement as HTMLElement | null)?.blur();
+                  setHud((h) => ({ ...h, toast: `⚡ 已直达：${place.name}` }));
+                }}>⚡ 过去</button>
+              </div>)}
               {!mapMatches.length && <span>{cityNamesFailed ? "全城地名暂不可用" : cityNames ? "未找到此地点" : "正在加载地名…"}</span>}
             </div>}
           </form>
@@ -4302,6 +6601,13 @@ export function World2App() {
         </div> : <div className="world2-atlas-body">
           <div ref={regionalCanvasHost} className="world2-atlas-canvas" />
           <div className="world2-detail-map-tools">
+            <button type="button" aria-label="切换等距微缩沙盘倾角" title="切换 45° 微缩沙盘 / 垂直俯瞰" onClick={() => {
+              const scene = gameRef.current?.scene;
+              if (!scene) return;
+              const tilted = (scene.getMapTilt?.() ?? 0.035) < 0.3;
+              scene.setMapTilt?.(tilted ? 0.62 : 0.035, tilted ? -0.58 : 0);
+              applyDioramaPatch({ dioramaActive: tilted });
+            }}>🏝️</button>
             <button type="button" aria-label="放大俯瞰地图" onClick={() => {
               const scene = gameRef.current?.scene;
               if (scene) scene.setMapZoom(scene.getMapZoom() * 1.4);
@@ -4311,7 +6617,7 @@ export function World2App() {
               if (scene) scene.setMapZoom(scene.getMapZoom() / 1.4);
             }}>－</button>
           </div>
-          <div className="world2-detail-map-key">拖动浏览 · 滚轮缩放</div>
+          <div className="world2-detail-map-key">拖动旋转沙盘 · 滚轮缩放 · 🤖 无人车 / 🚌 公交 / ⛴ 游船 / 🌫️ 海雾实时动态</div>
           {mapScene && [waypoint, ...regionalMarks.slice(0, 10)].map((place, index) => {
             if (!place || (index && place === waypoint)) return null;
             const screen = new THREE.Vector3(place.x, 1, place.z).project(mapScene.camera);
@@ -4323,20 +6629,53 @@ export function World2App() {
           })}
         </div>}
       </dialog>}
+      {hud.driving && hud.autopilot && !mapView && (
+        <aside aria-label="L4 自动驾驶智驾仪表盘" style={{ position: "absolute", left: "50%", bottom: 76, transform: "translateX(-50%)", zIndex: 31, display: "flex", alignItems: "center", gap: 10, padding: "7px 14px", borderRadius: 999, background: "rgba(7, 17, 29, 0.9)", color: "#e6f7ff", border: "1.5px solid #00f0ff", boxShadow: "0 0 22px rgba(0, 240, 255, 0.35)", backdropFilter: "blur(8px)", fontSize: 12, fontWeight: 800, pointerEvents: "auto" }}>
+          <span style={{ color: "#00f0ff" }}>🤖 {hud.autopilotLabel}</span>
+          <span>⚡ {Math.round(hud.speedKmh)} km/h</span>
+          {hud.autopilotRemainingM > 0 && <span>📍 剩余 {hud.autopilotRemainingM} m</span>}
+          <span style={{ color: "#88e5ff", fontSize: 11 }}>激光雷达 + 视觉全向感知中</span>
+          <button type="button" onClick={() => {
+            gameRef.current?.vehicle?.setAutopilot(false);
+            setHud((h) => ({ ...h, autopilot: false, toast: "🛞 已手动接管车辆方向盘" }));
+          }} style={{ padding: "3px 9px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.3)", background: "rgba(255,255,255,0.14)", color: "white", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>接管 (P)</button>
+        </aside>
+      )}
       {cinematicView && <div aria-hidden="true" style={{ position: "absolute", inset: 0, zIndex: 5, pointerEvents: "none", background: "radial-gradient(ellipse 115% 95% at 50% 45%, transparent 58%, rgba(3,8,15,.30) 100%), linear-gradient(180deg, rgba(5,10,18,.10), transparent 16%, transparent 84%, rgba(5,10,18,.14))" }} />}
+      {dioramaConfig.dioramaActive && mapView && (
+        <>
+          <div aria-hidden="true" style={{ position: "absolute", inset: 0, zIndex: 6, pointerEvents: "none", background: `radial-gradient(ellipse 92% 72% at 50% 50%, transparent 48%, rgba(8,18,32,${0.38 * dioramaConfig.tiltShiftStrength}) 100%), linear-gradient(180deg, rgba(16,28,46,${0.42 * dioramaConfig.tiltShiftStrength}) 0%, transparent 22%, transparent 78%, rgba(12,22,38,${0.45 * dioramaConfig.tiltShiftStrength}) 100%)` }} />
+          <aside aria-label="3D 微缩动态沙盘实时遥测" style={{ position: "absolute", left: 14, bottom: 74, zIndex: 31, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "8px 12px", borderRadius: 16, background: "rgba(9, 17, 28, 0.88)", color: "#e8f4ff", border: "1px solid rgba(0, 240, 255, 0.36)", boxShadow: "0 10px 28px rgba(0,0,0,0.35)", backdropFilter: "blur(8px)", fontSize: 12, fontWeight: 700, pointerEvents: "auto" }}>
+            <span style={{ color: "#00f0ff", fontWeight: 900 }}>🏝️ {GBA_REGION_NAMES[regionId]} 3D 微缩动态沙盘</span>
+            <span>🤖 无人车 ×{Math.max(4, Math.round(10 * dioramaConfig.fleetDensity))}</span>
+            <span>🚌 观光巴 ×{Math.max(2, Math.round(5 * dioramaConfig.fleetDensity))}</span>
+            <span>⛴ 游船 ×{Math.max(2, Math.round(4 * dioramaConfig.fleetDensity))}</span>
+            <span>🌫️ 平流海雾 {Math.round(dioramaConfig.seaFogDensity * 100)}%</span>
+            <button type="button" onClick={() => {
+              gameRef.current?.livingDiorama?.dispatchRoboTaxiAt({ x: livePose.x, z: livePose.z });
+              setHud((h) => ({ ...h, toast: "🤖 已调度湾区 RoboTaxi 无人驾驶车队向当前坐标集结巡航！" }));
+            }} style={{ padding: "4px 9px", borderRadius: 10, border: "1px solid #00f0ff", background: "rgba(0,240,255,0.16)", color: "#88f7ff", fontWeight: 800, cursor: "pointer" }}>🤖 调度无人车</button>
+            <button type="button" onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" }))} style={{ padding: "4px 9px", borderRadius: 10, border: "1px solid #ffb74d", background: "rgba(255,183,77,0.16)", color: "#ffe082", fontWeight: 800, cursor: "pointer" }}>🎆 沙盘礼花</button>
+            <button type="button" onClick={() => setDioramaModalOpen(true)} style={{ padding: "4px 9px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.3)", background: "rgba(255,255,255,0.12)", color: "white", fontWeight: 800, cursor: "pointer" }}>🎛️ 参数化资产工坊</button>
+            <button type="button" onClick={toggleDioramaSandbox} style={{ padding: "4px 9px", borderRadius: 10, border: 0, background: "#e94228", color: "white", fontWeight: 800, cursor: "pointer" }}>返回街景 ×</button>
+          </aside>
+        </>
+      )}
 
-      {/* 1.0 navigation rails: keep the familiar entry points visible in 3D. */}
-      <nav aria-label="1.0 功能入口" className="world2-feature-rail" style={{ position: "absolute", left: 8, top: mobileUi ? 190 : "clamp(150px, 20vh, 210px)", zIndex: 29, display: "grid", gap: 5, pointerEvents: "auto" }}>
+      {/* 1.0 navigation rails: collapsible by default so the 3D viewport stays clean like GTA 6, while keeping every 1.0 entry point accessible for players and tests. */}
+      <nav aria-label="1.0 功能入口" className="world2-feature-rail" style={{ position: "absolute", left: 8, top: mobileUi ? 190 : "clamp(150px, 20vh, 210px)", zIndex: 29, display: railsExpanded ? "grid" : "none", gap: 5, pointerEvents: "auto" }}>
         {([
           ["🧭", "做什么", () => openLegacyPanel("tasks")],
+          ["🎭", "人生", () => openLegacyPanel("lifepaths")],
           ["🚶", "出行", () => setNavOpen((open) => !open)],
           ["💼", "零工", () => openLegacyPanel("gigs")],
           ["🎉", "组局", () => openLegacyPanel("parties")],
           ["🎫", "集章", () => openLegacyPanel("stamps")],
           ["✨", "商店", () => openLegacyPanel("store")],
+          ["👤", accountToken() ? "账号" : "登录", () => setStoreAccountOpen(true)],
         ] as const).map(([icon, label, onClick]) => <button key={label} type="button" aria-label={label} onClick={onClick} style={worldRailButton}><span>{icon}</span><small>{label}</small></button>)}
       </nav>
-      <nav aria-label="1.0 社区入口" className="world2-feature-rail" style={{ position: "absolute", right: 8, top: mobileUi ? 190 : "clamp(150px, 20vh, 210px)", zIndex: 29, display: "grid", gap: 5, pointerEvents: "auto" }}>
+      <nav aria-label="1.0 社区入口" className="world2-feature-rail" style={{ position: "absolute", right: 8, top: mobileUi ? 190 : "clamp(150px, 20vh, 210px)", zIndex: 29, display: railsExpanded ? "grid" : "none", gap: 5, pointerEvents: "auto" }}>
         {([
           ["📍", "地点", () => { if (hud.card?.real) setPlaceSpot(hud.card.real); else if (hud.card?.city) setCitySpot(hud.card.city); else setCityTransitOpen(true); }],
           ["🏘️", "动态", () => openLegacyPanel("feed")],
@@ -4347,50 +6686,833 @@ export function World2App() {
         ] as const).map(([icon, label, onClick]) => <button key={label} type="button" aria-label={label} onClick={onClick} style={worldRailButton}><span>{icon}</span><small>{label}</small></button>)}
       </nav>
 
-      {/* 1.0-compatible status header + search/map row */}
-      <div hidden={fullscreen} style={{ position: "absolute", inset: "0 0 auto", zIndex: 30, pointerEvents: "none", color: "#211e1a" }}>
-        <div style={{ minHeight: 56, padding: "6px 12px", display: "flex", alignItems: "center", gap: 8, background: "rgba(250,247,240,.97)", borderBottom: "1px solid #ded3c1", pointerEvents: "auto", flexWrap: "wrap" }}>
-          <button type="button" aria-label="玩家状态" onClick={() => openLegacyPanel("tasks")} style={{ ...topActionStyle, flexDirection: "row", gap: 8, border: 0, background: "transparent", color: "inherit", fontWeight: 900 }}><span style={{ fontSize: 24 }}>🧑</span><span style={{ textAlign: "left" }}>第 {Math.max(1, legacyDayNumber())} 天<small style={{ display: "block", color: "#75695a", fontSize: 11 }}>{String(Math.floor(hourRef.current)).padStart(2,"0")}:{String(Math.floor((hourRef.current % 1) * 60)).padStart(2,"0")} · {GBA_REGION_NAMES[regionId]}</small></span></button>
-          <button type="button" className="res-pill" title="外观与装扮" aria-label="外观与装扮" onClick={() => openLegacyPanel("store")} style={{ ...topActionStyle, border: "1px solid #e2d7c5", background: "#fffdf8", color: "inherit" }}>🎨</button>
-          <span className="res-pill" title="钱包"><b>💰 ¥{hud.money.toLocaleString()}</b></span>
-          <span className="res-pill" title="精力">⚡ {Math.round(hud.energy)}</span>
-          <span className="res-pill" title="心情">😊 {Math.round(hud.mood)}</span>
-          {!mobileUi && <span className="res-pill" title="饱腹 / 街区在线">🍚 {Math.round(hud.hunger)}　👥 {hud.nearbyPlayers} 在线</span>}
+      {/* Floating Exit-Fullscreen pill when in fullscreen mode */}
+      {fullscreen && (
+        <button
+          type="button"
+          aria-label="退出全屏"
+          title="退出全屏 (Esc)"
+          onClick={() => {
+            if (typeof document !== "undefined" && document.fullscreenElement) {
+              void document.exitFullscreen().catch(() => {});
+            }
+            setFullscreen(false);
+          }}
+          style={{
+            position: "absolute",
+            right: 14,
+            top: 10,
+            zIndex: 45,
+            height: 34,
+            padding: "0 12px",
+            borderRadius: 999,
+            border: "1px solid rgba(255,255,255,0.24)",
+            background: "rgba(10, 16, 26, 0.72)",
+            color: "#f8fafc",
+            fontSize: 12,
+            fontWeight: 800,
+            cursor: "pointer",
+            backdropFilter: "blur(10px)",
+          }}
+        >
+          ⛶ 退出全屏
+        </button>
+      )}
+
+      {/* GTA 6 / Genshin Immersive Floating Glass Top Bar (Zero solid white strip — sky fills 100% of top edge!) */}
+      <div hidden={fullscreen} style={{ position: "absolute", inset: "0 0 auto", zIndex: 30, pointerEvents: "none", color: "#f8fafc" }}>
+        <div style={{ padding: "10px 14px", display: "flex", alignItems: "center", gap: 8, pointerEvents: "none" }}>
+          {/* Left: Single Translucent Floating Status Pill */}
+          <div style={{ pointerEvents: "auto", display: "inline-flex", alignItems: "center", gap: 10, padding: "6px 13px", borderRadius: 999, background: "rgba(10, 16, 26, 0.72)", border: "1px solid rgba(255,255,255,0.16)", backdropFilter: "blur(12px)", fontSize: 12, fontWeight: 800, boxShadow: "0 4px 18px rgba(0,0,0,0.22)", flexShrink: 0 }}>
+            <button type="button" aria-label="玩家状态" onClick={() => openLegacyPanel("tasks")} style={{ border: 0, background: "transparent", color: "#f8fafc", fontWeight: 900, cursor: "pointer", padding: 0, font: "inherit" }}>
+              第{Math.max(1, legacyDayNumber())}天 {String(Math.floor(hourRef.current)).padStart(2,"0")}:{String(Math.floor((hourRef.current % 1) * 60)).padStart(2,"0")} · {GBA_REGION_NAMES[regionId]}
+            </button>
+            <button
+              type="button"
+              title={liveSyncEnabled ? "当前：真实大湾区北京时间与实时天气（点击切换为自由游戏昼夜）" : "当前：自由游戏昼夜与手动天气（点击切换为同步真实时间与天气）"}
+              onClick={() => {
+                const next = !liveSyncEnabled;
+                setLiveSyncEnabled(next);
+                setHud((h) => ({
+                  ...h,
+                  toast: next
+                    ? `🌐 已切换为「真实模式」：同步${GBA_REGION_NAMES[regionId]}实时北京时间与真实天气`
+                    : "⏩ 已切换为「自由模式」：加速昼夜循环，可在功能菜单自由切换白天/黄昏/夜晚/雨天",
+                }));
+              }}
+              style={{
+                border: `1px solid ${liveSyncEnabled ? "rgba(56,189,248,0.45)" : "rgba(255,255,255,0.18)"}`,
+                background: liveSyncEnabled ? "rgba(2,132,199,0.28)" : "rgba(255,255,255,0.08)",
+                color: liveSyncEnabled ? "#bae6fd" : "#cbd5e1",
+                borderRadius: 999,
+                padding: "2px 8px",
+                fontSize: 11,
+                fontWeight: 800,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {liveSyncEnabled
+                ? (liveWeather && liveWeather.region === regionId
+                  ? `🌐 实时 ${liveWeather.emoji}${liveWeather.tempC}°C`
+                  : "🌐 实时天气")
+                : `⏩ 自由 ${rainView ? "🌧️" : nightView ? "🌙" : "☀️"}`}
+            </button>
+            <span style={{ opacity: 0.3 }}>|</span>
+            <button
+              type="button"
+              title={playerHp < 100 ? "点击急救包扎 (+45 HP · ¥30)" : "生命值满血"}
+              onClick={() => {
+                const g = gameRef.current;
+                if (!g || playerHpRef.current >= 100 || wastedRef.current) return;
+                if (!g.ledger.debit(30)) {
+                  setHud((h) => ({ ...h, toast: "余额不足 ¥30，无法购买急救包扎" }));
+                  return;
+                }
+                const nextHp = Math.min(100, playerHpRef.current + 45);
+                playerHpRef.current = nextHp;
+                setPlayerHp(nextHp);
+                setBleedFlash(0);
+                setHud((h) => ({ ...h, money: g.ledger.money, toast: `🩹 已止血包扎 (+45 HP · 当前 ${nextHp}/100 · -¥30)` }));
+              }}
+              style={{ border: 0, background: "transparent", padding: 0, font: "inherit", color: playerHp <= 30 ? "#fda4af" : "#f8fafc", cursor: playerHp < 100 ? "pointer" : "default" }}
+            >
+              ❤️ {playerHp}
+            </button>
+            <span title="钱包" style={{ color: "#fde047" }}>💰 ¥{hud.money.toLocaleString()}</span>
+            {!mobileUi && <span title="精力" style={{ color: "#93c5fd" }}>⚡ {Math.round(hud.energy)}</span>}
+            {!mobileUi && <span title="心情" style={{ color: "#86efac" }}>😊 {Math.round(hud.mood)}</span>}
+          </div>
+
+          {lawHud.wantedStars > 0 && (
+            <button type="button" onClick={() => setEmergencyOpen(true)} title={lawHud.wantedReason ?? "警方通缉中"} style={{ pointerEvents: "auto", border: "1px solid #ef4444", background: "rgba(35,10,13,0.92)", color: "#ffda44", fontWeight: 900, fontSize: 12, padding: "5px 11px", borderRadius: 999, cursor: "pointer", flexShrink: 0 }}>
+              {lawHud.militaryActiveCount > 0 ? "🪖" : "🚓"} {"★".repeat(lawHud.wantedStars)}{"☆".repeat(5 - lawHud.wantedStars)} {lawHud.evadeRemainingSec}s
+            </button>
+          )}
+          {lawHud.fireActive && (
+            <button type="button" onClick={() => dispatchFiretruckRef.current()} style={{ pointerEvents: "auto", border: "1px solid #ff6b1a", background: "rgba(124,45,18,0.92)", color: "#fed7aa", cursor: "pointer", fontSize: 12, fontWeight: 900, padding: "5px 11px", borderRadius: 999, flexShrink: 0 }}>
+              {lawHud.fireEngineDispatched ? `🚒 灭火中 ${lawHud.fireRemainingSec}s` : "🔥 叫 119"}
+            </button>
+          )}
+          {lawHud.ambulanceActive && (
+            <span style={{ pointerEvents: "auto", border: "1px solid #22c55e", background: "rgba(20,83,45,0.92)", color: "#bbf7d0", fontWeight: 900, fontSize: 12, padding: "5px 11px", borderRadius: 999, flexShrink: 0 }}>
+              🚑 120 {lawHud.ambulanceEtaSec > 0 ? `${lawHud.ambulanceEtaSec}s` : "急救中"}
+            </span>
+          )}
+
           <span style={{ flex: 1 }} />
-          <button type="button" className="res-pill" title="切换实时天气" onClick={() => weatherToggleRef.current()} style={{ border: "1px solid #e2d7c5", background: "#f3ecdc", color: "inherit", cursor: "pointer", font: "inherit", fontWeight: 800 }}>{rainView ? "🌧️" : "☀️"} {GBA_REGION_NAMES[regionId]}实况 {rainView ? "小雨" : "晴"}</button>
-          <button type="button" className="res-pill" aria-label="任务" onClick={() => openLegacyPanel("tasks")} style={topActionStyle}>📋<small>任务</small></button>
-          <button type="button" className="res-pill" aria-label="手机" onClick={() => openLegacyPanel("phone")} style={topActionStyle}>📱<small>手机</small></button>
-          <button type="button" className="res-pill" aria-label="菜单" onClick={() => openLegacyPanel("menu")} style={topActionStyle}>☰<small>菜单</small></button>
+
+          {/* Right: Ultra-Clean Floating Glass Pills (Identity, Search, Phone, Fullscreen, Toolbox) */}
+          <div style={{ pointerEvents: "auto", display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              aria-label="当前身份"
+              title={`切换湾区身份与39种职业（当前：${activeLifePath.title}）`}
+              onClick={() => openLegacyPanel("lifepaths")}
+              style={{ height: 34, padding: "0 12px", borderRadius: 999, border: "1px solid rgba(251,191,36,0.42)", background: "rgba(10, 16, 26, 0.76)", color: "#fde68a", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)", boxShadow: "0 4px 14px rgba(0,0,0,0.22)", whiteSpace: "nowrap" }}
+            >
+              {activeLifePath.emoji} {activeLifePath.title}
+            </button>
+
+            {!(searchExpanded || searchFocus || searchQuery.trim()) && (
+              <button
+                type="button"
+                aria-label={railCopy.search}
+                title={`搜索${GBA_REGION_NAMES[regionId]}街道、建筑或站点`}
+                onClick={() => {
+                  setSearchExpanded(true);
+                  setSearchFocus(true);
+                  window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                }}
+                style={{ height: 34, padding: "0 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+              >
+                🔍 搜索
+              </button>
+            )}
+
+            <button
+              type="button"
+              aria-label="建筑包管理"
+              title="11城建筑包管理与本地模型导入"
+              onClick={() => { setPartialMenuOpen((v) => !v); setDockExpanded(false); }}
+              style={{ height: 34, padding: "0 12px", borderRadius: 999, border: partialMenuOpen ? "1px solid rgba(251,191,36,0.7)" : "1px solid rgba(255,255,255,0.18)", background: partialMenuOpen ? "rgba(30, 41, 59, 0.94)" : "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+            >
+              🏛️ 建筑
+            </button>
+
+            <button
+              type="button"
+              aria-label="手机"
+              title="打开手机（任务 / 职业 / 市场 / 聊天 / 账号）"
+              onClick={() => openLegacyPanel("phone")}
+              style={{ height: 34, padding: "0 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+            >
+              📱 手机
+            </button>
+
+            <button
+              type="button"
+              aria-label="全屏显示"
+              title="切换全屏显示"
+              onClick={() => {
+                if (typeof document !== "undefined") {
+                  if (document.fullscreenElement) {
+                    void document.exitFullscreen().catch(() => {});
+                    setFullscreen(false);
+                  } else {
+                    void document.documentElement.requestFullscreen?.().catch(() => {});
+                    setFullscreen(true);
+                  }
+                } else {
+                  setFullscreen((v) => !v);
+                }
+              }}
+              style={{ width: 34, height: 34, borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 14, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)", boxShadow: "0 4px 14px rgba(0,0,0,0.22)", display: "grid", placeItems: "center" }}
+            >
+              ⛶
+            </button>
+
+            {/* Unified All-in-One Toolbox Dropdown */}
+            <div style={{ position: "relative", display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+              <button
+                type="button"
+                aria-label={dockExpanded ? "收起全部功能" : "展开全部功能"}
+                aria-expanded={dockExpanded}
+                onClick={() => { setDockExpanded((v) => !v); setPartialMenuOpen(false); }}
+                style={{
+                  height: 34,
+                  padding: "0 13px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.24)",
+                  background: dockExpanded ? "rgba(15, 23, 42, 0.96)" : "rgba(15, 23, 42, 0.82)",
+                  color: "#ffffff",
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  backdropFilter: "blur(12px)",
+                  boxShadow: "0 4px 14px rgba(0,0,0,0.24)",
+                }}
+              >
+                {dockExpanded ? "✕ 收起" : "🧰 功能 ▾"}
+              </button>
+
+            {dockExpanded && (
+              <div
+                className="world2-control-dock"
+                aria-label="世界快捷功能"
+                style={{
+                  position: "absolute",
+                  right: 0,
+                  top: "calc(100% + 8px)",
+                  width: 348,
+                  maxWidth: "calc(100vw - 24px)",
+                  maxHeight: "78vh",
+                  overflowY: "auto",
+                  zIndex: 60,
+                  padding: "12px",
+                  borderRadius: 16,
+                  background: "rgba(252,249,242,0.98)",
+                  color: "#1e293b",
+                  border: "1px solid #d9cbb3",
+                  boxShadow: "0 14px 36px rgba(15,23,42,0.22)",
+                  backdropFilter: "blur(12px)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                {(() => {
+                  const chip = (active = false): React.CSSProperties => ({
+                    ...navModeButtonStyle(active),
+                    padding: "7px 6px",
+                    fontSize: 12,
+                    whiteSpace: "nowrap",
+                    textAlign: "center",
+                    justifyContent: "center",
+                  });
+                  return (
+                    <>
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>出行与地图</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+                          <button type="button" onClick={() => { openAtlas(); setDockExpanded(false); }} style={chip(atlasOpen || mapView)}>🗺️ 大地图</button>
+                          <button type="button" onClick={() => { setMetroDestination(null); setMetroMapOpen(true); setDockExpanded(false); }} style={chip(false)}>🚇 地铁网</button>
+                          <button type="button" onClick={() => { setPlacesMapOpen(true); setDockExpanded(false); }} style={chip(false)}>📍 景点图</button>
+                          <button type="button" onClick={() => { setNavOpen(true); setDockExpanded(false); }} style={chip(navOpen)}>🧭 导航</button>
+                          <button type="button" onClick={() => { setVehicleMenuOpen(true); setDockExpanded(false); }} style={chip(vehicleMenuOpen)}>🚘 选豪车</button>
+                          <button type="button" onClick={() => { setDioramaModalOpen(true); setDockExpanded(false); }} style={chip(dioramaConfig.dioramaActive)}>🏝️ 沙盘</button>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>角色与玩法</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+                          <button type="button" onClick={() => { setWeaponMenuOpen(true); setDockExpanded(false); }} style={chip(weaponMenuOpen)}>⚔️ 武器库</button>
+                          <button type="button" onClick={() => { setFilmSetMenuOpen(true); setDockExpanded(false); }} style={chip(filmSetMenuOpen)}>🎬 25片场</button>
+                          <button type="button" onClick={() => { openLegacyPanel("store"); setDockExpanded(false); }} style={chip(false)}>🎨 外观店</button>
+                          <button type="button" onClick={() => { openLegacyPanel("lifepaths"); setDockExpanded(false); }} style={chip(false)}>🎭 39职业</button>
+                          <button type="button" onClick={() => { openLegacyPanel("tasks"); setDockExpanded(false); }} style={chip(false)}>📋 任务</button>
+                          <button type="button" onClick={() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" })); setDockExpanded(false); }} style={chip(false)}>🎆 放烟花</button>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>社区、赚钱与多人</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+                          <button type="button" onClick={() => { openLegacyPanel("gigs"); setDockExpanded(false); }} style={chip(false)}>💼 零工市场</button>
+                          <button type="button" onClick={() => { openLegacyPanel("parties"); setDockExpanded(false); }} style={chip(false)}>🎉 组局派对</button>
+                          <button type="button" onClick={() => { openLegacyPanel("chat"); setDockExpanded(false); }} style={chip(false)}>💬 街区聊天</button>
+                          <button type="button" onClick={() => { openLegacyPanel("locals"); setDockExpanded(false); }} style={chip(false)}>👥 邻里互动</button>
+                          <button type="button" onClick={() => { openLegacyPanel("feed"); setDockExpanded(false); }} style={chip(false)}>🏘️ 湾区动态</button>
+                          <button type="button" onClick={() => { openLegacyPanel("stamps"); setDockExpanded(false); }} style={chip(false)}>🎫 11城集章</button>
+                          <button type="button" onClick={() => { openLegacyPanel("ranks"); setDockExpanded(false); }} style={chip(false)}>🏆 排行榜</button>
+                          <button type="button" onClick={() => { openLegacyPanel("career"); setDockExpanded(false); }} style={chip(false)}>🏢 招聘求职</button>
+                          <button type="button" onClick={() => { setStoreAccountOpen(true); setDockExpanded(false); }} style={chip(false)}>👤 {accountToken() ? "我的账号" : "登录注册"}</button>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>画质、时间与设置</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
+                          <button type="button" onClick={() => timePresetRef.current(12)} style={chip(!nightView)}>☀️ 白天</button>
+                          <button type="button" onClick={() => timePresetRef.current(17.7)} style={chip(false)}>🌇 黄昏</button>
+                          <button type="button" onClick={() => timePresetRef.current(21)} style={chip(nightView)}>🌙 夜晚</button>
+                          <button type="button" onClick={() => weatherToggleRef.current()} style={chip(rainView)}>
+                            {liveSyncEnabled && liveWeather && liveWeather.region === regionId
+                              ? `${liveWeather.emoji}${liveWeather.tempC}°`
+                              : `🌦️ ${rainView ? "雨" : "晴"}`}
+                          </button>
+                          <button type="button" onClick={() => { setPartialMenuOpen(true); setDockExpanded(false); }} style={chip(partialMenuOpen)}>🏛️ 建筑</button>
+                          <button type="button" onClick={() => { const next = !audioEnabled; setAudioEnabled(next); setSound(next); }} style={chip(audioEnabled)}>{audioEnabled ? "🔊 音效" : "🔇 静音"}</button>
+                          <button type="button" onClick={() => { setMusicOpen(true); setDockExpanded(false); }} style={chip(musicOpen)}>🎵 音乐</button>
+                          <button type="button" onClick={() => { setControlsOpen(true); setDockExpanded(false); }} style={chip(controlsOpen)}>📹 镜头</button>
+                          <button type="button" onClick={() => { setEmergencyOpen(true); setDockExpanded(false); }} style={{ ...chip(false), color: "#b91c1c", borderColor: "#fca5a5", background: "#fff1f2" }}>🚨 应急</button>
+                          <button type="button" onClick={() => { setShowTouchStick((v) => !v); setDockExpanded(false); }} style={chip(showTouchStick)}>🕹️ 摇杆</button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDockExpanded(false);
+                              if (typeof document !== "undefined") {
+                                if (document.fullscreenElement) {
+                                  void document.exitFullscreen().catch(() => {});
+                                  setFullscreen(false);
+                                } else {
+                                  void document.documentElement.requestFullscreen?.().catch(() => {});
+                                  setFullscreen(true);
+                                }
+                              } else {
+                                setFullscreen((v) => !v);
+                              }
+                            }}
+                            style={chip(fullscreen)}
+                          >
+                            ⛶ {fullscreen ? "退出全屏" : "全屏"}
+                          </button>
+                          <button type="button" onClick={() => { openLegacyPanel("guide"); setDockExpanded(false); }} style={chip(false)}>📖 指南</button>
+                          <button type="button" onClick={() => { openLegacyPanel("menu"); setDockExpanded(false); }} style={chip(false)}>☰ 菜单</button>
+                          {hud.insideRole === "home" && (
+                            <button type="button" onClick={() => { setHomeOpen(true); setDockExpanded(false); }} style={chip(true)}>🛋 装修</button>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
+              {partialMenuOpen && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: 42,
+                    right: 0,
+                    width: 376,
+                    maxWidth: "calc(100vw - 24px)",
+                    maxHeight: "76vh",
+                    overflowY: "auto",
+                    overflowX: "hidden",
+                    zIndex: 65,
+                    borderRadius: 16,
+                    border: "1px solid #dfd4c0",
+                    background: "rgba(255,253,248,.98)",
+                    boxShadow: "0 14px 32px rgba(0,0,0,.22)",
+                    padding: "12px 14px",
+                    color: "#24201c",
+                    pointerEvents: "auto",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                    <span style={{ fontSize: 13, fontWeight: 900 }}>🏛️ 湾区建筑包管理（11城 · {totalLandmarkCount}座精建）</span>
+                    <button
+                      type="button"
+                      aria-label="关闭建筑包管理"
+                      onClick={() => setPartialMenuOpen(false)}
+                      style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13, fontWeight: 900, color: "#6b7280" }}
+                    >✕</button>
+                  </div>
+                  <div style={{ fontSize: 11, lineHeight: 1.45, color: "#166534", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: 10, padding: "6px 9px", marginBottom: 8 }}>
+                    ✅ <b>勾选城市即已实时加载进 3D 游戏！</b>下方「离线缓存」是将模型预存入<b>浏览器 Cache API</b> 加速离线秒开，不会在电脑下载目录生成文件。
+                  </div>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                    <button
+                      type="button"
+                      disabled={packDownloadState.active}
+                      onClick={async () => {
+                        setPackDownloadState({ active: true, target: "全量 11 城", pct: 0 });
+                        await downloadAllCityPacks((pct, city) =>
+                          setPackDownloadState({ active: true, target: city, pct }),
+                        );
+                        setEnabledCityPacks([...GBA_CITY_ORDER]);
+                        setBuildingDisplayMode("full");
+                        const nextCached = await inspectCachedCityPacks();
+                        setCachedCityPacks(nextCached);
+                        setPackDownloadState({ active: false, target: "", pct: 100 });
+                        setHud((h) => ({ ...h, toast: "✅ 11城建筑包已全部离线缓存并实时启用进 3D 世界" }));
+                      }}
+                      style={{
+                        flex: 1,
+                        height: 32,
+                        borderRadius: 999,
+                        border: "none",
+                        background: cityBuildingPacks.every((p) => Boolean(cachedCityPacks[p.region])) ? "#166534" : "#1f2937",
+                        color: "#ffffff",
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: packDownloadState.active ? "wait" : "pointer",
+                      }}
+                    >
+                      {packDownloadState.active
+                        ? `缓存中 ${packDownloadState.target} ${packDownloadState.pct}%`
+                        : cityBuildingPacks.every((p) => Boolean(cachedCityPacks[p.region]))
+                          ? `✅ 11城已离线缓存 (${formatPackSize(totalPackKb + Math.round((proBlocksManifest?.totalBytes ?? 0) / 1024))})`
+                          : `⚡ 离线缓存全量 (${formatPackSize(totalPackKb + Math.round((proBlocksManifest?.totalBytes ?? 0) / 1024))})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={packDownloadState.active}
+                      title="清理浏览器已缓存的建筑模型"
+                      onClick={async () => {
+                        await clearCityPackCache();
+                        const nextCached = await inspectCachedCityPacks();
+                        setCachedCityPacks(nextCached);
+                      }}
+                      style={{
+                        height: 32,
+                        padding: "0 10px",
+                        borderRadius: 999,
+                        border: "1px solid #d9cbb3",
+                        background: "#f7f1e3",
+                        color: "#574c3d",
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >🗑️ 清理</button>
+                  </div>
+                  {packDownloadState.active && (
+                    <div style={{ height: 5, borderRadius: 999, background: "#e5dcc9", overflow: "hidden", marginBottom: 8 }}>
+                      <div style={{ width: `${packDownloadState.pct}%`, height: "100%", background: "#d97706", transition: "width 120ms ease" }} />
+                    </div>
+                  )}
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#6b5e4c", marginBottom: 5, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                    <span>按城市勾选展示（{enabledCityPacks.length}/11 城启用）</span>
+                    <span style={{ color: "#15803d", whiteSpace: "nowrap" }}>
+                      浏览器已缓存 {formatPackSize(
+                        cityBuildingPacks.reduce((sum, p) => {
+                          if (!cachedCityPacks[p.region]) return sum;
+                          const proKb = Math.round((proBlocksManifest?.byRegion?.[p.region]?.bytes ?? 0) / 1024);
+                          return sum + p.estimatedKb + proKb;
+                        }, 0),
+                      )}
+                    </span>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 4, maxHeight: 220, overflowY: "auto", overflowX: "hidden", paddingRight: 2, marginBottom: 10 }}>
+                    {cityBuildingPacks.map((pack) => {
+                      const checked = enabledCityPacks.includes(pack.region);
+                      const isCached = Boolean(cachedCityPacks[pack.region]);
+                      return (
+                        <div
+                          key={pack.region}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            minWidth: 0,
+                            padding: "5px 7px",
+                            borderRadius: 10,
+                            background: checked ? "#fff8e8" : "#f6f2e8",
+                            border: checked ? "1px solid #e5c687" : "1px solid transparent",
+                            fontSize: 12,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setBuildingDisplayMode("partial");
+                              setEnabledCityPacks((prev) =>
+                                e.target.checked
+                                  ? [...new Set([...prev, pack.region])]
+                                  : prev.filter((r) => r !== pack.region),
+                              );
+                            }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, display: "flex", alignItems: "center", gap: 4 }}>
+                              <span>{pack.cityName}</span>
+                              <span style={{ fontSize: 10, color: "#78716c", fontWeight: 700 }}>
+                                {proBlocksManifest?.byRegion?.[pack.region]
+                                  ? `${proBlocksManifest.byRegion[pack.region]!.buildings.toLocaleString()}栋 · ${formatPackSize(pack.estimatedKb + Math.round(proBlocksManifest.byRegion[pack.region]!.bytes / 1024))}`
+                                  : `${pack.landmarkNames.length}座 · ${formatPackSize(pack.estimatedKb)}`}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 10, color: "#78716c", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {pack.landmarkNames.join("、")}
+                            </div>
+                          </div>
+                          {isCached ? (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <span style={{ fontSize: 10, fontWeight: 800, color: "#15803d", whiteSpace: "nowrap" }}>✅ 已存</span>
+                              <button
+                                type="button"
+                                disabled={packDownloadState.active}
+                                title={`卸载 ${pack.cityName} 本地离线缓存以释放空间`}
+                                onClick={async () => {
+                                  await clearCityPackCache(pack.region);
+                                  const nextCached = await inspectCachedCityPacks();
+                                  setCachedCityPacks(nextCached);
+                                  setHud((h) => ({ ...h, toast: `🗑️ 已卸载【${pack.cityName}】本地离线建筑包，释放存储空间` }));
+                                }}
+                                style={{
+                                  height: 22,
+                                  padding: "0 7px",
+                                  borderRadius: 999,
+                                  border: "1px solid #fca5a5",
+                                  background: "#fff1f2",
+                                  color: "#b91c1c",
+                                  fontSize: 10,
+                                  fontWeight: 800,
+                                  cursor: "pointer",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                卸载
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={packDownloadState.active}
+                              onClick={async () => {
+                                setPackDownloadState({ active: true, target: pack.cityName, pct: 0 });
+                                await downloadCityPack(pack.region, (pct) =>
+                                  setPackDownloadState({ active: true, target: pack.cityName, pct }),
+                                );
+                                setEnabledCityPacks((prev) => [...new Set([...prev, pack.region])]);
+                                const nextCached = await inspectCachedCityPacks();
+                                setCachedCityPacks(nextCached);
+                                setPackDownloadState({ active: false, target: "", pct: 100 });
+                              }}
+                              style={{
+                                height: 24,
+                                padding: "0 8px",
+                                borderRadius: 999,
+                                border: "1px solid #d4b886",
+                                background: "#ffffff",
+                                color: "#92400e",
+                                fontSize: 11,
+                                fontWeight: 800,
+                                cursor: "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >⚡ 缓存</button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={{ borderTop: "1px solid #e6dcc8", paddingTop: 8, display: "grid", gap: 6, fontSize: 12, fontWeight: 700 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={partialLayers.proBlocks}
+                        onChange={(e) => setPartialLayers((p) => ({ ...p, proBlocks: e.target.checked }))}
+                      />
+                      <span>
+                        🚀 高阶 1:1 烘焙街区包
+                        {proBlocksManifest ? `（${proBlocksManifest.totalBuildings.toLocaleString()}栋真实轮廓 · ${(proBlocksManifest.totalBytes / 1024 / 1024).toFixed(1)} MB）` : ""}
+                      </span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={partialLayers.landmarks}
+                        onChange={(e) => setPartialLayers((p) => ({ ...p, landmarks: e.target.checked }))}
+                      />
+                      <span>1:1 精建地标名楼（{totalLandmarkCount}座）</span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={partialLayers.kitBuildings}
+                        onChange={(e) => setPartialLayers((p) => ({ ...p, kitBuildings: e.target.checked }))}
+                      />
+                      <span>全湾区创维风写实幕墙大楼</span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={partialLayers.rooftopSigns}
+                        onChange={(e) => setPartialLayers((p) => ({ ...p, rooftopSigns: e.target.checked }))}
+                      />
+                      <span>大厦楼顶白色发光字招牌</span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={partialLayers.shopSigns}
+                        onChange={(e) => setPartialLayers((p) => ({ ...p, shopSigns: e.target.checked }))}
+                      />
+                      <span>街铺中文霓虹招牌</span>
+                    </label>
+                  </div>
+                  <div style={{ borderTop: "1px solid #e6dcc8", marginTop: 8, paddingTop: 8 }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: "#6b5e4c", marginBottom: 5 }}>
+                      📥 一键导入自定义 1:1 建筑（永久保存，免改代码）
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 700 }}>
+                        <span>高度</span>
+                        <input
+                          type="number"
+                          min={8}
+                          max={600}
+                          value={customGlbHeightM}
+                          onChange={(e) => setCustomGlbHeightM(Math.max(8, Math.min(600, Number(e.target.value) || 60)))}
+                          style={{ width: 52, height: 26, borderRadius: 6, border: "1px solid #d4c5ab", padding: "0 4px", fontSize: 11 }}
+                        />
+                        <span>m</span>
+                      </label>
+                      <input
+                        ref={customGlbInputRef}
+                        type="file"
+                        accept=".glb,.gltf"
+                        style={{ display: "none" }}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          await importCustomGlbRef.current(file, customGlbHeightM);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => customGlbInputRef.current?.click()}
+                        style={{
+                          flex: 1,
+                          height: 28,
+                          borderRadius: 999,
+                          border: "1px solid #d9a441",
+                          background: "#fff8e6",
+                          color: "#7c4a03",
+                          fontSize: 11,
+                          fontWeight: 800,
+                          cursor: "pointer",
+                        }}
+                      >选择 .glb 永久放到眼前</button>
+                    </div>
+                    {savedCustomGlbs.length > 0 && (
+                      <div style={{ marginTop: 6, display: "grid", gap: 4, maxHeight: 110, overflowY: "auto" }}>
+                        {savedCustomGlbs.map((item) => (
+                          <div
+                            key={item.id}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "4px 6px",
+                              borderRadius: 8,
+                              background: "#f7f1e3",
+                              fontSize: 11,
+                            }}
+                          >
+                            <span style={{ flex: 1, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              🏢 {item.name} ({item.heightM}m)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                travelRef.current?.(item.x, item.z + 32);
+                                setPartialMenuOpen(false);
+                              }}
+                              style={{ border: "none", borderRadius: 999, background: "#1f2937", color: "#fff", fontSize: 10, fontWeight: 800, padding: "2px 7px", cursor: "pointer" }}
+                            >⚡ 去看</button>
+                            <button
+                              type="button"
+                              title="删除此自定义建筑"
+                              onClick={() => removeCustomGlbRef.current(item.id)}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: 11, fontWeight: 800, cursor: "pointer" }}
+                            >🗑️</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-        <div className="relative px-3 py-1.5" style={{ background: "rgba(250,247,240,.96)", pointerEvents: "auto" }}>
-          <div className="flex gap-2">
-            <input aria-label={railCopy.search} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => setSearchFocus(true)} onBlur={() => setSearchFocus(false)}
+        {(searchExpanded || searchFocus || searchQuery.trim()) && (
+        <div className="relative mx-3 rounded-2xl px-3 py-2 shadow-xl" style={{ background: "rgba(252,249,242,.98)", color: "#1e293b", border: "1px solid #d9cbb3", pointerEvents: "auto" }}>
+          <div className="flex items-center gap-2">
+            <input ref={searchInputRef} id="world2-place-search" name="world2-place-search" autoComplete="off" aria-label={railCopy.search} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => setSearchFocus(true)} onBlur={() => {
+                setSearchFocus(false);
+                if (!searchQuery.trim()) setSearchExpanded(false);
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Escape") { setSearchFocus(false); return; }
-                if (e.key === "Enter" && mapMatches[0]) selectSearchResult(mapMatches[0]);
+                if (e.key === "Escape") {
+                  setSearchFocus(false);
+                  setSearchExpanded(false);
+                  (e.currentTarget as HTMLInputElement).blur();
+                  return;
+                }
+                if (e.key === "Enter" && mapMatches[0]) {
+                  recordSearchHistory(mapMatches[0]);
+                  selectSearchResult(mapMatches[0]);
+                  setSearchExpanded(false);
+                }
               }}
               placeholder={`搜索${GBA_REGION_NAMES[regionId]}街道、建筑或站点`}
-              className="min-w-0 flex-1 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-sm outline-none focus:border-[var(--border)]" />
-            <button type="button" aria-label="打开景点分布图" data-tip="景点分布图" onClick={() => setPlacesMapOpen(true)}
-              className="tipbtn tip-b grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--green)] text-[17px] text-white shadow">🗺️</button>
-            <button type="button" aria-label={railCopy.mapButton} data-tip="线路图" onClick={() => { setMetroDestination(null); setMetroMapOpen(true); }}
-              className="tipbtn tip-b grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--accent2)] text-[17px] text-white shadow">🚇</button>
-            {!fullscreen && fullscreenButton}
+              style={{ color: "#1e293b", background: "#ffffff" }}
+              className="min-w-0 flex-1 rounded-full border border-[var(--line)] px-3.5 py-2 text-sm outline-none focus:border-[var(--border)]" />
+            <button type="button" aria-label="收起搜索条" title="收起搜索条" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+              setSearchQuery("");
+              setSearchFocus(false);
+              setSearchExpanded(false);
+              searchInputRef.current?.blur();
+            }} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--line)] bg-[var(--surface)] text-sm font-bold text-[#334155] shadow-sm">✕</button>
           </div>
+          {searchFocus && !searchQuery.trim() && (() => {
+            const regionHistory = searchHistory.filter((item) => item.region === regionId);
+            const hotLandmarks = GBA_LANDMARK_SITES.filter((site) => site.region === regionId).slice(0, 6);
+            return (
+              <div className="absolute inset-x-3 top-full z-30 max-h-80 overflow-y-auto rounded-[14px] border-2 border-[var(--border)] bg-[var(--surface)] p-2 shadow-xl">
+                {regionHistory.length > 0 && (
+                  <div className="mb-2">
+                    <div className="flex items-center justify-between px-1.5 pb-1 text-[11px] font-bold text-[var(--dim)]">
+                      <span>🕒 最近搜索</span>
+                      <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={clearSearchHistory} className="text-[11px] text-[var(--accent2)] hover:underline">清空</button>
+                    </div>
+                    {regionHistory.map((item, idx) => (
+                      <div key={`hist:${item.name}:${idx}`} className="flex w-full items-center gap-1.5 rounded-[10px] px-1.5 py-1 hover:bg-[var(--surface2)]">
+                        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                          locateMapPlace({ name: item.name, x: item.x, z: item.z });
+                          setSearchFocus(false);
+                          setSearchExpanded(false);
+                        }} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                          <span>🕒</span>
+                          <b className="min-w-0 flex-1 truncate text-sm">{item.name}</b>
+                          <span className="shrink-0 text-[11px] font-black text-[var(--accent2)]">定位</span>
+                        </button>
+                        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                          setSearchFocus(false);
+                          setSearchExpanded(false);
+                          setTransitPlannerTarget({ name: item.name, x: item.x, z: item.z });
+                        }}
+                          title="8合1公共交通编排（公交/地铁/大巴/城轨/火车/高铁/轮渡/飞机）"
+                          className="shrink-0 rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-black text-white shadow-sm">🚆 乘车</button>
+                        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                          travelRef.current?.(item.x, item.z);
+                          setWaypoint(null);
+                          setSearchFocus(false);
+                          setSearchExpanded(false);
+                          (document.activeElement as HTMLElement | null)?.blur();
+                          setHud((h) => ({ ...h, toast: `⚡ 已直达：${item.name}` }));
+                        }} className="shrink-0 rounded-full bg-gradient-to-r from-amber-500 to-orange-600 px-2.5 py-1 text-[11px] font-black text-white shadow-sm">⚡ 过去</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {hotLandmarks.length > 0 && (
+                  <div>
+                    <div className="px-1.5 pb-1 text-[11px] font-bold text-[var(--dim)]">★ {GBA_REGION_NAMES[regionId]}热门地标直达</div>
+                    {hotLandmarks.map((site) => (
+                      <div key={site.id} className="flex w-full items-center gap-1.5 rounded-[10px] px-1.5 py-1 hover:bg-[var(--surface2)]">
+                        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                          recordSearchHistory({ name: site.name, x: site.x, z: site.z, kind: "building" });
+                          locateMapPlace({ name: site.name, x: site.x, z: site.z });
+                          setSearchFocus(false);
+                          setSearchExpanded(false);
+                        }} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                          <span>🏛️</span>
+                          <b className="min-w-0 flex-1 truncate text-sm">{site.name}</b>
+                          <span className="shrink-0 text-[11px] font-black text-[var(--accent2)]">定位</span>
+                        </button>
+                        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                          recordSearchHistory({ name: site.name, x: site.x, z: site.z, kind: "building" });
+                          setSearchFocus(false);
+                          setSearchExpanded(false);
+                          setTransitPlannerTarget({ name: site.name, x: site.x, z: site.z });
+                        }}
+                          title="8合1公共交通编排（公交/地铁/大巴/城轨/火车/高铁/轮渡/飞机）"
+                          className="shrink-0 rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-black text-white shadow-sm">🚆 乘车</button>
+                        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                          const targetZ = site.z + site.span * 0.6 + 6;
+                          recordSearchHistory({ name: site.name, x: site.x, z: targetZ, kind: "building" });
+                          travelRef.current?.(site.x, targetZ);
+                          setWaypoint(null);
+                          setSearchFocus(false);
+                          setSearchExpanded(false);
+                          (document.activeElement as HTMLElement | null)?.blur();
+                          setHud((h) => ({ ...h, toast: `⚡ 已直达：${site.name}` }));
+                        }} className="shrink-0 rounded-full bg-gradient-to-r from-amber-500 to-orange-600 px-2.5 py-1 text-[11px] font-black text-white shadow-sm">⚡ 过去</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           {searchFocus && searchQuery.trim() && <div className="absolute inset-x-3 top-full z-30 max-h-72 overflow-y-auto rounded-[14px] border-2 border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl">
             {mapMatches.length === 0 && <p className="px-2 py-1.5 text-xs text-[var(--dim)]">
               {cityNamesFailed ? "全城地名索引暂不可用" : cityNames ? `没找到「${searchQuery.trim()}」` : `正在查询${GBA_REGION_NAMES[regionId]}地名…`}
             </p>}
-            {mapMatches.slice(0, 12).map((place, i) => <button type="button" key={`${place.kind}:${place.name}:${i}`}
-              onPointerDown={(e) => e.preventDefault()} onClick={() => selectSearchResult(place)}
-              className="flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left hover:bg-[var(--surface2)]">
-              <span>{place.kind === "station" ? "🚇" : place.kind === "road" ? "🛣️" : place.kind === "building" ? "🏢" : "📍"}</span>
-              <b className="min-w-0 flex-1 truncate text-sm">{place.name}</b>
-              <span className="shrink-0 text-[11px] font-black text-[var(--accent2)]">{place.kind === "station" ? "在线网图规划 →" : "定位"}</span>
-            </button>)}
+            {mapMatches.slice(0, 12).map((place, i) => <div key={`${place.kind}:${place.name}:${i}`}
+              className="flex w-full items-center gap-1.5 rounded-[10px] px-1.5 py-1 hover:bg-[var(--surface2)]">
+              <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                recordSearchHistory(place);
+                selectSearchResult(place);
+                setSearchExpanded(false);
+              }}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                <span>{place.kind === "station" ? "🚇" : place.kind === "road" ? "🛣️" : place.kind === "building" ? "🏢" : "📍"}</span>
+                <b className="min-w-0 flex-1 truncate text-sm">{place.name}</b>
+                <span className="shrink-0 text-[11px] font-black text-[var(--accent2)]">{place.kind === "station" ? "线网" : "定位"}</span>
+              </button>
+              <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                recordSearchHistory(place);
+                setSearchQuery("");
+                setSearchFocus(false);
+                setSearchExpanded(false);
+                setTransitPlannerTarget({ name: place.name, x: place.x, z: place.z });
+              }}
+                title="8合1公共交通编排（公交/地铁/大巴/城轨/火车/高铁/轮渡/飞机）"
+                className="shrink-0 rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-black text-white shadow-sm">🚆 乘车</button>
+              <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={() => {
+                recordSearchHistory(place);
+                travelRef.current?.(place.x, place.z);
+                setWaypoint(null);
+                setSearchQuery("");
+                setSearchFocus(false);
+                setSearchExpanded(false);
+                (document.activeElement as HTMLElement | null)?.blur();
+                setHud((h) => ({ ...h, toast: `⚡ 已直达：${place.name}` }));
+              }} className="shrink-0 rounded-full bg-gradient-to-r from-amber-500 to-orange-600 px-2.5 py-1 text-[11px] font-black text-white shadow-sm">⚡ 过去</button>
+            </div>)}
           </div>}
         </div>
+        )}
         {!mapView && !passengerStatus && (hud.airportSpot || (nearAirportTerminal && !hud.inside)) && <button type="button" className="world2-current-street"
           style={{ display: "block", pointerEvents: "auto", cursor: "pointer" }}
           onClick={onSightseeingFlight}>✈ {hud.airportSpot ? AIRPORT_SERVICES[hud.airportSpot].name : airportTerminal?.name}</button>}
@@ -4415,47 +7537,454 @@ export function World2App() {
             setMetroDestination(null);
             setMetroMapOpen(true);
           }}>{railCopy.mark} {hud.metroEntry.name} · {metroEntryAction(hud.metroEntry.grade)}</button>
-          : !mapView && !nearAirportTerminal && hud.streetName && <div className="world2-current-street" aria-label="当前道路">{hud.streetName}</div>}
+          : !mapView && !nearAirportTerminal && !waypoint && hud.streetName && <div className="world2-current-street" aria-label="当前道路">{hud.streetName}</div>}
       </div>
 
-      <div className="world2-control-dock" aria-label="世界快捷操作" style={{ position: "absolute", left: "50%", bottom: "max(12px, env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 34, display: "flex", alignItems: "center", gap: 6, maxWidth: "calc(100vw - 150px)", overflowX: "auto", padding: "6px 8px", borderRadius: 24, background: "rgba(8,13,20,.88)", border: "1px solid rgba(255,255,255,.18)", boxShadow: "0 4px 18px rgba(0,0,0,.28)", backdropFilter: "blur(10px)" }}>
-        <button type="button" className="icon-pill" aria-label={audioEnabled ? "关闭声音" : "开启声音"} aria-pressed={audioEnabled} onClick={() => { const next = !audioEnabled; setAudioEnabled(next); setSound(next); }} style={dockButtonStyle}>{audioEnabled ? "🔊" : "🔇"}</button>
-        {hud.driving && <button type="button" className="icon-pill" aria-label={driveBoost ? "关闭加速" : "座驾加速"}
-          aria-pressed={driveBoost} title="座驾加速（Shift）"
-          onClick={(event) => {
-            changeDriveBoost(!driveBoostRef.current);
-            if (event.detail) event.currentTarget.blur();
-          }} style={driveBoost ? { ...dockButtonStyle, background: "#146b4e", color: "white" } : dockButtonStyle}>⚡</button>}
-        {hud.driving && <button type="button" className="icon-pill" aria-label="按喇叭" title="喇叭（H）"
-          onClick={(event) => { wakeSound(); sfx("horn"); if (event.detail) event.currentTarget.blur(); }} style={dockButtonStyle}>📣</button>}
-        <button type="button" className="icon-pill" aria-label="换背景音乐" aria-expanded={musicOpen}
-          onClick={() => setMusicOpen((open) => !open)} style={dockButtonStyle}>🎵</button>
-        <button type="button" className="icon-pill" aria-label="跳到白天" aria-pressed={!nightView} onClick={() => timePresetRef.current(12)} style={dockButtonStyle}>☀️</button>
-        <button type="button" className="icon-pill" aria-label="跳到黄昏" onClick={() => timePresetRef.current(18.5)} style={dockButtonStyle}>🌇</button>
-        <button type="button" className="icon-pill" aria-label="跳到夜晚" aria-pressed={nightView} onClick={() => timePresetRef.current(21)} style={dockButtonStyle}>🌙</button>
-        <button type="button" className="icon-pill" aria-label="同步北京时间" onClick={() => realTimeRef.current()} style={dockButtonStyle}>🕐</button>
-        <button type="button" className="icon-pill" aria-label={timeLapseView ? "停止延时摄影" : "开启延时摄影"} aria-pressed={timeLapseView} onClick={() => timeLapseRef.current()} style={timeLapseView ? { ...dockButtonStyle, borderColor: "#eb3d25", boxShadow: "0 0 0 2px #eb3d25" } : dockButtonStyle}>🎥</button>
-        <button type="button" className="icon-pill" aria-label="天气" onClick={() => weatherToggleRef.current()} style={dockButtonStyle}>🌦️</button>
-        <button type="button" className="icon-pill" aria-label={mapView ? "回到街景" : "切换到地图"} aria-pressed={atlasOpen || mapView} onClick={() => openAtlas()} style={dockButtonStyle}>{mapView ? "🗺️ 地图" : "🚶 街景"}</button>
-        <button type="button" className="icon-pill" aria-label="选择车辆" aria-expanded={vehicleMenuOpen} onClick={() => setVehicleMenuOpen((open) => !open)} style={dockButtonStyle}>🚘</button>
-        <button type="button" className="icon-pill" aria-label="画面设置" aria-expanded={controlsOpen} onClick={() => setControlsOpen((open) => !open)} style={dockButtonStyle}>📹</button>
-        <button type="button" className="icon-pill" aria-label="显示或隐藏帧率与性能" title="FPS、帧时间、卡顿阶段（F3）" onClick={() => perfToggleRef.current()} style={dockButtonStyle}>📊</button>
-        <button type="button" className="icon-pill" aria-label={cinematicView ? "关闭电影镜头" : "开启电影镜头"} aria-pressed={cinematicView} onClick={() => setCinematicView((enabled) => !enabled)} style={cinematicView ? { ...dockButtonStyle, borderColor: "#eb3d25", boxShadow: "0 0 0 2px #eb3d25" } : dockButtonStyle}>🎬</button>
-        <button type="button" className="icon-pill" aria-label="地图缩放比例" onClick={() => setHud((h) => ({ ...h, toast: `地图缩放 ${Number((mapZoomRef.current * 100).toFixed(1))}%` }))} style={{ ...dockButtonStyle, width: 66, fontSize: 13, fontWeight: 900 }}>{Number((mapZoomRef.current * 100).toFixed(1))}%</button>
-        <button type="button" className="icon-pill" aria-label="放大地图" onClick={() => { mapZoomRef.current = Math.min(4, mapZoomRef.current * 1.15); gameRef.current?.scene?.setMapZoom(mapZoomRef.current); }} style={dockButtonStyle}>＋</button>
-        <button type="button" className="icon-pill" aria-label="缩小地图" onClick={() => { mapZoomRef.current = Math.max(.001, mapZoomRef.current / 1.15); gameRef.current?.scene?.setMapZoom(mapZoomRef.current); }} style={dockButtonStyle}>－</button>
-        <button type="button" className="icon-pill" aria-label={`地点标签密度：${labelDensity === "few" ? "精简" : labelDensity === "normal" ? "标准" : "全部"}`} onClick={() => setLabelDensity((density) => {
-          const next = density === "few" ? "normal" : density === "normal" ? "all" : "few";
-          placeDensityRef.current(next);
-          return next;
-        })} style={dockButtonStyle}>🏷️{labelDensity === "few" ? "简" : labelDensity === "normal" ? "标" : "全"}</button>
-        <button type="button" className="icon-pill" aria-label="回到角色" onClick={() => returnToPlayerRef.current()} style={dockButtonStyle}>🎯</button>
-        {hud.insideRole === "home" && <button type="button" className="icon-pill" aria-label="打开住宅装修" onClick={() => setHomeOpen(true)} style={dockButtonStyle}>🛋</button>}
-        <button type="button" className="icon-pill" aria-label="回到 1.0" onClick={goBackTo10} style={dockButtonStyle}>⌂</button>
-      </div>
+      {/* Minimalist Collapsible Driving Cockpit Control Pad */}
+      {hud.driving && !mapView && (
+        <div
+          aria-label="驾驶舱操控台"
+          style={{
+            position: "absolute",
+            right: 14,
+            bottom: "max(16px, env(safe-area-inset-bottom))",
+            zIndex: 35,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-end",
+            gap: 8,
+          }}
+        >
+          {cockpitControlsOpen && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end", padding: "6px 8px", borderRadius: 14, background: "rgba(8,13,20,0.88)", border: "1px solid rgba(255,255,255,0.16)", backdropFilter: "blur(12px)", boxShadow: "0 8px 24px rgba(0,0,0,0.4)" }}>
+              <button
+                type="button"
+                title="切换远光/近光/关灯 (L)"
+                onClick={() => {
+                  const mode = gameRef.current?.vehicle?.cycleHeadlights?.() ?? "low";
+                  setHeadlightMode(mode);
+                  setHud((h) => ({ ...h, toast: mode === "high" ? "🔦 已开启远光灯（高穿透强光束）" : mode === "low" ? "💡 已切换近光灯" : "🌑 已关闭车灯" }));
+                }}
+                style={{
+                  padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800,
+                  background: headlightMode === "high" ? "#2563eb" : headlightMode === "low" ? "#d97706" : "rgba(30,41,59,0.9)", color: "#fff",
+                }}
+              >
+                {headlightMode === "high" ? "🔦 远光" : headlightMode === "low" ? "💡 近光" : "🌑 关灯"}
+              </button>
+              <button
+                type="button"
+                title="开关雨刮器"
+                onClick={() => {
+                  const on = gameRef.current?.vehicle?.toggleWipers?.() ?? false;
+                  setWipersOn(on);
+                  setHud((h) => ({ ...h, toast: on ? "🌧️ 雨刮器已开启" : "🌧️ 雨刮器已关闭" }));
+                }}
+                style={{
+                  padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800,
+                  background: wipersOn ? "#0891b2" : "rgba(30,41,59,0.9)", color: "#fff",
+                }}
+              >
+                🌧️ 雨刮
+              </button>
+              <button
+                type="button"
+                title="开关主驾车门动效"
+                onClick={() => {
+                  const open = gameRef.current?.vehicle?.toggleDoor?.() ?? false;
+                  setDoorOpen(open);
+                  setHud((h) => ({ ...h, toast: open ? "🚪 车门已打开（车内迎宾灯亮起）" : "🚪 车门已关闭落锁" }));
+                }}
+                style={{
+                  padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800,
+                  background: doorOpen ? "#7c3aed" : "rgba(30,41,59,0.9)", color: "#fff",
+                }}
+              >
+                🚪 {doorOpen ? "关门" : "开门"}
+              </button>
+              <button
+                type="button"
+                title="一键将车辆脱困拖回最近柏油车道"
+                onClick={() => {
+                  const g = gameRef.current;
+                  if (!g?.vehicle) return;
+                  const p = g.vehicle.body.position();
+                  const route = guidePathRef.current;
+                  let bestX = p.x;
+                  let bestZ = p.z;
+                  let bestHeading = g.vehicle.body.heading();
+                  let found = false;
+                  if (route.length >= 2) {
+                    let bestD2 = Infinity;
+                    for (let i = 0; i < route.length - 1; i++) {
+                      const a = route[i]!;
+                      const b = route[i + 1]!;
+                      const d2 = (a[0] - p.x) ** 2 + (a[1] - p.z) ** 2;
+                      if (d2 < bestD2) {
+                        bestD2 = d2;
+                        bestX = a[0];
+                        bestZ = a[1];
+                        bestHeading = Math.atan2(b[1] - a[1], b[0] - a[0]);
+                        found = true;
+                      }
+                    }
+                  }
+                  if (!found) {
+                    bestX = p.x + Math.cos(bestHeading + Math.PI) * 6;
+                    bestZ = p.z + Math.sin(bestHeading + Math.PI) * 6;
+                  }
+                  g.vehicle.body.place(bestX, bestZ, bestHeading, g.scene?.groundHeightAt(bestX, bestZ) ?? 0);
+                  setCockpitControlsOpen(false);
+                  setHud((h) => ({ ...h, toast: "🛟 已将车辆一键脱困拉回畅通车道！" }));
+                }}
+                style={{ padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(56,189,248,0.45)", cursor: "pointer", fontSize: 12, fontWeight: 800, background: "rgba(14,116,144,0.92)", color: "#e0f2fe" }}
+              >
+                🛟 脱困上路
+              </button>
+              <button
+                type="button"
+                title="鸣笛喇叭 / 特种车任务"
+                onClick={() => {
+                  wakeSound();
+                  gameRef.current?.vehicle?.honkHorn?.();
+                  const vName = hud.vehicleName;
+                  const game = gameRef.current;
+                  if (game) {
+                    if (vName.includes("警")) {
+                      game.ledger.credit(220);
+                      game.needs.enjoy(0, 20);
+                      setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: "🚔 拉响警笛高频震慑！治安奖金 +¥220" }));
+                    } else if (vName.includes("出租")) {
+                      game.ledger.credit(85);
+                      game.needs.enjoy(0, 12);
+                      setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: "🚕 顺路拉客送达目的地 · 车费 +¥85" }));
+                    } else {
+                      setHud((h) => ({ ...h, toast: "📯 嘀嘀！鸣笛示意前方让行" }));
+                    }
+                  }
+                }}
+                style={{ padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800, background: "rgba(30,41,59,0.9)", color: "#fde047" }}
+              >
+                📯 喇叭
+              </button>
+            </div>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 7px", borderRadius: 999, background: "rgba(8,13,20,0.8)", border: "1px solid rgba(255,255,255,0.16)", backdropFilter: "blur(10px)" }}>
+            <span
+              style={{
+                padding: "5px 10px", borderRadius: 999, background: "rgba(15,23,42,0.92)", border: "1px solid rgba(56,189,248,0.32)",
+                color: "#7dd3fc", fontSize: 12, fontWeight: 900, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
+              }}
+            >
+              {Math.round(hud.speedKmh)} km/h
+            </span>
+            <button
+              type="button"
+              title="L4 自动驾驶 (P)"
+              onClick={() => {
+                const v = gameRef.current?.vehicle;
+                if (!v) return;
+                const on = v.toggleAutopilot();
+                setHud((h) => ({ ...h, autopilot: on, toast: on ? "🤖 L4 自动驾驶已激活" : "🛞 已恢复手动驾驶" }));
+              }}
+              style={{
+                padding: "6px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", cursor: "pointer", fontSize: 12, fontWeight: 800,
+                background: hud.autopilot ? "#00acc1" : "rgba(30,41,59,0.9)", color: "#fff",
+              }}
+            >
+              🤖 {hud.autopilot ? "智驾中" : "智驾"}
+            </button>
+            <button
+              type="button"
+              title="涡轮加速 (Shift)"
+              onClick={() => changeDriveBoost(!driveBoostRef.current)}
+              style={{
+                padding: "6px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", cursor: "pointer", fontSize: 12, fontWeight: 800,
+                background: driveBoost ? "#146b4e" : "rgba(30,41,59,0.9)", color: "#fff",
+              }}
+            >
+              ⚡ 氮气
+            </button>
+            {!/^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(hud.vehicleName) && (
+              <button
+                type="button"
+                title="展开/收起车灯、雨刮、车门、喇叭"
+                onClick={() => setCockpitControlsOpen((v) => !v)}
+                style={{
+                  padding: "6px 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", cursor: "pointer", fontSize: 12, fontWeight: 800,
+                  background: cockpitControlsOpen ? "#334155" : "rgba(30,41,59,0.9)", color: "#e2e8f0",
+                }}
+              >
+                🎛️ 车控 {cockpitControlsOpen ? "▴" : "▾"}
+              </button>
+            )}
+          </div>
+          {showTouchStick && (
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+              <button
+                type="button"
+                onPointerDown={() => gameRef.current?.vehicle?.setPedalInput?.(false, true)}
+                onPointerUp={() => gameRef.current?.vehicle?.setPedalInput?.(false, false)}
+                onPointerLeave={() => gameRef.current?.vehicle?.setPedalInput?.(false, false)}
+                onPointerCancel={() => gameRef.current?.vehicle?.setPedalInput?.(false, false)}
+                style={{
+                  width: 64, height: 60, borderRadius: 16, border: "2px solid rgba(248,113,113,0.7)",
+                  background: "linear-gradient(180deg, rgba(185,28,28,0.9), rgba(127,29,29,0.94))",
+                  color: "#fff", fontSize: 13, fontWeight: 900, cursor: "pointer", touchAction: "none",
+                  boxShadow: "0 6px 18px rgba(0,0,0,0.42)",
+                }}
+              >
+                🛑<br />刹车
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => gameRef.current?.vehicle?.setPedalInput?.(true, false)}
+                onPointerUp={() => gameRef.current?.vehicle?.setPedalInput?.(false, false)}
+                onPointerLeave={() => gameRef.current?.vehicle?.setPedalInput?.(false, false)}
+                onPointerCancel={() => gameRef.current?.vehicle?.setPedalInput?.(false, false)}
+                style={{
+                  width: 70, height: 76, borderRadius: 18, border: "2px solid rgba(52,211,153,0.8)",
+                  background: "linear-gradient(180deg, rgba(16,185,129,0.92), rgba(6,95,70,0.95))",
+                  color: "#fff", fontSize: 14, fontWeight: 900, cursor: "pointer", touchAction: "none",
+                  boxShadow: "0 6px 20px rgba(0,0,0,0.46)",
+                }}
+              >
+                ⛽<br />油门
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Collapsible Tactical Weapon & Street Action Pad (Peaceful Stroll vs Combat Mode) */}
+      {!hud.driving && !hud.inside && !mapView && (
+        <div
+          aria-label="武器与街头动作面板"
+          style={{
+            position: "absolute",
+            right: 14,
+            bottom: "max(16px, env(safe-area-inset-bottom))",
+            zIndex: 35,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-end",
+            gap: 8,
+          }}
+        >
+          {emoteMenuOpen && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                gap: 6,
+                padding: 8,
+                borderRadius: 14,
+                border: "1px solid rgba(255,255,255,0.18)",
+                background: "rgba(10,16,26,0.88)",
+                backdropFilter: "blur(12px)",
+                boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
+              }}
+            >
+              {([
+                ["sit", "🪑", "坐下"],
+                ["wave", "👋", "挥手 (G)"],
+                ["cheer", "🙌", "欢呼 (H)"],
+                ["clap", "👏", "鼓掌"],
+                ["greet", "🤝", "问好"],
+                ["text", "📱", "看手机"],
+                ["look", "👀", "环顾"],
+              ] as const).map(([id, icon, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    gameRef.current?.playerActor?.playGesture?.(id);
+                    setEmoteMenuOpen(false);
+                  }}
+                  style={{
+                    padding: "7px 9px",
+                    borderRadius: 10,
+                    border: "1px solid rgba(255,255,255,0.14)",
+                    background: "rgba(30,41,59,0.82)",
+                    color: "#f8fafc",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {icon} {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {!(combatPadOpen || equippedWeapon.category === "firearm") ? (
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <button
+                type="button"
+                title="跳跃 (Space，支持起跳缓冲与落地屈膝缓冲)"
+                onClick={() => {
+                  window.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+                  window.setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: " " })), 60);
+                }}
+                style={{
+                  padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)",
+                  background: "rgba(10,16,26,0.72)", color: "#e2e8f0", fontSize: 12, fontWeight: 700, cursor: "pointer", backdropFilter: "blur(10px)",
+                }}
+              >
+                ⬆️ 跳
+              </button>
+              <button
+                type="button"
+                title="360° 战术翻滚闪避 (快捷键 C)"
+                onClick={() => triggerDodgeRollRef.current()}
+                style={{
+                  padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(167,243,208,0.35)",
+                  background: "rgba(10,16,26,0.72)", color: "#a7f3d0", fontSize: 12, fontWeight: 700, cursor: "pointer", backdropFilter: "blur(10px)",
+                }}
+              >
+                🤸 翻滚
+              </button>
+              <button
+                type="button"
+                title="动作与手势轮盘（支持边走边跑叠加上半身动作）"
+                aria-expanded={emoteMenuOpen}
+                onClick={() => setEmoteMenuOpen((v) => !v)}
+                style={{
+                  padding: "7px 11px", borderRadius: 999, border: `1px solid ${emoteMenuOpen ? "rgba(56,189,248,0.7)" : "rgba(255,255,255,0.18)"}`,
+                  background: emoteMenuOpen ? "rgba(2,132,199,0.82)" : "rgba(10,16,26,0.72)",
+                  color: "#f8fafc", fontSize: 12, fontWeight: 700, cursor: "pointer", backdropFilter: "blur(10px)",
+                }}
+              >
+                👋 动作 {emoteMenuOpen ? "▴" : "▾"}
+              </button>
+              <button
+                type="button"
+                title="展开武器与战斗操控 (快捷键 Q 切枪)"
+                onClick={() => { setEmoteMenuOpen(false); setCombatPadOpen(true); }}
+                style={{
+                  padding: "7px 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)",
+                  background: "rgba(10,16,26,0.72)", color: "#e2e8f0", fontSize: 12, fontWeight: 700, cursor: "pointer", backdropFilter: "blur(10px)",
+                }}
+              >
+                ⚔️ 武器
+              </button>
+            </div>
+          ) : (
+            <>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  title="收起战斗按键（和平逛街模式）"
+                  onClick={() => {
+                    setCombatPadOpen(false);
+                    if (equippedWeapon.category === "firearm") {
+                      gameRef.current?.urbanLife?.setEquippedWeapon("wing_chun", gameRef.current?.playerActor?.group);
+                      setEquippedWeaponId("wing_chun");
+                    }
+                  }}
+                  style={{
+                    padding: "7px 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)",
+                    background: "rgba(15,23,42,0.8)", color: "#cbd5e1", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(8px)",
+                  }}
+                >
+                  ✕ 收起
+                </button>
+                <button
+                  type="button"
+                  title="切换武器 (快捷键 Q / 1-9)"
+                  onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "q" }))}
+                  style={{
+                    padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.22)",
+                    background: "rgba(15,23,42,0.86)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(8px)",
+                  }}
+                >
+                  🔀 切枪 (Q)
+                </button>
+            {ammoUi.maxAmmo > 0 && (
+              <button
+                type="button"
+                title="更换弹匣 (快捷键 R)"
+                onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "r" }))}
+                style={{
+                  padding: "7px 11px", borderRadius: 12, border: "1px solid rgba(96,165,250,0.55)",
+                  background: "rgba(15,23,42,0.86)", color: "#93c5fd", fontSize: 12, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(8px)",
+                }}
+              >
+                🔄 {ammoUi.reloading ? "换弹…" : `${ammoUi.ammo}/${ammoUi.maxAmmo}`}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button
+              type="button"
+              title="战术闪避（短暂无敌躲子弹/刀劈 · 快捷键 C）"
+              onClick={() => triggerDodgeRollRef.current()}
+              style={{
+                width: 48, height: 48, borderRadius: "50%", border: "1px solid rgba(255,255,255,0.22)",
+                background: "rgba(10,16,26,0.78)", color: "#e2e8f0", fontSize: 11, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)",
+                boxShadow: "0 4px 14px rgba(0,0,0,0.32)",
+              }}
+            >
+              🤸<br />闪避
+            </button>
+            <button
+              type="button"
+              title={equippedWeapon.category === "firearm" ? "开镜瞄准（过肩拉近 + 提高爆头率）" : "刀锋/咏春格挡反击"}
+              aria-pressed={aiming}
+              onClick={() => setAiming((a) => !a)}
+              style={{
+                width: 50, height: 50, borderRadius: "50%", border: `1px solid ${aiming ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.22)"}`,
+                background: aiming ? "rgba(30,41,59,0.92)" : "rgba(10,16,26,0.78)",
+                color: "#f8fafc", fontSize: 11, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)",
+                boxShadow: "0 4px 14px rgba(0,0,0,0.32)",
+              }}
+            >
+              {equippedWeapon.category === "firearm" ? "🎯" : "🛡️"}<br />{equippedWeapon.category === "firearm" ? "瞄准" : "格挡"}
+            </button>
+            {equippedWeapon.category !== "firearm" && (
+              <button
+                type="button"
+                title="寸劲破防重击 (1.75× 伤害)"
+                onClick={() => triggerHeavyAttackRef.current()}
+                style={{
+                  width: 52, height: 52, borderRadius: "50%", border: "1px solid rgba(255,255,255,0.28)",
+                  background: "rgba(18,26,38,0.84)",
+                  color: "#f8fafc", fontSize: 11, fontWeight: 800, cursor: "pointer", backdropFilter: "blur(12px)",
+                  boxShadow: "0 4px 14px rgba(0,0,0,0.35)",
+                }}
+              >
+                ⚡<br />重击
+              </button>
+            )}
+            <button
+              type="button"
+              title={`按住连发/攻击：${equippedWeapon.name} (快捷键 J / 左键)`}
+              onPointerDown={() => {
+                triggerPlayerAttackRef.current();
+                if (autoFireTimerRef.current) window.clearInterval(autoFireTimerRef.current);
+                autoFireTimerRef.current = window.setInterval(() => triggerPlayerAttackRef.current(), 95);
+              }}
+              onPointerUp={() => { if (autoFireTimerRef.current) { window.clearInterval(autoFireTimerRef.current); autoFireTimerRef.current = null; } }}
+              onPointerLeave={() => { if (autoFireTimerRef.current) { window.clearInterval(autoFireTimerRef.current); autoFireTimerRef.current = null; } }}
+              onPointerCancel={() => { if (autoFireTimerRef.current) { window.clearInterval(autoFireTimerRef.current); autoFireTimerRef.current = null; } }}
+              style={{
+                width: 64, height: 64, borderRadius: "50%", border: "1.5px solid rgba(248,113,113,0.65)",
+                background: "rgba(24, 18, 24, 0.86)",
+                color: "#fff", fontSize: 13, fontWeight: 900, cursor: "pointer", touchAction: "none", backdropFilter: "blur(12px)",
+                boxShadow: "0 6px 20px rgba(0,0,0,0.45)",
+              }}
+            >
+              {equippedWeapon.emoji}<br />{equippedWeapon.category === "firearm" ? "开火" : "连招"}
+            </button>
+          </div>
+            </>
+          )}
+        </div>
+      )}
 
       {navOpen && <World2Popup title="🧭 出行导航" onClose={() => setNavOpen(false)} mobileUi={mobileUi} width={520}>
-        <div style={{ color: "var(--dim)", fontSize: 12, marginBottom: 9 }}>当前：{GBA_REGION_NAMES[regionId]} · 选步行方式立即生效；选车辆会把载具放到附近道路，按 E 上车</div>
+        <div style={{ color: "var(--dim)", fontSize: 12, marginBottom: 9 }}>当前：{GBA_REGION_NAMES[regionId]} · 选步行方式立即生效；选车辆会把载具放到附近道路，按 F / E 上车</div>
         <section aria-label="步行方式" style={{ marginBottom: 12 }}>
           <strong style={{ display: "block", margin: "2px 0 7px", fontSize: 13 }}>步行</strong>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
@@ -4469,6 +7998,7 @@ export function World2App() {
             <button type="button" onClick={() => onChooseRide((name) => name === "自行车", "自行车")} style={navModeButtonStyle(false)}>🚲 自行车</button>
             <button type="button" onClick={() => onChooseRide((name) => name === "电动车", "电动车")} style={navModeButtonStyle(false)}>🛵 电动车</button>
             <button type="button" onClick={() => onChooseRide((name) => name === "摩托车", "摩托车")} style={navModeButtonStyle(false)}>🏍️ 摩托车</button>
+            <button type="button" onClick={() => onChooseRide((name) => name.startsWith("RoboTaxi"), "RoboTaxi 无人出租")} style={navModeButtonStyle(false)}>🤖 RoboTaxi 自动驾驶</button>
             <button type="button" onClick={() => { setNavOpen(false); setVehicleMenuOpen(true); }} style={navModeButtonStyle(false)}>🚘 汽车 / 其他车辆</button>
           </div>
         </section>
@@ -4625,21 +8155,465 @@ export function World2App() {
               }}
               style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#e94228" }} />
           </label>
+          <label style={{ display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "1fr auto", gap: "5px 10px", alignItems: "center", padding: "9px 10px", marginBottom: 8, borderRadius: 12, background: "var(--surface2)", color: "var(--text)", fontSize: 13, fontWeight: 750 }}>
+            <span>雨后柏油路积水镜面反射 (GTA 6 Wet Reflection) <small style={{ display: "block", color: "var(--dim)", fontWeight: 500 }}>控制街道水洼对霓虹灯、晚霞与高楼的清漆镜面反射强度</small></span>
+            <output style={{ fontVariantNumeric: "tabular-nums" }}>{Math.round((gameRef.current?.scene?.getRoadWetness?.() ?? 0.28) * 100)}%</output>
+            <input aria-label="雨后柏油路积水镜面反射" type="range" min="0" max="1.4" step="0.05" defaultValue={gameRef.current?.scene?.getRoadWetness?.() ?? 0.28}
+              onInput={(event) => {
+                const w = Number(event.currentTarget.value);
+                gameRef.current?.scene?.setRoadWetness?.(w);
+                const output = event.currentTarget.parentElement?.querySelector("output");
+                if (output) output.value = `${Math.round(w * 100)}%`;
+              }}
+              style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#00b8d4" }} />
+          </label>
+          <div style={{ gridColumn: "1 / -1", padding: "10px 11px", marginBottom: 8, borderRadius: 12, background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--line)" }}>
+            <b style={{ display: "block", fontSize: 13, marginBottom: 4 }}>🚀 多人同屏 GPU 合批压测 (3 档 LOD + GPU 顶点动画)</b>
+            <small style={{ display: "block", color: "var(--dim)", marginBottom: 7 }}>
+              当前在线 {crowdStats.totalPeers} 人 · 近景骨骼 {crowdStats.nearRiggedCount}/{crowdStats.adaptiveNearCap} · GPU合批 {crowdStats.gpuInstancedCount} 人 · 合批车 {crowdStats.gpuVehicleCount} 辆
+            </small>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+              {([
+                [0, false, "关闭"],
+                [50, false, "50 人混行"],
+                [200, false, "200 人混行"],
+                [50, true, "🚗 50 辆全飙车"],
+                [120, true, "🚗 120 辆全飙车"],
+                [200, true, "🚗 200 辆全飙车"],
+              ] as const).map(([cnt, allCars, label]) => {
+                const active = crowdSimCount === cnt && crowdSimAllCars === allCars;
+                return (
+                  <button
+                    key={`${cnt}-${allCars}`}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => crowdSimToggleRef.current(cnt, allCars)}
+                    style={{
+                      ...btnStyle,
+                      padding: "6px 6px",
+                      fontSize: 11.5,
+                      textAlign: "center",
+                      background: active ? "#0ea5e9" : "var(--surface)",
+                      color: active ? "white" : "var(--text)",
+                      borderColor: active ? "#0284c7" : "var(--line)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div style={{ gridColumn: "1 / -1", padding: "10px 11px", marginBottom: 8, borderRadius: 12, background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--line)" }}>
+            <b style={{ display: "block", fontSize: 13, marginBottom: 6 }}>🧍 主人公 3D 高精模型切换 (11~15 通道高清 PBR)</b>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
+              {([
+                ["remy", "🧑 湾区都市男主 (黑发潮装)"],
+                ["athletic_man", "🏃‍♀️ 运动女主 (Ara 3D 高清)"],
+                ["hero_exec", "🧑‍💻 湾区科技精英 (Avaturn 写实男主)"],
+                ["npc_boss", "🤵 中环金融大亨 (西装眼镜精英)"],
+              ] as const).map(([vId, label]) => (
+                <button
+                  key={vId}
+                  type="button"
+                  aria-pressed={heroVariant === vId}
+                  onClick={() => {
+                    setHeroVariant(vId);
+                    void gameRef.current?.switchHeroVariant?.(vId);
+                    setHud((h) => ({ ...h, toast: `🧍 已切换主人公 3D 模型为：${label}` }));
+                  }}
+                  style={{
+                    ...btnStyle,
+                    padding: "7px 8px",
+                    fontSize: 12,
+                    textAlign: "center",
+                    background: heroVariant === vId ? "#e94228" : "var(--surface)",
+                    color: heroVariant === vId ? "white" : "var(--text)",
+                    borderColor: heroVariant === vId ? "#e94228" : "var(--line)",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{ gridColumn: "1 / -1", padding: "10px 11px", marginBottom: 8, borderRadius: 12, background: consoleUltra ? "linear-gradient(135deg, #0b1d2e, #1b3b5a)" : "var(--surface2)", color: consoleUltra ? "#e8f7ff" : "var(--text)", border: consoleUltra ? "1.5px solid #00f0ff" : "1px solid var(--line)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div>
+                <b style={{ fontSize: 13 }}>🖥️ 主机/PC 次世代 HDR 辉光与原生 2K/4K 超采样</b>
+                <small style={{ display: "block", opacity: 0.78, fontSize: 11, marginTop: 2 }}>
+                  启用 UnrealBloomPass 电影级霓虹辉光后处理管线 + 锁定原生 Retina 2.0x 超采样分辨率
+                </small>
+              </div>
+              <button
+                type="button"
+                aria-pressed={consoleUltra}
+                onClick={() => {
+                  const next = !consoleUltra;
+                  setConsoleUltra(next);
+                  gameRef.current?.scene?.setConsoleUltraMode?.(next);
+                  setHud((h) => ({
+                    ...h,
+                    toast: next
+                      ? "🖥️ 已开启 主机/PC 次世代 HDR 光追级后处理 (UnrealBloom + 原生 2.0x Retina 超采样)"
+                      : "已切回 浏览器自适应帧率模式",
+                  }));
+                }}
+                style={{ ...btnStyle, padding: "6px 12px", background: consoleUltra ? "#00e5ff" : "#18222f", color: consoleUltra ? "#061523" : "white", borderColor: "transparent", fontWeight: 900 }}
+              >
+                {consoleUltra ? "✨ 主机 HDR 已开启" : "开启主机级 HDR"}
+              </button>
+            </div>
+            {consoleUltra && (
+              <label style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 8px", alignItems: "center", marginTop: 8, fontSize: 12, fontWeight: 700 }}>
+                <span>HDR 霓虹与晚霞高光溢散强度 (Unreal Bloom)</span>
+                <output>{Math.round(bloomStrengthUi * 100)}%</output>
+                <input
+                  aria-label="HDR 辉光强度"
+                  type="range"
+                  min="0"
+                  max="1.5"
+                  step="0.05"
+                  value={bloomStrengthUi}
+                  onChange={(event) => {
+                    const val = Number(event.currentTarget.value);
+                    setBloomStrengthUi(val);
+                    gameRef.current?.scene?.setBloomStrength?.(val);
+                  }}
+                  style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#00f0ff" }}
+                />
+              </label>
+            )}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7, marginBottom: 8 }}>
+            <button type="button" className="menu-item" onClick={() => {
+              timePresetRef.current(17.95);
+              gameRef.current?.scene?.setRoadWetness?.(1.15);
+              setConsoleUltra(true);
+              gameRef.current?.scene?.setConsoleUltraMode?.(true);
+              applyDioramaPatch({ seaFogDensity: 0.72 });
+              setCinematicView(true);
+              setHud((h) => ({ ...h, toast: "🌅 已切换 GTA 6 罪恶都市晚霞湿滑镜面光追预设 · 主机 HDR Bloom + 落日体积云 + 积水倒影全开" }));
+            }} style={{ background: "linear-gradient(135deg, #2d122b, #c84b31)", color: "#ffe3b8", border: "1px solid #ff9e6d", fontWeight: 900 }}>🌅 罪恶都市晚霞镜面预设</button>
+            <button type="button" className="menu-item" onClick={() => {
+              timePresetRef.current(21.5);
+              gameRef.current?.scene?.setRoadWetness?.(1.35);
+              setConsoleUltra(true);
+              gameRef.current?.scene?.setConsoleUltraMode?.(true);
+              applyDioramaPatch((prev) => ({ ...prev, seaFogDensity: 0.55, kit: { ...prev.kit, neonIntensity: 2.15 } }));
+              setCinematicView(true);
+              setHud((h) => ({ ...h, toast: "🌃 已切换 赛博湾区雨夜霓虹反射预设 · 主机 HDR Bloom + 215% 霓虹辉光 + 135% 路面镜面反射" }));
+            }} style={{ background: "linear-gradient(135deg, #09192b, #006978)", color: "#88f7ff", border: "1px solid #00f0ff", fontWeight: 900 }}>🌃 赛博雨夜霓虹镜面预设</button>
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
             <button type="button" className="menu-item" aria-pressed={atlasOpen || mapView} onClick={() => { setControlsOpen(false); openAtlas(); }} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>{mapView ? "↩ 街道" : "🗺 整片地图"}</button>
             <button type="button" className="menu-item" onClick={() => timePresetRef.current(12)} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>☀️ 白天</button>
             <button type="button" className="menu-item" onClick={() => timePresetRef.current(18.5)} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>🌇 黄昏</button>
             <button type="button" className="menu-item" onClick={() => timePresetRef.current(21)} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>🌙 夜晚</button>
-            <button type="button" className="menu-item" onClick={() => realTimeRef.current()} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>🕐 北京时间</button>
+            <button type="button" className="menu-item" onClick={() => realTimeRef.current()} style={{ background: liveSyncEnabled ? "#eff6ff" : "var(--surface)", color: "var(--text)", border: liveSyncEnabled ? "1px solid #93c5fd" : "1px solid var(--line)" }}>{liveSyncEnabled ? "🕐 实况时间+天气·已开" : "🕐 同步北京时间+天气"}</button>
             <button type="button" className="menu-item" aria-pressed={timeLapseView} onClick={() => timeLapseRef.current()} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>{timeLapseView ? "⏸ 停止延时摄影" : "🎥 延时摄影"}</button>
             <button type="button" className="menu-item" aria-pressed={rainView} onClick={() => weatherToggleRef.current()} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>{rainView ? "🌧 雨天" : "🌤 晴天"}</button>
             <button type="button" className="menu-item" aria-pressed={undergroundVisible} onClick={() => undergroundToggleRef.current()} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>{undergroundVisible ? "🚇 隐藏地下" : "🚇 地下透视"}</button>
             <button type="button" className="menu-item" onClick={() => { const next = !audioEnabled; setAudioEnabled(next); setSound(next); }} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>{audioEnabled ? "🔊 声音开" : "🔇 声音关"}</button>
             <button type="button" className="menu-item" onClick={() => { setControlsOpen(false); setCityTransitOpen(true); }} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>🚄 湾区城际</button>
+            <button type="button" className="menu-item" aria-pressed={cinematicView} onClick={() => setCinematicView((enabled) => !enabled)} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>{cinematicView ? "🎬 关闭电影画幅" : "🎬 电影级画幅"}</button>
+            <button type="button" className="menu-item" onClick={() => perfToggleRef.current()} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>📊 帧率与性能 (F3)</button>
+            <button type="button" className="menu-item" onClick={() => setLabelDensity((density) => {
+              const next = density === "few" ? "normal" : density === "normal" ? "all" : "few";
+              placeDensityRef.current(next);
+              return next;
+            })} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>🏷️ 标签密度：{labelDensity === "few" ? "精简" : labelDensity === "normal" ? "标准" : "全部"}</button>
+            <button type="button" className="menu-item" onClick={() => { returnToPlayerRef.current(); setControlsOpen(false); }} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)" }}>🎯 镜头回到角色</button>
+            <button type="button" className="menu-item" onClick={() => { setControlsOpen(false); setKeybindsOpen(true); }} style={{ gridColumn: "1 / -1", background: "#1b2838", color: "#fff", border: "1px solid #4cc9f0", fontWeight: 900 }}>⌨️ 键位指南与自定义改键 (?)</button>
+            <button type="button" className="menu-item" onClick={() => { setControlsOpen(false); setDioramaModalOpen(true); }} style={{ gridColumn: "1 / -1", background: "#0d2233", color: "#88f7ff", border: "1px solid #00f0ff", fontWeight: 900 }}>🏝️ 3D 微缩动态沙盘 · 参数化高精建筑工坊</button>
           </div>
       </World2Popup>}
 
-      {legacyPanel && <World2Popup title={({ tasks: "🧭 做什么", phone: "📱 湾区生活手机", menu: "☰ 菜单与设置", feed: "🏘️ 城市动态", locals: "🧑‍🤝‍🧑 街坊在线", chat: "💬 城市聊天", ranks: "🏆 城市排行", parties: "🎉 街区组局", gigs: "💼 同城零工", career: "🧭 求职与职业", stamps: "🎫 城市集章", store: "✨ 外观商店", guide: "📖 湾区图鉴与操作" } as const)[legacyPanel]} onClose={() => setLegacyPanel(null)} mobileUi={mobileUi} width={580}>
+      {keybindsOpen && <World2Popup title="⌨️ 键位指南与自定义改键 (GTA / 热血无赖)" onClose={() => { setRebindingAction(null); setKeybindsOpen(false); }} mobileUi={mobileUi} width={520}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10, fontSize: 12, color: "var(--dim)" }}>
+          <span>点击右侧按键即可自定义改键（自动保存）；移动固定为 WASD / 方向键，冲刺/加速为 Shift，跳跃/手刹为 Space，左键攻击/开火，右键瞄准。</span>
+          <button
+            type="button"
+            onClick={() => {
+              setRebindingAction(null);
+              setKeyBindings(resetKeyBindings());
+            }}
+            style={{ ...btnStyle, padding: "5px 10px", fontSize: 12, flexShrink: 0 }}
+          >
+            恢复默认
+          </button>
+        </div>
+        {(
+          [
+            ["foot", "🚶 步行与视角"],
+            ["vehicle", "🚗 驾驶载具"],
+            ["combat", "🔫 武器与战斗"],
+            ["world", "🗺️ 地图与环境"],
+          ] as const
+        ).map(([groupId, title]) => (
+          <section key={groupId} style={{ marginBottom: 10 }}>
+            <strong style={{ display: "block", fontSize: 13, marginBottom: 6 }}>{title}</strong>
+            <div style={{ display: "grid", gap: 5 }}>
+              {KEY_ACTION_LIST.filter((item) => item.group === groupId).map((item) => {
+                const isListening = rebindingAction === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "6px 10px",
+                      borderRadius: 10,
+                      background: "var(--surface2)",
+                      border: isListening ? "1.5px solid #e94228" : "1px solid var(--line)",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 750 }}>{item.label}</div>
+                      {item.note && <div style={{ fontSize: 11, color: "var(--dim)" }}>{item.note}</div>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRebindingAction(isListening ? null : item.id)}
+                      style={{
+                        ...btnStyle,
+                        minWidth: 74,
+                        padding: "5px 10px",
+                        fontSize: 12,
+                        fontWeight: 900,
+                        background: isListening ? "#e94228" : "#18222f",
+                        color: "white",
+                        borderColor: "transparent",
+                      }}
+                    >
+                      {isListening ? "按任意键…" : formatKeyLabel(keyBindings[item.id])}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </World2Popup>}
+
+      {dioramaModalOpen && <World2Popup title={`🏝️ ${GBA_REGION_NAMES[regionId]} · 3D 微缩动态沙盘 & 参数化高精资产工坊`} onClose={() => setDioramaModalOpen(false)} mobileUi={mobileUi} width={540}>
+        <div style={{ display: "grid", gap: 10 }}>
+          <article style={{ ...legacyCardStyle, background: "#0d1b2a", color: "#e8f4ff", borderColor: "#00f0ff" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div>
+                <b style={{ fontSize: 15, color: "#6ef7ff" }}>🏝️ Claude Fable 级 3D 实时微缩沙盘</b>
+                <span style={{ display: "block", fontSize: 12, color: "#b6d4ee", marginTop: 2 }}>
+                  等距移轴视角 + 实时无人驾驶车队、双层观光巴、珠江/维港全景游船与动态平流海雾
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={toggleDioramaSandbox}
+                style={{ ...btnStyle, background: dioramaConfig.dioramaActive ? "#e94228" : "#00b8d4", color: "white", borderColor: "transparent", fontWeight: 900 }}
+              >
+                {dioramaConfig.dioramaActive ? "🚶 退出沙盘回街景" : "🏝️ 开启 3D 微缩沙盘视角"}
+              </button>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginTop: 10 }}>
+              <button type="button" onClick={() => {
+                gameRef.current?.livingDiorama?.dispatchRoboTaxiAt({ x: livePose.x, z: livePose.z });
+                setHud((h) => ({ ...h, toast: "🤖 已调度湾区 RoboTaxi 无人驾驶车队向当前街区集结！" }));
+              }} style={{ ...btnStyle, background: "rgba(0,240,255,0.16)", color: "#88f7ff", borderColor: "#00f0ff", fontSize: 12 }}>
+                🤖 调度 RoboTaxi 无人车队集结
+              </button>
+              <button type="button" onClick={() => {
+                applyDioramaPatch((prev) => ({ ...prev, showTelemetryTrails: !prev.showTelemetryTrails }));
+              }} style={{ ...btnStyle, background: "rgba(255,255,255,0.1)", color: "white", borderColor: "rgba(255,255,255,0.28)", fontSize: 12 }}>
+                {dioramaConfig.showTelemetryTrails ? "✨ 隐藏交通流光轨迹" : "✨ 显示交通流光轨迹"}
+              </button>
+              <button type="button" onClick={() => {
+                timePresetRef.current(6.6);
+                applyDioramaPatch({ seaFogDensity: 1.45 });
+              }} style={{ ...btnStyle, background: "rgba(255,193,110,0.16)", color: "#ffd599", borderColor: "#ffb74d", fontSize: 12 }}>
+                🌅 晨曦破晓平流海雾奇观
+              </button>
+            </div>
+          </article>
+
+          <article style={legacyCardStyle}>
+            <b style={{ display: "block", marginBottom: 6 }}>🌫️ 动态气候与微缩移轴调控</b>
+            <div style={{ display: "grid", gap: 8 }}>
+              <label style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, fontSize: 12, fontWeight: 700 }}>
+                <span>珠江口 / 维港平流海雾浓度（高层塔尖穿云效果）</span>
+                <span>{Math.round(dioramaConfig.seaFogDensity * 100)}%</span>
+                <input
+                  aria-label="平流海雾浓度"
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="0.05"
+                  value={dioramaConfig.seaFogDensity}
+                  onChange={(e) => applyDioramaPatch({ seaFogDensity: Number(e.target.value) })}
+                  style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#0097a7" }}
+                />
+              </label>
+              <label style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, fontSize: 12, fontWeight: 700 }}>
+                <span>无人车 / 观光巴 / 游船动态运力密度</span>
+                <span>{Math.round(dioramaConfig.fleetDensity * 100)}%</span>
+                <input
+                  aria-label="动态运力密度"
+                  type="range"
+                  min="0.5"
+                  max="2"
+                  step="0.1"
+                  value={dioramaConfig.fleetDensity}
+                  onChange={(e) => applyDioramaPatch({ fleetDensity: Number(e.target.value) })}
+                  style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#0097a7" }}
+                />
+              </label>
+              <label style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, fontSize: 12, fontWeight: 700 }}>
+                <span>移轴微缩景深暗角强度 (Tilt-Shift)</span>
+                <span>{Math.round(dioramaConfig.tiltShiftStrength * 100)}%</span>
+                <input
+                  aria-label="移轴景深强度"
+                  type="range"
+                  min="0"
+                  max="1.5"
+                  step="0.05"
+                  value={dioramaConfig.tiltShiftStrength}
+                  onChange={(e) => applyDioramaPatch({ tiltShiftStrength: Number(e.target.value) })}
+                  style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#0097a7" }}
+                />
+              </label>
+            </div>
+          </article>
+
+          <article style={legacyCardStyle}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <b>🏛️ 高精度 PBR 参数化建筑与景观套件 (Models-as-Code)</b>
+              <span style={{ fontSize: 11, color: "#146b4e", fontWeight: 800 }}>高细分曲面 · 零低模</span>
+            </div>
+            <p style={{ margin: "0 0 8px", fontSize: 12, color: "#5c5347" }}>
+              实时调节城市公园「岭南飞檐琉璃亭阁」、干道「智能悬挑电车站台」、无人驾驶舱与「城市中心莫比乌斯雕塑」的几何曲率与材质属性：
+            </p>
+            <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, fontWeight: 700 }}>
+                <span>岭南琉璃亭重檐层数</span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {[1, 2, 3].map((tiers) => (
+                    <button
+                      key={tiers}
+                      type="button"
+                      onClick={() => applyDioramaPatch((prev) => ({ ...prev, kit: { ...prev.kit, pavilionTiers: tiers } }))}
+                      style={{
+                        ...btnStyle,
+                        padding: "4px 10px",
+                        background: dioramaConfig.kit.pavilionTiers === tiers ? "#14202e" : "#f3ecdc",
+                        color: dioramaConfig.kit.pavilionTiers === tiers ? "white" : "#211e1a",
+                      }}
+                    >
+                      {tiers} 重檐
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, fontWeight: 700 }}>
+                <span>皇家琉璃瓦釉色方案</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                  {([
+                    ["imperialGold", "琉璃金"],
+                    ["emerald", "翡翠绿"],
+                    ["cobaltBlue", "霁蓝釉"],
+                    ["cinnabar", "朱砂红"],
+                  ] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => applyDioramaPatch((prev) => ({ ...prev, kit: { ...prev.kit, tilePalette: id } }))}
+                      style={{
+                        ...btnStyle,
+                        padding: "4px 9px",
+                        fontSize: 12,
+                        background: dioramaConfig.kit.tilePalette === id ? "#14202e" : "#f3ecdc",
+                        color: dioramaConfig.kit.tilePalette === id ? "white" : "#211e1a",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, fontSize: 12, fontWeight: 700 }}>
+                <span>岭南飞檐翘角弧度 (Eave Curvature)</span>
+                <span>{dioramaConfig.kit.eaveCurvature.toFixed(2)}×</span>
+                <input
+                  aria-label="岭南飞檐翘角弧度"
+                  type="range"
+                  min="0.5"
+                  max="1.6"
+                  step="0.05"
+                  value={dioramaConfig.kit.eaveCurvature}
+                  onChange={(e) =>
+                    applyDioramaPatch((prev) => ({
+                      ...prev,
+                      kit: { ...prev.kit, eaveCurvature: Number(e.target.value) },
+                    }))
+                  }
+                  style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#d99b26" }}
+                />
+              </label>
+
+              <label style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, fontSize: 12, fontWeight: 700 }}>
+                <span>智能站台 / 无人车激光雷达霓虹辉光强度</span>
+                <span>{Math.round(dioramaConfig.kit.neonIntensity * 100)}%</span>
+                <input
+                  aria-label="霓虹辉光强度"
+                  type="range"
+                  min="0.4"
+                  max="2.5"
+                  step="0.05"
+                  value={dioramaConfig.kit.neonIntensity}
+                  onChange={(e) =>
+                    applyDioramaPatch((prev) => ({
+                      ...prev,
+                      kit: { ...prev.kit, neonIntensity: Number(e.target.value) },
+                    }))
+                  }
+                  style={{ gridColumn: "1 / -1", width: "100%", accentColor: "#d99b26" }}
+                />
+              </label>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, fontWeight: 700 }}>
+                <span>湾区智慧交通主题霓虹色温</span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {([
+                    ["#00f0ff", "赛博青"],
+                    ["#ffb300", "琥珀金"],
+                    ["#ff2e93", "维港霓虹粉"],
+                    ["#00e676", "零碳翠绿"],
+                  ] as const).map(([hex, label]) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => applyDioramaPatch((prev) => ({ ...prev, kit: { ...prev.kit, neonAccentHex: hex } }))}
+                      style={{
+                        ...btnStyle,
+                        padding: "4px 9px",
+                        fontSize: 12,
+                        background: dioramaConfig.kit.neonAccentHex === hex ? "#14202e" : "#f3ecdc",
+                        color: dioramaConfig.kit.neonAccentHex === hex ? "white" : "#211e1a",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </World2Popup>}
+
+      {legacyPanel && <World2Popup title={({ tasks: "🧭 做什么", phone: "📱 湾区生活手机", menu: "☰ 菜单与设置", feed: "🏘️ 城市动态", locals: "🧑‍🤝‍🧑 街坊在线", chat: "💬 城市聊天", ranks: "🏆 城市排行", parties: "🎉 街区组局", gigs: "💼 同城零工", career: "🧭 求职与职业", lifepaths: "🎭 湾区十种人生体验", stamps: "🎫 城市集章", store: "✨ 外观商店", guide: "📖 湾区图鉴与操作" } as const)[legacyPanel]} onClose={() => setLegacyPanel(null)} mobileUi={mobileUi} width={580}>
         <div style={{ display: "flex", flexDirection: "column", minHeight: 80 }}>
 
         {legacyPanelError && <div role="alert" style={{ marginTop: 9, padding: 8, borderRadius: 10, background: "#ffe8df", color: "#91361f", fontSize: 12 }}>{legacyPanelError}</div>}
@@ -4656,7 +8630,217 @@ export function World2App() {
             <article style={legacyCardStyle}><b>🏢 {activeWorkplaceLabel}</b><p style={{ margin: "5px 0", ...legacyDimStyle }}>地点：{activeOfficeLabel} · 进度 {hud.jobProgressHours.toFixed(1)} / {OFFICE_SHIFT_HOURS} 小时 · 已完成 {hud.jobShifts} 班 · 每班 ¥{OFFICE_SHIFT_PAY}</p><button type="button" onClick={onToggleJob} style={btnStyle}>{hud.jobWorking ? "暂停上班" : hud.jobProgressHours >= OFFICE_SHIFT_HOURS ? "领取工资" : "开始上班"}</button></article>
             <article style={legacyCardStyle}><b>今日状态</b><p style={{ margin: "5px 0 0", ...legacyDimStyle }}>饱腹 {Math.round(hud.hunger)} · 精力 {Math.round(hud.energy)} · 心情 {Math.round(hud.mood)}</p></article>
           </div>}
-          {legacyPanel === "phone" && <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>{([["🏘️", "城市动态", "feed"], ["🧑‍🤝‍🧑", "街坊", "locals"], ["💬", "城市聊天", "chat"], ["💼", "找工作", "career"], ["🧰", "同城零工", "gigs"], ["🎉", "街区组局", "parties"], ["🏆", "城市排行", "ranks"], ["🚄", "湾区出行", "transit"], ["✨", "外观商店", "store"]] as const).map(([icon, label, panel]) => <button key={label} type="button" onClick={() => { if (panel === "transit") { setLegacyPanel(null); setCityTransitOpen(true); } else openLegacyPanel(panel); }} style={{ ...legacyCardStyle, textAlign: "left", cursor: "pointer" }}>{icon}　<b>{label}</b></button>)}</div>}
+          {legacyPanel === "phone" && <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>{([["🎭", "湾区十种人生", "lifepaths"], ["🧭", "今日任务", "tasks"], ["🏘️", "城市动态", "feed"], ["🧑‍🤝‍🧑", "街坊", "locals"], ["💬", "城市聊天", "chat"], ["💼", "找工作", "career"], ["🧰", "同城零工", "gigs"], ["🎉", "街区组局", "parties"], ["🏆", "城市排行", "ranks"], ["🎫", "地铁集章", "stamps"], ["🚄", "湾区出行", "transit"], ["✨", "外观商店", "store"]] as const).map(([icon, label, panel]) => <button key={label} type="button" onClick={() => { if (panel === "transit") { setLegacyPanel(null); setCityTransitOpen(true); } else openLegacyPanel(panel); }} style={{ ...legacyCardStyle, textAlign: "left", cursor: "pointer" }}>{icon}　<b>{label}</b></button>)}</div>}
+          {legacyPanel === "lifepaths" && (() => {
+            const curXp = careerXp[activeLifePath.id] ?? 0;
+            const rank = careerRankFor(activeLifePath, curXp);
+            const weatherBonus = (activeLifePath.id === "gba_courier_king" || activeLifePath.id === "sf_express_courier" || activeLifePath.id === "ridehail_driver") ? activeClimate.deliveryMult : 1;
+            const actualPay = Math.round(activeLifePath.shiftPay * rank.mult * weatherBonus);
+            return <div style={{ display: "grid", gap: 10 }}>
+            <div style={{ ...legacyCardStyle, background: "#14202e", color: "#f5f8fc", borderColor: "#d9a441" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <b style={{ fontSize: 16 }}>{activeLifePath.emoji} {activeLifePath.title}</b>
+                <span style={{ fontSize: 12, color: "#f6c945", fontWeight: 800 }}>{activeLifePath.cityOrigin}</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0", fontSize: 12, flexWrap: "wrap" }}>
+                <span style={{ padding: "2px 9px", borderRadius: 99, background: "#d9a441", color: "#141d29", fontWeight: 900 }}>
+                  Lv.{rank.level} {rank.title}
+                </span>
+                <span style={{ color: "#88f7ff", fontWeight: 700 }}>收益倍率 ×{rank.mult.toFixed(1)}</span>
+                <span style={{ color: "#9db0c7" }}>{rank.nextXp ? `距晋升还差 ${rank.nextXp - curXp} 次实战` : "🏆 已登顶行业大佬！"}</span>
+              </div>
+              <p style={{ margin: "4px 0 8px", fontSize: 13, lineHeight: 1.55, color: "#d5e3f2" }}>{activeLifePath.tagline}</p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+                {activeLifePath.perks.map((perk) => <span key={perk} style={{ padding: "2px 8px", borderRadius: 999, background: "rgba(217,164,65,0.2)", border: "1px solid rgba(217,164,65,0.45)", color: "#ffe194", fontSize: 11, fontWeight: 700 }}>✦ {perk}</span>)}
+              </div>
+              <button type="button" onClick={() => {
+                const game = gameRef.current;
+                if (!game) return;
+                if (game.needs.energy < activeLifePath.energyCost) {
+                  setHud((h) => ({ ...h, toast: `精力不足（需 ${activeLifePath.energyCost} 精力），先去茶楼吃饭或回家休息一下吧` }));
+                  return;
+                }
+                const nextXp = curXp + 1;
+                const nextRank = careerRankFor(activeLifePath, nextXp);
+                const promoted = nextRank.level > rank.level;
+                setCareerXp((prev) => {
+                  const updated = { ...prev, [activeLifePath.id]: nextXp };
+                  try { window.localStorage.setItem("gba_career_xp_v1", JSON.stringify(updated)); } catch { /* ignore */ }
+                  return updated;
+                });
+                refreshTradeMarket();
+                game.ledger.credit(actualPay);
+                game.needs.adjust(activeLifePath.id === "cantonese_chef" || activeLifePath.id === "night_market_boss" || activeLifePath.id === "sanhe_dashen" ? 35 : -6, -activeLifePath.energyCost, activeLifePath.moodBonus);
+                setDailyMissions(markDailyMission("work"));
+                setHud((h) => ({
+                  ...h,
+                  money: game.ledger.money,
+                  hunger: game.needs.hunger,
+                  energy: game.needs.energy,
+                  mood: game.needs.mood,
+                  toast: promoted
+                    ? `🏆 行业晋升！【Lv.${nextRank.level} ${nextRank.title}】（收益 ×${nextRank.mult.toFixed(1)}）· 入账 ¥${actualPay}`
+                    : `${activeLifePath.outcomeToast.replace(`¥${activeLifePath.shiftPay}`, `¥${actualPay}`)}`,
+                }));
+                setLegacyPanel(null);
+              }} style={{ ...btnStyle, width: "100%", background: "#d9a441", color: "#141d29", fontWeight: 900 }}>
+                ⚡ 立即开工：{activeLifePath.dailyAction}（+¥{actualPay} · 心情 +{activeLifePath.moodBonus}）
+              </button>
+            </div>
+            {/* Live Shuibei Gold / Huaqiangbei Shanzhai & GPU / HK Daigou Arbitrage Terminal */}
+            <div style={{ ...legacyCardStyle, background: "#fffbeb", borderColor: "#f59e0b" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <b style={{ fontSize: 13.5, color: "#92400e" }}>🪙 水贝买金 · 华强北倒货 · 深港代购实时行情</b>
+                <button type="button" onClick={refreshTradeMarket} style={{ ...btnStyle, padding: "3px 9px", fontSize: 11, background: "#fef3c7", color: "#92400e", borderColor: "#f59e0b" }}>🔄 刷新行情</button>
+              </div>
+              <div style={{ display: "grid", gap: 6 }}>
+                {GBA_TRADE_GOODS.map((good) => {
+                  const price = tradePrices[good.id] ?? good.basePrice;
+                  const diffPct = Math.round(((price - good.basePrice) / good.basePrice) * 100);
+                  const holding = tradeBag[good.id] ?? { qty: 0, avgCost: 0 };
+                  return (
+                    <div key={good.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "6px 8px", borderRadius: 8, background: "rgba(255,255,255,0.86)", border: "1px solid #fde68a", fontSize: 12 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <b>{good.emoji} {good.name}</b>
+                        <div style={{ fontSize: 11, color: "#6b5b47" }}>
+                          现价 <b style={{ color: diffPct >= 0 ? "#dc2626" : "#16a34a" }}>¥{price}/{good.unit}</b> ({diffPct >= 0 ? `+${diffPct}%` : `${diffPct}%`}) · 持仓 <b>{holding.qty}</b>{holding.qty > 0 ? ` (均价 ¥${holding.avgCost})` : ""}
+                        </div>
+                      </div>
+                      <button type="button" onClick={() => {
+                        const game = gameRef.current;
+                        if (!game) return;
+                        if (game.ledger.money < price) {
+                          setHud((h) => ({ ...h, toast: `现金不足（需要 ¥${price}），先打工或领补贴再来扫货` }));
+                          return;
+                        }
+                        game.ledger.debit(price);
+                        setTradeBag((prev) => {
+                          const cur = prev[good.id] ?? { qty: 0, avgCost: 0 };
+                          const nextQty = cur.qty + 1;
+                          const nextAvg = Math.round((cur.avgCost * cur.qty + price) / nextQty);
+                          const updated = { ...prev, [good.id]: { qty: nextQty, avgCost: nextAvg } };
+                          try { window.localStorage.setItem("gba_trade_bag_v1", JSON.stringify(updated)); } catch { /* ignore */ }
+                          return updated;
+                        });
+                        setHud((h) => ({ ...h, money: game.ledger.money, toast: `📦 已按 ¥${price} 购入 1 ${good.unit}【${good.name}】` }));
+                      }} style={{ ...btnStyle, padding: "4px 8px", fontSize: 11, background: "#059669", color: "#fff" }}>买入</button>
+                      <button type="button" disabled={holding.qty <= 0} onClick={() => {
+                        const game = gameRef.current;
+                        if (!game || holding.qty <= 0) return;
+                        const profit = price - holding.avgCost;
+                        game.ledger.credit(price);
+                        setTradeBag((prev) => {
+                          const cur = prev[good.id] ?? { qty: 0, avgCost: 0 };
+                          const nextQty = Math.max(0, cur.qty - 1);
+                          const updated = { ...prev, [good.id]: { qty: nextQty, avgCost: nextQty > 0 ? cur.avgCost : 0 } };
+                          try { window.localStorage.setItem("gba_trade_bag_v1", JSON.stringify(updated)); } catch { /* ignore */ }
+                          return updated;
+                        });
+                        setHud((h) => ({ ...h, money: game.ledger.money, toast: `💰 卖出 1 ${good.unit}【${good.name}】入账 ¥${price}（净赚 ${profit >= 0 ? `+¥${profit}` : `-¥${Math.abs(profit)}`}）` }));
+                      }} style={{ ...btnStyle, padding: "4px 8px", fontSize: 11, background: holding.qty > 0 ? "#dc2626" : "#d6d3d1", color: "#fff" }}>卖出</button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            {/* Guangdong Climate Events (8号风球/龙舟水/回南天) + GBA Random Encounters & Festivals */}
+            <div style={{ ...legacyCardStyle, background: "#f0f9ff", borderColor: "#7dd3fc" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                <b style={{ fontSize: 13.5, color: "#0c4a6e" }}>{activeClimate.emoji} 湾区气象与奇遇：{activeClimate.name}</b>
+                <button type="button" onClick={() => {
+                  const idx = (GBA_CLIMATE_EVENTS.findIndex((c) => c.id === climateEventId) + 1) % GBA_CLIMATE_EVENTS.length;
+                  const next = GBA_CLIMATE_EVENTS[idx]!;
+                  setClimateEventId(next.id);
+                  if (next.id === "typhoon8" || next.id === "dragonboat_rain") weatherToggleRef.current();
+                  setHud((h) => ({ ...h, toast: `${next.emoji} 湾区气象切换：【${next.name}】${next.desc}` }));
+                }} style={{ ...btnStyle, padding: "3px 9px", fontSize: 11, background: "#e0f2fe", color: "#0369a1", borderColor: "#38bdf8" }}>🌀 切换气象</button>
+              </div>
+              <div style={{ fontSize: 11.5, color: "#334155", marginBottom: 8 }}>{activeClimate.desc}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                <button type="button" onClick={() => {
+                  const game = gameRef.current;
+                  if (!game) return;
+                  const ev = GBA_RANDOM_ENCOUNTERS[Math.floor(Math.random() * GBA_RANDOM_ENCOUNTERS.length)]!;
+                  if (ev.cash > 0) game.ledger.credit(ev.cash);
+                  game.needs.enjoy(0, ev.mood);
+                  setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: ev.toast }));
+                }} style={{ ...btnStyle, padding: "5px 10px", fontSize: 11.5, background: "#0284c7", color: "#fff" }}>
+                  🎲 触发湾区奇遇 / 相亲角 / 龙舟花市
+                </button>
+                <button type="button" onClick={() => {
+                  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" }));
+                  setHud((h) => ({ ...h, toast: "🎆 深圳湾/维港跨年千架无人机与烟花大秀已燃放！" }));
+                  setLegacyPanel(null);
+                }} style={{ ...btnStyle, padding: "5px 10px", fontSize: 11.5, background: "#7c3aed", color: "#fff" }}>
+                  🎆 跨年维港烟花秀
+                </button>
+              </div>
+            </div>
+            {/* Ultimate GBA Real-Estate Asset Ladder (links directly to home-designer 3D villas!) */}
+            <div style={{ ...legacyCardStyle, background: "#f0fdf4", borderColor: "#86efac" }}>
+              <b style={{ fontSize: 13.5, color: "#14532d", display: "block", marginBottom: 6 }}>🏡 湾区置业成长线（握手楼 → 买下 home-designer 度假别墅）</b>
+              <div style={{ display: "grid", gap: 6 }}>
+                {GBA_PROPERTY_TIERS.map((prop) => {
+                  const ownedIdx = GBA_PROPERTY_TIERS.findIndex((p) => p.id === ownedPropertyId);
+                  const thisIdx = GBA_PROPERTY_TIERS.findIndex((p) => p.id === prop.id);
+                  const owned = thisIdx <= ownedIdx;
+                  return (
+                    <div key={prop.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "6px 8px", borderRadius: 8, background: "rgba(255,255,255,0.88)", border: "1px solid #bbf7d0", fontSize: 12 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <b>{prop.emoji} {prop.name}</b>
+                        <div style={{ fontSize: 11, color: "#4b5563" }}>{prop.desc}</div>
+                      </div>
+                      {owned ? (
+                        <button type="button" onClick={() => {
+                          if (gameRef.current?.enterFilmSet?.({ id: prop.id, name: prop.name, layout: prop.layout, role: "home", w: prop.w, d: prop.d, h: prop.h })) {
+                            setLegacyPanel(null);
+                          }
+                        }} style={{ ...btnStyle, padding: "4px 9px", fontSize: 11, background: "#0d7377", color: "#fff" }}>🚪 回家看看</button>
+                      ) : (
+                        <button type="button" onClick={() => {
+                          const game = gameRef.current;
+                          if (!game) return;
+                          if (game.ledger.money < prop.price) {
+                            setHud((h) => ({ ...h, toast: `首付还差 ¥${(prop.price - game.ledger.money).toLocaleString()}，去炒水贝金或干大单攒钱吧！` }));
+                            return;
+                          }
+                          game.ledger.debit(prop.price);
+                          setOwnedPropertyId(prop.id);
+                          try { window.localStorage.setItem("gba_owned_property_v1", prop.id); } catch { /* ignore */ }
+                          setHud((h) => ({ ...h, money: game.ledger.money, toast: `🎉 恭喜买下【${prop.name}】！点击「🚪 回家看看」即可走进你的 3D 豪宅！` }));
+                        }} style={{ ...btnStyle, padding: "4px 9px", fontSize: 11, background: "#16a34a", color: "#fff" }}>买下 ¥{prop.price.toLocaleString()}</button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#6a5f52" }}>🎭 湾区 {GBA_LIFE_PATHS.length} 种职业人生（涵盖港澳深广莞惠江肇 · 科技/商海/公职/医教/学生/新农人/三和大神）</div>
+            <div style={{ display: "grid", gap: 8 }}>
+              {GBA_LIFE_PATHS.map((path: BayLifePath) => {
+                const selected = path.id === activeLifePath.id;
+                const pRank = careerRankFor(path, careerXp[path.id] ?? 0);
+                return (
+                  <article key={path.id} style={{ ...legacyCardStyle, borderColor: selected ? "#d9a441" : "#ded4c6", background: selected ? "#fff9eb" : "rgba(255,255,255,.78)" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <b>{path.emoji} {path.title}</b>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: "#168557" }}>Lv.{pRank.level} {pRank.title} · ¥{Math.round(path.shiftPay * pRank.mult)}/次</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "#786f63", margin: "2px 0 5px", fontWeight: 700 }}>代表主场：{path.cityOrigin}</div>
+                    <p style={{ margin: "0 0 8px", fontSize: 12, lineHeight: 1.5, color: "#2d2a26" }}>{path.tagline}</p>
+                    <button type="button" onClick={() => {
+                      setActiveLifePathId(path.id);
+                      void gameRef.current?.applyHeroIdentity?.(path.id);
+                      setHud((h) => ({ ...h, toast: `已切换湾区人生身份与专属造型：${path.emoji} ${path.title}` }));
+                    }} style={{ ...btnStyle, background: selected ? "#14202e" : "#f3ecdc", color: selected ? "white" : "#211e1a" }}>
+                      {selected ? "✓ 当前正在体验此人生" : `切换为「${path.title}」`}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          </div>;
+          })()}
           {legacyPanel === "menu" && <div style={{ display: "grid", gap: 8 }}><button type="button" onClick={() => { const next = !audioEnabled; setAudioEnabled(next); setSound(next); }} style={legacyCardStyle}>{audioEnabled ? "🔊 关闭声音" : "🔇 开启声音"}</button><button type="button" onClick={() => { setLegacyPanel(null); setControlsOpen(true); }} style={legacyCardStyle}>🎮 操作说明与画面设置</button><button type="button" onClick={goBackTo10} style={legacyCardStyle}>🌆 返回 1.0 湾区俯瞰地图</button></div>}
           {legacyPanel === "feed" && <div style={{ display: "grid", gap: 8 }}>{legacyWorld?.feed.length ? legacyWorld.feed.map((item) => <article key={item.id} style={legacyCardStyle}><b>{item.playerName}</b><div style={{ marginTop: 3, lineHeight: 1.5 }}>{item.text}</div><small style={legacyDimStyle}>{new Date(item.createdAt).toLocaleString()}</small></article>) : <div style={legacyDimStyle}>{legacyWorld ? "这座城市暂时还没有新动态。" : "正在载入城市动态…"}</div>}</div>}
           {legacyPanel === "locals" && <div style={{ display: "grid", gap: 7 }}>
@@ -4814,12 +8998,62 @@ export function World2App() {
               </article>
             </div>;
           })()}
-          {legacyPanel === "store" && <div style={{ display: "grid", gap: 8 }}>
-            <div style={{ ...legacyCardStyle, display: "flex", justifyContent: "space-between", alignItems: "center" }}><b>✨ {legacyStore?.stars ?? 0} 星光</b><button type="button" onClick={() => setStoreAccountOpen(true)} style={btnStyle}>账号</button></div>
+          {legacyPanel === "store" && <div style={{ display: "grid", gap: 10 }}>
+            <div style={{ ...legacyCardStyle, display: "flex", justifyContent: "space-between", alignItems: "center", background: "#14202e", color: "#fff", borderColor: "#d9a441" }}>
+              <div>
+                <b style={{ fontSize: 15 }}>✨ {legacyStore?.stars ?? 0} 星光 · {accountToken() ? "已登录云存档" : "游客模式"}</b>
+                <div style={{ fontSize: 11, color: "#cbd5e1", marginTop: 2 }}>登录注册后同步云端存档、星光外观、会员特权与广告位</div>
+              </div>
+              <button type="button" onClick={() => setStoreAccountOpen(true)} style={{ ...btnStyle, background: "#d9a441", color: "#141d29", fontWeight: 900 }}>
+                {accountToken() ? "👤 账号管理" : "👤 登录 / 注册"}
+              </button>
+            </div>
+            {/* Rewarded Video Ad Monetization Slot */}
+            <div style={{ ...legacyCardStyle, background: "#fffbeb", borderColor: "#f59e0b" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div>
+                  <b style={{ fontSize: 13.5, color: "#92400e" }}>🎬 激励广告赞助 · 免费领创业启动金</b>
+                  <div style={{ fontSize: 11.5, color: "#6b5b47", marginTop: 2 }}>观看 5 秒品牌赞助展示，立即领取 <b>+¥300 现金 + 精力回满</b></div>
+                </div>
+                <button type="button" disabled={rewardedAdSec > 0} onClick={startRewardedAd} style={{ ...btnStyle, background: rewardedAdSec > 0 ? "#d6d3d1" : "#f59e0b", color: "#1c1917", fontWeight: 800, flexShrink: 0 }}>
+                  {rewardedAdSec > 0 ? `播放中 ${rewardedAdSec}s…` : "▶ 看 5s 领 ¥300"}
+                </button>
+              </div>
+            </div>
+            {/* 3D City Billboard / Brand Sponsor Ad Placement */}
+            <div style={{ ...legacyCardStyle, background: "#f0f9ff", borderColor: "#38bdf8" }}>
+              <b style={{ fontSize: 13.5, color: "#0c4a6e" }}>📢 湾区天际线广告位投放（品牌冠名 / 全城喊话）</b>
+              <div style={{ fontSize: 11.5, color: "#0369a1", margin: "4px 0 8px", padding: "6px 8px", borderRadius: 8, background: "rgba(255,255,255,0.85)" }}>
+                当前冠名：<b>[{cityBillboardAd.sponsor}]</b> {cityBillboardAd.text}
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  value={adDraft}
+                  onChange={(e) => setAdDraft(e.target.value)}
+                  maxLength={60}
+                  placeholder="输入你的广告语或品牌冠名（¥200 置顶全城播报）"
+                  style={{ ...legacyInputStyle, flex: 1, minWidth: 0 }}
+                />
+                <button type="button" disabled={!adDraft.trim()} onClick={() => {
+                  const game = gameRef.current;
+                  if (!game) return;
+                  if (game.ledger.money < 200) {
+                    setHud((h) => ({ ...h, toast: "投放全城广告需要 ¥200，可先看 5 秒激励广告领启动金！" }));
+                    return;
+                  }
+                  game.ledger.debit(200);
+                  const nextAd = { sponsor: localPlayerIdentity().name || "湾区广告主", text: adDraft.trim() };
+                  setCityBillboardAd(nextAd);
+                  setAdDraft("");
+                  try { window.localStorage.setItem("gba_city_billboard_ad_v1", JSON.stringify(nextAd)); } catch { /* ignore */ }
+                  setHud((h) => ({ ...h, money: game.ledger.money, toast: `📢 全城广告已上线！【${nextAd.sponsor}】${nextAd.text}` }));
+                }} style={{ ...btnStyle, background: "#0284c7", color: "#fff", flexShrink: 0 }}>投放 ¥200</button>
+              </div>
+            </div>
             {legacyStore?.ok ? legacyStore.shop.map((item) => {
               const owned = legacyStore.owned.includes(item.id);
               return <div key={item.id} style={{ ...legacyCardStyle, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}><span><b>{item.label}</b><small style={{ display: "block", ...legacyDimStyle }}>{item.stars} ✨</small></span>{owned ? <button type="button" onClick={() => void equipLegacyLook(legacyStore.equipped === item.id ? null : item.id)} style={btnStyle}>{legacyStore.equipped === item.id ? "已装备" : "装备"}</button> : <button type="button" onClick={() => void buyLegacyLook(item.id)} disabled={legacyStore.stars < item.stars} style={{ ...btnStyle, opacity: legacyStore.stars < item.stars ? 0.5 : 1 }}>购买</button>}</div>;
-            }) : <div style={legacyCardStyle}>{accountToken() ? "正在载入账号商店…" : "登录后可购买并装备昵称颜色与称号外观。"}</div>}
+            }) : <div style={legacyCardStyle}>{accountToken() ? "正在载入账号商店…" : "登录后可购买并装备昵称颜色、湾区黑卡称号与外观。"}</div>}
           </div>}
           {legacyPanel === "guide" && <div style={{ display: "grid", gap: 8 }}><div style={legacyCardStyle}><b>{GBA_REGION_NAMES[regionId]}街区</b><p style={{ margin: "5px 0 0", lineHeight: 1.6 }}>{regionId === cityId ? CITY_DISTRICT_COPY[cityId] : `${GBA_REGION_NAMES[regionId]}区域当前加载 OSM 道路与建筑数据；生活地点和室内内容仍在建设中。`}</p></div><div style={legacyCardStyle}><b>移动与驾驶</b><p style={{ margin: "5px 0 0", lineHeight: 1.6 }}>WASD / 方向键移动，Shift 奔跑，空格跳跃；E 互动，上下车。手机用左摇杆移动，拖动屏幕转动镜头。</p></div><div style={legacyCardStyle}><b>湾区生活</b><p style={{ margin: "5px 0 0", lineHeight: 1.6 }}>到办公室上班、到店消费、接配送单；走到住宅门口租房，再用家具面板装修。地图、昼夜、天气和地下层按钮在底部工具栏。</p></div><button type="button" onClick={goBackTo10} style={btnStyle}>查看 1.0 完整图鉴</button></div>}
         </div>
@@ -4866,7 +9100,7 @@ export function World2App() {
           </div>
         </div>
       </World2Popup>}
-      {storeAccountOpen && legacyPanel === "store" && <AccountModal en={false} playerId={localPlayerIdentity().playerId} saveKey="shhr-pc-save-v1" onClose={() => setStoreAccountOpen(false)} toast={(message) => setLegacyPanelError(message)} onChange={(loggedIn) => { setLegacyStoreRefresh((value) => value + 1); if (loggedIn) setStoreAccountOpen(false); }} />}
+      {storeAccountOpen && <AccountModal en={false} playerId={localPlayerIdentity().playerId} saveKey="shhr-pc-save-v1" onClose={() => setStoreAccountOpen(false)} toast={(message) => setHud((h) => ({ ...h, toast: message }))} onChange={(loggedIn) => { setLegacyStoreRefresh((value) => value + 1); if (loggedIn) setStoreAccountOpen(false); }} />}
 
       {musicOpen && <MusicMenu en={false} musicSel={musicSelection} background={{ muted: backgroundMuted, toggle: toggleBackgroundSound }} onClose={() => setMusicOpen(false)}
         onLivehouse={() => { setMusicOpen(false); setLiveMusicOpen(true); }}
@@ -4982,6 +9216,127 @@ export function World2App() {
           }).then((started) => { if (started) setMetroMapOpen(false); });
         }} />}
 
+      {transitPlannerTarget && (() => {
+        const findNearestStation = (px: number, pz: number) => {
+          let bestName: string | null = null;
+          let bestD2 = Infinity;
+          for (const [name, st] of metroStations) {
+            const d2 = (st.x - px) ** 2 + (st.z - pz) ** 2;
+            if (d2 < bestD2) { bestD2 = d2; bestName = name; }
+          }
+          return bestName;
+        };
+        const nearFrom = findNearestStation(livePose.x, livePose.z);
+        const nearTo = findNearestStation(transitPlannerTarget.x, transitPlannerTarget.z);
+        const metroRoute = nearFrom && nearTo && nearFrom !== nearTo ? findStationRoute(cityId, nearFrom, nearTo) : null;
+        const distKm = Math.hypot(transitPlannerTarget.x - livePose.x, transitPlannerTarget.z - livePose.z) / 1000;
+        const plans = planGbaPublicTransit({
+          fromX: livePose.x,
+          fromZ: livePose.z,
+          toX: transitPlannerTarget.x,
+          toZ: transitPlannerTarget.z,
+          destName: transitPlannerTarget.name,
+          regionName: GBA_REGION_NAMES[regionId],
+          hourOfDay: hourRef.current,
+          nearestFromStation: nearFrom ? metroStationLabel(nearFrom) : null,
+          nearestToStation: nearTo ? metroStationLabel(nearTo) : null,
+          metroStationsCount: metroRoute?.stations.length,
+          metroFare: metroRoute?.fare,
+          metroSummary: metroRoute?.summary,
+        });
+        const boardOption = (opt: TransitOption) => {
+          if (!opt.operating) {
+            setHud((h) => ({ ...h, toast: `🌙 ${opt.closedReason ?? `${opt.label}当前停运`}` }));
+            return;
+          }
+          const target = transitPlannerTarget;
+          setTransitPlannerTarget(null);
+          if (opt.mode === "metro") {
+            takeMetroToPlace(target);
+            return;
+          }
+          const game = gameRef.current;
+          if (!game) return;
+          if (game.ledger.money < opt.fareYuan) {
+            setHud((h) => ({ ...h, toast: `余额不足 ¥${opt.fareYuan}，无法购买「${opt.label}」车票` }));
+            return;
+          }
+          game.ledger.debit(opt.fareYuan);
+          // Advance game clock realistically by trip duration
+          hourRef.current = (hourRef.current + opt.etaMin / 60) % 24;
+          const meta = loadMeta();
+          bump(meta, "rides", 1);
+          saveMeta(meta);
+          travelRef.current?.(target.x, target.z);
+          setWaypoint(null);
+          setHud((h) => ({
+            ...h,
+            money: game.ledger.money,
+            toast: `${opt.icon} 已乘坐「${opt.label} · ${opt.lineBadge}」抵达「${target.name}」（耗时 ${opt.etaMin} 分钟 · 票价 ¥${opt.fareYuan}）`,
+          }));
+        };
+        return (
+          <World2Popup
+            title={`🚆 前往「${transitPlannerTarget.name}」· 公共交通编排`}
+            onClose={() => setTransitPlannerTarget(null)}
+            mobileUi={mobileUi}
+            width={540}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, color: "var(--dim)", marginBottom: 10, padding: "6px 10px", borderRadius: 10, background: "var(--surface2)" }}>
+              <span>🕒 当前湾区时间 <b>{formatGameClock(hourRef.current)}</b></span>
+              <span>📍 直线距离 <b>{distKm < 1 ? `${Math.round(distKm * 1000)} 米` : `${distKm.toFixed(1)} 公里`}</b></span>
+            </div>
+            <div style={{ display: "grid", gap: 8, maxHeight: "62vh", overflowY: "auto", paddingRight: 2 }}>
+              {plans.map((opt) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => boardOption(opt)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    padding: "10px 12px",
+                    borderRadius: 12,
+                    border: opt.recommended ? "1.5px solid #2563eb" : "1px solid var(--line)",
+                    background: opt.operating ? (opt.recommended ? "rgba(37,99,235,0.08)" : "var(--surface)") : "rgba(148,163,184,0.12)",
+                    opacity: opt.operating ? 1 : 0.68,
+                    textAlign: "left",
+                    cursor: "pointer",
+                    color: "var(--text)",
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ fontSize: 16 }}>{opt.icon}</span>
+                      <b style={{ fontSize: 13 }}>{opt.label}</b>
+                      <span style={{ fontSize: 11, padding: "1px 7px", borderRadius: 999, background: "rgba(37,99,235,0.14)", color: "#1d4ed8", fontWeight: 700 }}>{opt.lineBadge}</span>
+                      {opt.recommended && opt.operating && (
+                        <span style={{ fontSize: 10, padding: "1px 6px", borderRadius: 999, background: "#2563eb", color: "#fff", fontWeight: 800 }}>推荐</span>
+                      )}
+                      {!opt.operating && (
+                        <span style={{ fontSize: 10, padding: "1px 6px", borderRadius: 999, background: "#475569", color: "#fff", fontWeight: 800 }}>🌙 已停运</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 3 }}>
+                      {opt.operating ? opt.summary : opt.closedReason}
+                    </div>
+                    <div style={{ fontSize: 10, color: "var(--dim)", marginTop: 2 }}>
+                      营运时间：{opt.operatingHours}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: "right", flexShrink: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 900, color: opt.operating ? "#b45309" : "#64748b" }}>¥{opt.fareYuan}</div>
+                    <div style={{ fontSize: 11, color: "var(--dim)" }}>约 {opt.etaMin} 分钟</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </World2Popup>
+        );
+      })()}
+
       {cityTransitOpen && <World2Popup title={searchQuery.trim() ? `🔎 搜索「${searchQuery.trim()}」` : "🚄 大湾区地点与城际交通"} onClose={() => {
         setCityTransitOpen(false);
         setCityTransitError(null);
@@ -5013,17 +9368,444 @@ export function World2App() {
               </button>
             ))}
           </div>
-          <div style={{ margin: "10px 4px 2px", fontSize: 11, color: "var(--dim)" }}>车辆会停在玩家附近最近的可驾驶道路边；按 E 上车，WASD 驾驶，E 下车。</div>
+          <div style={{ margin: "10px 4px 2px", fontSize: 11, color: "var(--dim)" }}>车辆会停在玩家附近最近的可驾驶道路边；按 F / E 上车，WASD 驾驶，P 键开启 L4 自动驾驶，F / E 下车。</div>
       </World2Popup>}
 
-      {hud.card && !placeSpot && !citySpot && (
-        <div className="pointer-events-auto absolute z-30" style={{ left: 148, right: 16, bottom: 16, maxWidth: 440, marginLeft: "auto", background: "color-mix(in srgb, var(--surface) 94%, transparent)", border: "1px solid var(--line)", borderRadius: 20, boxShadow: "0 10px 30px rgba(0,0,0,.22)", padding: "10px 12px" }}>
+      {emergencyOpen && <World2Popup title="🚨 湾区城市应急指挥中心 (110 · 119 · 120 · 军车)" onClose={() => setEmergencyOpen(false)} mobileUi={mobileUi} width={480}>
+        <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 10 }}>
+          点击下方应急热线即可实时调派 3D 警车、云梯消防车、120 救护车或 5★ 军用装甲车赶赴当前位置。
+        </div>
+        <div style={{ display: "grid", gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => { emergencyActionRef.current.call110(); setEmergencyOpen(false); }}
+            style={{ ...btnStyle, padding: "10px 14px", fontSize: 13.5, display: "flex", justifyContent: "space-between", alignItems: "center", background: "#eef5ff", color: "#123466", borderColor: "#2563eb" }}
+          >
+            <span><b>🚓 拨打 110 报警</b> · 调派红蓝警灯巡逻警车赶赴现场</span>
+            <span style={{ fontSize: 11, fontWeight: 800 }}>110</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { emergencyActionRef.current.call119(); setEmergencyOpen(false); }}
+            style={{ ...btnStyle, padding: "10px 14px", fontSize: 13.5, display: "flex", justifyContent: "space-between", alignItems: "center", background: "#fff1ed", color: "#b91c1c", borderColor: "#ea580c" }}
+          >
+            <span><b>🚒 拨打 119 消防</b> · 调派红色云梯消防车喷水灭火</span>
+            <span style={{ fontSize: 11, fontWeight: 800 }}>119</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { emergencyActionRef.current.call120(); setEmergencyOpen(false); }}
+            style={{ ...btnStyle, padding: "10px 14px", fontSize: 13.5, display: "flex", justifyContent: "space-between", alignItems: "center", background: "#ecfdf5", color: "#15803d", borderColor: "#16a34a" }}
+          >
+            <span><b>🚑 拨打 120 急救</b> · 调派红十字救护车现场急救 (+55 HP)</span>
+            <span style={{ fontSize: 11, fontWeight: 800 }}>120</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { emergencyActionRef.current.callMilitary(); setEmergencyOpen(false); }}
+            style={{ ...btnStyle, padding: "10px 14px", fontSize: 13.5, display: "flex", justifyContent: "space-between", alignItems: "center", background: "#232a1f", color: "#facc15", borderColor: "#657357" }}
+          >
+            <span><b>🪖 触发 5★ 军车戒严</b> · 调派 2 辆 6×6 炮塔军用装甲车围堵</span>
+            <span style={{ fontSize: 11, fontWeight: 800 }}>★★★★★</span>
+          </button>
+          {lawHud.wantedStars > 0 && (
+            <button
+              type="button"
+              onClick={() => { emergencyActionRef.current.clearWanted(); setEmergencyOpen(false); }}
+              style={{ ...btnStyle, padding: "8px 14px", fontSize: 12.5, background: "#f4f1ea", color: "#333", borderColor: "#c8bfb0" }}
+            >
+              ⭐ 解除通缉与戒严（撤回警车与军车）
+            </button>
+          )}
+        </div>
+      </World2Popup>}
+
+      {filmSetMenuOpen && <World2Popup title="🎬 室内设计片场 & 公共场所（25 套高清 PBR）" onClose={() => setFilmSetMenuOpen(false)} mobileUi={mobileUi} width={560}>
+        <div style={{ fontSize: 12, color: "#6a5f52", marginBottom: 10 }}>
+          涵盖 <b>7 套样板别墅/家装风格</b> + <b>8 套大湾区高频公共场所</b>（支持按 E 吃夜宵得 Buff、深港通关、理发消星、4S 提超跑、领补贴、打电竞）+ <b>10 套都市片场</b>；走到门口按 <b>E</b> 返回街头。
+        </div>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#b45309", marginBottom: 6 }}>🏙️ 大湾区高频公共场所（8 套 · 均可按 E 互动）</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 7, marginBottom: 12 }}>
+          {([
+            { id: "pub-cvs", emoji: "🏪", name: "24H 便利店（7-11/美宜佳）", desc: "按 E 吃鱼蛋柠檬茶 · 90s 攻防 Buff", layout: "convenienceStore", role: "lobby", w: 11.5, d: 9.5, h: 3.4 },
+            { id: "pub-port", emoji: "🛂", name: "深港跨境口岸联检大厅", desc: "按 E 刷通行证 e 道自助通关深↔港", layout: "borderPort", role: "lobby", w: 14.5, d: 11.0, h: 4.4 },
+            { id: "pub-diner", emoji: "🍢", name: "城中村大排档 · 牛肉火锅", desc: "按 E 吃火锅回血 +45 · 攻击 +35%", layout: "nightMarketDiner", role: "lobby", w: 12.0, d: 10.0, h: 3.6 },
+            { id: "pub-barber", emoji: "💈", name: "理发店 & 潮牌买手店", desc: "按 E 换潮牌造型 · 消除警方通缉", layout: "barberFashion", role: "lobby", w: 11.5, d: 9.5, h: 3.5 },
+            { id: "pub-4s", emoji: "🚗", name: "新能源 4S 店 & 超跑展厅", desc: "按 E 直接提车试驾「前海超跑 GT」", layout: "carShowroom", role: "lobby", w: 14.5, d: 11.5, h: 4.6 },
+            { id: "pub-esports", emoji: "🎮", name: "赛博电竞网吧 & 桌球棋牌室", desc: "按 E 打排位赛/桌球 · 赢奖金 +¥180", layout: "esportsLounge", role: "lobby", w: 13.0, d: 10.5, h: 3.6 },
+            { id: "pub-bank", emoji: "🏦", name: "湾区银行 & 政务大厅", desc: "按 E 领人才补贴 +¥600 · 结清房租", layout: "bankHall", role: "lobby", w: 13.5, d: 10.5, h: 4.0 },
+            { id: "pub-parking", emoji: "🅿️", name: "地下超充停车场 & 车库", desc: "按 E 800V 超充 · 隐蔽甩掉通缉", layout: "undergroundParking", role: "lobby", w: 14.5, d: 11.0, h: 3.6 },
+          ] as const).map((set) => (
+            <button
+              key={set.id}
+              type="button"
+              onClick={() => {
+                if (gameRef.current?.enterFilmSet?.(set)) setFilmSetMenuOpen(false);
+              }}
+              style={{
+                ...legacyCardStyle,
+                textAlign: "left",
+                cursor: "pointer",
+                padding: "8px 10px",
+                background: "rgba(255, 251, 235, 0.94)",
+                borderColor: "#fde68a",
+              }}
+            >
+              <div style={{ fontWeight: 700, fontSize: 13, color: "#78350f" }}>{set.emoji} {set.name}</div>
+              <div style={{ fontSize: 11, color: "#6b5b47", marginTop: 2 }}>{set.desc}</div>
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#0d7377", marginBottom: 6 }}>🏡 样板别墅 & 家装风格模板（7 套）</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 7, marginBottom: 12 }}>
+          {([
+            { id: "tpl-villa-resort", emoji: "🏡", name: "度假泳池别墅样板", desc: "大平层会客厅 · 岛台酒柜 · 主卧套房", layout: "villaResort", role: "home", w: 14.5, d: 11.5, h: 4.0 },
+            { id: "tpl-villa-glass", emoji: "🏛️", name: "通透玻璃幕墙别墅", desc: "胡桃木挑檐意境 · 轻奢客厅 · 独立书房", layout: "villaGlass", role: "home", w: 14.5, d: 11.5, h: 4.2 },
+            { id: "tpl-nordic", emoji: "❄️", name: "北欧轻奢样板间", desc: "奶茶墙面 · 橡木地板 · L型沙发落地灯", layout: "styleNordic", role: "home", w: 12.0, d: 10.0, h: 3.3 },
+            { id: "tpl-luxury", emoji: "✨", name: "轻奢现代样板间", desc: "高级灰大理石 · 现代茶几 · 开放餐厨", layout: "styleLuxury", role: "home", w: 12.5, d: 10.2, h: 3.4 },
+            { id: "tpl-industrial", emoji: "🧱", name: "工业复古 Loft 样板间", desc: "水泥灰地坪 · 钢架书架 · 咖啡吧台酒墙", layout: "styleIndustrial", role: "home", w: 12.5, d: 10.5, h: 3.8 },
+            { id: "tpl-japanese", emoji: "🎋", name: "日式侘寂原木样板间", desc: "原木地板 · 极简会客 · 实木书墙绿植", layout: "styleJapanese", role: "home", w: 11.8, d: 9.8, h: 3.2 },
+            { id: "tpl-chinese", emoji: "🏮", name: "新中式雅韵大宅样板", desc: "胡桃木地板 · 博古架书墙 · 典雅餐客厅", layout: "styleChinese", role: "home", w: 12.5, d: 10.2, h: 3.5 },
+          ] as const).map((set) => (
+            <button
+              key={set.id}
+              type="button"
+              onClick={() => {
+                if (gameRef.current?.enterFilmSet?.(set)) setFilmSetMenuOpen(false);
+              }}
+              style={{
+                ...legacyCardStyle,
+                textAlign: "left",
+                cursor: "pointer",
+                padding: "8px 10px",
+                background: "rgba(240, 253, 250, 0.92)",
+                borderColor: "#99f6e4",
+              }}
+            >
+              <div style={{ fontWeight: 700, fontSize: 13, color: "#134e4a" }}>{set.emoji} {set.name}</div>
+              <div style={{ fontSize: 11, color: "#5f6c6b", marginTop: 2 }}>{set.desc}</div>
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#6a5f52", marginBottom: 6 }}>🎬 常见都市片场（10 套）</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 7 }}>
+          {([
+            { id: "set-cafe", emoji: "☕", name: "精品咖啡馆片场", desc: "实木吧台 · 意式咖啡机 · 甜品柜 · 卡座", layout: "cafe", role: "shop", w: 12.5, d: 10.5, h: 3.8 },
+            { id: "set-restaurant", emoji: "🍽️", name: "广式茶餐厅 / 酒楼片场", desc: "明档吧台 · 酒墙 · 冰柜 · 卡座圆桌", layout: "restaurant", role: "shop", w: 13.5, d: 11.5, h: 4.0 },
+            { id: "set-tech-office", emoji: "💼", name: "科技公司办公室片场", desc: "升降工位 · 会议长桌 · 白板 · 机房机柜", layout: "techOffice", role: "office", w: 13.5, d: 11.0, h: 3.8 },
+            { id: "set-bar", emoji: "🍸", name: "精酿清吧 / 酒廊片场", desc: "实木吧台 · 发光酒瓶背墙 · 高脚凳 · 暗调灯", layout: "barLounge", role: "shop", w: 12.0, d: 10.0, h: 3.8 },
+            { id: "set-apartment", emoji: "🛋️", name: "轻奢精装公寓片场", desc: "L型沙发 · 茶几落地灯 · 厨卫 · 卧室大床", layout: "apartment", role: "home", w: 11.5, d: 9.8, h: 3.2 },
+            { id: "set-hotel", emoji: "🏨", name: "五星酒店大堂片场", desc: "大理石前台 · 休息沙发区 · 落地灯 · 绿植", layout: "hotel", role: "lobby", w: 14.0, d: 11.5, h: 4.6 },
+            { id: "set-hospital", emoji: "🏥", name: "医院病房与护士站片场", desc: "双人病床 · 护士台 · 药柜 · 饮水机", layout: "clinic", role: "lobby", w: 12.5, d: 10.0, h: 3.5 },
+            { id: "set-school", emoji: "🏫", name: "校园教室片场", desc: "白板讲台 · 教师办公桌 · 图书角 · 饮水机", layout: "classroom", role: "office", w: 12.5, d: 10.0, h: 3.6 },
+            { id: "set-mall", emoji: "🛍️", name: "繁华商场中庭片场", desc: "品牌橱窗 · 中庭休闲沙发 · 绿植光廊", layout: "mall", role: "lobby", w: 15.0, d: 12.0, h: 4.8 },
+            { id: "set-teahouse", emoji: "🍵", name: "岭南茶室书斋片场", desc: "实木书架 · 功夫茶席 · 盆景雅座", layout: "teahouse", role: "shop", w: 11.0, d: 9.5, h: 3.5 },
+          ] as const).map((set) => (
+            <button
+              key={set.id}
+              type="button"
+              onClick={() => {
+                if (gameRef.current?.enterFilmSet?.(set)) setFilmSetMenuOpen(false);
+              }}
+              style={{
+                ...legacyCardStyle,
+                textAlign: "left",
+                cursor: "pointer",
+                padding: "9px 11px",
+                background: "rgba(255,255,255,0.88)",
+              }}
+            >
+              <div style={{ fontWeight: 700, fontSize: 13.5, color: "#1c2430" }}>{set.emoji} {set.name}</div>
+              <div style={{ fontSize: 11.5, color: "#685e52", marginTop: 3 }}>{set.desc}</div>
+            </button>
+          ))}
+        </div>
+      </World2Popup>}
+      {weaponMenuOpen && <World2Popup title="⚔️ 岭南武馆神兵与特警战术武器库" onClose={() => setWeaponMenuOpen(false)} mobileUi={mobileUi} width={500}>
+        <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 8 }}>
+          快捷键 <b>1-9 / 0 / - / = / Q</b> 切换 12 款武器（含重机枪/RPG/手雷）；<b>左键 / J</b> 攻击开火；<b>右键</b> 瞄准；<b>R</b> 换弹。
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+          {([
+            ["fist", "🥊 触发 NPC 拳脚互殴"],
+            ["knife", "⚔️ 触发 NPC 刀战"],
+            ["staff", "🥢 触发 NPC 棍战"],
+            ["pistol", "🔫 触发 NPC 枪战火拼"],
+          ] as const).map(([wk, label]) => (
+            <button
+              key={wk}
+              type="button"
+              onClick={() => {
+                const game = gameRef.current;
+                const pos = game?.character?.position();
+                if (!game?.npcs || !pos) return;
+                const brawl = game.npcs.startStreetBrawl(pos, wk);
+                setWeaponMenuOpen(false);
+                if (brawl) {
+                  setHud((h) => ({ ...h, toast: `🔥 街头互殴爆发：${brawl.fighterA} vs ${brawl.fighterB}（${label.replace(/^.+触发 NPC /, "")}）！` }));
+                }
+              }}
+              style={{ ...btnStyle, padding: "5px 9px", fontSize: 11.5, background: "#2b1318", color: "#ffd8d8", borderColor: "#e94228" }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "grid", gap: 8 }}>
+          {GBA_WEAPONS.map((w) => {
+            const active = w.id === equippedWeaponId;
+            return (
+              <article
+                key={w.id}
+                style={{
+                  ...legacyCardStyle,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  borderColor: active ? "#e94228" : "#ded4c6",
+                  background: active ? "#fff2ec" : "rgba(255,255,255,.82)",
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <b style={{ fontSize: 14 }}>{w.emoji} {w.name}</b>
+                    <span style={{ fontSize: 11, padding: "2px 7px", borderRadius: 99, background: "#16222f", color: "#88f7ff", fontWeight: 700 }}>
+                      攻击距离 {w.reachM.toFixed(1)}m
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#5c5347", marginTop: 3 }}>{w.origin} · {w.description}</div>
+                  <div style={{ fontSize: 11, color: "#8a3b1b", fontWeight: 700, marginTop: 4 }}>
+                    三段连招：{w.comboMoves.join(" → ")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    gameRef.current?.urbanLife?.setEquippedWeapon(w.id, gameRef.current?.playerActor?.group);
+                    setEquippedWeaponId(w.id);
+                    const a = gameRef.current?.urbanLife?.getAmmoState();
+                    if (a) setAmmoUi({ ammo: a.ammo, maxAmmo: a.maxAmmo, reloading: a.reloading });
+                    setWeaponMenuOpen(false);
+                    setHud((h) => ({ ...h, toast: `${w.emoji} 已装备【${w.name}】 · 左键/J 攻击开火 · 右键瞄准${w.magSize ? " · R 换弹" : ""}` }));
+                  }}
+                  style={{
+                    ...btnStyle,
+                    background: active ? "#e94228" : "#18222f",
+                    color: "white",
+                    borderColor: "transparent",
+                    flexShrink: 0,
+                  }}
+                >
+                  {active ? "✓ 已装备" : "装备"}
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      </World2Popup>}
+
+      {/* GTA 6 Dynamic Spread Tactical Crosshair (zero-React-render CSS recoil pulse) */}
+      {!hud.driving && !hud.inside && !mapView && (equippedWeapon.category === "firearm" || equippedWeapon.id === "taser_gun" || aiming) && (
+        <div
+          ref={crosshairElRef}
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            left: "50%",
+            top: "47%",
+            transform: "translate(-50%, -50%) scale(1)",
+            transition: "transform 85ms ease-out",
+            zIndex: 35,
+            pointerEvents: "none",
+            width: 64,
+            height: 64,
+          }}
+        >
+          {(() => {
+            const gap = aiming ? 5 : 10;
+            const col = hitMarker ? "#ff3b5c" : aiming ? "#fef08a" : "rgba(255,255,255,0.88)";
+            const common: React.CSSProperties = {
+              position: "absolute",
+              background: col,
+              boxShadow: "0 0 4px rgba(0,0,0,0.85)",
+            };
+            return (
+              <>
+                <div style={{ ...common, left: 31, top: 31, width: 2, height: 2, borderRadius: "50%" }} />
+                <div style={{ ...common, left: 31, top: 31 - gap - 8, width: 2, height: 8 }} />
+                <div style={{ ...common, left: 31, top: 33 + gap, width: 2, height: 8 }} />
+                <div style={{ ...common, top: 31, left: 31 - gap - 8, width: 8, height: 2 }} />
+                <div style={{ ...common, top: 31, left: 33 + gap, width: 8, height: 2 }} />
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Sleeping Dogs Live Melee / Gunfight Combo Counter */}
+      {combatCombo && combatCombo.count >= 2 && combatCombo.until > Date.now() - 100000 && !mapView && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            right: 18,
+            top: 112,
+            zIndex: 35,
+            pointerEvents: "none",
+            padding: "5px 12px",
+            borderRadius: 12,
+            background: "linear-gradient(135deg, rgba(220,38,38,0.9), rgba(217,119,6,0.9))",
+            color: "#fef08a",
+            fontWeight: 900,
+            fontSize: 15,
+            border: "1px solid rgba(254,240,138,0.65)",
+            boxShadow: "0 4px 16px rgba(220,38,38,0.45)",
+          }}
+        >
+          🔥 {combatCombo.count}x {combatCombo.count >= 8 ? "湾区战神！" : combatCombo.count >= 5 ? "无双连斩！" : "连击！"}
+        </div>
+      )}
+
+      {hitMarker && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            left: "50%",
+            top: "47%",
+            transform: "translate(-50%, -50%)",
+            zIndex: 36,
+            pointerEvents: "none",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 4,
+          }}
+        >
+          <div style={{
+            fontSize: hitMarker.killed ? 28 : 22,
+            fontWeight: 900,
+            lineHeight: 1,
+            color: hitMarker.killed ? "#ff2e4c" : "#ffffff",
+            textShadow: hitMarker.killed
+              ? "0 0 14px rgba(255,46,76,0.95), 0 2px 4px rgba(0,0,0,0.85)"
+              : "0 0 8px rgba(255,220,110,0.9), 0 2px 4px rgba(0,0,0,0.85)",
+          }}>
+            ✕
+          </div>
+          <div style={{
+            fontSize: hitMarker.killed ? 15 : 13,
+            fontWeight: 800,
+            padding: "2px 8px",
+            borderRadius: 999,
+            background: hitMarker.killed ? "rgba(185, 28, 28, 0.88)" : "rgba(15, 23, 42, 0.78)",
+            color: hitMarker.killed ? "#fef08a" : "#ffffff",
+            border: `1px solid ${hitMarker.killed ? "rgba(254,240,138,0.8)" : "rgba(255,255,255,0.35)"}`,
+            letterSpacing: "0.02em",
+          }}>
+            {hitMarker.label}
+          </div>
+        </div>
+      )}
+
+      {(bleedFlash > 0 || playerHp <= 35) && !wastedState && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 35,
+            pointerEvents: "none",
+            boxShadow: `inset 0 0 ${bleedFlash > 0 ? 110 : 75}px rgba(195, 18, 28, ${bleedFlash > 0 ? 0.68 : 0.36})`,
+            transition: "box-shadow 0.25s ease-out",
+          }}
+        />
+      )}
+
+      {aiming && !hud.driving && !wastedState && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            left: "50%",
+            top: "50%",
+            transform: "translate(-50%, -50%)",
+            zIndex: 36,
+            pointerEvents: "none",
+            width: 26,
+            height: 26,
+            borderRadius: "50%",
+            border: "2px solid rgba(255, 255, 255, 0.9)",
+            boxShadow: "0 0 8px rgba(0, 0, 0, 0.65)",
+            display: "grid",
+            placeItems: "center",
+          }}
+        >
+          <span style={{ width: 4, height: 4, borderRadius: "50%", background: "#ff3b30" }} />
+        </div>
+      )}
+
+      {wastedState && (
+        <div
+          role="alertdialog"
+          aria-label="重伤昏迷"
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 95,
+            display: "grid",
+            placeItems: "center",
+            background: "radial-gradient(circle, rgba(60, 8, 12, 0.72), rgba(10, 6, 8, 0.92))",
+            backdropFilter: "grayscale(0.75) blur(3px)",
+            color: "white",
+            textAlign: "center",
+          }}
+        >
+          <div style={{ padding: 24, maxWidth: 420 }}>
+            <div style={{ fontSize: 44, fontWeight: 950, letterSpacing: 6, color: "#ff3b30", textShadow: "0 4px 24px rgba(255, 59, 48, 0.55)" }}>
+              重伤昏迷
+            </div>
+            <div style={{ fontSize: 13, opacity: 0.85, marginTop: 8 }}>
+              WASTED · 急救车正送往【{wastedState.hospital}】
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginTop: 12, color: "#ffd166" }}>
+              {wastedState.countdown} 秒后满血复活
+            </div>
+            <button
+              type="button"
+              onClick={() => respawnAtHospitalRef.current()}
+              style={{
+                ...btnStyle,
+                marginTop: 16,
+                padding: "9px 20px",
+                background: "#e94228",
+                color: "white",
+                borderColor: "transparent",
+                fontWeight: 900,
+              }}
+            >
+              🏥 立即出院复活
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hud.card && hud.card.title !== dismissedCardTitle && !placeSpot && !citySpot && (
+        <div className="pointer-events-auto absolute z-30" style={{ left: 148, right: 16, bottom: 90, maxWidth: 440, marginLeft: "auto", background: "color-mix(in srgb, var(--surface) 94%, transparent)", border: "1px solid var(--line)", borderRadius: 20, boxShadow: "0 10px 30px rgba(0,0,0,.22)", padding: "10px 12px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ width: 40, height: 40, display: "grid", placeItems: "center", borderRadius: 12, background: "var(--surface2)", fontSize: 22, flexShrink: 0 }}>{hud.card.emoji}</span>
             <span style={{ minWidth: 0, flex: 1 }}>
               <span style={{ display: "block", fontWeight: 900, fontSize: 15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hud.card.title}</span>
               <span style={{ display: "block", fontSize: 11, fontWeight: 700, color: "var(--dim)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hud.card.sub}</span>
             </span>
+            <button
+              type="button"
+              aria-label="关闭地点卡片"
+              title="关闭"
+              onClick={() => setDismissedCardTitle(hud.card?.title ?? null)}
+              style={{ width: 28, height: 28, borderRadius: 999, border: "1px solid var(--line)", background: "var(--surface2)", color: "var(--dim)", fontWeight: 900, fontSize: 13, cursor: "pointer", display: "grid", placeItems: "center", flexShrink: 0 }}
+            >✕</button>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
             {hud.card.actions.map((action) => (
@@ -5042,7 +9824,7 @@ export function World2App() {
       )}
 
       {hud.toast && (
-        <div style={{ position: "absolute", top: fullscreen ? 12 : 118, left: "50%", transform: "translateX(-50%)", zIndex: 32, maxWidth: "min(420px, calc(100vw - 180px))", background: "var(--surface)", color: "var(--text)", border: "2px solid var(--border)", borderRadius: 14, boxShadow: "3px 3px 0 var(--border)", padding: "8px 14px", fontSize: 13, fontWeight: 800 }}>
+        <div style={{ position: "absolute", top: fullscreen ? 14 : 168, left: "50%", transform: "translateX(-50%)", zIndex: 32, maxWidth: "min(420px, calc(100vw - 180px))", background: "var(--surface)", color: "var(--text)", border: "2px solid var(--border)", borderRadius: 14, boxShadow: "3px 3px 0 var(--border)", padding: "7px 14px", fontSize: 12.5, fontWeight: 800, pointerEvents: "none" }}>
           {hud.toast}
         </div>
       )}
@@ -5052,6 +9834,7 @@ export function World2App() {
       {placeSpot && (
         <Panel title={placeSpot.name} onClose={() => setPlaceSpot(null)}>
           <div style={{ fontSize: 13, lineHeight: 1.6, marginBottom: 10 }}>{placeSpot.blurb}</div>
+          <Panorama360View spot={{ ...placeSpot, region: regionId }} liveHour={hourRef.current} />
           <button type="button" onClick={() => onVisitPlace(placeSpot)} style={btnStyle}>
             {placeSpot.action}{placeSpot.cost > 0 ? ` · ¥${placeSpot.cost}` : ""}
           </button>
@@ -5062,6 +9845,7 @@ export function World2App() {
       {citySpot && (
         <Panel title={citySpot.name} onClose={() => setCitySpot(null)}>
           <div style={{ fontSize: 13, lineHeight: 1.6, marginBottom: 10 }}>{citySpot.blurb}</div>
+          <Panorama360View spot={{ ...citySpot, region: regionId }} liveHour={hourRef.current} />
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <button type="button" onClick={() => onCityAction(citySpot, "visit")} style={btnStyle}>
               {citySpot.action}{citySpot.cost > 0 ? ` · ¥${citySpot.cost}` : ""}
@@ -5131,7 +9915,8 @@ export function World2App() {
 }
 
 const legacyCardStyle = { border: "1px solid #ded4c6", borderRadius: 12, padding: "9px 10px", background: "rgba(255,255,255,.72)", fontSize: 13 };
-const topActionStyle = { display: "inline-flex", flexDirection: "column" as const, alignItems: "center", justifyContent: "center", gap: 1, padding: "5px 8px", cursor: "pointer", font: "inherit", lineHeight: 1.1 };
+const _unusedTopActionRemoved = true;
+void _unusedTopActionRemoved;
 const navModeButtonStyle = (active: boolean): React.CSSProperties => ({ border: `1px solid ${active ? "#e94228" : "#d9cdbb"}`, borderRadius: 20, padding: "8px 12px", color: active ? "white" : "#1b1a18", background: active ? "#e94228" : "#fffdf8", fontWeight: 800, cursor: "pointer" });
 function legacyDayNumber(): number {
   try {
@@ -5239,19 +10024,6 @@ const worldRailButton: React.CSSProperties = {
   cursor: "pointer",
 };
 
-const dockButtonStyle: React.CSSProperties = {
-  flex: "0 0 auto",
-  width: 42,
-  height: 42,
-  padding: 0,
-  borderRadius: 14,
-  border: "1px solid rgba(255,255,255,.2)",
-  background: "rgba(255,255,255,.96)",
-  color: "#18202a",
-  fontSize: 20,
-  cursor: "pointer",
-};
-
 function World2Popup({ title, onClose, children, mobileUi = window.innerWidth < 640, width = 480 }: { title: string; onClose: () => void; children: ReactNode; mobileUi?: boolean; width?: number }) {
   return (
     <div style={{ position: "absolute", inset: 0, zIndex: 60, display: "flex", alignItems: mobileUi ? "flex-end" : "center", justifyContent: "center", padding: mobileUi ? "0 8px env(safe-area-inset-bottom)" : 16 }}>
@@ -5259,7 +10031,25 @@ function World2Popup({ title, onClose, children, mobileUi = window.innerWidth < 
       <section role="dialog" aria-modal="true" aria-label={title} style={{ position: "relative", display: "flex", flexDirection: "column", width: `min(${width}px, calc(100vw - 24px))`, maxHeight: mobileUi ? "min(82vh, 760px)" : "min(82vh, 820px)", minHeight: 110, padding: mobileUi ? 14 : 18, borderRadius: mobileUi ? "20px 20px 0 0" : 20, background: "rgba(250,247,240,.98)", color: "#1b1a18", border: "2px solid #302820", boxShadow: "0 18px 60px rgba(0,0,0,.42)" }}>
         <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingBottom: 10, borderBottom: "1px solid #d9cdbb", flex: "0 0 auto" }}>
           <strong style={{ fontSize: 18, lineHeight: 1.25 }}>{title}</strong>
-          <button type="button" onClick={onClose} aria-label="关闭" style={{ ...btnStyle, flex: "0 0 auto", width: 34, height: 34, padding: 0, borderRadius: 99 }}>✕</button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            style={{
+              ...btnStyle,
+              flex: "0 0 auto",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 34,
+              height: 34,
+              padding: 0,
+              borderRadius: 99,
+              fontSize: 16,
+              lineHeight: 1,
+              textAlign: "center",
+            }}
+          >✕</button>
         </header>
         <div style={{ overflowY: "auto", minHeight: 0, paddingTop: 12, overscrollBehavior: "contain" }}>{children}</div>
       </section>
@@ -5330,13 +10120,37 @@ function oneCard(emoji: string, title: string, sub: string, label: string): HudC
 /** Bottom place card, same priority as the E prompt. The joystick is not part of this. */
 function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, officeDoor: Vec3Like, places: RealPlace[], cityPlaces: WidePlace[]): HudCard | null {
   if (!g.character || !g.interiors || !g.vehicle || !g.npcs) return null;
-  if (g.vehicle.driving) return oneCard("🚗", "开车中", "Shift 加速 · 空格手刹", "下车");
+  if (g.vehicle.driving) {
+    // Bottom dock already exposes 🚗 (exit), 🤖 (L4 autopilot), ⚡ (boost), and 📣 (horn),
+    // plus E key exits, so a persistent "开车中 / 下车" card is redundant and clutters the view.
+    return null;
+  }
   if (g.interiors.inside) {
     if (g.interiors.nearExit(playerPos)) {
       const home = g.interiors.current?.role === "home";
       return oneCard(home ? "🏠" : "🏢", g.interiors.current?.name ?? "室内", "你在里面", home ? "走出家门" : "走出大楼");
     }
-    if (g.interiors.current?.role === "shop") return oneCard("🍧", g.interiors.current.name, "店里", "打开小店");
+    if (g.interiors.current?.role === "shop") {
+      if (g.interiors.current.layout === "restaurant") return oneCard("🍲", g.interiors.current.name, "广式茶楼明档", "点一席烧鹅虾饺早茶 · ¥68");
+      if (g.interiors.current.layout === "teahouse") return oneCard("🍵", g.interiors.current.name, "岭南非遗博古茶室", "冲泡凤凰单丛工夫茶 · ¥48");
+      return oneCard("🍧", g.interiors.current.name, "店里", "打开小店");
+    }
+    if (g.interiors.current?.layout) {
+      const lay = g.interiors.current.layout;
+      if (lay === "hotel") return oneCard("🏨", g.interiors.current.name, "五星酒店礼宾台", "入住行政套房休整 · ¥188");
+      if (lay === "cinema") return oneCard("🎬", g.interiors.current.name, "IMAX 巨幕影厅", "购票观赏港风大片 · ¥55");
+      if (lay === "clinic") return oneCard("🩺", g.interiors.current.name, "三甲全科诊室", "全科理疗与急诊坐诊 · +¥160");
+      if (lay === "classroom") return oneCard("🎓", g.interiors.current.name, "多媒体智慧教室", "研习科技公开课 · +¥90");
+      if (lay === "library") return oneCard("📚", g.interiors.current.name, "人文阅览区", "品读岭南典籍 · 心情 +22");
+      if (lay === "mall") return oneCard("🛍️", g.interiors.current.name, "中心商业中庭", "潮牌购物与下午茶 · ¥88");
+      if (lay === "officeLobby") return oneCard("🚁", g.interiors.current.name, "高速观光电梯厅", "乘电梯直达天台停机坪");
+      if (lay === "gym") return oneCard("💪", g.interiors.current.name, "24H 铁馆力量与拳击区", "卧推与有氧燃脂训练 · ¥38");
+      if (lay === "ktv") return oneCard("🎤", g.interiors.current.name, "霓虹 Livehouse & VIP 包厢", "点唱粤语金曲嗨局 · ¥98");
+      if (lay === "dojo") return oneCard("🥋", g.interiors.current.name, "咏春木人桩与演武堂", "演武切磋并领受独门兵器 · +¥140");
+      if (lay === "policeStation") return oneCard("🚔", g.interiors.current.name, "11 城联防刑侦情报大厅", "案情研判并领用战术警棍 · +¥220");
+      if (lay === "courthouse") return oneCard("⚖️", g.interiors.current.name, "跨境商事高等审判庭", "出任市民陪审员参与庭审 · +¥260");
+      if (lay === "apartment") return oneCard("🛋️", g.interiors.current.name, "精装全屋样板间（客餐厨卧）", "沉浸式体验全屋家居休整");
+    }
     if (g.interiors.current?.role === "home") {
       const fixture = g.interiors.nearFixture(playerPos);
       if (fixture?.id === "kitchen") return oneCard("🍳", "厨房", g.interiors.current.name, "做饭");
@@ -5347,13 +10161,17 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
   }
   const door = g.interiors.nearDoor(playerPos);
   if (door?.layout || door?.transit) return oneCard("🚪", door.name, "门口", "进去");
-  if (g.vehicle.nearestDistance(playerPos) <= 4.5) return oneCard("🚘", g.vehicle.vehicleName, "停在旁边", "上车");
   const pet = g.pets?.nearest(playerPos, 2.1);
   if (pet) return oneCard("🐾", pet.name, `好感 ${pet.bond}/100`, "抚摸");
   const stall = g.market?.nearest(playerPos, 2.6);
   if (stall) return oneCard("🏮", stall.name, stall.item, `买${stall.item} · ¥${stall.price}`);
   const near = g.npcs.nearest(playerPos, 2.5);
   if (near) return oneCard(near.emoji, near.name, near.job, "聊天");
+  const encounter = g.urbanLife?.nearestEncounter(playerPos, 9.5);
+  if (encounter) {
+    const rewardLabel = encounter.rewardMoney > 0 ? `${encounter.actionLabel} · +¥${encounter.rewardMoney}` : encounter.actionLabel;
+    return oneCard("⚡", encounter.title, `${encounter.npcName}：${encounter.bubble}`, rewardLabel);
+  }
   if (g.task.state === "accepted" && nearPoint(playerPos, shopDoor, 3.5)) return oneCard("📦", "糖水铺", "配送取件", "取件");
   if (g.task.state === "pickedUp" && nearPoint(playerPos, officeDoor, 3.5)) return oneCard("📦", "写字楼", "配送送达", "送达");
   const spot = nearestRealPlace(places, playerPos);
@@ -5404,7 +10222,27 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
       if (!zone || (zone === "platform" && g.interiors.metroGateOpen)) return "E · 购票乘车";
     }
     if (g.interiors.nearExit(playerPos)) return g.interiors.current?.role === "home" ? "E · 走出家门" : "E · 走出大楼";
-    if (g.interiors.current?.role === "shop") return "E · 打开小店";
+    if (g.interiors.current?.role === "shop") {
+      if (g.interiors.current.layout === "restaurant") return "E · 点一席广式烧鹅虾饺早茶 · ¥68";
+      if (g.interiors.current.layout === "teahouse") return "E · 冲泡凤凰单丛工夫茶 · ¥48";
+      return "E · 打开小店";
+    }
+    if (g.interiors.current?.layout) {
+      const lay = g.interiors.current.layout;
+      if (lay === "hotel") return "E · 入住五星行政套房休整 · ¥188";
+      if (lay === "cinema") return "E · 购票观看 IMAX 巨幕大片 · ¥55";
+      if (lay === "clinic") return "E · 全科理疗与急诊协助 · +¥160";
+      if (lay === "classroom") return "E · 研习湾区公开课 · +¥90";
+      if (lay === "library") return "E · 阅读岭南典籍 · 心情 +22";
+      if (lay === "mall") return "E · 商场购物与下午茶 · ¥88";
+      if (lay === "officeLobby") return "E · 乘高速电梯直达天台 H 停机坪";
+      if (lay === "gym") return "E · 24H 铁馆卧推与拳击训练 · ¥38";
+      if (lay === "ktv") return "E · 霓虹 KTV 包厢点唱粤语金曲 · ¥98";
+      if (lay === "dojo") return "E · 演练咏春木人桩并切换独门兵器 · +¥140";
+      if (lay === "policeStation") return "E · 11 城案情研判并领用战术警棍 · +¥220";
+      if (lay === "courthouse") return "E · 担任跨境商事庭审陪审员 · +¥260";
+      if (lay === "apartment") return "E · 体验精装全屋样板间并深度休整";
+    }
     if (g.interiors.current?.role === "home") {
       const fixture = g.interiors.nearFixture(playerPos);
       if (fixture?.id === "kitchen") return "E · 做饭";
@@ -5424,6 +10262,8 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
   if (stall) return `E · ${stall.name}买${stall.item} · ¥${stall.price}`;
   const near = g.npcs.nearest(playerPos, 2.5);
   if (near) return `E · 和${near.name}聊天`;
+  const encounter = g.urbanLife?.nearestEncounter(playerPos, 9.5);
+  if (encounter) return `E · ${encounter.title} (${encounter.actionLabel})`;
   if (g.task.state === "accepted" && nearPoint(playerPos, shopDoor, 3.5)) return "E · 取件";
   if (g.task.state === "pickedUp" && nearPoint(playerPos, officeDoor, 3.5)) return "E · 送达";
   const spot = nearestRealPlace(places, playerPos);

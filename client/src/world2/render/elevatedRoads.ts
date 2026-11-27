@@ -84,7 +84,9 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     const start = endHeight(road.points[0]!);
     const end = endHeight(road.points.at(-1)!);
     const clearance = start > 0 || end > 0 ? tall : Math.min(tall, length * (foot ? 0.14 : 0.19));
-    const ramp = Math.min(foot ? 9 : clearance / 0.13, length * (start || end ? 0.92 : 0.47));
+    // Keep coastal greenway / highway bridge ramps gentle (~8-12% grade) instead of a 40° ski jump
+    const ramp = Math.min(foot ? Math.max(20, clearance / 0.14) : clearance / 0.08, length * (start || end ? 0.92 : 0.47));
+    const bridgeWidth = road.kind === "cycleway" ? Math.max(3.8, widthOf(road)) : widthOf(road);
     const heights: number[] = [];
     const widths: number[] = [];
     const points: Point[] = [];
@@ -101,7 +103,7 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
         const left = THREE.MathUtils.smoothstep(distance, 0, ramp);
         const right = THREE.MathUtils.smoothstep(length - distance, 0, ramp);
         heights.push(clearance + (start - clearance) * (1 - left) + (end - clearance) * (1 - right));
-        widths.push(widthOf(road));
+        widths.push(bridgeWidth);
       }
       along += span;
     }
@@ -220,7 +222,43 @@ function insideApproach(approaches: Approach[], p: THREE.Vector3): boolean {
   });
 }
 
-export function buildElevatedRoadGeometry(profile: Profile) {
+function deckHeightOnProfile(profile: Profile, x: number, z: number, pad = 0.35): number | null {
+  const { road, heights, widths } = profile;
+  const pts = road.points;
+  let best: number | null = null;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, az] = pts[i - 1]!;
+    const [bx, bz] = pts[i]!;
+    const halfW = Math.max(widths[i - 1]!, widths[i]!) / 2 + pad;
+    if (
+      x < Math.min(ax, bx) - halfW || x > Math.max(ax, bx) + halfW ||
+      z < Math.min(az, bz) - halfW || z > Math.max(az, bz) + halfW
+    ) continue;
+    const dx = bx - ax, dz = bz - az;
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq > 1e-6 ? THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / lenSq, 0, 1) : 0;
+    const px = ax + t * dx, pz = az + t * dz;
+    const segHalfW = (widths[i - 1]! + (widths[i]! - widths[i - 1]!) * t) / 2 + pad;
+    if ((x - px) ** 2 + (z - pz) ** 2 <= segHalfW * segHalfW) {
+      const y = ROAD_Y + heights[i - 1]! + (heights[i]! - heights[i - 1]!) * t;
+      if (best === null || y > best) best = y;
+    }
+  }
+  return best;
+}
+
+function overlapsOtherVehicleDeck(allProfiles: readonly Profile[] | undefined, selfId: string, x: number, y: number, z: number): boolean {
+  if (!allProfiles?.length) return false;
+  for (let i = 0; i < allProfiles.length; i++) {
+    const other = allProfiles[i]!;
+    if (other.road.id === selfId || pedestrian(other.road)) continue;
+    const otherY = deckHeightOnProfile(other, x, z, 0.35);
+    if (otherY !== null && Math.abs(otherY - y) < 1.85) return true;
+  }
+  return false;
+}
+
+export function buildElevatedRoadGeometry(profile: Profile, allProfiles?: readonly Profile[]) {
   const { road, heights, widths, approaches, stairs } = profile;
   const left: THREE.Vector3[] = [], right: THREE.Vector3[] = [];
   const points = road.points;
@@ -278,7 +316,8 @@ export function buildElevatedRoadGeometry(profile: Profile) {
       const count = Math.max(1, Math.ceil(p.distanceTo(q) / 0.43));
       for (let j = 0; j < count; j++) {
         const start = p.clone().lerp(q, j / count), end = p.clone().lerp(q, (j + 1) / count);
-        if (insideApproach(approaches, start.clone().lerp(end, 0.5))) continue;
+        const mid = start.clone().lerp(end, 0.5);
+        if (insideApproach(approaches, mid) || (!foot && overlapsOtherVehicleDeck(allProfiles, road.id, mid.x, mid.y, mid.z))) continue;
         quad(buffers.rails, start, end, offset(end, railHeight), offset(start, railHeight));
       }
     }
@@ -286,7 +325,7 @@ export function buildElevatedRoadGeometry(profile: Profile) {
       for (const lane of road.oneway === 1 || road.oneway === -1 ? [0.035, 0.965] : [0.035, 0.5, 0.965]) {
         const half = 0.065 / widths[i]!;
         const center = a.clone().lerp(d, lane).lerp(b.clone().lerp(c, lane), 0.5);
-        if (insideApproach(approaches, center)) continue;
+        if (insideApproach(approaches, center) || overlapsOtherVehicleDeck(allProfiles, road.id, center.x, center.y, center.z)) continue;
         quad(buffers.paint,
           offset(a.clone().lerp(d, lane - half), 0.009), offset(b.clone().lerp(c, lane - half), 0.009),
           offset(b.clone().lerp(c, lane + half), 0.009), offset(a.clone().lerp(d, lane + half), 0.009));
@@ -338,7 +377,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
   function place(profile: Profile) {
     const { road, stairs } = profile;
     if (live.has(road.id)) release(road.id);
-    const buffers = buildElevatedRoadGeometry(profile);
+    const buffers = buildElevatedRoadGeometry(profile, profiles);
     const group = new THREE.Group();
     group.name = `${stairs ? "stairs" : "bridge"}:${road.name ?? road.id}`;
     const makeMesh = (data: number[], material: THREE.Material) => {
@@ -411,6 +450,14 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
   return {
     setRoads(next: SliceRoad[]) { incoming = next; },
     get count() { return live.size; },
+    deckHeightAt(x: number, z: number): number | null {
+      let best: number | null = null;
+      for (const item of live.values()) {
+        const y = deckHeightOnProfile(item.profile, x, z, 0.35);
+        if (y !== null && y >= 0.08 && (best === null || y > best)) best = y;
+      }
+      return best;
+    },
     update(x: number, z: number, visible: boolean) {
       root.visible = visible;
       if (!visible) return;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import { buildBuildings, disposeBuildings, type BuildingMaterials } from "../render/buildings";
+import { buildBuildings, disposeBuildings, GBA_STOREFRONT_CATALOG, selectGbaStorefrontKey, type BuildingMaterials } from "../render/buildings";
 import { buildingDisplayName, type SliceBuilding, type SliceCity } from "../cityData";
 import { applyBuildingNames } from "../data/buildingNames";
 
@@ -85,4 +85,9 @@ for (const group of [left,right]) group.traverse(object=>{
 });
 for (const group of [full,left,right]) disposeBuildings(group);
 material.dispose();
+assert.equal(selectGbaStorefrontKey({ ...building, id: "b489928265" }, { x: 0, z: 0 }), "b489928265", "pilot IDs keep exact asset");
+assert.equal(selectGbaStorefrontKey({ ...building, id: "hk-shop-1", kind: "commercial" }, { x: 21000, z: 27000 }) in GBA_STOREFRONT_CATALOG, true, "HK commercial buildings map to catalog style");
+assert.equal(selectGbaStorefrontKey({ ...building, id: "gz-shop-1", kind: "commercial" }, { x: -65000, z: -64000 }) in GBA_STOREFRONT_CATALOG, true, "Guangzhou commercial buildings map to catalog style");
+assert.equal(selectGbaStorefrontKey({ ...building, id: "sz-school", kind: "public", name: "南山小学" }, { x: 10, z: 10 }), "style:civic", "public schools map to civic portal");
+assert.equal(selectGbaStorefrontKey({ ...building, id: "sz-mart", kind: "commercial", name: "美宜佳便利店" }, { x: 10, z: 10 }), "style:convenience", "convenience stores map to convenience portal");
 console.log("PASS streamed building silhouette, setback alignment and finite geometry");

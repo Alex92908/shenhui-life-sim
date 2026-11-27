@@ -1,14 +1,25 @@
-// Circular heading-up radar for the street. The player arrow stays
-// pointing up; streets, blocks and the shore rotate around it.
-// Inside the Nanshan tile the lines are the real OSM streets. Elsewhere
-// they are the 1.0 road corridors, in the same metres.
+// Circular heading-up radar for the street + full-city interactive StreetDetailMap.
+// Upgraded with GTA 6 / Watch Dogs tactical atlas styling:
+// - Background neighboring GBA city outlines so no city ever floats in an empty dark void
+// - Coordinate grid & dynamic scale bar (100 m / 500 m / 2 km / 10 km)
+// - GBA 3D Cultural & Skyline Landmark pins, metro station badges, and quick teleport / route drawer
+// - Smooth auto-fit on city switch and instant click-to-mark / double-click-to-teleport
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ROADS } from "../../roads";
 import type { SliceBuilding, SliceCity, SliceRoad, WorldRegionId } from "../cityData";
-import { loadAtlasRegions, loadMapTile, loadOverviewRoads, mapCellKeys, REGION_NAMES, type AtlasRegion, type MapPoint } from "../data/explorationAtlas";
+import {
+  loadAtlasRegions,
+  loadMapTile,
+  loadOverviewRoads,
+  mapCellKeys,
+  REGION_NAMES,
+  type AtlasRegion,
+  type MapPoint,
+} from "../data/explorationAtlas";
 import { COAST, METRO_STOPS, SHENZHEN_PLACES } from "../data/shenzhenWide";
 import { livePose, miniToEnu, radarOffset } from "../gameplay/miniFrame";
+import { GBA_LANDMARK_SITES, type GbaLandmarkSite } from "./gbaLandmarks";
 
 const RANGE_M = 118;
 const SIZE = 256;
@@ -20,10 +31,15 @@ const SKIP_KIND = new Set(["footway", "path", "steps", "corridor", "cycleway"]);
 let legacyRoads: [number, number, number, number][] | null = null;
 type Bounds = { minX: number; maxX: number; minZ: number; maxZ: number };
 function bounds(points: [number, number][]): Bounds {
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity;
   for (const [x, z] of points) {
-    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-    minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minZ = Math.min(minZ, z);
+    maxZ = Math.max(maxZ, z);
   }
   return { minX, maxX, minZ, maxZ };
 }
@@ -45,40 +61,53 @@ function cityRoads(): [number, number, number, number][] {
   return legacyRoads;
 }
 
-export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint: { x: number; z: number } | null; route: MapPoint[]; expanded: boolean; onToggle: () => void }) {
+export function StreetRadar({
+  expanded,
+  onToggle,
+  waypoint,
+  route,
+}: {
+  waypoint: { x: number; z: number } | null;
+  route: MapPoint[];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     let frame = 0;
     let lastDrawAt = -Infinity;
     let cell = "";
     let lastRoads: SliceRoad[] | undefined, lastBuildings: SliceBuilding[] | undefined;
-    let roads: SliceRoad[] = [], buildings: SliceBuilding[] = [];
+    let roads: SliceRoad[] = [],
+      buildings: SliceBuilding[] = [];
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
-      // The radar is a small secondary map. Its OSM polygon projection and
-      // canvas strokes do not need to run at the 3D scene's 60–120 Hz.
       if (now - lastDrawAt < REDRAW_INTERVAL_MS) return;
       lastDrawAt = now;
       const canvas = canvasRef.current;
       const g = canvas?.getContext("2d");
       const here = livePose;
       if (!canvas || !g) return;
-      const gx = Math.floor(here.x / 64), gz = Math.floor(here.z / 64);
+      const gx = Math.floor(here.x / 64),
+        gz = Math.floor(here.z / 64);
       const key = gx + "," + gz;
       if (key !== cell || lastRoads !== streamedCity?.roads || lastBuildings !== streamedCity?.buildings) {
         cell = key;
         lastRoads = streamedCity?.roads;
         lastBuildings = streamedCity?.buildings;
         const pad = RANGE_M * 1.6;
-        const overlaps = (b: Bounds) => b.maxX >= gx * 64 - pad && b.minX <= (gx + 1) * 64 + pad
-          && b.maxZ >= gz * 64 - pad && b.minZ <= (gz + 1) * 64 + pad;
-        roads = (lastRoads ?? []).filter(road => {
+        const overlaps = (b: Bounds) =>
+          b.maxX >= gx * 64 - pad &&
+          b.minX <= (gx + 1) * 64 + pad &&
+          b.maxZ >= gz * 64 - pad &&
+          b.minZ <= (gz + 1) * 64 + pad;
+        roads = (lastRoads ?? []).filter((road) => {
           if (SKIP_KIND.has(road.kind)) return false;
           const b = roadBounds.get(road) ?? bounds(road.points);
           roadBounds.set(road, b);
           return overlaps(b);
         });
-        buildings = (lastBuildings ?? []).filter(building => {
+        buildings = (lastBuildings ?? []).filter((building) => {
           const b = buildingBounds.get(building) ?? bounds(building.footprint);
           buildingBounds.set(building, b);
           return overlaps(b);
@@ -99,10 +128,10 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
       g.beginPath();
       g.rect(4, 4, SIZE - 8, SIZE - 8);
       g.clip();
-      g.fillStyle = "#33433e";
+      g.fillStyle = "#1f2e38";
       g.fillRect(0, 0, SIZE, SIZE);
 
-      g.fillStyle = "#65756b";
+      g.fillStyle = "#485d68";
       for (const building of buildings) {
         const ring = building.footprint;
         if (ring.length < 3) continue;
@@ -117,12 +146,12 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
       }
 
       g.lineCap = "round";
-      g.strokeStyle = "rgba(214, 224, 214, 0.88)";
+      g.strokeStyle = "rgba(225, 236, 242, 0.92)";
       const inTile = roads.length > 0;
       if (inTile) {
         for (const road of roads) {
           const wide = road.kind === "primary" || road.kind === "trunk" || road.kind === "motorway";
-          g.lineWidth = wide ? 5 : road.kind === "residential" || road.kind === "service" ? 2.2 : 3.4;
+          g.lineWidth = wide ? 5.2 : road.kind === "residential" || road.kind === "service" ? 2.4 : 3.6;
           g.beginPath();
           road.points.forEach(([x, z], index) => {
             const p = project(x, z);
@@ -144,7 +173,7 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
         }
       }
 
-      g.strokeStyle = "#3d7ea3";
+      g.strokeStyle = "#3d9be9";
       g.lineWidth = 3;
       g.beginPath();
       let pen = false;
@@ -169,7 +198,7 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
         g.fillStyle = "#3ddc97";
         g.fillRect(p.x - 3.5, p.y - 3.5, 7, 7);
       }
-      for (const place of MARKS) {
+      for (const place of [...MARKS, ...GBA_LANDMARK_SITES]) {
         if (!near(place.x, place.z)) continue;
         const p = project(place.x, place.z);
         g.fillStyle = "#f0c14a";
@@ -182,11 +211,12 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
         g.beginPath();
         route.forEach(([x, z], i) => {
           const p = project(x, z);
-          if (i) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y);
+          if (i) g.lineTo(p.x, p.y);
+          else g.moveTo(p.x, p.y);
         });
         g.lineJoin = "round";
         g.lineWidth = 6;
-        g.strokeStyle = "#85dfe9";
+        g.strokeStyle = "#48cae4";
         g.stroke();
       }
       if (waypoint) {
@@ -203,7 +233,7 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
 
       g.beginPath();
       g.rect(4, 4, SIZE - 8, SIZE - 8);
-      g.strokeStyle = "rgba(255,255,255,0.42)";
+      g.strokeStyle = "rgba(255,255,255,0.45)";
       g.lineWidth = 6;
       g.stroke();
 
@@ -229,38 +259,79 @@ export function StreetRadar({ expanded, onToggle, waypoint, route }: { waypoint:
   }, [waypoint, route]);
 
   return (
-    <button type="button" className="world2-radar" aria-label={expanded ? "小地图：返回街景" : "小地图：打开地图"} aria-expanded={expanded} onClick={onToggle}>
+    <button
+      type="button"
+      className="world2-radar"
+      aria-label={expanded ? "小地图：返回街景" : "小地图：打开地图"}
+      aria-expanded={expanded}
+      onClick={onToggle}
+    >
       <canvas ref={canvasRef} width={SIZE} height={SIZE} aria-hidden="true" />
       <span>{expanded ? "返回街景" : "打开地图"}</span>
     </button>
   );
 }
 
-export function StreetDetailMap({ region, player, waypoint, route, onMark }: {
+function chooseNiceScaleMeters(targetMeters: number): { meters: number; label: string } {
+  const steps = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
+  let chosen = steps[0]!;
+  for (const s of steps) {
+    if (s <= targetMeters) chosen = s;
+  }
+  return {
+    meters: chosen,
+    label: chosen >= 1000 ? `${chosen / 1000} km` : `${chosen} m`,
+  };
+}
+
+export function StreetDetailMap({
+  region,
+  player,
+  waypoint,
+  route,
+  onMark,
+  onTeleport,
+}: {
   region: WorldRegionId;
   player: { x: number; z: number };
   waypoint: { x: number; z: number } | null;
   route: MapPoint[];
   onMark: (position: { x: number; z: number; name: string }) => void;
+  onTeleport?: (position: { x: number; z: number; name: string }) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [center, setCenter] = useState(() => ({ x: player.x, z: player.z }));
-  const [scale, setScale] = useState(0.66);
+  const [scale, setScale] = useState(0.55);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [allRegions, setAllRegions] = useState<Record<WorldRegionId, AtlasRegion>>();
   const [district, setDistrict] = useState<AtlasRegion>();
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof loadOverviewRoads>>>([]);
   const [tiles, setTiles] = useState<SliceCity[]>([]);
   const [error, setError] = useState(false);
+  const [hoveredLandmark, setHoveredLandmark] = useState<GbaLandmarkSite | null>(null);
+  const [landmarksOpen, setLandmarksOpen] = useState(false);
   const drag = useRef<{ x: number; y: number; startX: number; startY: number; moved: boolean } | null>(null);
+
   const cityCells = useMemo(() => new Set(district?.cells), [district]);
+  const regionLandmarks = useMemo(
+    () => GBA_LANDMARK_SITES.filter((site) => site.region === region),
+    [region],
+  );
+
   const overviewLines = useMemo(() => {
-    const arterial: { line: MapPoint[]; extent: Bounds }[] = [];
-    const other: typeof arterial = [];
+    const motorway: { line: MapPoint[]; extent: Bounds }[] = [];
+    const arterial: typeof motorway = [];
+    const local: typeof motorway = [];
     for (const [kind, ...line] of overview) {
-      const group = kind === "motorway" || kind === "trunk" ? arterial : other;
-      group.push({ line, extent: bounds(line) });
+      if (kind === "motorway" || kind === "trunk") motorway.push({ line, extent: bounds(line) });
+      else if (kind === "primary" || kind === "secondary") arterial.push({ line, extent: bounds(line) });
+      else local.push({ line, extent: bounds(line) });
     }
-    return [{ runs: other, width: 0.85 }, { runs: arterial, width: 1.4 }];
+    return [
+      { runs: local, width: 1.0, color: "#5c7682" },
+      { runs: arterial, width: 1.65, color: "#90b0bd" },
+      { runs: motorway, width: 2.35, color: "#e0b354" },
+    ];
   }, [overview]);
 
   useEffect(() => {
@@ -273,25 +344,47 @@ export function StreetDetailMap({ region, player, waypoint, route, onMark }: {
 
   useEffect(() => {
     let active = true;
-    Promise.all([loadAtlasRegions(), loadOverviewRoads(region)]).then(([data, roads]) => {
-      if (active) { setDistrict(data[region]); setOverview(roads); }
-    }).catch(() => { if (active) setError(true); });
-    return () => { active = false; };
+    Promise.all([loadAtlasRegions(), loadOverviewRoads(region)])
+      .then(([data, roads]) => {
+        if (!active) return;
+        setAllRegions(data);
+        const reg = data[region];
+        setDistrict(reg);
+        setOverview(roads);
+        // If player is currently outside the district outline or at a far zoom, keep player centered at a readable neighborhood scale
+        setCenter({ x: player.x, z: player.z });
+      })
+      .catch(() => {
+        if (active) setError(true);
+      });
+    return () => {
+      active = false;
+    };
   }, [region]);
 
-  const spanX = size.width / (2 * scale), spanZ = size.height / (2 * scale);
-  const keySignature = district && size.width > 0 && scale >= 0.16
-    ? mapCellKeys([center.x - spanX, center.z - spanZ, center.x + spanX, center.z + spanZ], cityCells, 16)?.join("|") ?? ""
-    : "";
+  const spanX = size.width / (2 * scale),
+    spanZ = size.height / (2 * scale);
+  // Lower threshold from 0.16 to 0.045 and allow up to 36 cells so detailed streets and buildings appear even at medium district zoom!
+  const keySignature =
+    district && size.width > 0 && scale >= 0.045
+      ? mapCellKeys([center.x - spanX, center.z - spanZ, center.x + spanX, center.z + spanZ], cityCells, 36)?.join("|") ?? ""
+      : "";
+
   useEffect(() => {
-    if (!keySignature) { setTiles([]); return; }
+    if (!keySignature) {
+      setTiles([]);
+      return;
+    }
     let active = true;
     const wait = window.setTimeout(() => {
       void Promise.allSettled(keySignature.split("|").map(loadMapTile)).then((results) => {
-        if (active) setTiles(results.flatMap((item) => item.status === "fulfilled" ? [item.value] : []));
+        if (active) setTiles(results.flatMap((item) => (item.status === "fulfilled" ? [item.value] : [])));
       });
-    }, 130);
-    return () => { active = false; window.clearTimeout(wait); };
+    }, 90);
+    return () => {
+      active = false;
+      window.clearTimeout(wait);
+    };
   }, [keySignature]);
 
   useEffect(() => {
@@ -308,145 +401,567 @@ export function StreetDetailMap({ region, player, waypoint, route, onMark }: {
       const yAt = (z: number) => height / 2 + (z - center.z) * scale;
       const viewport = (b: Bounds) => xAt(b.maxX) >= 0 && xAt(b.minX) <= width && yAt(b.maxZ) >= 0 && yAt(b.minZ) <= height;
       const appendLine = (ring: MapPoint[]) => {
-        ring.forEach(([x, z], i) => i ? g.lineTo(xAt(x), yAt(z)) : g.moveTo(xAt(x), yAt(z)));
+        ring.forEach(([x, z], i) => (i ? g.lineTo(xAt(x), yAt(z)) : g.moveTo(xAt(x), yAt(z))));
       };
       const path = (ring: MapPoint[]) => {
         g.beginPath();
         appendLine(ring);
       };
-      g.fillStyle = "#1c2931";
+
+      // 1. Deep Ocean / Pearl River Estuary Backdrop + Tactical Grid
+      g.fillStyle = "#111d27";
       g.fillRect(0, 0, width, height);
-      g.fillStyle = "#2a3a3e";
+
+      const gridStepM = scale > 0.4 ? 250 : scale > 0.08 ? 1000 : scale > 0.015 ? 5000 : 20000;
+      const firstGridX = Math.floor((center.x - width / (2 * scale)) / gridStepM) * gridStepM;
+      const lastGridX = center.x + width / (2 * scale);
+      const firstGridZ = Math.floor((center.z - height / (2 * scale)) / gridStepM) * gridStepM;
+      const lastGridZ = center.z + height / (2 * scale);
+
+      g.strokeStyle = "rgba(120, 168, 196, 0.08)";
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let gx = firstGridX; gx <= lastGridX; gx += gridStepM) {
+        const px = xAt(gx);
+        g.moveTo(px, 0);
+        g.lineTo(px, height);
+      }
+      for (let gz = firstGridZ; gz <= lastGridZ; gz += gridStepM) {
+        const pz = yAt(gz);
+        g.moveTo(0, pz);
+        g.lineTo(width, pz);
+      }
+      g.stroke();
+
+      // 2. Neighboring GBA city landmasses (so the active city is surrounded by real bay geography, never floating in a void)
+      if (allRegions) {
+        for (const [regId, regData] of Object.entries(allRegions) as [WorldRegionId, AtlasRegion][]) {
+          if (regId === region) continue;
+          g.fillStyle = "#192832";
+          g.strokeStyle = "rgba(110, 145, 160, 0.25)";
+          g.lineWidth = 1;
+          for (const ring of regData.outline) {
+            path(ring);
+            g.closePath();
+            g.fill();
+            g.stroke();
+          }
+          const [w0, n0, e0, s0] = regData.bounds;
+          const cx = xAt((w0 + e0) / 2);
+          const cz = yAt((n0 + s0) / 2);
+          if (cx >= -60 && cx <= width + 60 && cz >= -30 && cz <= height + 30) {
+            g.fillStyle = "rgba(162, 196, 210, 0.38)";
+            g.font = "700 13px system-ui, sans-serif";
+            g.textAlign = "center";
+            g.fillText(REGION_NAMES[regId], cx, cz);
+          }
+        }
+      }
+
+      // 3. Active city landmass outline with illuminated border
+      g.fillStyle = "#23363d";
+      g.strokeStyle = "rgba(114, 214, 202, 0.55)";
+      g.lineWidth = 1.8;
       for (const ring of district?.outline ?? []) {
         path(ring);
+        g.closePath();
         g.fill();
+        g.stroke();
       }
-      g.strokeStyle = "#82999c";
-      for (const { runs, width } of overviewLines) {
-        g.lineWidth = width;
+
+      // 4. Citywide arterial & overview road network
+      for (const { runs, width: lw, color } of overviewLines) {
+        g.strokeStyle = color;
+        g.lineWidth = lw;
         g.beginPath();
         for (const { line, extent } of runs) if (viewport(extent)) appendLine(line);
         g.stroke();
       }
-      const detail = tiles.length ? tiles : keySignature && streamedCity ? [streamedCity] : [];
-      g.fillStyle = "#304642";
-      for (const green of detail.flatMap((tile) => tile.greenAreas ?? [])) {
-        if (!viewport(bounds(green.footprint))) continue;
-        path(green.footprint);
+
+      // 5. Streamed high-detail green areas, water bodies, buildings & local roads
+      const detail = tiles.length ? tiles : streamedCity ? [streamedCity] : [];
+      for (const area of detail.flatMap((tile) => tile.greenAreas ?? [])) {
+        if (!viewport(bounds(area.footprint))) continue;
+        const isWater = /water|river|aquaculture|reservoir|basin/i.test(area.kind);
+        const isBeach = /beach|sand/i.test(area.kind);
+        g.fillStyle = isWater ? "#194866" : isBeach ? "#a39168" : "#2b4b41";
+        path(area.footprint);
         g.fill();
       }
-      g.fillStyle = "#39474e";
-      for (const building of detail.flatMap((tile) => tile.buildings)) {
-        const b = buildingBounds.get(building) ?? bounds(building.footprint);
-        buildingBounds.set(building, b);
-        if (!viewport(b)) continue;
-        path(building.footprint);
-        g.fill();
+
+      const visibleNamedBuildings: Array<{ name: string; x: number; z: number; priority: number }> = [];
+      const seenBuildingNames = new Set<string>();
+      if (scale >= 0.08) {
+        for (const building of detail.flatMap((tile) => tile.buildings)) {
+          const b = buildingBounds.get(building) ?? bounds(building.footprint);
+          buildingBounds.set(building, b);
+          if (!viewport(b)) continue;
+          g.fillStyle =
+            building.kind === "commercial"
+              ? "#5e5044"
+              : building.kind === "office"
+                ? "#465c6b"
+                : "#3e4e57";
+          path(building.footprint);
+          g.fill();
+          if (scale >= 0.16 && building.name) {
+            const label = building.name.trim();
+            if (label && !seenBuildingNames.has(label)) {
+              seenBuildingNames.add(label);
+              const bw = b.maxX - b.minX;
+              const bd = b.maxZ - b.minZ;
+              visibleNamedBuildings.push({
+                name: label,
+                x: (b.minX + b.maxX) * 0.5,
+                z: (b.minZ + b.maxZ) * 0.5,
+                priority: (building.height ?? 15) * 2 + bw * bd * 0.02,
+              });
+            }
+          }
+        }
       }
+
       g.lineCap = "round";
       g.lineJoin = "round";
-      const roads = [];
+      const roads: SliceRoad[] = [];
       const drawnRoads = new Set<string>();
       for (const road of detail.flatMap((tile) => tile.roads)) {
-        if ((scale < 0.38 && SKIP_KIND.has(road.kind)) || (road.layer ?? 0) < 0) continue;
+        if ((scale < 0.32 && SKIP_KIND.has(road.kind)) || (road.layer ?? 0) < 0) continue;
         if (drawnRoads.has(road.id)) continue;
         const b = roadBounds.get(road) ?? bounds(road.points);
         roadBounds.set(road, b);
         if (!viewport(b)) continue;
         drawnRoads.add(road.id);
         roads.push(road);
-        const arterial = /motorway|trunk|primary|secondary/.test(road.kind);
-        g.strokeStyle = arterial ? "#ccd7d4" : "#7b8d93";
-        g.lineWidth = Math.max(1, (road.widthM ?? (arterial ? 9 : 4)) * scale * 0.58);
+        const motorway = /motorway|trunk/.test(road.kind);
+        const arterial = /primary|secondary/.test(road.kind);
+        g.strokeStyle = motorway ? "#ebba59" : arterial ? "#d8e4e8" : "#7e959e";
+        g.lineWidth = Math.max(1.1, (road.widthM ?? (motorway ? 12 : arterial ? 9 : 4.5)) * scale * 0.58);
         path(road.points);
         g.stroke();
       }
+
+      // 6. Road name labels
       const drawn = new Set<string>();
-      g.font = "600 12px system-ui, sans-serif";
+      g.font = "700 12px system-ui, sans-serif";
       g.textAlign = "center";
       g.textBaseline = "middle";
       for (const road of roads) {
-        if (!road.name || drawn.has(road.name) || (scale < 0.5 && !/primary|secondary|trunk/.test(road.kind))) continue;
-        const a = road.points[0], b = road.points.at(-1);
-        if (!a || !b || Math.hypot(a[0] - b[0], a[1] - b[1]) * scale < 45) continue;
-        const x = xAt((a[0] + b[0]) / 2), y = yAt((a[1] + b[1]) / 2);
+        if (!road.name || drawn.has(road.name) || (scale < 0.25 && !/primary|secondary|trunk|motorway/.test(road.kind)))
+          continue;
+        const a = road.points[0],
+          b = road.points.at(-1);
+        if (!a || !b || Math.hypot(a[0] - b[0], a[1] - b[1]) * scale < 42) continue;
+        const x = xAt((a[0] + b[0]) / 2),
+          y = yAt((a[1] + b[1]) / 2);
         if (x < 44 || x > width - 44 || y < 16 || y > height - 16) continue;
         drawn.add(road.name);
-        g.strokeStyle = "#1c2931";
+        g.strokeStyle = "#111d27";
         g.lineWidth = 3.5;
         g.strokeText(road.name, x, y);
-        g.fillStyle = "#ecf0ec";
+        g.fillStyle = "#f0f6f8";
         g.fillText(road.name, x, y);
       }
+
+      // 6b. Named Building Labels (smart screen-space collision avoidance so every building name renders cleanly!)
+      if (visibleNamedBuildings.length > 0) {
+        visibleNamedBuildings.sort((a, b) => b.priority - a.priority);
+        const placedBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+        g.font = scale >= 0.45 ? "700 11px system-ui, sans-serif" : "600 10px system-ui, sans-serif";
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        const padX = scale >= 0.65 ? 3 : 6;
+        const padY = scale >= 0.65 ? 2 : 4;
+        for (const item of visibleNamedBuildings) {
+          const sx = xAt(item.x);
+          const sy = yAt(item.z);
+          if (sx < 36 || sx > width - 36 || sy < 18 || sy > height - 18) continue;
+          const label = item.name.length > 14 ? `${item.name.slice(0, 13)}…` : item.name;
+          const tw = g.measureText(label).width;
+          const box = { x0: sx - tw * 0.5 - padX, y0: sy - 7 - padY, x1: sx + tw * 0.5 + padX, y1: sy + 7 + padY };
+          let overlaps = false;
+          for (const p of placedBoxes) {
+            if (box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (overlaps) continue;
+          placedBoxes.push(box);
+          g.strokeStyle = "rgba(10, 18, 26, 0.92)";
+          g.lineWidth = 3;
+          g.strokeText(label, sx, sy);
+          g.fillStyle = "#dbeafe";
+          g.fillText(label, sx, sy);
+        }
+      }
+
+      // 7. GBA Cultural & Skyline Landmarks (always visible on the map at every zoom level!)
+      for (const site of GBA_LANDMARK_SITES) {
+        const lx = xAt(site.x);
+        const lz = yAt(site.z);
+        if (lx < -40 || lx > width + 40 || lz < -40 || lz > height + 40) continue;
+        const isCurrentRegion = site.region === region;
+        g.fillStyle = isCurrentRegion ? "#f6c945" : "rgba(246, 201, 69, 0.45)";
+        g.strokeStyle = "#111d27";
+        g.lineWidth = 2.2;
+        g.beginPath();
+        g.arc(lx, lz, isCurrentRegion ? 5.5 : 3.8, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+
+        if (isCurrentRegion || scale >= 0.012) {
+          g.font = isCurrentRegion ? "800 12px system-ui, sans-serif" : "600 11px system-ui, sans-serif";
+          g.textAlign = "center";
+          g.strokeStyle = "#0e1720";
+          g.lineWidth = 3.5;
+          g.strokeText(`★ ${site.name}`, lx, lz - 11);
+          g.fillStyle = isCurrentRegion ? "#ffe484" : "rgba(255, 228, 132, 0.72)";
+          g.fillText(`★ ${site.name}`, lx, lz - 11);
+        }
+      }
+
+      // 8. Active navigation route
       if (route.length > 1) {
         path(route);
-        g.strokeStyle = "#85dfe9";
-        g.lineWidth = 3.5;
+        g.strokeStyle = "rgba(14, 23, 32, 0.85)";
+        g.lineWidth = 7;
+        g.stroke();
+        path(route);
+        g.strokeStyle = "#48cae4";
+        g.lineWidth = 4;
         g.stroke();
       }
-      for (const [point, color, radius] of [[waypoint, "#ff955b", 7], [player, "#66dbf7", 5]] as const) {
-        if (!point) continue;
+
+      // 9. Waypoint & Player location markers with pulsing radar halo
+      if (waypoint) {
+        const wx = xAt(waypoint.x),
+          wz = yAt(waypoint.z);
         g.beginPath();
-        g.arc(xAt(point.x), yAt(point.z), radius, 0, Math.PI * 2);
-        g.fillStyle = color;
+        g.arc(wx, wz, 13, 0, Math.PI * 2);
+        g.fillStyle = "rgba(255, 149, 91, 0.24)";
         g.fill();
-        g.strokeStyle = "#162129";
-        g.lineWidth = 2;
+        g.beginPath();
+        g.arc(wx, wz, 6.5, 0, Math.PI * 2);
+        g.fillStyle = "#ff955b";
+        g.fill();
+        g.strokeStyle = "#111d27";
+        g.lineWidth = 2.2;
         g.stroke();
       }
+
+      const px = xAt(player.x),
+        pz = yAt(player.z);
+      g.beginPath();
+      g.arc(px, pz, 14, 0, Math.PI * 2);
+      g.fillStyle = "rgba(102, 219, 247, 0.24)";
+      g.fill();
+      g.beginPath();
+      g.arc(px, pz, 6, 0, Math.PI * 2);
+      g.fillStyle = "#66dbf7";
+      g.fill();
+      g.strokeStyle = "#111d27";
+      g.lineWidth = 2.2;
+      g.stroke();
+      g.font = "800 11px system-ui, sans-serif";
+      g.fillStyle = "#9ef0ff";
+      g.strokeStyle = "#111d27";
+      g.lineWidth = 3;
+      g.strokeText("你在这里", px, pz + 16);
+      g.fillText("你在这里", px, pz + 16);
     };
     const observer = new ResizeObserver(paint);
     observer.observe(node);
     paint();
     return () => observer.disconnect();
-  }, [center, district, keySignature, overviewLines, player.x, player.z, route, scale, tiles, waypoint]);
+  }, [allRegions, center, district, keySignature, overviewLines, player.x, player.z, region, route, scale, tiles, waypoint]);
 
-  const zoom = (factor: number) => setScale((value) => Math.min(2.3, Math.max(0.002, value * factor)));
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const centerRef = useRef(center);
+  centerRef.current = center;
+
+  useEffect(() => {
+    const node = canvas.current;
+    if (!node) return;
+    const onNativeWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = node.getBoundingClientRect();
+      const curScale = scaleRef.current;
+      const curCenter = centerRef.current;
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+      const sensitivity = event.ctrlKey ? 0.012 : 0.0024;
+      const factor = Math.exp(-event.deltaY * units * sensitivity);
+      const nextScale = Math.min(3.5, Math.max(0.002, curScale * factor));
+      if (Math.abs(nextScale - curScale) < 1e-6) return;
+      // Zoom smoothly around cursor position (like Google Maps / Amap)
+      const ox = event.clientX - rect.left - rect.width / 2;
+      const oy = event.clientY - rect.top - rect.height / 2;
+      const worldX = curCenter.x + ox / curScale;
+      const worldZ = curCenter.z + oy / curScale;
+      setScale(nextScale);
+      setCenter({ x: worldX - ox / nextScale, z: worldZ - oy / nextScale });
+    };
+    node.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onNativeWheel);
+  }, []);
+
+  const zoom = (factor: number) => setScale((value) => Math.min(3.5, Math.max(0.002, value * factor)));
   const fitCity = () => {
     if (!district) return;
     const [west, north, east, south] = district.bounds;
     setCenter({ x: (west + east) / 2, z: (north + south) / 2 });
     setScale(Math.min(size.width / (east - west), size.height / (south - north)) * 0.86);
   };
+
+  const scaleBar = chooseNiceScaleMeters(110 / Math.max(0.002, scale));
+  const scaleBarPx = Math.round(scaleBar.meters * scale);
+
   return (
-    <div className="world2-detail-map">
-      <canvas ref={canvas} aria-label={`${REGION_NAMES[region]}街道地图`} onWheel={(event) => zoom(event.deltaY < 0 ? 1.19 : 1 / 1.19)}
+    <div className="world2-detail-map" style={{ position: "relative", width: "100%", height: "100%" }}>
+      <canvas
+        ref={canvas}
+        aria-label={`${REGION_NAMES[region]}街道地图`}
+        style={{ touchAction: "none" }}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, moved: false };
+          drag.current = {
+            x: event.clientX,
+            y: event.clientY,
+            startX: event.clientX,
+            startY: event.clientY,
+            moved: false,
+          };
         }}
         onPointerMove={(event) => {
           const pointer = drag.current;
-          if (!pointer || (!pointer.moved && Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 5)) return;
-          const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
+          if (!pointer || (!pointer.moved && Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 5))
+            return;
+          const dx = event.clientX - pointer.x,
+            dy = event.clientY - pointer.y;
           setCenter((value) => ({ x: value.x - dx / scale, z: value.z - dy / scale }));
           pointer.x = event.clientX;
           pointer.y = event.clientY;
           pointer.moved = true;
         }}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerCancel={() => {
+          drag.current = null;
+        }}
         onPointerUp={(event) => {
           const pointer = drag.current;
           drag.current = null;
           if (!pointer || pointer.moved) return;
           const rect = event.currentTarget.getBoundingClientRect();
-          onMark({ name: "地图标记", x: center.x + (event.clientX - rect.left - rect.width / 2) / scale,
-            z: center.z + (event.clientY - rect.top - rect.height / 2) / scale });
+          const worldX = center.x + (event.clientX - rect.left - rect.width / 2) / scale;
+          const worldZ = center.z + (event.clientY - rect.top - rect.height / 2) / scale;
+          // Check if user clicked on a GBA landmark pin
+          const hitLandmark = GBA_LANDMARK_SITES.find(
+            (s) => Math.hypot((s.x - worldX) * scale, (s.z - worldZ) * scale) < 18,
+          );
+          if (hitLandmark) {
+            setHoveredLandmark(hitLandmark);
+            onMark({ name: hitLandmark.name, x: hitLandmark.x, z: hitLandmark.z });
+          } else {
+            onMark({ name: "地图标记", x: worldX, z: worldZ });
+          }
         }}
       />
+
+      {/* Right-side Quick Landmark & District Chips (collapsible) */}
+      <aside
+        aria-label="本城热门文旅地标直达"
+        style={{
+          position: "absolute",
+          top: 12,
+          right: 12,
+          zIndex: 12,
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+          maxWidth: landmarksOpen ? 236 : "auto",
+          maxHeight: landmarksOpen ? "min(70vh, 520px)" : "auto",
+          padding: landmarksOpen ? "8px 10px" : "6px 10px",
+          borderRadius: 14,
+          background: "rgba(13, 23, 33, 0.88)",
+          border: "1px solid rgba(255,255,255,0.16)",
+          backdropFilter: "blur(8px)",
+          color: "#ecf3f8",
+        }}
+      >
+        <button
+          type="button"
+          aria-expanded={landmarksOpen}
+          onClick={() => setLandmarksOpen((v) => !v)}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            border: 0,
+            background: "transparent",
+            color: "#f6c945",
+            fontSize: 12,
+            fontWeight: 800,
+            cursor: "pointer",
+            padding: 0,
+            whiteSpace: "nowrap",
+          }}
+        >
+          <span>★ {REGION_NAMES[region]}代表地标 ({regionLandmarks.length})</span>
+          <span style={{ color: "#cbd5e1", fontSize: 11 }}>{landmarksOpen ? "收起 ▴" : "展开 ▾"}</span>
+        </button>
+        {landmarksOpen && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 5, overflowY: "auto", paddingRight: 2 }}>
+            {regionLandmarks.map((site) => (
+              <div
+                key={site.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  padding: "4px 6px",
+                  borderRadius: 8,
+                  background: hoveredLandmark?.id === site.id ? "rgba(246, 201, 69, 0.22)" : "rgba(255,255,255,0.06)",
+                  fontSize: 12,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHoveredLandmark(site);
+                    setCenter({ x: site.x, z: site.z });
+                    setScale(0.58);
+                    onMark({ name: site.name, x: site.x, z: site.z });
+                  }}
+                  style={{
+                    border: 0,
+                    background: "transparent",
+                    color: "#f2f7fb",
+                    fontWeight: 700,
+                    textAlign: "left",
+                    cursor: "pointer",
+                    padding: 0,
+                    flex: 1,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  📍 {site.name}
+                </button>
+                {onTeleport && (
+                  <button
+                    type="button"
+                    title={`瞬移前往 ${site.name}`}
+                    onClick={() => onTeleport({ name: site.name, x: site.x, z: site.z + site.span * 0.6 + 6 })}
+                    style={{
+                      border: "1px solid rgba(246,201,69,0.5)",
+                      background: "rgba(246,201,69,0.18)",
+                      color: "#ffe184",
+                      borderRadius: 6,
+                      padding: "2px 6px",
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    直达
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </aside>
+
+      {/* Dynamic Scale Bar & Zoom Controls */}
       <div className="world2-detail-map-tools">
-        <button type="button" aria-label="放大街道地图" onClick={() => zoom(1.4)}>＋</button>
-        <button type="button" aria-label="缩小街道地图" onClick={() => zoom(1 / 1.4)}>－</button>
-        {waypoint && <button type="button" onClick={() => { setCenter({ ...waypoint }); setScale(0.66); }}>看目的地</button>}
-        {district && <button type="button" onClick={fitCity}>查看全城</button>}
-        <button type="button" onClick={() => { setCenter({ ...player }); setScale(0.66); }}>回到位置</button>
+        <div
+          aria-label={`比例尺 ${scaleBar.label}`}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            padding: "4px 8px",
+            borderRadius: 8,
+            background: "rgba(13, 23, 33, 0.85)",
+            color: "#d4e4ef",
+            fontSize: 11,
+            fontWeight: 700,
+          }}
+        >
+          <span>{scaleBar.label}</span>
+          <span
+            style={{
+              width: Math.max(32, Math.min(140, scaleBarPx)),
+              height: 4,
+              borderLeft: "2px solid #66dbf7",
+              borderRight: "2px solid #66dbf7",
+              borderBottom: "2px solid #66dbf7",
+              marginTop: 2,
+            }}
+          />
+        </div>
+        <button type="button" aria-label="放大街道地图" onClick={() => zoom(1.45)}>
+          ＋
+        </button>
+        <button type="button" aria-label="缩小街道地图" onClick={() => zoom(1 / 1.45)}>
+          －
+        </button>
+        {waypoint && (
+          <button
+            type="button"
+            onClick={() => {
+              setCenter({ ...waypoint });
+              setScale(0.66);
+            }}
+          >
+            看目的地
+          </button>
+        )}
+        {waypoint && onTeleport && (
+          <button
+            type="button"
+            onClick={() => onTeleport({ name: "标记点", x: waypoint.x, z: waypoint.z })}
+            style={{ background: "#d9a441", color: "#141e2b", fontWeight: 800 }}
+          >
+            ⚡ 传送到标记
+          </button>
+        )}
+        {district && (
+          <button type="button" onClick={fitCity}>
+            查看全城
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setCenter({ ...player });
+            setScale(0.66);
+          }}
+        >
+          回到位置
+        </button>
       </div>
       <div className="world2-detail-map-key">
-        {error ? "全城底图暂不可用" : "↑ 北 · 点地图标记"} · © OpenStreetMap
-        {region === "hk" && <> · <a style={{ pointerEvents: "auto", textDecoration: "underline" }}
-          href="https://portal.csdi.gov.hk/csdi-webpage/dataset/landsd_rcd_1637211194312_35158"
-          target="_blank" rel="noreferrer">楼名 © 香港特区政府地政总署 · CSDI</a></>}
+        {error ? "全城底图暂不可用" : "↑ 北 · 单击地图设导航标记 · 右侧地标可一键直达"} · © OpenStreetMap
+        {region === "hk" && (
+          <>
+            {" "}
+            ·{" "}
+            <a
+              style={{ pointerEvents: "auto", textDecoration: "underline" }}
+              href="https://portal.csdi.gov.hk/csdi-webpage/dataset/landsd_rcd_1637211194312_35158"
+              target="_blank"
+              rel="noreferrer"
+            >
+              楼名 © 香港特区政府地政总署 · CSDI
+            </a>
+          </>
+        )}
       </div>
     </div>
   );

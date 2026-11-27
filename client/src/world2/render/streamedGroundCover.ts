@@ -6,6 +6,7 @@ import { areaGeometry, groundCoverElevation } from "./streetscape";
 import { coverKind, surfaceCanvas } from "./surfaceKit";
 import { makeWaterSurface } from "./waterSurface";
 import { buildLakeShelf } from "./shoreGeometry";
+import { attachTidewaterGrassShader } from "./tidewaterGrass";
 
 /** OSM land cover for the currently resident full-detail city cell. */
 export interface StreamedGroundCover {
@@ -52,14 +53,16 @@ export function createStreamedGroundCover(
     const key = pitch ? "pitch" : kind === "garden_seating" ? "terracotta" : surfaceKey ?? (kind === "beach" ? "beach" : /sand|bare_rock|scree/i.test(kind) ? "sand" : /wetland|mud/i.test(kind) ? "marsh" : /flowerbed|flower/i.test(kind) ? "flowerbed" : /scrub|shrub|heath/i.test(kind) ? "scrub" : /wood|forest|nature_reserve/i.test(kind) ? "forest" : /garden|park|grass|meadow|orchard|allotment|common|golf_course|cemetery|recreation_ground|village_green/i.test(kind) ? "green" : kind === "residential_court" ? "paving" : kind === "parking" || kind === "pedestrian_area" ? "concrete" : "land");
     let material = materials.get(key);
     if (!material) {
+      const ck = coverKind(key);
       material = new THREE.MeshStandardMaterial({
-          // Muted, realistic land-cover colours avoid turning a large OSM
-          // polygon into a saturated green or yellow sheet at street height.
           color: 0xffffff,
-          map: surfaceCanvas(coverKind(key)),
-          roughness: 1,
+          map: surfaceCanvas(ck),
+          roughness: 0.92,
           side: THREE.DoubleSide,
         });
+      if (ck === "grass" || ck === "forest") {
+        attachTidewaterGrassShader(material, ck === "forest" ? "forest" : key === "scrub" || key === "marsh" ? "scrub" : "meadow");
+      }
       materials.set(key, material);
     }
     return material;

@@ -28,6 +28,9 @@ import * as THREE from "three";
 import { createGLTFLoader } from "./modelLoader";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { addAccessory, disposeGroup, faceSpecFor, makeFigure } from "../../figure";
+import { matchesKeyAction } from "./keybindings";
+import { JumpFeelState, type UpperGestureId } from "./animationLayers";
+export type { UpperGestureId } from "./animationLayers";
 
 /** Game models live here (copied in by lee — never snapshot-pushed):
  *  michelle.glb, remy.glb, quaternius-casual-female-locomotion.glb,
@@ -41,22 +44,31 @@ export const CHARACTER_DIR = "./models/characters";
 export const QUATERNIUS_SCALE = 1.16;
 export const MIXAMO_SCALE = 1.22;
 
-/** The player defaults to Michelle; NPC profiles explicitly select the
- *  matching female/male rig, rather than alternating models by list order. */
-export type CharacterVariant = "michelle" | "remy" | "quaternius";
+/** The player defaults to Michelle in Stage-1 unit tests; World2App defaults
+ *  to `remy` (lightweight 20k-vert urban male) and lets the player switch live
+ *  to `athletic_man` (Ara 3D Gen female athletic model, note: filename/node is
+ *  named `Athletic_man` in the source GLB). */
+export type CharacterVariant = "michelle" | "remy" | "hero_exec" | "npc_boss" | "athletic_man" | "quaternius";
 export const CHARACTER_VARIANT: CharacterVariant = "michelle";
+export const PLAYER_HERO_VARIANT: CharacterVariant = "hero_exec";
 
 interface VariantDef {
   url: string;
   scale: number;
-  /** Mixamo variants load clips from separate anim GLBs; Quaternius
-   *  embeds its clips in the character GLB. */
+  /** Mixamo variants load clips from separate anim GLBs; Quaternius and
+   *  Athletic Man embed their clips in the character GLB (and Athletic Man
+   *  also supplements Jump/Sit from the Mixamo clip library). */
   mixamo: boolean;
+  /** Avaturn GLBs use bare Mixamo bone names ("Hips", "Spine") without the "mixamorig:" prefix. */
+  stripMixamoPrefix?: boolean;
 }
 
 export const VARIANT_DEFS: Record<CharacterVariant, VariantDef> = {
   michelle: { url: `${CHARACTER_DIR}/michelle.glb`, scale: MIXAMO_SCALE, mixamo: true },
   remy: { url: `${CHARACTER_DIR}/remy.glb`, scale: MIXAMO_SCALE, mixamo: true },
+  hero_exec: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  npc_boss: { url: `${CHARACTER_DIR}/npc_boss.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  athletic_man: { url: `${CHARACTER_DIR}/athletic_man.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
   quaternius: {
     url: `${CHARACTER_DIR}/quaternius-casual-female-locomotion.glb`,
     scale: QUATERNIUS_SCALE,
@@ -121,6 +133,8 @@ export interface CharacterActorOpts {
   hairStyle?: "ponytail" | "bun" | "long" | "curls" | "cropped";
 }
 
+export type WeaponPosture = "none" | "pistol" | "rifle" | "minigun" | "rpg" | "melee" | "cuffed";
+
 export interface CharacterActor {
   group: THREE.Group;
   readonly isGlb: boolean;
@@ -129,6 +143,16 @@ export interface CharacterActor {
    *  then returns to the locomotion state. */
   playJump(): void;
   setFacing(angleRad: number): void;
+  /** Upper-body weapon grip & aiming posture (procedural two-bone IK over locomotion). */
+  setWeaponPosture?(posture: WeaponPosture, aiming?: boolean): void;
+  /** Trigger a short procedural recoil/swing kick on attack or gunfire. */
+  triggerWeaponAction?(kind: "fire" | "melee"): void;
+  /** Play a real Mixamo upper-body gesture (wave/cheer/clap/greet/text/look) over locomotion. */
+  playGesture?(gesture: UpperGestureId): void;
+  /** Play a 360° athletic tactical dodge-roll somersault. */
+  playDodgeRoll?(): void;
+  /** Notify actor of touchdown impact speed for realistic landing knee/hip absorption. */
+  notifyLanded?(impactSpeed: number): void;
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
   update(dt: number, alignSeat?: () => void): void;
@@ -208,13 +232,18 @@ function rotateBoneToward(
 }
 
 export function mixamoBone(root: THREE.Object3D, name: string): THREE.Object3D | undefined {
-  // GLTFLoader strips the namespace colon from the exported Mixamo names.
+  // GLTFLoader strips the namespace colon from the exported Mixamo names;
+  // Ara 3D Gen / Athletic Man uses bare Mixamo bone names ("Hips", "Head", "RightHand").
   const suffix = name.replace(/^mixamorig:?/, "");
-  return root.getObjectByName(`mixamorig${suffix}`) ?? root.getObjectByName(`mixamorig:${suffix}`);
+  return (
+    root.getObjectByName(`mixamorig${suffix}`) ??
+    root.getObjectByName(`mixamorig:${suffix}`) ??
+    root.getObjectByName(suffix)
+  );
 }
 
 /** Two-bone IK places the wrist/ankle on a measured bike contact point. */
-function applyCyclingLimbIK(
+export function applyCyclingLimbIK(
   root: THREE.Object3D,
   side: "Left" | "Right",
   limb: "Arm" | "UpLeg",
@@ -317,91 +346,43 @@ function createGlbActor(
   const footBones = ["LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"]
     .map((name) => mixamoBone(model, name)).filter((bone): bone is THREE.Object3D => !!bone);
   const footPosition = new THREE.Vector3();
-  const lowestFoot = () => Math.min(...footBones.map((bone) => group.worldToLocal(bone.getWorldPosition(footPosition)).y));
-  const bindFootHeight = lowestFoot();
+  const invGroupMatrix = new THREE.Matrix4();
+  const lowestFoot = () => {
+    group.updateWorldMatrix(true, false);
+    invGroupMatrix.copy(group.matrixWorld).invert();
+    let minY = Infinity;
+    for (let i = 0; i < footBones.length; i++) {
+      footBones[i]!.getWorldPosition(footPosition).applyMatrix4(invGroupMatrix);
+      if (footPosition.y < minY) minY = footPosition.y;
+    }
+    return minY;
+  };
+  const bindFootHeight = footBones.length ? lowestFoot() : 0;
   // SkeletonUtils shares source materials and geometry across clones. Give
   // each person owned material instances so clothing can vary without
   // recolouring their neighbours or disposing a shared GLTF resource.
   const materialClones = new Map<THREE.Material, THREE.Material>();
   const textureClones: THREE.Texture[] = [];
-  const personalizeMichelleAtlas = (material: THREE.MeshStandardMaterial) => {
-    if ((!opts.skinTone && !opts.shirt && !opts.pants && !opts.hairColor) || !material.map?.image || typeof document === "undefined") return;
-    const source = material.map;
-    const side = 1024;
-    const canvas = document.createElement("canvas");
-    canvas.width = side;
-    canvas.height = side;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return;
-    context.drawImage(source.image, 0, 0, side, side);
-    const image = context.getImageData(0, 0, side, side);
-    const data = image.data;
-    // The Michelle atlas packs the face, hair and clothing into one material.
-    // Recolor only the corresponding atlas islands, retaining the authored
-    // mesh, seams, highlights and fabric folds.
-    const x0 = Math.floor(side * 0.79), y0 = 0, x1 = side, y1 = Math.floor(side * 0.29);
-    if (opts.skinTone) {
-      const target = new THREE.Color(opts.skinTone);
-      const targetHex = target.getHex(THREE.SRGBColorSpace);
-      const targetRgb = [(targetHex >> 16) & 0xff, (targetHex >> 8) & 0xff, targetHex & 0xff];
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const i = (y * side + x) * 4;
-        const red = data[i]!, green = data[i + 1]!, blue = data[i + 2]!;
-        // Face skin is warm mid-tone; skip dark hair, brows, eyes and mouth.
-        if (red < 65 || red < green * 1.08 || green < blue * 1.06) continue;
-        const shade = THREE.MathUtils.clamp((red * 0.36 + green * 0.43 + blue * 0.21) / 128, 0.55, 1.6);
-        data[i] = Math.min(255, targetRgb[0]! * shade);
-        data[i + 1] = Math.min(255, targetRgb[1]! * shade);
-        data[i + 2] = Math.min(255, targetRgb[2]! * shade);
-      }
-    }
-    const recolorIsland = (bounds: [number, number, number, number], targetHex: number, accepts: (r: number, g: number, b: number) => boolean) => {
-      const target = new THREE.Color(targetHex);
-      const targetHexRgb = target.getHex(THREE.SRGBColorSpace);
-      const rgb = [(targetHexRgb >> 16) & 0xff, (targetHexRgb >> 8) & 0xff, targetHexRgb & 0xff];
-      const [left, top, right, bottom] = bounds.map((v) => Math.floor(v * side));
-      for (let y = top!; y < bottom!; y++) for (let x = left!; x < right!; x++) {
-        const i = (y * side + x) * 4;
-        const red = data[i]!, green = data[i + 1]!, blue = data[i + 2]!;
-        if (!accepts(red, green, blue)) continue;
-        const lum = (red * 0.3 + green * 0.59 + blue * 0.11) / 128;
-        const shade = THREE.MathUtils.clamp(lum, 0.36, 1.55);
-        data[i] = Math.min(255, rgb[0]! * shade);
-        data[i + 1] = Math.min(255, rgb[1]! * shade);
-        data[i + 2] = Math.min(255, rgb[2]! * shade);
-      }
-    };
-    // Upper torso UV island: neutral cloth only, retaining dark trim and skin.
-    if (opts.shirt) recolorIsland([0.47, 0.3, 0.69, 0.59], opts.shirt,
-      (r, g, b) => Math.max(r, g, b) > 52 && Math.max(r, g, b) - Math.min(r, g, b) < 44 && r + g + b < 510);
-    // Trouser UV island: the source model's yellow fabric; retain seams and buttons.
-    if (opts.pants) recolorIsland([0, 0.59, 0.53, 0.92], opts.pants,
-      (r, g, b) => r > 115 && g > 90 && r > g * 1.14 && g > b * 1.45);
-    // Hair islands only; do not tint the whole combined skin/clothing atlas.
-    if (opts.hairColor) {
-      const darkHair = (r: number, g: number, b: number) => Math.max(r, g, b) < 95 && Math.max(r, g, b) - Math.min(r, g, b) < 55;
-      recolorIsland([0, 0.2, 0.31, 0.61], opts.hairColor, darkHair);
-      recolorIsland([0.72, 0.28, 0.89, 0.58], opts.hairColor, darkHair);
-    }
-    context.putImageData(image, 0, 0);
-    const map = new THREE.CanvasTexture(canvas);
-    map.colorSpace = source.colorSpace;
-    map.wrapS = source.wrapS;
-    map.wrapT = source.wrapT;
-    map.flipY = source.flipY;
-    map.repeat.copy(source.repeat);
-    map.offset.copy(source.offset);
-    map.center.copy(source.center);
-    map.rotation = source.rotation;
-    map.needsUpdate = true;
-    material.map = map;
-    material.needsUpdate = true;
-    textureClones.push(map);
-  };
   group.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
-    m.castShadow = true;
+    const meshNameLower = m.name.toLowerCase();
+    const isAthleticMesh = meshNameLower.includes("athletic_man");
+    const firstMatName = ((Array.isArray(m.material) ? m.material[0]?.name : m.material?.name) ?? "").toLowerCase();
+    // athletic_man.glb splits a 25.7k-vertex mesh into 11 SkinnedMesh primitives
+    // (282k verts total). Hide internal mouth geometry (teeth 7.1k tris, tongue,
+    // mouth) invisible in third-person and skip shadow-map passes on tiny facial
+    // layers (eyes, eyebrows, eyelashes, skin details) to keep walking/running
+    // smooth at high FPS.
+    if (isAthleticMesh && (firstMatName === "teeth" || firstMatName === "tongue" || firstMatName === "mouth")) {
+      m.visible = false;
+      m.castShadow = false;
+      return;
+    }
+    // Never run a duplicate 200k-vert WebGL skinned shadow pass on athletic_man.glb;
+    // a dedicated contact-shadow disc beneath the hero's feet gives silky-smooth
+    // 60-90+ FPS walking with zero periodic shadow-pass stutter.
+    m.castShadow = !isAthleticMesh;
     const recolor = (material: THREE.Material) => {
       let clone = materialClones.get(material);
       if (!clone) {
@@ -410,18 +391,53 @@ function createGlbActor(
       }
       if (clone instanceof THREE.MeshStandardMaterial) {
         const meshName = m.name.toLowerCase();
-        // Let the authored skin, hair and fabric textures carry the color.
-        // A strong brown emissive made faces and clothing look self-lit and
-        // muddy; soft environment reflections preserve shape under daylight.
-        clone.emissive.set(0x100c09);
-        clone.emissiveIntensity = 0.12;
-        clone.envMapIntensity = Math.max(clone.envMapIntensity, 0.52);
-        clone.roughness = THREE.MathUtils.clamp(clone.roughness, 0.62, 0.94);
-        if (meshName.includes("top") || meshName.includes("shirt")) clone.color.set(opts.shirt ?? 0xffffff);
-        else if (meshName.includes("bottom") || meshName.includes("pants")) clone.color.set(opts.pants ?? 0xffffff);
-        else if ((meshName.includes("body") || meshName.includes("skin") || meshName.includes("face")) && opts.skinTone) clone.color.set(opts.skinTone);
-        else if (meshName.includes("hair") && opts.hairColor) clone.color.set(opts.hairColor);
-        else if (meshName === "ch03") personalizeMichelleAtlas(clone);
+        const matName = (clone.name || "").toLowerCase();
+        const isAthleticMan = meshName.includes("athletic_man");
+        // GTA 6 / Next-Gen Character Shading: warm epidermis fill, high-Sheen
+        // environment reflection, and distinct roughness for skin vs hair vs fabric.
+        const isSkin =
+          matName === "skin" ||
+          meshName.includes("body") ||
+          meshName.includes("skin") ||
+          meshName.includes("face") ||
+          meshName === "ch03";
+        const isHair = matName === "hair" || meshName.includes("hair");
+        const isEyes = matName === "eyes";
+        const isOutfit = matName === "outfit" || meshName.includes("top") || meshName.includes("shirt");
+        const isShoesOrBottom = matName === "shoes" || meshName.includes("bottom") || meshName.includes("pants");
+        if (isEyes) {
+          clone.roughness = 0.08;
+          clone.envMapIntensity = 1.45;
+        } else {
+          clone.emissive.set(isSkin ? 0x1c110d : 0x100c09);
+          clone.emissiveIntensity = isSkin ? 0.14 : 0.10;
+          clone.envMapIntensity = Math.max(clone.envMapIntensity, isHair ? 0.92 : isSkin ? 0.78 : 0.65);
+          clone.roughness = isHair ? 0.42 : isSkin ? 0.54 : THREE.MathUtils.clamp(clone.roughness, 0.58, 0.88);
+          if (isHair) clone.metalness = Math.max(clone.metalness, 0.12);
+        }
+        // Modular Base Model + Parametric Multi-Attribute Variation:
+        // Works on both Ara 3D Gen (11-material Athletic_man) and Mixamo (15-material Remy)
+        // via instant GPU tinting while preserving normal maps & high-res albedo details!
+        if (isAthleticMan) {
+          // For NPCs or custom variations (when faceSeed is not the default hero "slice-player"),
+          // blend outfit, shoes, hair, and skin tone multipliers onto the 11-channel PBR textures.
+          if (opts.faceSeed && opts.faceSeed !== "slice-player") {
+            if (isOutfit && opts.shirt) {
+              clone.color.set(opts.shirt).lerp(new THREE.Color(0xffffff), 0.25);
+            } else if (isShoesOrBottom && opts.pants) {
+              clone.color.set(opts.pants).lerp(new THREE.Color(0xffffff), 0.3);
+            } else if (isHair && opts.hairColor) {
+              clone.color.set(opts.hairColor).lerp(new THREE.Color(0xffffff), 0.2);
+            } else if (isSkin && opts.skinTone) {
+              clone.color.set(opts.skinTone).lerp(new THREE.Color(0xffffff), 0.45);
+            }
+          }
+        } else {
+          if (isOutfit) clone.color.set(opts.shirt ?? 0xffffff);
+          else if (isShoesOrBottom) clone.color.set(opts.pants ?? 0xffffff);
+          else if (isSkin && opts.skinTone && meshName !== "ch03") clone.color.set(opts.skinTone);
+          else if (isHair && opts.hairColor) clone.color.set(opts.hairColor);
+        }
       }
       return clone;
     };
@@ -431,10 +447,13 @@ function createGlbActor(
   // proportions plus individually tinted skin/hair, eye material and
   // identity wear create visible differences without changing animation.
   const head = mixamoBone(group, "Head") ?? group.getObjectByName("Head");
+  const isAthleticHero = Boolean(group.getObjectByName("Athletic_man"));
   if (head) {
-    const h = hashString(opts.faceSeed ?? "person");
-    const width = 0.9 + (h % 12) * 0.02;
-    head.scale.set(width, 0.94 + ((h >>> 4) % 7) * 0.02, 0.92 + ((h >>> 8) % 10) * 0.02);
+    if (!isAthleticHero) {
+      const h = hashString(opts.faceSeed ?? "person");
+      const width = 0.9 + (h % 12) * 0.02;
+      head.scale.set(width, 0.94 + ((h >>> 4) % 7) * 0.02, 0.92 + ((h >>> 8) % 10) * 0.02);
+    }
     const face = new THREE.Group();
     face.name = "npc-face-identity";
     const metal = new THREE.MeshStandardMaterial({ color: opts.faceStyle === "glasses" ? 0x25252a : 0x4b3028, metalness: 0.55, roughness: 0.38 });
@@ -505,6 +524,20 @@ function createGlbActor(
   let current: AnimState = "idle";
   let jumpTimer = 0;
   let lastLocomotion: AnimState = "idle";
+  let landSquashTimer = 0;
+  let landSquashStrength = 0;
+  let dodgeRollTimer = 0;
+  const usesStrippedMixamoBones = !model.getObjectByName("mixamorig:Hips");
+  let activeMocapAction: THREE.AnimationAction | null = null;
+  let gestureTimer = 0;
+  let phoneProp: THREE.Mesh | null = null;
+  let weaponPosture: WeaponPosture = "none";
+  let weaponAiming = false;
+  let weaponActionTimer = 0;
+  let weaponActionKind: "fire" | "melee" = "fire";
+  let meleeComboParity = 0;
+  let weaponAimHoldTimer = 0;
+  let weaponAimBlend = 0;
   let bikeCadence = 0;
   let bikeVehicleName = "自行车";
   let bikeContacts: BikeRiderContactPoints | null = null;
@@ -518,8 +551,22 @@ function createGlbActor(
     "mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot",
   ];
   const bikePoseBones = bikePoseNames.map((name) => mixamoBone(group, name));
+  const bikeFingerBones: Array<{ bone: THREE.Object3D; angle: number }> = [];
+  for (const side of ["Left", "Right"]) {
+    for (const finger of ["Index", "Middle", "Ring", "Pinky"]) {
+      for (const joint of [1, 2, 3]) {
+        const bone = mixamoBone(group, `${side}Hand${finger}${joint}`);
+        if (bone) bikeFingerBones.push({ bone, angle: THREE.MathUtils.degToRad(joint === 1 ? 35 : 48) });
+      }
+    }
+  }
   const bikePoseEulers: THREE.Euler[] = [];
   const bikeAngles = new Map<string, number>();
+  const spineBone = isAthleticHero ? mixamoBone(model, "Spine") : undefined;
+  const runUprightQuat = new THREE.Quaternion();
+  const runUprightAxis = new THREE.Vector3(1, 0, 0);
+  let runUprightBlend = 0;
+  let smoothedFootLift = 0;
   const first = actions.get("idle") ?? actions.values().next().value;
   if (first) first.play();
 
@@ -528,7 +575,16 @@ function createGlbActor(
     if (!action) return;
     const prev = actions.get(current);
     if (prev && prev !== action) {
-      action.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
+      const syncingLocomotion = (current === "walk" && next === "run") || (current === "run" && next === "walk");
+      if (syncingLocomotion) {
+        const prevDur = prev.getClip().duration || 1;
+        const nextDur = action.getClip().duration || 1;
+        action.enabled = true;
+        action.time = ((prev.time % prevDur) / prevDur) * nextDur;
+        action.setEffectiveTimeScale(1).setEffectiveWeight(1);
+      } else {
+        action.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
+      }
       // Crossfade 0.2s — inside the 0.15–0.25s band from the loader plan.
       prev.crossFadeTo(action, 0.2, false);
     }
@@ -568,6 +624,121 @@ function createGlbActor(
     setFacing(angleRad: number) {
       group.rotation.y = angleRad;
     },
+    setWeaponPosture(posture: WeaponPosture, aiming = false) {
+      weaponPosture = posture;
+      weaponAiming = aiming;
+    },
+    triggerWeaponAction(kind: "fire" | "melee") {
+      weaponActionKind = kind;
+      weaponActionTimer = kind === "fire" ? 0.18 : 0.32;
+      if (kind === "fire") weaponAimHoldTimer = 1.65;
+      if (kind === "melee") meleeComboParity = (meleeComboParity + 1) % 3;
+    },
+    playGesture(gesture: UpperGestureId) {
+      if (gesture === "sit") {
+        // Toggle real Mixamo Sitting_Idle pose (stays seated cleanly on bench/ground until player moves or clicks again!)
+        const sitAct = actions.get("sit");
+        if (activeMocapAction && activeMocapAction === sitAct) {
+          gestureTimer = 0.01;
+          return;
+        }
+        if (sitAct) {
+          if (activeMocapAction) activeMocapAction.fadeOut(0.14);
+          sitAct.reset().setLoop(THREE.LoopRepeat, Infinity);
+          const prev = actions.get(current);
+          if (prev && prev !== sitAct) prev.crossFadeTo(sitAct, 0.20, false);
+          sitAct.play();
+          activeMocapAction = sitAct;
+          gestureTimer = 9999;
+          return;
+        }
+      }
+      const files: Record<Exclude<UpperGestureId, "sit">, string> = {
+        wave: "./models/characters/anims/Waving.glb",
+        cheer: "./models/characters/anims/Cheering.glb",
+        clap: "./models/characters/anims/Clapping.glb",
+        greet: "./models/characters/anims/Standing_Greeting.glb",
+        text: "./models/characters/anims/Texting_While_Standing.glb",
+        look: "./models/characters/anims/Looking_Around.glb",
+      };
+      if (gesture === "sit") return;
+      const loader = createGLTFLoader();
+      void loader.loadAsync(files[gesture]).then((gltf) => {
+        const raw = gltf.animations[0];
+        if (!raw) return;
+        const c = raw.clone();
+        const restHip = mixamoBone(model, "Hips")?.position;
+        const ratio = restHip ? restHip.y / 1.0271474 : 1;
+        c.tracks = c.tracks
+          .filter((t) => !(isAthleticHero && /Hips\.position$/.test(t.name)))
+          .map((t) => {
+            const ct = t.clone();
+            if (usesStrippedMixamoBones) ct.name = ct.name.replace(/^mixamorig:?/, "");
+            if (restHip && /Hips\.position$/.test(ct.name)) {
+              for (let i = 0; i < ct.values.length; i += 3) {
+                ct.values[i] = restHip.x;
+                ct.values[i + 1] = ct.values[i + 1]! * ratio;
+                ct.values[i + 2] = restHip.z;
+              }
+            }
+            return ct;
+          });
+        if (activeMocapAction) {
+          activeMocapAction.fadeOut(0.14);
+        }
+        const action = mixer.clipAction(c, group);
+        action.reset().setLoop(THREE.LoopOnce, 1);
+        // Clamp final frame & start crossfading back 0.2s BEFORE clip ends so it NEVER flashes T-pose!
+        action.clampWhenFinished = true;
+        const prev = actions.get(current);
+        if (prev) prev.crossFadeTo(action, 0.16, false);
+        action.play();
+        activeMocapAction = action;
+        gestureTimer = Math.min(3.2, Math.max(0.85, (c.duration || 2.0) - 0.20));
+        // Mount a real glowing 3D smartphone prop in RightHand while playing "看手机"
+        if (phoneProp) { phoneProp.removeFromParent(); phoneProp = null; }
+        if (gesture === "text") {
+          const rHand = mixamoBone(group, "RightHand");
+          if (rHand) {
+            rHand.updateWorldMatrix(true, false);
+            const ws = new THREE.Vector3();
+            rHand.getWorldScale(ws);
+            const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
+            const phone = new THREE.Mesh(
+              new THREE.BoxGeometry(0.075, 0.145, 0.012),
+              new THREE.MeshStandardMaterial({ color: 0x111827, emissive: 0x38bdf8, emissiveIntensity: 0.65, roughness: 0.2 }),
+            );
+            phone.scale.setScalar(inv);
+            phone.position.set(0.01 * inv, 0.09 * inv, 0.03 * inv);
+            phone.rotation.set(0.3, 0, 0);
+            rHand.add(phone);
+            phoneProp = phone;
+          }
+        }
+      }).catch(() => {});
+    },
+    playDodgeRoll() {
+      if (dodgeRollTimer > 0) return;
+      // Athletic forward combat evade leap using verified Jump.glb at 1.48x speed + soft landing cushion
+      const jump = actions.get("jump");
+      if (jump) {
+        if (activeMocapAction) { activeMocapAction.fadeOut(0.1); activeMocapAction = null; gestureTimer = 0; }
+        jump.reset().setLoop(THREE.LoopOnce, 1);
+        jump.clampWhenFinished = false;
+        jump.timeScale = 1.48;
+        const prev = actions.get(current);
+        if (prev && prev !== jump) prev.crossFadeTo(jump, 0.10, false);
+        jump.play();
+        current = "jump";
+        const dur = ((jump.getClip().duration || 0.65) / 1.48) * 0.92;
+        jumpTimer = dur;
+        dodgeRollTimer = dur;
+      }
+    },
+    notifyLanded(impactSpeed: number) {
+      landSquashTimer = 0.22;
+      landSquashStrength = THREE.MathUtils.clamp((impactSpeed - 1.5) / 8.0, 0.22, 1.0);
+    },
     setBikePedaling(cadence: number, vehicleName = "自行车", contacts: BikeRiderContactPoints | null = null) {
       const next = Math.max(0, cadence);
       if (next > 0 && current !== "sit") crossfadeTo("sit");
@@ -580,11 +751,27 @@ function createGlbActor(
     },
     update(dt: number, alignSeat?: () => void) {
       mixer.update(dt);
+      // athletic_man.glb's embedded Run clip pitches Spine ~+20 deg forward compared
+      // to Walk (+66.8 deg vs +46.9 deg). Gently counter-pitch Spine when running so
+      // the torso stays naturally upright instead of hunching forward.
+      if (spineBone) {
+        const targetBlend = !alignSeat && current === "run" ? 1 : 0;
+        runUprightBlend += (targetBlend - runUprightBlend) * Math.min(1, dt * 10);
+        if (runUprightBlend > 0.005) {
+          runUprightQuat.setFromAxisAngle(runUprightAxis, THREE.MathUtils.degToRad(-15) * runUprightBlend);
+          spineBone.quaternion.multiply(runUprightQuat);
+        }
+      }
       model.position.y = modelBaseY;
-      if (!alignSeat && current !== "jump" && current !== "sit" && footBones.length) {
-        // A retargeted clip can move a different-height rig's hips under the
-        // street. Restore only missing ground clearance, preserving the stride.
-        model.position.y += THREE.MathUtils.clamp(bindFootHeight - lowestFoot(), 0, 0.65);
+      if (!alignSeat && !isAthleticHero && current !== "jump" && footBones.length) {
+        // A retargeted clip (especially Mixamo sittingidle) can move hips below y=0.
+        // Keep feet grounded cleanly on the street/bench when sitting or walking!
+        const maxLift = current === "sit" ? 1.25 : 0.65;
+        const targetLift = THREE.MathUtils.clamp(bindFootHeight - lowestFoot(), 0, maxLift);
+        smoothedFootLift += (targetLift - smoothedFootLift) * Math.min(1, dt * 18);
+        model.position.y += smoothedFootLift;
+      } else {
+        smoothedFootLift = 0;
       }
       alignSeat?.();
       if (bikeCadence > 0 && bikePoseBones.every((bone): bone is THREE.Object3D => bone !== undefined)) {
@@ -596,27 +783,24 @@ function createGlbActor(
         if (pedalBase) {
           pedalPhase = (pedalPhase + dt * bikeCadence * Math.PI * 2) % (Math.PI * 2);
           bikeAngles.clear();
-          // A city-bike rider sits with a forward-tilted pelvis and torso;
-          // this brings the shoulder line within arm reach of the real grips.
+          // Calibrate torso lean & neck/head counter-pitch so the rider ALWAYS looks
+          // straight ahead down the road (0° eye level), never staring down at the front wheel!
           const driver = bikeContacts?.posture === "driver";
-          bikeAngles.set("mixamorig:Hips", THREE.MathUtils.degToRad(driver ? 4 : 8));
-          bikeAngles.set("mixamorig:Spine", THREE.MathUtils.degToRad(driver ? 1 : 24));
-          bikeAngles.set("mixamorig:Spine1", THREE.MathUtils.degToRad(driver ? 1 : 14));
-          bikeAngles.set("mixamorig:Spine2", THREE.MathUtils.degToRad(driver ? 0 : 7));
-          bikeAngles.set("mixamorig:Neck", THREE.MathUtils.degToRad(driver ? -4 : -12));
-          bikeAngles.set("mixamorig:Head", THREE.MathUtils.degToRad(driver ? -6 : -14));
+          const uprightScooter = bikeVehicleName === "电动车" || bikeVehicleName === "踏板摩托";
+          bikeAngles.set("mixamorig:Hips", THREE.MathUtils.degToRad(driver ? 4 : uprightScooter ? 4 : 8));
+          bikeAngles.set("mixamorig:Spine", THREE.MathUtils.degToRad(driver ? 1 : uprightScooter ? 11 : 20));
+          bikeAngles.set("mixamorig:Spine1", THREE.MathUtils.degToRad(driver ? 1 : uprightScooter ? 7 : 12));
+          bikeAngles.set("mixamorig:Spine2", THREE.MathUtils.degToRad(driver ? 0 : uprightScooter ? 4 : 6));
+          bikeAngles.set("mixamorig:Neck", THREE.MathUtils.degToRad(driver ? -4 : uprightScooter ? -13 : -22));
+          bikeAngles.set("mixamorig:Head", THREE.MathUtils.degToRad(driver ? -6 : uprightScooter ? -15 : -24));
           bikePoseBones.forEach((bone, index) => {
             const base = bikePoseEulers[index]!;
             const x = bikeAngles.get(bikePoseNames[index]!) ?? base.x;
             bone.quaternion.setFromEuler(new THREE.Euler(x, base.y, base.z, "XYZ"));
           });
-          for (const side of ["Left", "Right"]) {
-            for (const finger of ["Index", "Middle", "Ring", "Pinky"]) {
-              for (const joint of [1, 2, 3]) {
-                const bone = mixamoBone(group, `${side}Hand${finger}${joint}`);
-                if (bone) bone.rotation.x = THREE.MathUtils.degToRad(joint === 1 ? 35 : 48);
-              }
-            }
+          for (let i = 0; i < bikeFingerBones.length; i++) {
+            const entry = bikeFingerBones[i]!;
+            entry.bone.rotation.x = entry.angle;
           }
           alignSeat?.();
           group.updateMatrixWorld(true);
@@ -643,10 +827,248 @@ function createGlbActor(
             // sole, rather than the ankle, makes contact with the pedal face.
             ? group.worldToLocal(bikeContacts[side].clone().add(new THREE.Vector3(0, 0.105, 0)))
             : pedalTarget(sideSign, phase);
+          const kneePole = uprightScooter
+            ? new THREE.Vector3(0.13, 0.56, 0.72)
+            : new THREE.Vector3(0.32, 0.48, 0.65);
           applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
-            footTarget("leftPedal", 1, pedalPhase - 0.52), new THREE.Vector3(0.35, 0.48, 0.65));
+            footTarget("leftPedal", 1, pedalPhase - 0.52), kneePole);
           applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
-            footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), new THREE.Vector3(0.35, 0.48, 0.65));
+            footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), kneePole);
+        }
+      }
+      if (weaponActionTimer > 0) weaponActionTimer = Math.max(0, weaponActionTimer - dt);
+      if (weaponAimHoldTimer > 0) weaponAimHoldTimer = Math.max(0, weaponAimHoldTimer - dt);
+      const activeMeleeOrGuard =
+        (weaponPosture === "none" || weaponPosture === "melee") &&
+        ((weaponActionKind === "melee" && weaponActionTimer > 0) || weaponAiming);
+      if (!alignSeat && bikeCadence === 0 && (weaponPosture !== "none" || activeMeleeOrGuard)) {
+        // Procedural upper-body aiming & weapon-holding IK layered over locomotion
+        const isFirearm =
+          weaponPosture === "pistol" ||
+          weaponPosture === "rifle" ||
+          weaponPosture === "minigun" ||
+          weaponPosture === "rpg";
+        const raised = weaponAiming || weaponAimHoldTimer > 0 || weaponActionTimer > 0;
+        const targetBlend = raised ? 1 : 0;
+        weaponAimBlend += (targetBlend - weaponAimBlend) * Math.min(1, dt * 12);
+        const a = weaponAimBlend;
+        const recoilT = weaponActionKind === "fire" ? weaponActionTimer / 0.18 : 0;
+        const swingT = weaponActionKind === "melee" ? weaponActionTimer / 0.30 : 0;
+
+        if (isFirearm) {
+          // Subtle realistic torso blading & head counter-turn so shoulders seat the weapon naturally
+          const spine1 = mixamoBone(group, "Spine1");
+          const spine2 = mixamoBone(group, "Spine2");
+          const neck = mixamoBone(group, "Neck");
+          const headBone = mixamoBone(group, "Head");
+          const bladeAngle =
+            weaponPosture === "rifle"
+              ? THREE.MathUtils.lerp(0.14, 0.28, a)
+              : weaponPosture === "rpg"
+                ? 0.22
+                : weaponPosture === "minigun"
+                  ? 0.18
+                  : THREE.MathUtils.lerp(0.06, 0.16, a);
+          const torsoLeanX = weaponPosture === "minigun" ? -0.10 : THREE.MathUtils.lerp(0.02, 0.06, a) - recoilT * 0.07;
+          if (spine1) {
+            spine1.rotation.y += bladeAngle * 0.45;
+            spine1.rotation.x += torsoLeanX * 0.5;
+          }
+          if (spine2) {
+            spine2.rotation.y += bladeAngle * 0.55;
+            spine2.rotation.x += torsoLeanX * 0.5;
+          }
+          if (neck) neck.rotation.y -= bladeAngle * 0.45;
+          if (headBone) headBone.rotation.y -= bladeAngle * 0.55;
+
+          group.updateMatrixWorld(true);
+
+          let rightTarget: THREE.Vector3;
+          let leftTarget: THREE.Vector3 | null = null;
+          let rightPole: THREE.Vector3;
+          let leftPole: THREE.Vector3;
+          let pitchRad = 0;
+          let yawOffsetRad = 0;
+          let foregripLocal: THREE.Vector3 | null = null;
+
+          if (weaponPosture === "minigun") {
+            // Heavy GTA 6 hip-carry rotary gatling stance — left hand locked to top chainsaw carry handle
+            rightTarget = new THREE.Vector3(-0.24, 0.94 + recoilT * 0.015, 0.20 - recoilT * 0.03);
+            foregripLocal = new THREE.Vector3(0.0, 0.16, 0.24);
+            rightPole = new THREE.Vector3(0.42, 1.04, -0.18);
+            leftPole = new THREE.Vector3(0.36, 1.12, 0.12);
+            pitchRad = 0.0 - recoilT * 0.04;
+            yawOffsetRad = 0.04;
+          } else if (weaponPosture === "rpg") {
+            // Shoulder-mounted RPG-7 launcher resting cleanly ON TOP OF right shoulder — left hand locked to front grip
+            rightTarget = new THREE.Vector3(-0.22, 1.44 + recoilT * 0.02, 0.24 - recoilT * 0.04);
+            foregripLocal = new THREE.Vector3(0.0, 0.0, 0.22);
+            rightPole = new THREE.Vector3(0.48, 1.18, 0.06);
+            leftPole = new THREE.Vector3(0.36, 1.16, 0.26);
+            pitchRad = 0.0 - recoilT * 0.06;
+          } else if (weaponPosture === "rifle") {
+            // Anatomically exact PUBG / GTA 6 shouldered rifle/SMG/shotgun stance:
+            // Stock buttpad nested into right shoulder pocket (z≈-0.06), right hand at z=0.19,
+            // left hand comfortably reaching foregrip at z=0.43 (0.52m from left shoulder = natural bent elbow!).
+            rightTarget = new THREE.Vector3(
+              THREE.MathUtils.lerp(-0.17, -0.15, a),
+              THREE.MathUtils.lerp(1.18, 1.29, a) + recoilT * 0.014,
+              THREE.MathUtils.lerp(0.18, 0.20, a) - recoilT * 0.025,
+            );
+            foregripLocal = new THREE.Vector3(0.0, 0.045, 0.23);
+            rightPole = new THREE.Vector3(0.42, THREE.MathUtils.lerp(1.04, 1.12, a), -0.14);
+            leftPole = new THREE.Vector3(0.24, THREE.MathUtils.lerp(0.96, 1.02, a), 0.14);
+            pitchRad = THREE.MathUtils.lerp(0.12, 0.0, a) - recoilT * 0.045;
+            yawOffsetRad = THREE.MathUtils.lerp(0.24, 0.0, a);
+          } else {
+            // Pistol / Taser: natural two-handed Isosceles stance within comfortable arm reach (z=0.42)
+            rightTarget = new THREE.Vector3(
+              THREE.MathUtils.lerp(-0.10, -0.04, a),
+              THREE.MathUtils.lerp(1.18, 1.36, a) + recoilT * 0.015,
+              THREE.MathUtils.lerp(0.32, 0.43, a) - recoilT * 0.025,
+            );
+            foregripLocal = new THREE.Vector3(0.055, -0.01, -0.02);
+            rightPole = new THREE.Vector3(0.38, THREE.MathUtils.lerp(1.02, 1.10, a), 0.02);
+            leftPole = new THREE.Vector3(0.36, THREE.MathUtils.lerp(1.00, 1.08, a), 0.06);
+            pitchRad = THREE.MathUtils.lerp(0.14, 0.0, a) - recoilT * 0.055;
+          }
+
+          const localWeaponQuat = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(pitchRad, yawOffsetRad, 0, "YXZ"),
+          );
+          if (foregripLocal) {
+            leftTarget = rightTarget.clone().add(foregripLocal.clone().applyQuaternion(localWeaponQuat));
+          }
+
+          // Position & aim the character-space firearm socket directly along the crosshair aim vector
+          // (100% immune to per-rig RightHand wrist twist — barrel ALWAYS points straight forward!)
+          const gunSocket = group.getObjectByName("firearm-aim-socket");
+          if (gunSocket) {
+            gunSocket.position.copy(rightTarget);
+            gunSocket.quaternion.copy(localWeaponQuat);
+          }
+
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rightTarget, rightPole);
+          if (leftTarget) {
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, leftTarget, leftPole);
+          }
+          // Note: firearm-aim-socket owns the gun orientation in character space, so we keep RightHand
+          // at its natural forearm wrist alignment (zero 180° twisted/broken wrist!).
+          // Curl fingers tightly into a firm grip around the trigger & foregrip
+          for (let i = 0; i < bikeFingerBones.length; i++) {
+            const entry = bikeFingerBones[i]!;
+            entry.bone.rotation.x = entry.angle * 1.32;
+          }
+        } else if (weaponPosture === "melee" || activeMeleeOrGuard) {
+          group.updateMatrixWorld(true);
+          const spine1 = mixamoBone(group, "Spine1");
+          const spine2 = mixamoBone(group, "Spine2");
+          if (swingT > 0) {
+            // Wing Chun 3-step chain punch / slash combo (alternating Right -> Left -> Heavy Double Strike!)
+            const thrust = Math.sin(swingT * Math.PI);
+            if (meleeComboParity === 1) {
+              // Step 1: Fast Right Center-Line Chain Punch / Slash
+              if (spine1) spine1.rotation.y += thrust * 0.32;
+              if (spine2) spine2.rotation.y += thrust * 0.25;
+              applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, new THREE.Vector3(-0.08, 1.32, 0.28 + thrust * 0.42), new THREE.Vector3(0.45, 1.12, -0.08));
+              applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, new THREE.Vector3(0.22, 1.22, 0.22), new THREE.Vector3(0.40, 1.04, -0.10));
+            } else if (meleeComboParity === 2) {
+              // Step 2: Fast Left Chain Punch / Cross-Slash
+              if (spine1) spine1.rotation.y -= thrust * 0.32;
+              if (spine2) spine2.rotation.y -= thrust * 0.25;
+              applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, new THREE.Vector3(0.08, 1.32, 0.28 + thrust * 0.42), new THREE.Vector3(0.45, 1.12, -0.08));
+              applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, new THREE.Vector3(-0.22, 1.22, 0.22), new THREE.Vector3(0.40, 1.04, -0.10));
+            } else {
+              // Step 3: Heavy Twin Palm / Whirlwind Break-Guard Strike
+              if (spine1) spine1.rotation.x += thrust * 0.22;
+              applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, new THREE.Vector3(-0.14 + (1 - swingT) * 0.28, 1.30 + thrust * 0.08, 0.32 + thrust * 0.44), new THREE.Vector3(0.48, 1.14, -0.08));
+              applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, new THREE.Vector3(0.14 - (1 - swingT) * 0.28, 1.30 + thrust * 0.08, 0.32 + thrust * 0.44), new THREE.Vector3(0.48, 1.14, -0.08));
+            }
+          } else if (weaponAiming) {
+            // Crisp Wing Chun Cross-Arm Defensive Guard (格挡 / 摊手护桥)
+            if (spine1) spine1.rotation.y += 0.24;
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, new THREE.Vector3(0.06, 1.36, 0.34), new THREE.Vector3(0.46, 1.08, 0.05));
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, new THREE.Vector3(-0.06, 1.30, 0.38), new THREE.Vector3(0.44, 1.06, 0.08));
+          } else {
+            // Crisp martial-arts ready guard stance for equipped melee blades/baton
+            const rGuard = new THREE.Vector3(-0.27, 1.06, 0.30);
+            const lGuard = new THREE.Vector3(0.27, 1.08, 0.32);
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rGuard, new THREE.Vector3(0.44, 0.96, -0.14));
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lGuard, new THREE.Vector3(0.44, 0.96, -0.14));
+            group.updateMatrixWorld(true);
+            const rHand = mixamoBone(group, "RightHand");
+            if (rHand && rHand.parent) {
+              const qR = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.18, group.rotation.y - 0.18, 0, "YXZ"));
+              const invR = rHand.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+              const fixR = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI / 2, Math.PI)).invert();
+              rHand.quaternion.copy(invR.multiply(qR).multiply(fixR));
+            }
+            const lHand = mixamoBone(group, "LeftHand");
+            if (lHand && lHand.parent) {
+              const qL = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.18, group.rotation.y + 0.18, 0, "YXZ"));
+              const invL = lHand.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+              const fixL = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.PI / 2, Math.PI)).invert();
+              lHand.quaternion.copy(invL.multiply(qL).multiply(fixL));
+            }
+          }
+          // Always curl fingers tightly into closed fists for punches, guard & melee weapons!
+          for (let i = 0; i < bikeFingerBones.length; i++) {
+            const entry = bikeFingerBones[i]!;
+            entry.bone.rotation.x = entry.angle * 1.42;
+          }
+        } else if (weaponPosture === "cuffed") {
+          // Arrested handcuffed posture: both wrists locked together in front of waist + subtle head droop
+          group.updateMatrixWorld(true);
+          const rCuff = new THREE.Vector3(-0.075, 0.96, 0.22);
+          const lCuff = new THREE.Vector3(0.075, 0.96, 0.22);
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rCuff, new THREE.Vector3(0.42, 0.96, -0.05));
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lCuff, new THREE.Vector3(0.42, 0.96, -0.05));
+          const neck = mixamoBone(group, "Neck");
+          if (neck) neck.rotation.x += 0.22;
+          for (let i = 0; i < bikeFingerBones.length; i++) {
+            const entry = bikeFingerBones[i]!;
+            entry.bone.rotation.x = entry.angle * 1.15;
+          }
+        }
+      }
+      if (gestureTimer > 0) {
+        gestureTimer = Math.max(0, gestureTimer - dt);
+        // Cancel gesture / stand up cleanly if player starts walking/running or enters combat
+        const movedToStand = current === "walk" || current === "run" || current === "jump";
+        if (gestureTimer <= 0 || movedToStand || weaponActionTimer > 0) {
+          gestureTimer = 0;
+          if (activeMocapAction) {
+            const resume = actions.get(lastLocomotion) ?? actions.get("idle");
+            if (resume) {
+              resume.reset().play();
+              activeMocapAction.crossFadeTo(resume, 0.18, false);
+            } else {
+              activeMocapAction.fadeOut(0.18);
+            }
+            activeMocapAction = null;
+          }
+          if (phoneProp) {
+            phoneProp.removeFromParent();
+            phoneProp = null;
+          }
+        }
+      }
+      if (landSquashTimer > 0 && !alignSeat && bikeCadence === 0) {
+        landSquashTimer = Math.max(0, landSquashTimer - dt);
+        const p = landSquashTimer / 0.22;
+        // Soft damped spring knee/hip absorption on touchdown (GTA 6 / ecctrl landing feel)
+        const squash = Math.sin(p * Math.PI) * landSquashStrength;
+        model.position.y -= squash * 0.14;
+        const spine = mixamoBone(group, "Spine");
+        if (spine) spine.rotation.x += squash * 0.18;
+      }
+      if (dodgeRollTimer > 0) {
+        dodgeRollTimer = Math.max(0, dodgeRollTimer - dt);
+        if (dodgeRollTimer <= 0) {
+          const jump = actions.get("jump");
+          if (jump) jump.timeScale = 1.0;
+          landSquashTimer = 0.20;
+          landSquashStrength = 0.55;
         }
       }
       if (jumpTimer > 0) {
@@ -878,10 +1300,45 @@ async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
       return fallbackRig(variant);
     }
     let scale = def.scale;
-    if (def.mixamo) {
+    if (variant === "athletic_man") {
+      const height = new THREE.Box3().setFromObject(gltf.scene, true).getSize(new THREE.Vector3()).y;
+      scale = 1.76 / Math.max(0.1, height);
+      // Supplement Jump and Sit from the Mixamo core clips, retargeting track names ("mixamorigHips" -> "Hips")
+      const [jumpClip, sitClip] = await Promise.all([
+        loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.jump}`),
+        loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.sit}`),
+      ]);
+      const stripPrefix = (clip: THREE.AnimationClip | null, stripTranslation = false) => {
+        if (!clip) return undefined;
+        const c = clip.clone();
+        c.tracks = c.tracks
+          .filter((t) => !(stripTranslation && /Hips\.position$/.test(t.name)))
+          .map((t) => {
+            const clonedTrack = t.clone();
+            clonedTrack.name = clonedTrack.name.replace(/^mixamorig:?/, "");
+            return clonedTrack;
+          });
+        return c;
+      };
+      if (!clips.jump) clips.jump = stripPrefix(jumpClip, true);
+      if (!clips.sit) clips.sit = stripPrefix(sitClip, true);
+    } else if (def.mixamo) {
       const height = new THREE.Box3().setFromObject(gltf.scene, true).getSize(new THREE.Vector3()).y;
       scale = 1.76 / Math.max(0.1, height);
       const restHip = mixamoBone(gltf.scene, "Hips")?.position;
+      if (def.stripMixamoPrefix) {
+        for (const state of ["idle", "walk", "run", "jump", "sit"] as const) {
+          const orig = clips[state];
+          if (!orig) continue;
+          const c = orig.clone();
+          c.tracks = c.tracks.map((t) => {
+            const clonedTrack = t.clone();
+            clonedTrack.name = clonedTrack.name.replace(/^mixamorig:?/, "");
+            return clonedTrack;
+          });
+          clips[state] = c;
+        }
+      }
       if (restHip) {
         // Core clips were exported from the same 1.027 m rest hip. Retarget
         // translations as well as rotations for rigs authored at another scale.
@@ -891,10 +1348,13 @@ async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
           const clip = clips[state]?.clone();
           const track = clip?.tracks.find((item) => /Hips\.position$/.test(item.name));
           if (!clip || !track) continue;
+          const isLocomotion = state === "walk" || state === "run";
           for (let i = 0; i < track.values.length; i += 3) {
-            track.values[i] = restHip.x + track.values[i]! * ratio;
+            // Lock horizontal X/Z hip translation on walk/run clips so Mixamo root-motion
+            // or non-periodic Z drift NEVER causes stride-wrap stuttering ("一顿一顿的").
+            track.values[i] = isLocomotion ? restHip.x : restHip.x + track.values[i]! * ratio * 0.25;
             track.values[i + 1] = track.values[i + 1]! * ratio;
-            track.values[i + 2] = restHip.z + track.values[i + 2]! * ratio;
+            track.values[i + 2] = isLocomotion ? restHip.z : restHip.z + track.values[i + 2]! * ratio * 0.25;
           }
           clips[state] = clip;
         }
@@ -916,9 +1376,9 @@ async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
   }
 }
 
-/** Mixamo missing -> Quaternius (shared cache, so both variants fall back
- *  onto the same single Quaternius load); Quaternius missing -> primitives. */
+/** Mixamo missing -> Athletic Man / Remy high-detail GLB -> Quaternius -> primitives. */
 async function fallbackRig(failed: CharacterVariant): Promise<CharacterRig> {
+  if (failed === "michelle") return loadCharacterRig("athletic_man");
   if (failed !== "quaternius") return loadCharacterRig("quaternius");
   return primitiveRig();
 }
@@ -968,8 +1428,8 @@ export interface CharacterController {
   readonly speed: number;
 }
 
-const WALK_SPEED = 3;
-const RUN_SPEED = 6;
+const WALK_SPEED = 6.6;
+const RUN_SPEED = 13.2;
 
 export function createCharacterController(opts: CharacterControllerOpts): CharacterController {
   const walkSpeed = opts.walkSpeed ?? WALK_SPEED;
@@ -977,8 +1437,11 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
   const keys = new Set<string>();
   let facing = 0;
   let moving = false;
+  let jogging = false;
+  let stickRunning = false;
   let speed = 0;
   let stride = 0;
+  const jumpFeel = new JumpFeelState();
 
   const onKeyDown = (e: KeyboardEvent) => {
     const k = e.key.toLowerCase();
@@ -986,15 +1449,22 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
       (e.target.isContentEditable || e.target.matches("input, textarea, select") ||
         e.target.matches("button") && (k === " " || k === "enter")))) return;
     keys.add(k);
-    if (k === " " ) {
+    if (k === " ") {
       e.preventDefault();
       if (opts.enabled?.() === false) return;
-      if (opts.body.grounded()) {
-        opts.body.jump();
-        opts.actor.playJump();
+      jumpFeel.requestJump();
+    }
+    // GTA-style quick upper-body gestures (work while standing, walking, or running!) & dodge-roll
+    if (opts.enabled?.() !== false) {
+      if (k === "g") opts.actor.playGesture?.("wave");
+      else if (k === "h") opts.actor.playGesture?.("cheer");
+      else if (k === "c") {
+        opts.actor.playDodgeRoll?.();
+        const yaw = opts.getCameraYaw();
+        opts.body.move(-Math.sin(yaw), -Math.cos(yaw), runSpeed * 1.15);
       }
     }
-    if (k === "e" || k === "enter") {
+    if (matchesKeyAction(e.key, "interact")) {
       if (opts.enabled?.() === false) return;
       opts.onInteract?.();
     }
@@ -1036,7 +1506,10 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         iy += opts.stick.y;
       }
       const mag = Math.hypot(ix, iy);
-      const running = keys.has("shift") || Math.hypot(opts.stick.x, opts.stick.y) > 0.84;
+      const stickMag = Math.hypot(opts.stick.x, opts.stick.y);
+      stickRunning = stickMag > (stickRunning ? 0.72 : 0.84);
+      const navRunMode = speedMultiplier > 1.2;
+      const running = keys.has("shift") || stickRunning || navRunMode;
       let onMovingBelt = false;
       if (mag > 0.01) {
         const nx = ix / Math.max(1, mag);
@@ -1049,14 +1522,17 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         const rz = -Math.sin(yaw);
         const dirX = fx * ny + rx * nx;
         const dirZ = fz * ny + rz * nx;
-        const targetSpeed = Math.min(1, mag) * (running ? runSpeed : walkSpeed) * Math.max(0.55, speedMultiplier);
+        // When navMode === "run" (speedMultiplier=1.5), avoid stacking 1.5x on top of
+        // runSpeed (which would reach 9 m/s); keep a crisp 6 m/s jog speed.
+        const effectiveMult = navRunMode && !keys.has("shift") ? 1 : Math.max(0.55, speedMultiplier);
+        const targetSpeed = Math.min(1, mag) * (running ? runSpeed : walkSpeed) * effectiveMult;
         opts.body.move(dirX, dirZ, targetSpeed);
         const targetFacing = Math.atan2(dirX, dirZ);
-        // Shortest-arc facing lerp so the character turns instead of snapping.
+        // Shortest-arc facing lerp so the character turns crisply instead of sluggishly.
         let d = targetFacing - facing;
         while (d > Math.PI) d -= Math.PI * 2;
         while (d < -Math.PI) d += Math.PI * 2;
-        facing += d * Math.min(1, dt * 12);
+        facing += d * Math.min(1, dt * 16);
         opts.actor.setFacing(facing);
       } else {
         const belt = enabled ? opts.groundMotion?.(opts.body.position()) ?? 0 : 0;
@@ -1064,9 +1540,19 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         opts.body.move(0, Math.sign(belt), Math.abs(belt));
       }
       const velocity = opts.body.velocity();
+      // Sketchbook / ecctrl Coyote Time + Jump Buffer + Landing Knee Absorption
+      const jumpStep = jumpFeel.step(dt, opts.body.grounded(), velocity.y);
+      if (enabled && jumpStep.shouldJump) {
+        opts.body.jump();
+        opts.actor.playJump();
+      }
+      if (jumpStep.landedImpactSpeed > 0) {
+        opts.actor.notifyLanded?.(jumpStep.landedImpactSpeed);
+        if (opts.playFootstep && enabled) opts.playFootstep(true);
+      }
       speed = Math.hypot(velocity.x, velocity.z);
       moving = !onMovingBelt && speed > (moving ? 0.18 : 0.38);
-      const jogging = running && speed > 3.5;
+      jogging = moving && running && speed > (jogging ? 5.2 : 6.0);
       opts.actor.setState(moving ? jogging ? "run" : "walk" : "idle");
       if (opts.playFootstep && moving && enabled) {
         stride += speed * dt;

@@ -3,18 +3,24 @@ import { surfaceCanvas } from "./surfaceKit";
 
 export type WaterSurface = "sea" | "shoal" | "lake" | "bank" | "river";
 const profiles = {
-  sea: { color: 0x467d94, light: 0x193b52, scale: 0.48, waves: 0.14 },
-  shoal: { color: 0x6c9e9b, light: 0x24514c, scale: 0.81, waves: 0.19 },
-  lake: { color: 0x577e76, light: 0x1b3d34, scale: 1.15, waves: 0.055 },
-  bank: { color: 0x789489, light: 0x2b4a3b, scale: 1.39, waves: 0.046 },
-  river: { color: 0x58858a, light: 0x23454b, scale: 1.68, waves: 0.077 },
+  sea:   { color: 0x0a4f78, deep: 0x052842, light: 0x104c73, scale: 0.42, waves: 0.34, speed: 1.35, rough: 0.06, metal: 0.18 },
+  shoal: { color: 0x168392, deep: 0x0d5364, light: 0x1a6875, scale: 0.72, waves: 0.28, speed: 1.20, rough: 0.09, metal: 0.14 },
+  lake:  { color: 0x116e6b, deep: 0x093d3f, light: 0x145956, scale: 1.05, waves: 0.20, speed: 0.92, rough: 0.07, metal: 0.16 },
+  bank:  { color: 0x1d827a, deep: 0x0f4d4a, light: 0x1c6560, scale: 1.32, waves: 0.18, speed: 0.85, rough: 0.11, metal: 0.12 },
+  river: { color: 0x136a7e, deep: 0x0a3c4d, light: 0x175a6b, scale: 1.48, waves: 0.24, speed: 1.55, rough: 0.07, metal: 0.16 },
 } as const;
 
-export function makeWaterSurface(kind: WaterSurface): THREE.MeshStandardMaterial {
+export function makeWaterSurface(kind: WaterSurface): THREE.MeshPhysicalMaterial {
   const profile = profiles[kind];
-  const material = new THREE.MeshStandardMaterial({
-    color: profile.color, emissive: profile.light, emissiveIntensity: 0.21,
-    roughness: kind === "shoal" || kind === "bank" ? 0.59 : 0.36, metalness: 0.043,
+  const material = new THREE.MeshPhysicalMaterial({
+    color: profile.color,
+    emissive: profile.light,
+    emissiveIntensity: 0.22,
+    roughness: profile.rough,
+    metalness: profile.metal,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    reflectivity: 0.95,
     side: THREE.DoubleSide,
   });
   const time = { value: 0 };
@@ -23,25 +29,51 @@ export function makeWaterSurface(kind: WaterSurface): THREE.MeshStandardMaterial
     shader.uniforms.uWaterTime = time;
     shader.uniforms.uWaterMap = { value: surfaceCanvas("water") };
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWaterXZ = (modelMatrix * vec4(transformed, 1.0)).xz;");
+      .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;\nvarying vec3 vWaterWorldPos;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        vec4 waterWp = modelMatrix * vec4(transformed, 1.0);
+        vWaterXZ = waterWp.xz;
+        vWaterWorldPos = waterWp.xyz;
+      `);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;\nuniform float uWaterTime;\nuniform sampler2D uWaterMap;")
+      .replace("#include <common>", "#include <common>\nvarying vec2 vWaterXZ;\nvarying vec3 vWaterWorldPos;\nuniform float uWaterTime;\nuniform sampler2D uWaterMap;")
       .replace("#include <color_fragment>", `#include <color_fragment>
+        float t = uWaterTime * ${profile.speed.toFixed(2)};
+        vec2 uv1 = vWaterXZ * ${(profile.scale * 0.045).toFixed(4)} + vec2(t * 0.032, t * 0.018);
+        vec2 uv2 = vWaterXZ * ${(profile.scale * 0.072).toFixed(4)} - vec2(t * 0.024, -t * 0.028);
+        vec3 texA = texture2D(uWaterMap, uv1).rgb;
+        vec3 texB = texture2D(uWaterMap, uv2).rgb;
         vec2 localWave = vWaterXZ * ${profile.scale.toFixed(2)};
-        diffuseColor.rgb *= texture2D(uWaterMap, vWaterXZ / 18.0).rgb;
-        float timeWave = uWaterTime;
-        float crest = sin(localWave.x * 0.87 + localWave.y * 0.33 - timeWave * 1.14 + sin(localWave.y * 0.23));
-        float crossWave = sin(localWave.x * -0.37 + localWave.y * 1.12 - timeWave * 0.86);
-        float shimmer = smoothstep(0.53, 0.96, crest * 0.64 + crossWave * 0.36);
-        diffuseColor.rgb *= 0.965 + (crest + crossWave) * ${(profile.waves * 0.18).toFixed(3)};
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.79, 0.77), shimmer * ${(profile.waves * 0.46).toFixed(3)});
+        float w1 = sin(localWave.x * 0.92 + localWave.y * 0.35 - t * 1.35 + sin(localWave.y * 0.27 + t * 0.4));
+        float w2 = sin(localWave.x * -0.44 + localWave.y * 1.18 - t * 1.08);
+        float w3 = sin((localWave.x + localWave.y) * 1.85 + t * 1.75) * 0.5;
+        float waveMix = (w1 * 0.5 + w2 * 0.35 + w3 * 0.15);
+        // True Tidewater jewel-tone coastal water: deep sapphire bay -> rich emerald-teal shallows,
+        // sharp shimmering caustic web, frothy white crests, and restrained sky Fresnel (never milky!).
+        float causticRaw = (texA.b * 0.55 + texB.b * 0.45) + waveMix * 0.34;
+        float caustic = smoothstep(0.46, 0.88, causticRaw);
+        float foam = smoothstep(0.66, 0.96, w1 * 0.54 + w2 * 0.46 + (texA.r - 0.5) * 0.24);
+        vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
+        float fresnel = pow(1.0 - clamp(abs(viewDirW.y), 0.0, 1.0), 3.6);
+        vec3 deepCol = vec3(${(((profile.deep >> 16) & 255) / 255).toFixed(3)}, ${(((profile.deep >> 8) & 255) / 255).toFixed(3)}, ${((profile.deep & 255) / 255).toFixed(3)});
+        vec3 emeraldTeal = vec3(0.03, 0.42, 0.48);
+        vec3 causticGlow = vec3(0.18, 0.78, 0.82);
+        vec3 skyReflect = vec3(0.22, 0.54, 0.78);
+        float swellBand = 0.5 + 0.5 * sin(vWaterXZ.x * 0.024 + vWaterXZ.y * 0.019 + t * 0.55);
+        vec3 baseWater = mix(deepCol, emeraldTeal, 0.38 + swellBand * 0.28);
+        // Shimmering seabed caustic light network
+        baseWater = mix(baseWater, causticGlow, caustic * ${(profile.waves * 0.82).toFixed(3)});
+        // Restrained Fresnel sky reflection + crisp sunlit wave sparkle
+        baseWater = mix(baseWater, skyReflect, fresnel * 0.38);
+        float glint = pow(clamp(w1 * 0.5 + w3 * 0.5 + 0.5, 0.0, 1.0), 14.0) * (0.35 + fresnel * 0.65);
+        baseWater += vec3(1.0, 0.96, 0.84) * glint * 0.42;
+        diffuseColor.rgb = mix(baseWater, vec3(0.88, 0.96, 0.98), foam * ${(profile.waves * 0.58).toFixed(3)});
       `)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
-        float waveDetail = 1.0 - smoothstep(65.0, 340.0, length(vViewPosition));
-        normal = normalize(normal + vec3(crest, crossWave, 0.0) * waveDetail * ${(profile.waves * 0.38).toFixed(3)});
+        float waveDetail = 1.0 - smoothstep(90.0, 420.0, length(vViewPosition));
+        normal = normalize(normal + vec3(w1 * 0.65 + w3 * 0.35, w2 * 0.65 - w3 * 0.35, 0.0) * waveDetail * ${(profile.waves * 0.52).toFixed(3)});
       `);
   };
-  material.customProgramCacheKey = () => `world2-water-${kind}`;
+  material.customProgramCacheKey = () => `world2-water-v2-${kind}`;
   return material;
 }

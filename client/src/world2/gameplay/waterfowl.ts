@@ -1,70 +1,214 @@
 import * as THREE from "three";
+import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { createGLTFLoader } from "./modelLoader";
-import type { SliceGreenArea } from "../cityData";
+import type { SliceGreenArea, SliceWaterway } from "../cityData";
 
-interface DuckActor {
+interface AquaticActor {
+  kind: "duck" | "fish" | "crab";
   group: THREE.Group;
   mixer: THREE.AnimationMixer | null;
   home: THREE.Vector3;
   target: THREE.Vector3 | null;
-  ring: [number, number][];
+  ring?: [number, number][];
+  line?: [number, number][];
   wait: number;
   phase: number;
+  speed: number;
+  baseY: number;
 }
 
 const loader = createGLTFLoader();
 const DUCK_URL = "./models/world/animals/Duck.glb";
+const KOI_URL = "./models/world/animals/Koi.glb";
+const CRAB_URL = "./models/world/animals/Crab.glb";
 
-/** Animated ducks stay inside OSM-mapped ponds instead of being scattered decor. */
-export function createWaterfowl(scene: THREE.Scene, areas: SliceGreenArea[]) {
-  const ponds = areas.filter((area) => area.kind === "water" && area.footprint.length >= 4);
-  const actors: DuckActor[] = [];
-  for (const pond of ponds) {
-    const ring = pond.footprint.slice(0, -1);
-    const areaSize = polygonArea(ring);
-    const count = Math.max(1, Math.min(3, Math.ceil(areaSize / 90)));
-    for (let i = 0; i < count; i++) {
-      const p = pointInRingRandom(ring);
-      if (!p) continue;
-      const home = new THREE.Vector3(p[0], 0, p[1]);
-      const group = new THREE.Group();
-      group.position.set(home.x, 0.05, home.z);
-      group.visible = false;
-      scene.add(group);
-      actors.push({ group, mixer: null, home, target: null, ring, wait: 0.5 + Math.random() * 3, phase: Math.random() * Math.PI * 2 });
-    }
-  }
-
+/** Animated ducks, koi fish schools, and shore crabs inside OSM-mapped ponds, lakes, and rivers. */
+export function createWaterfowl(
+  scene: THREE.Scene,
+  areas: SliceGreenArea[],
+  waterways: SliceWaterway[] = [],
+) {
+  const actors: AquaticActor[] = [];
   let disposed = false;
-  let template: THREE.Object3D | null = null;
-  let clips: THREE.AnimationClip[] = [];
-  void loader.loadAsync(DUCK_URL).then((gltf) => {
-    if (disposed) { disposeModel(gltf.scene); return; }
-    template = gltf.scene;
-    clips = gltf.animations;
-    const bounds = new THREE.Box3().setFromObject(template);
-    const size = bounds.getSize(new THREE.Vector3());
-    const factor = 0.58 / Math.max(size.y, 0.01);
-    const center = bounds.getCenter(new THREE.Vector3());
-    template.scale.multiplyScalar(factor);
-    template.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
-    template.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
-    });
-    for (const actor of actors) {
-      const model = template.clone(true);
+  let duckTemplate: THREE.Object3D | null = null;
+  let duckClips: THREE.AnimationClip[] = [];
+  let koiTemplate: THREE.Object3D | null = null;
+  let koiClips: THREE.AnimationClip[] = [];
+  let crabTemplate: THREE.Object3D | null = null;
+  let crabClips: THREE.AnimationClip[] = [];
+
+  const attachModel = (actor: AquaticActor) => {
+    if (actor.group.children.length > 0) return;
+    if (actor.kind === "duck" && duckTemplate) {
+      const model = duckTemplate.clone(true);
       actor.group.add(model);
-      actor.group.visible = true;
       const mixer = new THREE.AnimationMixer(model);
-      const clip = clips.find((candidate) => /idle|swim|walk/i.test(candidate.name)) ?? clips[0];
+      const clip = duckClips.find((candidate) => /idle|swim|walk/i.test(candidate.name)) ?? duckClips[0];
       if (clip) mixer.clipAction(clip).play();
       actor.mixer = mixer;
+    } else if (actor.kind === "fish" && koiTemplate) {
+      const model = skeletonClone(koiTemplate);
+      actor.group.add(model);
+      const mixer = new THREE.AnimationMixer(model);
+      const clip = koiClips[0];
+      if (clip) {
+        const action = mixer.clipAction(clip);
+        action.time = Math.random() * clip.duration;
+        action.timeScale = 1.4 + Math.random() * 0.5;
+        action.play();
+      }
+      actor.mixer = mixer;
+    } else if (actor.kind === "crab" && crabTemplate) {
+      const model = skeletonClone(crabTemplate);
+      actor.group.add(model);
+      const mixer = new THREE.AnimationMixer(model);
+      const clip = crabClips[0];
+      if (clip) {
+        const action = mixer.clipAction(clip);
+        action.time = Math.random() * clip.duration;
+        action.play();
+      }
+      actor.mixer = mixer;
     }
-  }).catch((error: unknown) => console.warn(`[world2] mapped pond ducks unavailable: ${DUCK_URL}`, error));
+  };
+
+  const clearActors = () => {
+    for (const actor of actors) {
+      actor.mixer?.stopAllAction();
+      scene.remove(actor.group);
+    }
+    actors.length = 0;
+  };
+
+  const populate = (nextAreas: SliceGreenArea[], nextWaterways: SliceWaterway[] = []) => {
+    clearActors();
+    // Only spawn aquatic fish & ducks in true open-water ponds/lakes (never in grass/mangrove `wetland` parks!)
+    const ponds = nextAreas.filter((area) => area.kind === "water" && area.footprint.length >= 4);
+    for (const pond of ponds) {
+      const ring = pond.footprint.slice(0, -1);
+      if (ring.length < 3) continue;
+      const areaSize = polygonArea(ring);
+      const duckCount = pond.kind === "water" ? Math.max(1, Math.min(3, Math.ceil(areaSize / 90))) : 0;
+      for (let i = 0; i < duckCount && actors.length < 72; i++) {
+        const p = pointInRingRandom(ring);
+        if (!p) continue;
+        const home = new THREE.Vector3(p[0], 0.09, p[1]);
+        const group = new THREE.Group();
+        group.name = "pond-duck";
+        group.position.copy(home);
+        group.visible = false;
+        scene.add(group);
+        const actor: AquaticActor = {
+          kind: "duck", group, mixer: null, home, target: null, ring,
+          wait: 0.5 + Math.random() * 3, phase: Math.random() * Math.PI * 2, speed: 0.42, baseY: 0.09,
+        };
+        attachModel(actor);
+        actors.push(actor);
+      }
+      // Vibrant Koi fish schools swimming visibly near the pond surface
+      const fishCount = Math.max(5, Math.min(12, Math.ceil(areaSize / 35)));
+      for (let i = 0; i < fishCount && actors.length < 180; i++) {
+        const p = pointInRingRandom(ring);
+        if (!p) continue;
+        const home = new THREE.Vector3(p[0], 0.04, p[1]);
+        const group = new THREE.Group();
+        group.name = "water-koi-fish";
+        group.position.copy(home);
+        group.visible = false;
+        scene.add(group);
+        const actor: AquaticActor = {
+          kind: "fish", group, mixer: null, home, target: null, ring,
+          wait: Math.random() * 0.9, phase: Math.random() * Math.PI * 2, speed: 0.95 + Math.random() * 0.45, baseY: 0.04,
+        };
+        attachModel(actor);
+        actors.push(actor);
+      }
+      // Shore crabs along the pond bank
+      const crabCount = Math.max(1, Math.min(3, Math.floor(ring.length / 4)));
+      for (let i = 0; i < crabCount && actors.length < 200; i++) {
+        const vertex = ring[(i * 3) % ring.length]!;
+        const next = ring[(i * 3 + 1) % ring.length]!;
+        const x = (vertex[0] + next[0]) * 0.5;
+        const z = (vertex[1] + next[1]) * 0.5;
+        const home = new THREE.Vector3(x, 0.08, z);
+        const group = new THREE.Group();
+        group.name = "water-shore-crab";
+        group.position.copy(home);
+        group.visible = false;
+        scene.add(group);
+        const actor: AquaticActor = {
+          kind: "crab", group, mixer: null, home, target: null, line: [vertex, next],
+          wait: 0.8 + Math.random() * 2.5, phase: Math.random() * Math.PI * 2, speed: 0.28, baseY: 0.08,
+        };
+        attachModel(actor);
+        actors.push(actor);
+      }
+    }
+    // Wide mapped rivers and canals only (skip narrow/unrendered dry park streams & ditches)
+    for (const river of nextWaterways) {
+      if (river.points.length < 2 || !/^(river|canal)$/i.test(river.kind)) continue;
+      for (let i = 0; i + 1 < river.points.length && actors.length < 260; i += Math.max(1, Math.floor(river.points.length / 10))) {
+        const a = river.points[i]!;
+        const b = river.points[i + 1]!;
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (segLen < 4) continue;
+        for (let k = 0; k < 3; k++) {
+          const t = 0.2 + k * 0.3;
+          const x = a[0] + (b[0] - a[0]) * t;
+          const z = a[1] + (b[1] - a[1]) * t;
+          const home = new THREE.Vector3(x, 0.11, z);
+          const group = new THREE.Group();
+          group.name = "river-koi-fish";
+          group.position.copy(home);
+          group.visible = false;
+          scene.add(group);
+          const actor: AquaticActor = {
+            kind: "fish", group, mixer: null, home, target: null, line: [a, b],
+            wait: Math.random() * 0.8, phase: Math.random() * Math.PI * 2, speed: 1.05, baseY: 0.11,
+          };
+          attachModel(actor);
+          actors.push(actor);
+        }
+      }
+    }
+  };
+
+  populate(areas, waterways);
+
+  const loadTemplate = (url: string, targetHeight: number, onReady: (tpl: THREE.Object3D, clips: THREE.AnimationClip[]) => void) => {
+    void loader.loadAsync(url).then((gltf) => {
+      if (disposed) { disposeModel(gltf.scene); return; }
+      const tpl = gltf.scene;
+      tpl.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(tpl);
+      const size = bounds.getSize(new THREE.Vector3());
+      const factor = targetHeight / Math.max(size.y, 0.01);
+      const center = bounds.getCenter(new THREE.Vector3());
+      tpl.scale.multiplyScalar(factor);
+      tpl.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+      tpl.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+        }
+      });
+      onReady(tpl, gltf.animations);
+      for (const actor of actors) attachModel(actor);
+    }).catch((error: unknown) => console.warn(`[world2] aquatic model unavailable: ${url}`, error));
+  };
+
+  loadTemplate(DUCK_URL, 0.72, (tpl, clips) => { duckTemplate = tpl; duckClips = clips; });
+  loadTemplate(KOI_URL, 0.42, (tpl, clips) => { koiTemplate = tpl; koiClips = clips; });
+  loadTemplate(CRAB_URL, 0.28, (tpl, clips) => { crabTemplate = tpl; crabClips = clips; });
 
   return {
-    count: actors.length,
+    get count() { return actors.length; },
+    setAreas(nextAreas: SliceGreenArea[], nextWaterways: SliceWaterway[] = []) {
+      if (disposed) return;
+      populate(nextAreas, nextWaterways);
+    },
     update(dt: number, focus: { x: number; z: number }) {
       for (const actor of actors) {
         actor.phase += dt;
@@ -74,33 +218,46 @@ export function createWaterfowl(scene: THREE.Scene, areas: SliceGreenArea[]) {
         if (!actor.target) {
           actor.wait -= dt;
           if (actor.wait <= 0) {
-            const p = pointInRingRandom(actor.ring, actor.home.x, actor.home.z, 3.5);
-            if (p) actor.target = new THREE.Vector3(p[0], 0, p[1]);
-            else actor.wait = 2;
+            if (actor.ring) {
+              const p = pointInRingRandom(actor.ring, actor.home.x, actor.home.z, actor.kind === "fish" ? 5.5 : 3.5);
+              if (p) actor.target = new THREE.Vector3(p[0], 0, p[1]);
+              else actor.wait = 1.2;
+            } else if (actor.line && actor.line.length >= 2) {
+              const a = actor.line[0]!;
+              const b = actor.line[1]!;
+              const t = 0.1 + Math.random() * 0.8;
+              const jitter = (Math.random() - 0.5) * 1.4;
+              actor.target = new THREE.Vector3(
+                a[0] + (b[0] - a[0]) * t + jitter,
+                0,
+                a[1] + (b[1] - a[1]) * t - jitter,
+              );
+            }
           }
         }
         if (actor.target) {
           const dx = actor.target.x - actor.group.position.x;
           const dz = actor.target.z - actor.group.position.z;
           const distanceToTarget = Math.hypot(dx, dz);
-          const step = Math.min(distanceToTarget, dt * 0.32);
-          actor.group.position.x += dx / Math.max(distanceToTarget, 0.001) * step;
-          actor.group.position.z += dz / Math.max(distanceToTarget, 0.001) * step;
-          actor.group.rotation.y = Math.atan2(dx, dz);
-          if (distanceToTarget < 0.12) { actor.target = null; actor.wait = 2 + Math.random() * 5; }
+          const step = Math.min(distanceToTarget, dt * actor.speed);
+          actor.group.position.x += (dx / Math.max(distanceToTarget, 0.001)) * step;
+          actor.group.position.z += (dz / Math.max(distanceToTarget, 0.001)) * step;
+          actor.group.rotation.y = Math.atan2(dx, dz) + (actor.kind === "crab" ? Math.PI / 2 : 0);
+          if (distanceToTarget < 0.12) {
+            actor.target = null;
+            actor.wait = actor.kind === "fish" ? 0.2 + Math.random() * 0.9 : 1.5 + Math.random() * 4;
+          }
         }
-        actor.group.position.y = 0.06 + Math.sin(actor.phase * 2.2) * 0.035;
+        actor.group.position.y = actor.baseY + Math.sin(actor.phase * (actor.kind === "fish" ? 3.4 : 2.2)) * (actor.kind === "fish" ? 0.014 : 0.025);
         actor.mixer?.update(dt);
       }
     },
     dispose() {
       disposed = true;
-      for (const actor of actors) {
-        actor.mixer?.stopAllAction();
-        scene.remove(actor.group);
-      }
-      if (template) { disposeModel(template); template = null; }
-      actors.length = 0;
+      clearActors();
+      if (duckTemplate) { disposeModel(duckTemplate); duckTemplate = null; }
+      if (koiTemplate) { disposeModel(koiTemplate); koiTemplate = null; }
+      if (crabTemplate) { disposeModel(crabTemplate); crabTemplate = null; }
     },
   };
 }

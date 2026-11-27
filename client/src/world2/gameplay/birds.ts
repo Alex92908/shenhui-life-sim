@@ -4,8 +4,8 @@ import type { Vec3Like } from "./character";
 import type { PetNav } from "./pets";
 
 const BIRD_URL = "./models/world/animals/Pigeon.glb";
-const BIRD_COUNT = 5;
-const ROAM_RADIUS = 9;
+const BIRD_COUNT = 10;
+const ROAM_RADIUS = 16;
 const loader = createGLTFLoader();
 
 interface Bird {
@@ -19,6 +19,9 @@ interface Bird {
   route: THREE.Vector3[];
   wait: number;
   walking: boolean;
+  flying: boolean;
+  flightAlt: number;
+  phase: number;
 }
 
 /** A small flock of animated pigeons walking and wandering on the real slice navmesh. */
@@ -58,9 +61,15 @@ export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3L
       const walkClip = clips.find((clip) => clip.name.toLowerCase().includes("walk")) ?? idleClip;
       const idle = mixer.clipAction(idleClip);
       const walk = mixer.clipAction(walkClip);
-      idle.play();
-      const position = new THREE.Vector3(x, 0, z);
-      birds.push({ group, mixer, idle, walk, position, origin: position.clone(), destination: null, route: [], wait: Math.random() * 2, walking: false });
+      const flying = i >= 6;
+      const flightAlt = flying ? 2.6 + (i % 3) * 1.1 : 0;
+      (flying ? walk : idle).play();
+      const position = new THREE.Vector3(x, flightAlt, z);
+      group.position.y = flightAlt;
+      birds.push({
+        group, mixer, idle, walk, position, origin: position.clone(), destination: null,
+        route: [], wait: Math.random() * 2, walking: flying, flying, flightAlt, phase: Math.random() * Math.PI * 2,
+      });
     }
   }).catch((error: unknown) => console.warn(`[world2] street birds unavailable: ${BIRD_URL}`, error));
 
@@ -68,19 +77,20 @@ export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3L
     count: BIRD_COUNT,
     update(dt: number, focus: Vec3Like) {
       for (const bird of birds) {
-        const visible = Math.hypot(bird.position.x - focus.x, bird.position.z - focus.z) < 52;
+        bird.phase += dt;
+        const visible = Math.hypot(bird.position.x - focus.x, bird.position.z - focus.z) < 68;
         bird.group.visible = visible;
         if (!visible) continue;
         if (!bird.destination) {
           bird.wait -= dt;
           if (bird.wait <= 0) {
-            const destination = nav.randomPointNear(bird.origin.x, bird.origin.z, ROAM_RADIUS);
+            const destination = nav.randomPointNear(bird.origin.x, bird.origin.z, bird.flying ? ROAM_RADIUS * 1.6 : ROAM_RADIUS);
             if (destination && Math.hypot(destination[0] - bird.position.x, destination[1] - bird.position.z) > 1.2) {
-              const path = nav.findPath?.([bird.position.x, bird.position.z], destination) ?? [];
+              const path = !bird.flying ? (nav.findPath?.([bird.position.x, bird.position.z], destination) ?? []) : [];
               bird.route = path.length > 1
                 ? path.slice(1).map(([x, z]) => new THREE.Vector3(x, 0, z))
                 : [];
-              bird.destination = bird.route.shift() ?? new THREE.Vector3(destination[0], 0, destination[1]);
+              bird.destination = bird.route.shift() ?? new THREE.Vector3(destination[0], bird.flightAlt, destination[1]);
             } else bird.wait = 1 + Math.random() * 2;
           }
         }
@@ -88,17 +98,19 @@ export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3L
           const dx = bird.destination.x - bird.position.x;
           const dz = bird.destination.z - bird.position.z;
           const distance = Math.hypot(dx, dz);
-          const step = Math.min(distance, dt * 0.8);
+          const speed = bird.flying ? 2.2 : 0.85;
+          const step = Math.min(distance, dt * speed);
           bird.position.x += (dx / Math.max(distance, 1e-5)) * step;
           bird.position.z += (dz / Math.max(distance, 1e-5)) * step;
           bird.group.rotation.y = Math.atan2(dx, dz);
+          bird.position.y = bird.flying ? bird.flightAlt + Math.sin(bird.phase * 2.5) * 0.45 : 0;
           bird.group.position.copy(bird.position);
           if (distance < 0.08) {
             bird.destination = bird.route.shift() ?? null;
-            if (!bird.destination) bird.wait = 2 + Math.random() * 5;
+            if (!bird.destination) bird.wait = bird.flying ? 0.15 : 2 + Math.random() * 5;
           }
         }
-        const walking = bird.destination !== null;
+        const walking = bird.flying || bird.destination !== null;
         if (walking !== bird.walking) {
           const from = bird.walking ? bird.walk : bird.idle;
           const to = walking ? bird.walk : bird.idle;

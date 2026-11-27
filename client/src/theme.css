@@ -407,6 +407,9 @@ body {
 .world2-atlas-dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; }
 .world2-atlas-dialog > header button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 20px; }
 .world2-atlas-body { flex: 1; min-height: 0; position: relative; }
+@media (max-width: 960px) {
+  .world2-route-guide { top: max(54px, calc(env(safe-area-inset-top) + 46px)); }
+}
 @media (max-width: 640px) {
   .world2-atlas-dialog[open] { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
 }
@@ -465,18 +468,21 @@ body {
 .world2-atlas-matches button { display: flex; justify-content: space-between; text-align: left; }
 .world2-atlas-matches button, .world2-atlas-matches span { padding: 8px 10px; border-bottom: 1px solid #50636b; font-size: 13px; }
 .world2-atlas-matches small { color: #b4c4c5; white-space: nowrap; }
-.world2-route-guide { position: absolute; z-index: 28; left: 50%; top: clamp(102px, 18vh, 150px); transform: translateX(-50%); display: flex; gap: 10px; align-items: center; width: max-content; max-width: min(92vw, 470px); padding: 8px 10px; border-radius: 10px; background: #192d3add; color: #f1f6f4; }
-.world2-route-guide strong, .world2-route-guide span { display: block; }
-.world2-route-guide strong { font-size: 13px; }
-.world2-route-guide span { color: #b4e4e3; font-size: 12px; }
+.world2-route-guide { position: absolute; z-index: 36; left: 50%; top: max(54px, calc(env(safe-area-inset-top) + 48px)); transform: translateX(-50%); display: flex; gap: 8px; align-items: center; width: max-content; max-width: min(94vw, 560px); padding: 6px 10px 6px 13px; border-radius: 999px; background: rgba(10, 16, 26, 0.84); border: 1px solid rgba(255, 255, 255, 0.16); backdrop-filter: blur(12px); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34); color: #f8fafc; }
+.world2-route-guide strong, .world2-route-guide span { display: block; line-height: 1.2; }
+.world2-route-guide strong { font-size: 12px; font-weight: 800; color: #f8fafc; white-space: nowrap; }
+.world2-route-guide span { color: #7dd3fc; font-size: 11px; white-space: nowrap; }
 .world2-route-actions { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
-.world2-route-actions button, .world2-bay-atlas-choices button { font-size: 12px; padding: 5px 8px; border: 1px solid #75939a; border-radius: 7px; color: #f1f6f4; }
-.world2-route-actions button[aria-pressed="true"], .world2-bay-atlas-choices button[aria-pressed="true"] { color: #142c32; background: #a6dfdd; border-color: #a6dfdd; }
+.world2-route-actions button, .world2-bay-atlas-choices button { font-size: 11px; font-weight: 700; padding: 4px 8px; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: #f8fafc; cursor: pointer; white-space: nowrap; }
+.world2-route-actions button[aria-pressed="true"], .world2-bay-atlas-choices button[aria-pressed="true"] { color: #0f172a; background: #7dd3fc; border-color: #7dd3fc; }
 .world2-bay-atlas { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #172b39; }
 .world2-bay-atlas canvas { width: 100%; height: 100%; }
 .world2-bay-atlas small { position: absolute; bottom: 3px; right: 12px; font-size: 10px; color: #b6c5c8; }
 .world2-bay-atlas-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 9px 12px 18px; background: #203842; }
 .world2-bay-atlas-choices button:disabled { opacity: .62; }
+@media (max-width: 960px) {
+  .world2-route-guide { top: max(54px, calc(env(safe-area-inset-top) + 46px)); }
+}
 @media (max-width: 640px) {
   .world2-atlas-dialog > header { flex-wrap: wrap; gap: 4px; }
   .world2-atlas-tabs { order: 1; flex-basis: 100%; margin: 0; }

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { buildingDisplayName, type SliceCity } from "../cityData";
+import { classifyBuildingForKit, isBespokeLandmarkOccupied } from "./gbaBuildingKit";
 import type { PhysicsWorld } from "../physics";
 import { doorPositionFor } from "./buildings";
 import { roadWidth, sidewalkWidth } from "./roads";
@@ -126,6 +127,8 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
         }
       }
       for (const building of city.buildings) {
+        if (isBespokeLandmarkOccupied(building)) continue;
+        if (classifyBuildingForKit(building) !== null) continue;
         const name = buildingDisplayName(building);
         if (name && !bakedBuildingNames.has(building.id) && building.footprint.length >= 4) {
           const d = doorPositionFor(building);
