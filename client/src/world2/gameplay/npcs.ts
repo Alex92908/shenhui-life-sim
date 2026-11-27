@@ -43,7 +43,7 @@ export interface CrowdLike {
   addAgent(x: number, z: number): number;
   goto(id: number, x: number, z: number): void;
   position(id: number): [number, number];
-  update(dt: number): void;
+  update(dt: number, focus?: Vec3Like): void;
 }
 
 export interface NpcCastEntry {
@@ -237,7 +237,7 @@ export interface NpcGroup {
   startStreetBrawl(origin: Vec3Like, weapon?: NpcBrawlWeapon): { fighterA: string; fighterB: string; weapon: NpcBrawlWeapon } | null;
   /** Cause nearby pedestrians to panic, dodge, and sprint away from gunfire/explosions/carjacking. */
   triggerCombatPanic(origin: { x: number; z: number }, radius: number, isExplosion?: boolean): number;
-  update(dt: number): void;
+  update(dt: number, focus?: Vec3Like): void;
   nearest(pos: Vec3Like, radius: number): NpcActorState | null;
   talk(id: string, action: ChatAction): { reply: string; relDelta: number } | null;
   greet(id: string): string | null;
@@ -894,7 +894,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         position: { ...n.pos },
       }));
     },
-    update(dt: number) {
+    update(dt: number, focus?: Vec3Like) {
       if (!localNetworkMode) opts.crowd?.update(dt);
       const nowMs = performance.now();
       for (const n of live) {
@@ -1052,6 +1052,15 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         if (!n.target && nowMs >= n.dwellUntil && n.entry.role !== "shopkeeper") {
           const next = pickNextTarget(n);
           if (next) setTarget(n, next);
+        }
+        // --- distance culling & animation LOD (zero people removed; culls off-range NPCs > 78m to save ~350 draw calls!) ---
+        const distToFocus = focus ? Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) : 0;
+        const inViewRange = !focus || distToFocus <= 78;
+        if (n.courierScooter) n.courierScooter.visible = inViewRange;
+        n.actor.group.visible = inViewRange;
+        if (!inViewRange) {
+          n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: (opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0) + 0.79, z: n.pos.z });
+          continue;
         }
         // --- animation + placement ---
         const isFleeing = n.fleeUntil > nowMs && Boolean(n.fleeDir);

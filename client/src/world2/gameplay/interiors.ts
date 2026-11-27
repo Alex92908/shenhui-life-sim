@@ -1200,10 +1200,25 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         x: -4.4, z: back + 0.41, width: 2.2, depth: 0.64, height: 0.55, owned: "tv",
       });
       loadRoomModel(room, ROOM_MODELS.modernCoffeeTable, "home:coffee-table", {
-        x: -4.4, z: -1.85, width: 1.28, depth: 0.72, height: 0.44, owned: "sofa",
+        x: -4.4, z: -1.85, width: 1.28, depth: 0.72, height: 0.44, owned: "coffeeTable",
       });
       loadRoomModel(room, ROOM_MODELS.floorLamp, "home:floor-lamp", {
         x: -6.25, z: -0.45, width: 0.46, depth: 0.46, height: 1.72, owned: "sofa",
+      });
+      loadRoomModel(room, ROOM_MODELS.desk, "home:adjustable-desk", {
+        x: 5.2, z: 2.8, width: 1.55, depth: 0.78, height: 0.76, yaw: -Math.PI / 2, owned: "desk",
+      });
+      loadRoomModel(room, ROOM_MODELS.officeChair, "home:office-chair", {
+        x: 4.35, z: 2.8, width: 0.65, depth: 0.65, height: 1.12, yaw: Math.PI / 2, owned: "chair",
+      });
+      loadRoomModel(room, ROOM_MODELS.bookshelf, "home:bookshelf", {
+        x: 6.55, z: 1.1, width: 1.45, depth: 0.42, height: 2.08, yaw: -Math.PI / 2, owned: "bookshelf",
+      });
+      loadRoomModel(room, ROOM_MODELS.waterDispenser, "home:water-dispenser", {
+        x: 0.65, z: back + 0.45, width: 0.42, depth: 0.42, height: 1.05, owned: "dispenser",
+      });
+      loadRoomModel(room, ROOM_MODELS.serverRack, "home:smart-rack", {
+        x: -6.55, z: 3.1, width: 0.72, depth: 0.78, height: 1.92, yaw: Math.PI / 2, owned: "smartRack",
       });
       loadRoomModel(room, ROOM_MODELS.steelShelves, "home:steel-shelves", {
         x: -6.85, z: -2.4, width: 1.65, depth: 0.46, height: 2.05, yaw: Math.PI / 2,

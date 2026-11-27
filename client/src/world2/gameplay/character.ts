@@ -153,6 +153,8 @@ export interface CharacterActor {
   playDodgeRoll?(): void;
   /** Notify actor of touchdown impact speed for realistic landing knee/hip absorption. */
   notifyLanded?(impactSpeed: number): void;
+  /** Physical head-clearance duck/crouch posture (0 = upright, 0.5 = ducking head under low roof, 1 = deep crouch). */
+  setDuckAmount?(amount: number): void;
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
   update(dt: number, alignSeat?: () => void): void;
@@ -532,6 +534,8 @@ function createGlbActor(
   let gestureTimer = 0;
   let phoneProp: THREE.Mesh | null = null;
   let weaponPosture: WeaponPosture = "none";
+  let targetDuckAmount = 0;
+  let currentDuckAmount = 0;
   let weaponAiming = false;
   let weaponActionTimer = 0;
   let weaponActionKind: "fire" | "melee" = "fire";
@@ -623,6 +627,9 @@ function createGlbActor(
     },
     setFacing(angleRad: number) {
       group.rotation.y = angleRad;
+    },
+    setDuckAmount(amount: number) {
+      targetDuckAmount = THREE.MathUtils.clamp(amount, 0, 1);
     },
     setWeaponPosture(posture: WeaponPosture, aiming = false) {
       weaponPosture = posture;
@@ -837,6 +844,31 @@ function createGlbActor(
         }
       }
       if (weaponActionTimer > 0) weaponActionTimer = Math.max(0, weaponActionTimer - dt);
+      // Physical head-clearance ducking / crouch posture (0 = upright, 0.5 = low-ceiling duck, 1.0 = deep crouch)
+      currentDuckAmount += (targetDuckAmount - currentDuckAmount) * Math.min(1, dt * 10);
+      if (currentDuckAmount > 0.01) {
+        const d = currentDuckAmount;
+        const hips = mixamoBone(group, "Hips");
+        const spine1 = mixamoBone(group, "Spine1");
+        const spine2 = mixamoBone(group, "Spine2");
+        const neck = mixamoBone(group, "Neck");
+        const head = mixamoBone(group, "Head");
+        const lUp = mixamoBone(group, "LeftUpLeg");
+        const rUp = mixamoBone(group, "RightUpLeg");
+        const lKnee = mixamoBone(group, "LeftLeg");
+        const rKnee = mixamoBone(group, "RightLeg");
+        if (hips && current !== "sit") hips.position.y -= 0.30 * d;
+        if (spine1) spine1.rotation.x += 0.28 * d;
+        if (spine2) spine2.rotation.x += 0.34 * d;
+        if (neck) neck.rotation.x += 0.16 * d;
+        if (head) head.rotation.x += 0.12 * d;
+        if (current !== "sit") {
+          if (lUp) lUp.rotation.x -= 0.52 * d;
+          if (rUp) rUp.rotation.x -= 0.52 * d;
+          if (lKnee) lKnee.rotation.x += 0.92 * d;
+          if (rKnee) rKnee.rotation.x += 0.92 * d;
+        }
+      }
       if (weaponAimHoldTimer > 0) weaponAimHoldTimer = Math.max(0, weaponAimHoldTimer - dt);
       const activeMeleeOrGuard =
         (weaponPosture === "none" || weaponPosture === "melee") &&
@@ -883,6 +915,19 @@ function createGlbActor(
 
           group.updateMatrixWorld(true);
 
+          // Measure live RightArm shoulder height in character-local space so ALL rigs
+          // (hero_exec, npc_boss, athletic_man, remy) & custom Character Studio heights
+          // hold weapons at exact anatomical shoulder/chest height!
+          const rArmBone = mixamoBone(group, "RightArm");
+          const rHandBone = mixamoBone(group, "RightHand");
+          let rigScaleY = 1.0;
+          if (rArmBone) {
+            const shLocal = group.worldToLocal(rArmBone.getWorldPosition(new THREE.Vector3()));
+            if (shLocal.y > 0.8 && shLocal.y < 2.2) {
+              rigScaleY = THREE.MathUtils.clamp(shLocal.y / 1.44, 0.78, 1.18);
+            }
+          }
+
           let rightTarget: THREE.Vector3;
           let leftTarget: THREE.Vector3 | null = null;
           let rightPole: THREE.Vector3;
@@ -892,45 +937,39 @@ function createGlbActor(
           let foregripLocal: THREE.Vector3 | null = null;
 
           if (weaponPosture === "minigun") {
-            // Heavy GTA 6 hip-carry rotary gatling stance — left hand locked to top chainsaw carry handle
-            rightTarget = new THREE.Vector3(-0.24, 0.94 + recoilT * 0.015, 0.20 - recoilT * 0.03);
-            foregripLocal = new THREE.Vector3(0.0, 0.16, 0.24);
-            rightPole = new THREE.Vector3(0.42, 1.04, -0.18);
-            leftPole = new THREE.Vector3(0.36, 1.12, 0.12);
+            rightTarget = new THREE.Vector3(-0.22, (0.94 + recoilT * 0.015) * rigScaleY, 0.22 - recoilT * 0.03);
+            foregripLocal = new THREE.Vector3(0.0, 0.15, 0.24);
+            rightPole = new THREE.Vector3(0.42, 1.04 * rigScaleY, -0.18);
+            leftPole = new THREE.Vector3(0.36, 1.12 * rigScaleY, 0.12);
             pitchRad = 0.0 - recoilT * 0.04;
             yawOffsetRad = 0.04;
           } else if (weaponPosture === "rpg") {
-            // Shoulder-mounted RPG-7 launcher resting cleanly ON TOP OF right shoulder — left hand locked to front grip
-            rightTarget = new THREE.Vector3(-0.22, 1.44 + recoilT * 0.02, 0.24 - recoilT * 0.04);
+            rightTarget = new THREE.Vector3(-0.20, (1.42 + recoilT * 0.02) * rigScaleY, 0.24 - recoilT * 0.04);
             foregripLocal = new THREE.Vector3(0.0, 0.0, 0.22);
-            rightPole = new THREE.Vector3(0.48, 1.18, 0.06);
-            leftPole = new THREE.Vector3(0.36, 1.16, 0.26);
+            rightPole = new THREE.Vector3(0.48, 1.18 * rigScaleY, 0.06);
+            leftPole = new THREE.Vector3(0.36, 1.16 * rigScaleY, 0.26);
             pitchRad = 0.0 - recoilT * 0.06;
           } else if (weaponPosture === "rifle") {
-            // Anatomically exact PUBG / GTA 6 shouldered rifle/SMG/shotgun stance:
-            // Stock buttpad nested into right shoulder pocket (z≈-0.06), right hand at z=0.19,
-            // left hand comfortably reaching foregrip at z=0.43 (0.52m from left shoulder = natural bent elbow!).
             rightTarget = new THREE.Vector3(
-              THREE.MathUtils.lerp(-0.17, -0.15, a),
-              THREE.MathUtils.lerp(1.18, 1.29, a) + recoilT * 0.014,
-              THREE.MathUtils.lerp(0.18, 0.20, a) - recoilT * 0.025,
+              THREE.MathUtils.lerp(-0.16, -0.14, a),
+              (THREE.MathUtils.lerp(1.18, 1.30, a) + recoilT * 0.014) * rigScaleY,
+              THREE.MathUtils.lerp(0.18, 0.22, a) - recoilT * 0.025,
             );
-            foregripLocal = new THREE.Vector3(0.0, 0.045, 0.23);
-            rightPole = new THREE.Vector3(0.42, THREE.MathUtils.lerp(1.04, 1.12, a), -0.14);
-            leftPole = new THREE.Vector3(0.24, THREE.MathUtils.lerp(0.96, 1.02, a), 0.14);
-            pitchRad = THREE.MathUtils.lerp(0.12, 0.0, a) - recoilT * 0.045;
-            yawOffsetRad = THREE.MathUtils.lerp(0.24, 0.0, a);
+            foregripLocal = new THREE.Vector3(0.0, 0.04, 0.24);
+            rightPole = new THREE.Vector3(0.42, THREE.MathUtils.lerp(1.04, 1.12, a) * rigScaleY, -0.14);
+            leftPole = new THREE.Vector3(0.24, THREE.MathUtils.lerp(0.96, 1.02, a) * rigScaleY, 0.14);
+            pitchRad = THREE.MathUtils.lerp(0.10, 0.0, a) - recoilT * 0.045;
+            yawOffsetRad = THREE.MathUtils.lerp(0.20, 0.0, a);
           } else {
-            // Pistol / Taser: natural two-handed Isosceles stance within comfortable arm reach (z=0.42)
             rightTarget = new THREE.Vector3(
               THREE.MathUtils.lerp(-0.10, -0.04, a),
-              THREE.MathUtils.lerp(1.18, 1.36, a) + recoilT * 0.015,
-              THREE.MathUtils.lerp(0.32, 0.43, a) - recoilT * 0.025,
+              (THREE.MathUtils.lerp(1.20, 1.36, a) + recoilT * 0.015) * rigScaleY,
+              THREE.MathUtils.lerp(0.32, 0.42, a) - recoilT * 0.025,
             );
             foregripLocal = new THREE.Vector3(0.055, -0.01, -0.02);
-            rightPole = new THREE.Vector3(0.38, THREE.MathUtils.lerp(1.02, 1.10, a), 0.02);
-            leftPole = new THREE.Vector3(0.36, THREE.MathUtils.lerp(1.00, 1.08, a), 0.06);
-            pitchRad = THREE.MathUtils.lerp(0.14, 0.0, a) - recoilT * 0.055;
+            rightPole = new THREE.Vector3(0.38, THREE.MathUtils.lerp(1.02, 1.10, a) * rigScaleY, 0.02);
+            leftPole = new THREE.Vector3(0.36, THREE.MathUtils.lerp(1.00, 1.08, a) * rigScaleY, 0.06);
+            pitchRad = THREE.MathUtils.lerp(0.12, 0.0, a) - recoilT * 0.055;
           }
 
           const localWeaponQuat = new THREE.Quaternion().setFromEuler(
@@ -940,17 +979,24 @@ function createGlbActor(
             leftTarget = rightTarget.clone().add(foregripLocal.clone().applyQuaternion(localWeaponQuat));
           }
 
-          // Position & aim the character-space firearm socket directly along the crosshair aim vector
-          // (100% immune to per-rig RightHand wrist twist — barrel ALWAYS points straight forward!)
-          const gunSocket = group.getObjectByName("firearm-aim-socket");
-          if (gunSocket) {
-            gunSocket.position.copy(rightTarget);
-            gunSocket.quaternion.copy(localWeaponQuat);
-          }
-
           applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rightTarget, rightPole);
           if (leftTarget) {
             applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, leftTarget, leftPole);
+          }
+
+          // Snap `firearm-aim-socket` directly into the solved RightHand palm so the grip is
+          // 100% physically locked to the character's hand on EVERY rig & height (zero floating gun!).
+          const gunSocket = group.getObjectByName("firearm-aim-socket");
+          if (gunSocket) {
+            group.updateMatrixWorld(true);
+            if (rHandBone) {
+              const palmLocal = group.worldToLocal(rHandBone.getWorldPosition(new THREE.Vector3()));
+              const palmOffset = new THREE.Vector3(0, -0.018, 0.032).applyQuaternion(localWeaponQuat);
+              gunSocket.position.copy(palmLocal).add(palmOffset);
+            } else {
+              gunSocket.position.copy(rightTarget);
+            }
+            gunSocket.quaternion.copy(localWeaponQuat);
           }
           // Note: firearm-aim-socket owns the gun orientation in character space, so we keep RightHand
           // at its natural forearm wrist alignment (zero 180° twisted/broken wrist!).
@@ -1187,6 +1233,9 @@ function createPrimitiveActor(opts: CharacterActorOpts): CharacterActor {
     },
     setFacing(angleRad: number) {
       group.rotation.y = angleRad;
+    },
+    setDuckAmount(_amount: number) {
+      // primitive fallback no-op
     },
     setBikePedaling(cadence: number) {
       bikeCadence = Math.max(0, cadence);

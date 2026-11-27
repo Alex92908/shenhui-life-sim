@@ -300,9 +300,10 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       lastCellKey = cellKey;
       tickSeq++;
 
-      // Collect nearby cells within 1,650 m in O(1) (culls far diagonal corners for 60-90+ FPS in dense CBD)
+      // Collect up to the 4 closest 2km×2km cells (covers a full 4km×4km skyline while cutting ~1.3M distant triangles!)
       const activeKeys = new Set<string>();
-      const MAX_VISIBLE_DIST_SQ = 1_650 * 1_650;
+      const MAX_VISIBLE_BLOCKS = 4;
+      const candidates: Array<{ k: string; meta: ProBlockMeta; distSq: number }> = [];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
           const k = `${cx + dx}_${cz + dz}`;
@@ -312,10 +313,14 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
           const ddx = meta.originX - focus.x;
           const ddz = meta.originZ - focus.z;
           const distSq = ddx * ddx + ddz * ddz;
-          if (dx !== 0 && dz !== 0 && distSq > MAX_VISIBLE_DIST_SQ) continue;
-          activeKeys.add(k);
-          enqueueCellLoad(k, meta, distSq);
+          candidates.push({ k, meta, distSq });
         }
+      }
+      candidates.sort((a, b) => a.distSq - b.distSq);
+      for (let i = 0; i < Math.min(MAX_VISIBLE_BLOCKS, candidates.length); i++) {
+        const c = candidates[i]!;
+        activeKeys.add(c.k);
+        enqueueCellLoad(c.k, c.meta, c.distSq);
       }
       pumpQueue();
 

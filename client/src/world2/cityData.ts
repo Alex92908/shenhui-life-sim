@@ -46,7 +46,8 @@ export interface SliceBuilding {
       | "policeStation"
       | "courthouse"
       | "teahouse"
-      | "apartment";
+      | "apartment"
+      | "worldTheater";
   };
   /** Optional mapped OSM facade/roof tags. These describe the real building; absent means unknown. */
   material?: string | null;

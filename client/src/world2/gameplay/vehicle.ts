@@ -211,6 +211,8 @@ export interface VehicleController {
   autopilotTelemetry(): AutopilotTelemetry;
   riderContactPoints(): BikeRiderContactPoints | null;
   alignRiderToSeat(): void;
+  /** Re-syncs rider scale, cabin headroom/prop clearance & seat lock after live Character Studio edits. */
+  syncRiderFit(): void;
   setRider(rider: THREE.Object3D | undefined): void;
   /** E near the parked vehicle (<= 4.5 m) enters; E while driving exits. */
   tryEnter(): boolean;
@@ -1082,9 +1084,67 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let fsdLocalChain: AvPoint2D[] = [];
   let fsdLocalChainAge = 99;
   let lastEmbedCheckAt = 0;
+  let suspPitch = 0;
+  let suspRoll = 0;
+  let prevSpeedMs = 0;
   const fsdLonPid = new LongitudinalPidController();
   let activeRider: THREE.Object3D | undefined = opts.rider;
   let standingScale = activeRider?.scale.clone();
+  const stowedCabinProps: THREE.Object3D[] = [];
+
+  const restoreStowedCabinProps = () => {
+    while (stowedCabinProps.length > 0) {
+      const p = stowedCabinProps.pop();
+      if (p) p.visible = true;
+    }
+  };
+
+  const applyMountedRiderFit = (ride: (typeof RIDE_TYPES)[number]) => {
+    if (!activeRider) return;
+    restoreStowedCabinProps();
+    const base = standingScale ?? activeRider.scale.clone();
+    const isStandingDeck = ride.name === "滑板车" || ride.name === "滑板" || ride.name === "轮滑";
+    const isTwoWheeler =
+      ride.name === "自行车" ||
+      ride.name === "电动车" ||
+      ride.name === "电助力自行车" ||
+      ride.name === "摩托车" ||
+      ride.name === "踏板摩托";
+
+    if (isHighResSedanRide(ride)) {
+      // Enclosed cabin: strict headroom & shoulder clearance so tall builds, hats, helmets,
+      // and backpacks NEVER clip through the roof, windshield, or seat backrest.
+      const safeY = Math.min(0.68, 0.68 / Math.max(0.95, base.y));
+      const safeXZ = Math.min(0.69, 0.69 / Math.max(0.95, base.x));
+      activeRider.scale.set(base.x * safeXZ, base.y * safeY, base.z * safeXZ);
+      activeRider.traverse((obj) => {
+        if ((obj.name === "hero-identity-props" || obj.name === "hero-identity-gear") && obj.visible) {
+          obj.visible = false;
+          stowedCabinProps.push(obj);
+        }
+      });
+    } else if (isTwoWheeler) {
+      // Keep helmet/headwear & backpack visible on open 2-wheelers, while clamping extreme
+      // height/build so knees & hands lock cleanly onto handlebars, saddle, and pedals.
+      const clampY = Math.max(0.92, Math.min(1.05, base.y));
+      const clampXZ = Math.max(0.90, Math.min(1.06, base.x));
+      activeRider.scale.set(clampXZ, clampY, clampXZ);
+    } else {
+      activeRider.scale.copy(base);
+    }
+
+    if (isStandingDeck) {
+      activeRider.position.set(0, 0.14, -0.04);
+    } else {
+      activeRider.position.set(0, Math.max(0.06, ride.spec.height * 0.07), -0.12);
+      if (mountPoint) activeRider.position.copy(mountPoint).add(new THREE.Vector3(0, -0.70, 0.028));
+    }
+    activeRider.rotation.set(0, 0, 0);
+    activeRider.visible = true;
+    if (mountPoint && !isStandingDeck) {
+      alignRideSeat(activeRider, mountPoint);
+    }
+  };
   const exitPos = { x: opts.spawn.x, y: 0, z: opts.spawn.z };
   const onKeyDown = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
@@ -1216,8 +1276,18 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     alignRiderToSeat() {
       if (riderMounted && mountPoint && activeRider) alignRideSeat(activeRider, mountPoint);
     },
+    syncRiderFit() {
+      if (!activeRider) return;
+      if (!driving || !riderMounted) {
+        standingScale = activeRider.scale.clone();
+        restoreStowedCabinProps();
+      } else {
+        applyMountedRiderFit(RIDE_TYPES[selectedIndex]!);
+      }
+    },
     setRider(nextRider: THREE.Object3D | undefined) {
       if (activeRider && activeRider !== nextRider && activeRider.parent === inner) {
+        restoreStowedCabinProps();
         inner.remove(activeRider);
       }
       activeRider = nextRider;
@@ -1306,20 +1376,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       wakeSound();
       riderMounted = (Boolean(mountPoint) || ["摩托车", "踏板摩托", "自行车", "电动车", "滑板车", "滑板", "轮滑"].includes(RIDE_TYPES[selectedIndex]!.name)) && Boolean(activeRider);
       if (riderMounted && activeRider) {
+        standingScale = activeRider.scale.clone();
         inner.add(activeRider);
-        const ride = RIDE_TYPES[selectedIndex]!;
-        if (standingScale && isHighResSedanRide(ride)) {
-          // Crop-top haircut and accessories extend above the head joint.
-          // This cabin's scale is set by its seat-to-headlining clearance.
-          activeRider.scale.copy(standingScale).multiplyScalar(0.69);
-        }
-        activeRider.position.set(0, Math.max(0.06, ride.spec.height * 0.07), -0.12);
-        if (mountPoint) activeRider.position.copy(mountPoint).add(new THREE.Vector3(0, -0.70, 0.028));
-        // Preserve the bicycle's established forward alignment. The character
-        // root faces the fitted vehicle's +Z heading in this rig; rotating it
-        // by PI here put the rider's hands and knees toward the rear wheel.
-        activeRider.rotation.set(0, 0, 0);
-        activeRider.visible = true;
+        applyMountedRiderFit(RIDE_TYPES[selectedIndex]!);
       }
       opts.onEnter?.(riderMounted);
       return true;
@@ -1347,14 +1406,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const ride = RIDE_TYPES[selectedIndex]!;
       riderMounted = (Boolean(mountPoint) || Boolean(ride.watercraft) || ["摩托车", "踏板摩托", "自行车", "电动车", "滑板车", "滑板", "轮滑"].includes(ride.name)) && Boolean(activeRider);
       if (riderMounted && activeRider) {
+        standingScale = activeRider.scale.clone();
         inner.add(activeRider);
-        if (standingScale && isHighResSedanRide(ride)) {
-          activeRider.scale.copy(standingScale).multiplyScalar(0.69);
-        }
-        activeRider.position.set(0, Math.max(0.06, ride.spec.height * 0.07), -0.12);
-        if (mountPoint) activeRider.position.copy(mountPoint).add(new THREE.Vector3(0, -0.70, 0.028));
-        activeRider.rotation.set(0, 0, 0);
-        activeRider.visible = true;
+        applyMountedRiderFit(ride);
       }
       opts.onEnter?.(riderMounted);
       return true;
@@ -1396,6 +1450,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       body.drive(0, 0, true);
       if (riderMounted && activeRider) {
         opts.scene.add(activeRider);
+        restoreStowedCabinProps();
         if (standingScale) activeRider.scale.copy(standingScale);
         activeRider.visible = true;
         riderMounted = false;
@@ -1869,6 +1924,23 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       }
       previousPosition.copy(group.position);
       syncMesh();
+      // Dynamic spring-damper vehicle suspension: acceleration squat, braking nose-dive & cornering body roll!
+      const curSpeedMs = body.speedKmh() / 3.6;
+      const longAccel = THREE.MathUtils.clamp((curSpeedMs - prevSpeedMs) / Math.max(0.016, dt), -14, 14);
+      prevSpeedMs = curSpeedMs;
+      const isTwoWheel = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(RIDE_TYPES[selectedIndex]!.name);
+      const targetPitch = isTwoWheel
+        ? THREE.MathUtils.clamp(-longAccel * 0.0045, -0.04, 0.04)
+        : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055);
+      // 2-wheelers lean INTO the turn; 4-wheel cars roll slightly OUTWARD on suspension springs
+      const speedFactor = Math.min(1, Math.abs(curSpeedMs) / 10);
+      const targetRoll = isTwoWheel
+        ? THREE.MathUtils.clamp(-steer * speedFactor * 0.24, -0.26, 0.26)
+        : THREE.MathUtils.clamp(steer * speedFactor * 0.048, -0.055, 0.055);
+      suspPitch = THREE.MathUtils.damp(suspPitch, targetPitch, 9.5, dt);
+      suspRoll = THREE.MathUtils.damp(suspRoll, targetRoll, 9.5, dt);
+      inner.rotation.x = suspPitch;
+      inner.rotation.z = suspRoll;
       const hit = body.consumeImpact?.() ?? 0;
       if (Math.abs(hit) > 2.25 && now - lastHitTime > 350) {
         lastHitTime = now;

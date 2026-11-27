@@ -33,6 +33,7 @@ export type CommercialLayout =
   | "barberFashion"
   | "carShowroom"
   | "esportsLounge"
+  | "worldTheater"
   | "bankHall"
   | "undergroundParking";
 
@@ -403,18 +404,57 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
       occupy(dx, rear + 2.35, 0.7, 0.7, 1.75);
     }
   } else if (layout === "policeStation") {
-    // GBA Police Command & Evidence Briefing Center (inspired by designer-home proc-evidence-board / proc-reception-desk)
-    counter(0, rear + 1.8);
-    // Tactical Crime Map & Evidence Board on rear wall
-    add(0, 2.05, rear + 0.16, 6.4, 1.85, 0.1, 0x102542);
-    add(-1.8, 2.05, rear + 0.22, 2.2, 1.35, 0.05, 0xe8e2d5); // Case evidence board
-    add(1.6, 2.05, rear + 0.22, 2.6, 1.35, 0.05, 0x00b4d8);  // 11-City GIS live dispatch screen
-    for (const dx of [-3.2, 3.2]) {
-      for (const dz of [0.3, 2.2]) {
-        add(dx, 0.42, dz, 1.8, 0.76, 0.85, 0x3b4d61);
-        add(dx, 0.96, dz - 0.15, 0.65, 0.42, 0.08, 0x1d2d44);
-        occupy(dx, dz, 1.85, 0.9, 0.95);
-      }
+    // GBA Police Command, Evidence Briefing & Real 3D Iron-Bar Detention Cell (拘留所牢房)
+    counter(-1.6, rear + 1.8);
+    // Tactical Crime Map & Evidence Board on left-rear wall
+    add(-1.6, 2.05, rear + 0.16, 5.2, 1.85, 0.1, 0x102542);
+    add(-3.0, 2.05, rear + 0.22, 2.0, 1.35, 0.05, 0xe8e2d5); // Case evidence board
+    add(-0.4, 2.05, rear + 0.22, 2.2, 1.35, 0.05, 0x00b4d8); // 11-City GIS live dispatch screen
+    // Duty officer desks on left wing
+    for (const dz of [0.3, 2.2]) {
+      add(-3.2, 0.42, dz, 1.8, 0.76, 0.85, 0x3b4d61);
+      add(-3.2, 0.96, dz - 0.15, 0.65, 0.42, 0.08, 0x1d2d44);
+      occupy(-3.2, dz, 1.85, 0.9, 0.95);
+    }
+    // Real 3D Iron-Bar Detention Cell (拘留牢房) in right-rear wing (x: 1.6..5.4, z: rear+0.4..rear+4.0)
+    const cellX0 = 1.6;
+    const cellX1 = 5.4;
+    const cellZFront = rear + 4.0;
+    const cellZBack = rear + 0.4;
+    // Cell floor concrete slab & header lintel
+    add((cellX0 + cellX1) * 0.5, 0.04, (cellZFront + cellZBack) * 0.5, cellX1 - cellX0, 0.08, cellZFront - cellZBack, 0x475569);
+    add((cellX0 + cellX1) * 0.5, 2.85, cellZFront, cellX1 - cellX0 + 0.16, 0.28, 0.16, 0x1e293b);
+    add(cellX0, 2.85, (cellZFront + cellZBack) * 0.5, 0.16, 0.28, cellZFront - cellZBack, 0x1e293b);
+    // Vertical steel prison bars along front & left walls
+    for (let bx = cellX0; bx <= cellX1; bx += 0.34) {
+      add(bx, 1.45, cellZFront, 0.045, 2.75, 0.045, 0x94a3b8);
+    }
+    for (let bz = cellZBack + 0.3; bz < cellZFront; bz += 0.34) {
+      add(cellX0, 1.45, bz, 0.045, 2.75, 0.045, 0x94a3b8);
+    }
+    // Cell metal bunk bed + mattress + stainless detention bench
+    add(cellX1 - 0.75, 0.48, cellZBack + 1.15, 1.1, 0.18, 2.0, 0x334155);
+    add(cellX1 - 0.75, 0.62, cellZBack + 1.15, 1.0, 0.12, 1.9, 0x94a3b8); // lower mattress
+    add(cellX1 - 0.75, 1.62, cellZBack + 1.15, 1.1, 0.14, 2.0, 0x334155); // upper bunk
+    add(cellX0 + 0.65, 0.42, cellZBack + 0.6, 0.9, 0.48, 0.55, 0x64748b); // detention bench
+    occupy(cellX1 - 0.75, cellZBack + 1.15, 1.2, 2.1, 1.8);
+  } else if (layout === "worldTheater") {
+    // Window of the World — Grand 3D Indoor World Performance Theater (世界之窗环球演艺大剧场)
+    // Elevated grand stage + golden proscenium arch + glowing Earth backdrop + tiered red velvet seating
+    add(0, 0.42, rear + 2.2, 9.6, 0.84, 3.8, 0x1e1b4b); // Main stage platform
+    add(0, 2.45, rear + 0.35, 8.2, 3.2, 0.16, 0x0f172a); // Panoramic LED screen
+    add(0, 2.5, rear + 0.5, 2.6, 2.4, 0.12, 0x0ea5e9);   // Glowing world-map globe centerpiece
+    add(-4.5, 2.3, rear + 3.9, 0.55, 3.8, 0.55, 0xd97706); // Left golden proscenium pillar
+    add(4.5, 2.3, rear + 3.9, 0.55, 3.8, 0.55, 0xd97706);  // Right golden proscenium pillar
+    add(0, 4.0, rear + 3.9, 9.6, 0.48, 0.65, 0xf59e0b);    // Golden top arch lintel
+    occupy(0, rear + 2.2, 9.6, 3.8, 1.2);
+    // 3 tiered rows of crimson velvet theater seating
+    for (let row = 0; row < 3; row++) {
+      const rz = 0.6 + row * 1.45;
+      const ry = 0.36 + row * 0.14;
+      add(0, ry * 0.5, rz, 8.8, ry, 0.85, 0x312e81);
+      add(0, ry + 0.32, rz + 0.25, 8.4, 0.65, 0.18, 0x991b1b); // Red velvet backrest
+      occupy(0, rz, 8.8, 0.9, ry + 0.7);
     }
   } else if (layout === "courthouse") {
     // High Court Trial Chamber (inspired by designer-home proc-judge-bench / proc-witness-stand)
@@ -520,6 +560,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     barberFashion: "潮牌买手店 & 造型理发沙龙",
     carShowroom: "湾区新能源 4S 店 & 超跑展厅",
     esportsLounge: "赛博电竞网吧 & 桌球棋牌室",
+    worldTheater: "世界之窗 · 环球演艺室内大剧场",
     bankHall: "湾区银行网点 & 政务服务中心",
     undergroundParking: "地下超充停车场 & 车库",
   }[layout];

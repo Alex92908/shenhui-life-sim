@@ -435,14 +435,21 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     };
     addSurface(buffers.floor, true);
     addSurface(buffers.rails);
-    for (const support of buffers.support) {
-      if (!supportClearsGround(support)) continue;
-      const mesh = new THREE.Mesh(pier, concrete);
-      mesh.position.set(support.x, support.height / 2, support.z);
-      mesh.scale.set(1.25, support.height, 1.25);
-      group.add(mesh);
-      bodies.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(0.625, support.height / 2, 0.625)
-        .setTranslation(support.x, support.height / 2, support.z)));
+    const clearSupports = buffers.support.filter(supportClearsGround);
+    if (clearSupports.length > 0) {
+      const pierInst = new THREE.InstancedMesh(pier, concrete, clearSupports.length);
+      const dummy = new THREE.Object3D();
+      clearSupports.forEach((support, idx) => {
+        dummy.position.set(support.x, support.height / 2, support.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1.25, support.height, 1.25);
+        dummy.updateMatrix();
+        pierInst.setMatrixAt(idx, dummy.matrix);
+        bodies.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(0.625, support.height / 2, 0.625)
+          .setTranslation(support.x, support.height / 2, support.z)));
+      });
+      pierInst.instanceMatrix.needsUpdate = true;
+      group.add(pierInst);
     }
     root.add(group);
     live.set(road.id, { group, bodies, profile });

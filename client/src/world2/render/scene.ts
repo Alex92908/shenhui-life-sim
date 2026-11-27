@@ -1591,6 +1591,40 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           : null;
       const s = streamer?.stats();
       const l = streamer?.ledgerStats();
+      // Lightweight per-root GPU breakdown (only computed when stats() is sampled ~2Hz)
+      const rootRows: { name: string; dc: number; tris: number; shadows: number }[] = [];
+      for (let i = 0; i < scene.children.length; i++) {
+        const root = scene.children[i]!;
+        if (!root.visible) continue;
+        let dc = 0;
+        let tris = 0;
+        let shadows = 0;
+        const walk = (o: THREE.Object3D) => {
+          if (!o.visible) return;
+          const m = o as THREE.Mesh;
+          if (m.isMesh && m.geometry) {
+            const g = m.geometry;
+            const rawTris = g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
+            const inst = (o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1;
+            if (inst > 0 && rawTris > 0) {
+              const groups = Array.isArray(m.material) && g.groups.length > 0 ? g.groups.length : 1;
+              dc += groups;
+              tris += rawTris * inst;
+              if (m.castShadow) shadows += groups;
+            }
+          }
+          for (let j = 0; j < o.children.length; j++) walk(o.children[j]!);
+        };
+        walk(root);
+        if (dc > 0 || tris > 0) {
+          rootRows.push({ name: root.name || `${root.type}#${i}`, dc, tris, shadows });
+        }
+      }
+      const byDc = [...rootRows].sort((a, b) => b.dc - a.dc).slice(0, 5)
+        .map((r) => `${r.name}(${r.dc}dc/${(r.tris / 1000).toFixed(0)}k${r.shadows ? `/sh${r.shadows}` : ""})`).join(" | ");
+      const byTri = [...rootRows].sort((a, b) => b.tris - a.tris).slice(0, 5)
+        .map((r) => `${r.name}(${(r.tris / 1000).toFixed(0)}k/${r.dc}dc)`).join(" | ");
+      const topGpuSummary = `topDC: ${byDc}\ntopTri: ${byTri}`;
       return {
         fps,
         frameMsP95: p95,
@@ -1611,6 +1645,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         sceneSyncMs,
         cameraRayMs,
         cameraUpdateMs,
+        topGpuSummary,
       };
     },
     dispose(): void {

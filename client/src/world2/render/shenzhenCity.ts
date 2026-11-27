@@ -52,10 +52,10 @@ export function createShenzhenCity(
   const schematicWater = new THREE.Group();
   root.add(schematicWater);
   for (const run of HUIZHOU_COAST) {
-    if (run.length >= 2) root.add(ribbon(run, 220, 6, 0xe4d7b8, false, track));
+    if (run.length >= 2) schematicWater.add(ribbon(run, 220, 6, 0xe4d7b8, false, track));
   }
   for (const run of HONGKONG_COAST) {
-    if (run.length >= 2) root.add(ribbon(run, 160, 6, 0xe4d7b8, false, track));
+    if (run.length >= 2) schematicWater.add(ribbon(run, 160, 6, 0xe4d7b8, false, track));
   }
   for (const river of RIVERS) {
     for (const run of outsideSlice(river.points, 8)) {
@@ -64,7 +64,7 @@ export function createShenzhenCity(
   }
   for (const bridge of BRIDGES) {
     for (const run of outsideSlice(bridge.points, 8)) {
-      root.add(ribbon(run, bridge.width, 0.55, 0xc9c4b6, false, track));
+      schematicTransport.add(ribbon(run, bridge.width, 0.55, 0xc9c4b6, false, track));
     }
   }
   for (const lake of WATERS) schematicWater.add(landFill(lake.ring, 0.16, 0x2c6d90, track, true));
@@ -179,7 +179,7 @@ export function createShenzhenCity(
     const mat = new THREE.MeshBasicMaterial({ color: 0x6d7a62, fog: false });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(peak.x, height / 2, peak.z);
-    root.add(mesh);
+    schematicWater.add(mesh);
     track(geo, mat);
     const mark = new THREE.Mesh(
       new THREE.CircleGeometry(1100, 16),
@@ -407,7 +407,7 @@ if (distance(vCityWorldPosition.xz, uCityDetailFocus) < uCityDetailRadius) disca
     const mat = new THREE.MeshBasicMaterial({ color: 0x6d7a62, fog: false });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(place.x, height / 2, place.z);
-    root.add(mesh);
+    schematicWater.add(mesh);
     track(geo, mat);
   }
   const hasBespokeLandmarkNear = (x: number, z: number) =>
@@ -428,7 +428,7 @@ if (distance(vCityWorldPosition.xz, uCityDetailFocus) < uCityDetailRadius) disca
 
   let lastLandmarkCullAt = -Infinity;
   let lastLandmarkCullFocus = { x: Infinity, z: Infinity };
-  const landmarkDetailRadius = 2_500;
+  const landmarkDetailRadius = 1_500;
   const setDetailedAreas = (areas: Array<{ minX: number; minZ: number; maxX: number; maxZ: number }>) => {
     detailRectCount.value = Math.min(detailRects.length, areas.length);
     for (let i = 0; i < detailRects.length; i++) {

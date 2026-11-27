@@ -6,6 +6,8 @@ import {
   sampleRouteLookahead,
 } from "../gameplay/openPilotL4";
 import { createSocialEthicsEngine } from "../gameplay/socialEthics";
+import { smoothRoadChainWithBezier } from "../gameplay/laneGraph";
+import { createCareerStoryLoop } from "../gameplay/careerStoryLoop";
 
 // 1. Simulate L4 Autopilot tracking an L-shaped 90-degree urban intersection (East 100m -> South 100m)
 {
@@ -82,4 +84,19 @@ import { createSocialEthicsEngine } from "../gameplay/socialEthics";
   assert.equal(ethics.snapshot().tierId, "exemplar");
 }
 
-console.log("PASS autopilotL4: Stanley+PurePursuit 90-deg tracking, dry road-graph A*, and social ethics verified");
+// 4. Verify Bezier intersection corner smoothing & Bay Area career progression loop
+{
+  const corner = [{ x: 0, z: 0 }, { x: 40, z: 0 }, { x: 40, z: 40 }];
+  const smoothed = smoothRoadChainWithBezier(corner, 8, 5);
+  assert.ok(smoothed.length >= 6, `Expected smooth Bezier corner samples, got ${smoothed.length}`);
+  assert.ok(smoothed.some((p) => p.x > 32 && p.x < 40 && p.z > 0 && p.z < 8), "Expected rounded Bezier arc inside 90-deg corner");
+
+  const career = createCareerStoryLoop();
+  career.reset();
+  const res1 = career.evaluate({ money: 400, ridesCount: 0, autopilotMeters: 0, homeRented: false, furnitureCount: 0, civicHonor: 20 });
+  assert.equal(res1.newlyCompleted.length, 1);
+  assert.equal(res1.newlyCompleted[0]!.id, "ch1_first_income");
+  assert.equal(res1.state.completedCount, 1);
+}
+
+console.log("PASS autopilotL4: Stanley+PurePursuit 90-deg tracking, Bezier lane graph, career loop, and social ethics verified");

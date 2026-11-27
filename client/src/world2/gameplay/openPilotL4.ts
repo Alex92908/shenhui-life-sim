@@ -12,6 +12,7 @@
  *        v_curve = sqrt(maxLateralAccel / |curvature|)
  */
 import * as THREE from "three";
+import { smoothRoadChainWithBezier } from "./laneGraph";
 
 export interface AvPoint2D {
   x: number;
@@ -439,7 +440,7 @@ export function planLocalRoadChain(
   if (rev.length >= 1 && Math.hypot(rev[0]!.x - bestProjX, rev[0]!.z - bestProjZ) > 2.0) {
     rev.unshift({ x: bestProjX, z: bestProjZ });
   }
-  return rev.length >= 2 ? rev : [];
+  return rev.length >= 2 ? smoothRoadChainWithBezier(rev, 7.5, 5) : [];
 }
 
 /** Classic openpilot / Apollo longitudinal PID controller with anti-windup. */

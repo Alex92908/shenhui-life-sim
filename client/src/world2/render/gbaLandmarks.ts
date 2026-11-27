@@ -1525,6 +1525,7 @@ export interface GbaLandmarksLayer {
     dt: number,
     visible?: boolean,
     enabledRegions?: ReadonlySet<WorldRegionId> | null,
+    suppressFerris?: boolean,
   ): void;
   setNightFactor?(night: number): void;
   placeCustomGlb(url: string, label: string, x: number, z: number, heightM: number, id?: string): Promise<boolean>;
@@ -1697,13 +1698,13 @@ export function createGbaLandmarks(
       currentNight = clamped;
       nightUniform.value = clamped;
     },
-    update(focus, _dt, visible = true, enabledRegions = null) {
+    update(focus, _dt, visible = true, enabledRegions = null, suppressFerris = false) {
       root.visible = visible;
       if (!visible) return;
       const inRangeCandidates: Array<{ node: (typeof nodes)[number]; dist: number }> = [];
       for (const node of nodes) {
         const regionAllowed = !enabledRegions || enabledRegions.has(node.site.region);
-        if (!regionAllowed) {
+        if (!regionAllowed || (suppressFerris && node.site.name.includes("摩天轮"))) {
           node.holder.visible = false;
           continue;
         }

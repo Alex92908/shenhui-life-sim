@@ -407,12 +407,19 @@ export function applyHeroIdentityProps(actorGroup: THREE.Object3D, look: HeroIde
       tote.position.set(0.21, -0.14, 0.02);
       gearGrp.add(tote);
     } else if (look.gear === "hi_vis_vest") {
-      const vest = new THREE.Mesh(
-        new THREE.BoxGeometry(0.35, 0.42, 0.23),
-        new THREE.MeshStandardMaterial({ color: 0xbef264, emissive: new THREE.Color(0x4d7c0f), emissiveIntensity: 0.22, roughness: 0.55 }),
-      );
-      vest.position.set(0, 0.02, 0);
-      gearGrp.add(vest);
+      // Form-fitting tapered safety vest + horizontal silver reflective bands (never a boxy slab)
+      const vestMat = new THREE.MeshStandardMaterial({ color: 0xa3e635, emissive: new THREE.Color(0x4d7c0f), emissiveIntensity: 0.18, roughness: 0.62 });
+      const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22, emissive: new THREE.Color(0x94a3b8), emissiveIntensity: 0.25 });
+      const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.145, 0.34, 14, 1, true), vestMat);
+      shell.scale.set(1.08, 1, 0.72);
+      shell.position.set(0, 0.01, 0);
+      const bandTop = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.156, 0.032, 14, 1, true), stripeMat);
+      bandTop.scale.set(1.09, 1, 0.73);
+      bandTop.position.set(0, 0.08, 0);
+      const bandBot = new THREE.Mesh(new THREE.CylinderGeometry(0.152, 0.150, 0.032, 14, 1, true), stripeMat);
+      bandBot.scale.set(1.09, 1, 0.73);
+      bandBot.position.set(0, -0.05, 0);
+      gearGrp.add(shell, bandTop, bandBot);
     }
     spine.add(gearGrp);
   }

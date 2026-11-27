@@ -95,6 +95,21 @@ export function createStreamedGroundCover(
     if (sceneryQueue.length) sceneryRaf = requestAnimationFrame(buildLocalScenery);
   }
   function* buildSteps(): Generator<void, void, void> {
+    // Batch all non-local greenAreas & banks by material to collapse ~330 draw calls into ~10!
+    const landBuckets = new Map<THREE.Material, { water: boolean; geos: THREE.BufferGeometry[] }>();
+    const bankGeos: THREE.BufferGeometry[] = [];
+    const flushBucket = (mat: THREE.Material, geos: THREE.BufferGeometry[], name: string, water: boolean) => {
+      if (!geos.length) return;
+      const merged = mergeGeometries(geos);
+      for (const g of geos) g.dispose();
+      if (!merged) return;
+      geometries.add(merged);
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.name = name;
+      mesh.receiveShadow = !water;
+      mesh.userData.worldWater = water;
+      root.add(mesh);
+    };
     for (const area of city.greenAreas ?? []) {
       if (!baseAreaIds.has(area.id)) {
         if (area.kind === "garden_seating" || area.kind === "street_seating" || area.kind === "street_planting") {
@@ -109,27 +124,31 @@ export function createStreamedGroundCover(
         }
         const geometry = areaGeometry(area.footprint, groundCoverElevation(area), area.holes);
         if (geometry) {
-          geometries.add(geometry);
-          const mesh = new THREE.Mesh(geometry, materialFor(area.kind, area.surface));
-          mesh.name = area.name ?? `OSM ${area.kind}`;
+          const mat = materialFor(area.kind, area.surface);
           const water = area.kind === "water" || area.kind === "aquaculture";
-          mesh.receiveShadow = !water;
-          mesh.userData.worldWater = water;
-          root.add(mesh);
+          let bucket = landBuckets.get(mat);
+          if (!bucket) {
+            bucket = { water, geos: [] };
+            landBuckets.set(mat, bucket);
+          }
+          bucket.geos.push(geometry);
           if (area.kind === "water" && area.footprint.length <= 420) {
             const shelf = buildLakeShelf(area.footprint, area.holes ?? [], groundCoverElevation(area) + 0.004);
-            if (shelf) {
-              geometries.add(shelf);
-              const banks = new THREE.Mesh(shelf, materialFor("bank"));
-              banks.name = "湖岸浅水带";
-              root.add(banks);
-            }
+            if (shelf) bankGeos.push(shelf);
           }
         }
       }
       yield;
     }
+    for (const [mat, bucket] of landBuckets) {
+      flushBucket(mat, bucket.geos, bucket.water ? "OSM 水系" : "OSM 绿地与地表", bucket.water);
+      yield;
+    }
+    if (bankGeos.length) {
+      flushBucket(materialFor("bank"), bankGeos, "湖岸浅水带", false);
+    }
     sceneryReady = true;
+    const riverGeos: THREE.BufferGeometry[] = [];
     for (const waterway of city.waterways ?? []) {
       if (!baseWaterwayIds.has(waterway.id)) {
         const width = Math.min(80, waterway.widthM && waterway.widthM > 0 ? waterway.widthM : fallbackWidth[waterway.kind] ?? 3);
@@ -138,15 +157,13 @@ export function createStreamedGroundCover(
           const geometry = new THREE.BufferGeometry();
           geometry.setAttribute("position", new THREE.BufferAttribute(ribbon.positions, 3));
           geometry.computeVertexNormals();
-          geometries.add(geometry);
-          const mesh = new THREE.Mesh(geometry, materialFor("river"));
-          mesh.name = waterway.name ?? `OSM ${waterway.kind}`;
-          mesh.receiveShadow = false;
-          mesh.userData.worldWater = true;
-          root.add(mesh);
+          riverGeos.push(geometry);
         }
       }
       yield;
+    }
+    if (riverGeos.length) {
+      flushBucket(materialFor("river"), riverGeos, "OSM 河道水系", true);
     }
   }
   const work = buildSteps();

@@ -650,7 +650,7 @@ export function createTraffic(
         finish(result.value);
       }
     },
-    update(dt: number, focus?: { x: number; z: number }, exterior = true, pedestrians: readonly { x: number; z: number }[] = [], hour = 12) {
+    update(dt: number, focus?: { x: number; y?: number; z: number }, exterior = true, pedestrians: readonly { x: number; z: number }[] = [], hour = 12, _scenicRide = false) {
       elapsed += Math.max(0, dt);
       const isNight = hour < 6.3 || hour >= 17.7;
       // Limit dynamic vehicle shadows to a single nearby traffic actor.
@@ -811,7 +811,11 @@ export function createTraffic(
         const distanceSquared = focus
           ? (actor.group.position.x - focus.x) ** 2 + (actor.group.position.z - focus.z) ** 2 : 0;
         const requiresRider = Boolean(TWO_WHEEL_NAMES[actor.modelId]);
-        let show = exterior && distanceSquared <= 128 ** 2 && (!requiresRider || actor.rider !== null);
+        // Match STREET_FOG_FAR (88m) both on street and on elevated scenic rides so coastal
+        // boulevard traffic stays lively right below the Ferris Wheel without popping in at 60m,
+        // while still culling all fog-hidden 88m–128m vehicles.
+        const maxTrafficDist = 88;
+        let show = exterior && distanceSquared <= maxTrafficDist ** 2 && (!requiresRider || actor.rider !== null);
         if (actor.collisionBody && options.physics && actor.blocker && show) {
           const yaw = actor.group.rotation.y;
           const position = { x: actor.group.position.x, y: actor.height / 2 + 0.12, z: actor.group.position.z };

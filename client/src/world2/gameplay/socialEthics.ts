@@ -92,7 +92,9 @@ export function createSocialEthicsEngine(): SocialEthicsEngine {
         case "police_resist":
           return applyDelta(-12, "暴力抗法");
         case "vehicle_honk":
-          // Honking is a common-sense warning, not a crime
+        case "construction_noise":
+        default:
+          // Honking & municipal construction are ambient/warning events, not a crime
           return { delta: 0, tierChanged: false, notice: null };
       }
     },

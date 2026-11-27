@@ -34,6 +34,7 @@ export interface PerfStats {
   debugPosition?: { x: number; z: number } | null;
   streamQueued?: number;
   streamTotal?: number;
+  topGpuSummary?: string;
 }
 
 /** localStorage ring buffer for 5 s perf samples (max 200 entries). */
@@ -142,7 +143,8 @@ export function createPerfHud(): PerfHud {
         `chunks full ${stats.chunksLoaded}  simple ${stats.chunksSimple}` +
         (stats.streamQueued !== undefined ? `  queued ${stats.streamQueued}/${stats.streamTotal ?? "?"}` : "") +
         (stats.debugPosition ? `\nplayer x ${stats.debugPosition.x.toFixed(0)}  z ${stats.debugPosition.z.toFixed(0)}` : "") +
-        (stats.maxChunkStepMs !== undefined ? `\nchunk build max ${stats.maxChunkStepMs.toFixed(1)} ms · step ${stats.maxChunkStepIndex ?? "?"}` : "");
+        (stats.maxChunkStepMs !== undefined ? `\nchunk build max ${stats.maxChunkStepMs.toFixed(1)} ms · step ${stats.maxChunkStepIndex ?? "?"}` : "") +
+        (stats.topGpuSummary ? `\n${stats.topGpuSummary}` : "");
       const now = performance.now();
       if (now - lastWrite >= PERF_SAMPLE_INTERVAL_MS) {
         lastWrite = now;

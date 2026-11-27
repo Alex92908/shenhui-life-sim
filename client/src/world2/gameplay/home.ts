@@ -12,11 +12,17 @@ export interface FurnitureOffer {
 }
 
 export const FURNITURE: FurnitureOffer[] = [
-  { id: "sofa", name: "布沙发", price: 220, blurb: "客厅能坐，休息恢复精力" },
-  { id: "tv", name: "壁挂电视", price: 360, blurb: "对着沙发" },
-  { id: "plant", name: "落地绿植", price: 40, blurb: "门口那一盆" },
-  { id: "dining", name: "餐桌", price: 160, blurb: "厨房边上吃饭" },
-  { id: "bed", name: "双人床", price: 260, blurb: "睡觉比沙发恢复更多" },
+  { id: "sofa", name: "意式模块布沙发", price: 220, blurb: "客厅能坐，休息恢复精力" },
+  { id: "tv", name: "巨幕壁挂电视", price: 360, blurb: "对着沙发，看片放松提升心情" },
+  { id: "plant", name: "岭南落地绿植", price: 40, blurb: "门口那一盆，清新治愈" },
+  { id: "dining", name: "原木餐桌椅", price: 160, blurb: "厨房边上吃饭，温馨烟火气" },
+  { id: "bed", name: "主卧双人床", price: 260, blurb: "睡觉比沙发恢复更多精力" },
+  { id: "coffeeTable", name: "现代极简茶几", price: 110, blurb: "配沙发喝功夫茶与咖啡" },
+  { id: "desk", name: "智能电动升降桌", price: 290, blurb: "在家远程办公与写代码效率翻倍" },
+  { id: "chair", name: "人体工学办公椅", price: 180, blurb: "久坐不累，配升降桌绝佳" },
+  { id: "bookshelf", name: "实木艺术书架", price: 150, blurb: "陈列藏书与湾区纪念手办" },
+  { id: "dispenser", name: "即热智能饮水机", price: 120, blurb: "随时泡茶冲咖啡，便捷生活" },
+  { id: "smartRack", name: "极客影音服务器柜", price: 480, blurb: "全屋智能中枢 + 4K 家庭影院" },
 ];
 
 export interface HomeState {

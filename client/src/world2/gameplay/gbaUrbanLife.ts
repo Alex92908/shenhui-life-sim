@@ -1126,6 +1126,8 @@ export interface GbaUrbanLife {
   getAmmoState(): WeaponAmmoState;
   reloadWeapon(): WeaponAmmoState;
   setEquippedWeapon(id: GbaWeaponId, playerActorGroup?: THREE.Object3D | null): GbaWeaponSpec;
+  /** Police arrest: confiscates all firearms & explosives, zeroes their ammo, and strips 3D held weapons. */
+  confiscateWeapons(playerActorGroup?: THREE.Object3D | null): number;
   cycleWeapon(playerActorGroup?: THREE.Object3D | null): GbaWeaponSpec;
   spawnBloodBurst(pos: { x: number; y?: number; z: number }, intensity?: number): void;
   spawnHitSparks(pos: { x: number; y?: number; z: number }, color?: number): void;
@@ -1742,7 +1744,38 @@ export function createGbaUrbanLife(
           if (!tpl) return;
           const clone = tpl.clone(true);
           if (glbSpec.scale) clone.scale.setScalar(glbSpec.scale);
+          // Upgrade weapon GLB materials to crisp metallic PBR (gunmetal clearcoat + micro-roughness)
+          clone.traverse((c) => {
+            const m = c as THREE.Mesh;
+            if (!m.isMesh) return;
+            const std = m.material as THREE.MeshStandardMaterial;
+            if (std && "metalness" in std) {
+              std.metalness = Math.max(std.metalness ?? 0.35, 0.68);
+              std.roughness = Math.min(std.roughness ?? 0.55, 0.32);
+              std.envMapIntensity = 1.45;
+            }
+          });
           gun.add(clone);
+          // Attach high-detail tactical holographic red-dot optic + muzzle brake + underbarrel laser on firearms
+          if (isFirearmSocket) {
+            const opticMat = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.85, roughness: 0.24 });
+            const dotMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+            const brakeMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.92, roughness: 0.2 });
+            const optic = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.024, 0.048), opticMat);
+            optic.position.set(0, glbSpec.muzzle[1] + 0.026, Math.min(0.12, glbSpec.muzzle[2] * 0.35));
+            const redDot = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 8, 8), dotMat);
+            redDot.position.set(0, glbSpec.muzzle[1] + 0.028, optic.position.z - 0.01);
+            const brake = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.045, 12), brakeMat);
+            brake.rotation.x = Math.PI / 2;
+            brake.position.set(glbSpec.muzzle[0], glbSpec.muzzle[1], glbSpec.muzzle[2] - 0.015);
+            const laser = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.0022, 0.0022, 1.4, 6),
+              new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.42 }),
+            );
+            laser.rotation.x = Math.PI / 2;
+            laser.position.set(glbSpec.muzzle[0], glbSpec.muzzle[1] - 0.016, glbSpec.muzzle[2] + 0.7);
+            gun.add(optic, redDot, brake, laser);
+          }
         });
         if (isFirearmSocket) {
           // Industry-standard TPS character-space socket: character.ts positions & aims `firearm-aim-socket`
@@ -2346,6 +2379,23 @@ export function createGbaUrbanLife(
       const isNightMarketHours = hour >= 17.5 || hour < 5.5;
       nightMarketGroup.visible = isNightMarketHours;
 
+      // Distance-cull distant beach/park venues & night-market stalls (>185m) to cut ~508 draw calls down to ~35
+      const CULL_SQ = 185 * 185;
+      for (let i = 0; i < venueGroup.children.length; i++) {
+        const c = venueGroup.children[i]!;
+        const dx = c.position.x - focus.x;
+        const dz = c.position.z - focus.z;
+        c.visible = dx * dx + dz * dz <= CULL_SQ;
+      }
+      if (isNightMarketHours) {
+        for (let i = 0; i < nightMarketGroup.children.length; i++) {
+          const c = nightMarketGroup.children[i]!;
+          const dx = c.position.x - focus.x;
+          const dz = c.position.z - focus.z;
+          c.visible = dx * dx + dz * dz <= CULL_SQ;
+        }
+      }
+
       // Weapon recoil timer decay (actual arm/wrist recoil & muzzle climb is driven by CharacterActor IK)
       if (weaponRecoil > 0.001) {
         weaponRecoil = Math.max(0, weaponRecoil - dt * 6.5);
@@ -2504,6 +2554,22 @@ export function createGbaUrbanLife(
       reloadUntil = 0;
       syncPlayerWeaponVisual(playerActorGroup);
       return GBA_WEAPONS[equippedWeaponIndex]!;
+    },
+    confiscateWeapons(playerActorGroup) {
+      let seized = 0;
+      for (const w of GBA_WEAPONS) {
+        if (w.category === "firearm" || w.id === "grenade_he") {
+          const curAmmo = ammoByWeapon.get(w.id) ?? (w.magSize ?? 0);
+          if (curAmmo > 0 || GBA_WEAPONS[equippedWeaponIndex]?.id === w.id) seized++;
+          ammoByWeapon.set(w.id, 0);
+        }
+      }
+      const fistIdx = GBA_WEAPONS.findIndex((w) => w.id === "wing_chun");
+      equippedWeaponIndex = fistIdx >= 0 ? fistIdx : 0;
+      comboStep = 0;
+      reloadUntil = 0;
+      syncPlayerWeaponVisual(playerActorGroup);
+      return seized;
     },
     cycleWeapon(playerActorGroup) {
       equippedWeaponIndex = (equippedWeaponIndex + 1) % GBA_WEAPONS.length;
