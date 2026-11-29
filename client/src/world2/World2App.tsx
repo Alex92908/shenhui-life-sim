@@ -2028,7 +2028,7 @@ export function World2App() {
       };
       const congestion = trafficCongestionRef.current?.() ?? [];
       routeWorker.postMessage({
-        baseUrl: new URL(import.meta.env.BASE_URL, document.baseURI).href,
+        baseUrl: new URL(import.meta.env?.BASE_URL ?? "./", document.baseURI).href,
         keys,
         from,
         to: routeTo,
@@ -3060,7 +3060,7 @@ export function World2App() {
       // Local performance QA can place the player at a streamed-cell edge
       // without changing the saved position. Never read these parameters in
       // production builds.
-      if (import.meta.env.DEV) {
+      if (import.meta.env?.DEV) {
         const debugParams = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
         const debugX = Number(debugParams.get("debugX"));
         const debugZ = Number(debugParams.get("debugZ"));
@@ -6554,7 +6554,7 @@ export function World2App() {
           if (atlasFpsRef.current) atlasFpsRef.current.value = Math.round(frameStats.fps) + " FPS";
           perfHud.sample({
             ...frameStats, phaseMs: lastPhaseMs,
-            ...(import.meta.env.DEV ? {
+            ...(import.meta.env?.DEV ? {
               debugPosition: body?.position() ?? null,
               streamQueued: chunkStats?.queued ?? 0,
               streamTotal: chunkStats?.total ?? 0,
@@ -6579,7 +6579,7 @@ export function World2App() {
 
       // Dev handle, same spirit as 1.0's window.__chunks.
       (window as unknown as { __world2?: unknown }).__world2 = {
-        ...(import.meta.env.DEV ? { debugScene: scene, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), doors: () => enterables.map((def) => ({ id: def.id, name: def.name, role: def.role, door: def.door, normal: def.normal })) } : {}),
+        ...(import.meta.env?.DEV ? { debugScene: scene, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), doors: () => enterables.map((def) => ({ id: def.id, name: def.name, role: def.role, door: def.door, normal: def.normal })) } : {}),
         stats: () => ({
           ...scene2.stats(),
           phaseMs: lastPhaseMs,

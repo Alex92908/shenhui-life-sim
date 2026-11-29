@@ -262,7 +262,10 @@ let bedWatch: number | null = null;
 let bedFading = false;
 
 function publicUrl(path: string): string {
-  const base = import.meta.env.BASE_URL || "./";
+  // Bun.build does not define import.meta.env (Vite-ism); in the browser it
+  // is undefined, so an unguarded read throws at boot. Fall back to "./"
+  // (relative to the document) — correct at root and under a subpath mount.
+  const base = import.meta.env?.BASE_URL || "./";
   return `${base}${path.replace(/^\//, "")}`;
 }
 function musicUrl(id: Exclude<SoundScene, "off">): string {

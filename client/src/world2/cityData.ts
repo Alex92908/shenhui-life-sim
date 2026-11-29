@@ -435,14 +435,14 @@ async function fetchGzipJson<T>(relativePath: string, label: string): Promise<T>
 }
 
 async function fetchJson<T>(relativePath: string, label: string): Promise<T> {
-  const url = new URL(`${import.meta.env.BASE_URL}${relativePath}`, document.baseURI);
+  const url = new URL(`${import.meta.env?.BASE_URL ?? "./"}${relativePath}`, document.baseURI);
   const response = await fetch(url);
   if (!response.ok) throw new Error(`无法加载${label} (${response.status})`);
   return await response.json() as T;
 }
 
 export async function fetchGzipBytes(relativePath: string, label: string): Promise<Uint8Array> {
-  const url = new URL(`${import.meta.env.BASE_URL}${relativePath}`, document.baseURI);
+  const url = new URL(`${import.meta.env?.BASE_URL ?? "./"}${relativePath}`, document.baseURI);
   const response = await fetch(url);
   if (!response.ok) throw new Error(`无法加载${label} (${response.status})`);
   if (!response.body) throw new Error(`${label}响应为空`);

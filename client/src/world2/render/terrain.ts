@@ -76,7 +76,7 @@ function makeWaterTexture(anisotropy: number): THREE.CanvasTexture {
 export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise<CoastData | null> = Promise.resolve(null)): Promise<SrtmTerrain | null> {
   const loadMetadata = async (tile: string, spacings: number[]) => {
     for (const spacing of spacings) {
-      const response = await fetch(new URL(`${import.meta.env.BASE_URL}terrain/dem/${tile}.srtm${spacing}.dem.json`, document.baseURI));
+      const response = await fetch(new URL(`${import.meta.env?.BASE_URL ?? "./"}terrain/dem/${tile}.srtm${spacing}.dem.json`, document.baseURI));
       if (!response.ok) continue;
       const contentType = response.headers.get("content-type") ?? "";
       if (!contentType.includes("json")) continue; // dev-server SPA fallback can return index.html for a missing asset
