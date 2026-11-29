@@ -7961,7 +7961,8 @@ export function World2App() {
           </div>
         </div>
       )}
-      {(scenicSnap.rideMode !== "none" || scenicSnap.fishingPhase !== "idle" || wowTouring) && (
+      {/* 取景条：坐骑/钓鱼/世界之窗时常驻；步行经顶栏 📸 拍照进入取景时也需显示（取景按钮组嵌在此条内） */}
+      {(scenicSnap.rideMode !== "none" || scenicSnap.fishingPhase !== "idle" || wowTouring || photoFraming) && (
         <div
           style={{
             position: "fixed",
