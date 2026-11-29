@@ -1364,6 +1364,21 @@ function createGlbActor(
           }
         }
       }
+      // Keep a held firearm glued to the palm even when the aim-IK block above
+      // is skipped (indoors posture "none", driving/seated, cycling): otherwise
+      // the socket freezes at its last snapped character-local spot and the gun
+      // floats off the hand while the arms move.
+      const gunSocketStale = group.getObjectByName("firearm-aim-socket");
+      if (gunSocketStale && (alignSeat || bikeCadence > 0 || weaponPosture === "none")) {
+        group.updateMatrixWorld(true);
+        const rHandBoneStale = mixamoBone(group, "RightHand");
+        if (rHandBoneStale) {
+          const palmLocalStale = group.worldToLocal(rHandBoneStale.getWorldPosition(new THREE.Vector3()));
+          gunSocketStale.position.copy(palmLocalStale);
+          // Orientation intentionally untouched: keep the last aim orientation so the
+          // socket never fights the hand-bone roll.
+        }
+      }
       if (gestureTimer > 0) {
         gestureTimer = Math.max(0, gestureTimer - dt);
         // Cancel gesture / stand up cleanly if player starts walking/running or enters combat

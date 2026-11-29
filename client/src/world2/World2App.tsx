@@ -158,7 +158,12 @@ import { atlasKmToWorld, livePose, setLivePose, worldToAtlas } from "./gameplay/
 import { createPlaceSigns } from "./render/placeSigns";
 import { createGbaLandmarks, GBA_LANDMARK_SITES } from "./render/gbaLandmarks";
 import { classifyBuildingForKit, createGbaBuildingKitController, isBespokeLandmarkOccupied, isInsideWowReplicaPark, type GbaBuildingKitController } from "./render/gbaBuildingKit";
-import { composeParkPhoto, nearestWowPhotoPlace, PARK_CLIP_LIMIT, PARK_CLIP_MAX_MS, parkClipFilename, parkExportDirectory, parkPhotoFilename, releaseParkClip, saveParkFile, type ParkClip, type ParkPhoto } from "./gameplay/parkAlbum";
+import { composeParkPhoto, PARK_CLIP_LIMIT, PARK_CLIP_MAX_MS, parkClipFilename, parkExportDirectory, parkPhotoFilename, releaseParkClip, saveParkFile, type ParkClip, type ParkPhoto } from "./gameplay/parkAlbum";
+import { resolvePhotoPlace } from "./gameplay/scenicPhotoSpots";
+import { ScenicRoam, arrivalToastText, SCENIC_ROAM_VIEWPOINTS, type ScenicRoamCity } from "./gameplay/scenicRoam";
+import { createHikingTracker, findNearestTrailHead, getHikingTrail, type HikingTrailDef, type HikingTracker } from "./gameplay/hikingTrail";
+import { createHikingTrailMarkers, type HikingTrailMarkers } from "./render/hikingTrailMarkers";
+import type { RealSrtmMountainResult } from "./render/realMountainTerrain";
 import { startCanvasRecorder, type CanvasRecorder } from "./gameplay/parkVideo";
 import { createGbaProBlocksLayer, loadProBlocksManifest, type ProBlocksManifest } from "./render/gbaProBlocks";
 import { fetchGbaLiveWeather, getBeijingHourNow, type GbaLiveWeather } from "./data/gbaLiveWeather";
@@ -210,6 +215,7 @@ import { ConstructionModal } from "./ui/ConstructionModal";
 import {
   createScenicAttractionsSystem,
   type ScenicAttractionsSystem,
+  type ScenicEntryPoint,
   type ScenicSnapshot,
 } from "./render/scenicAttractions";
 import {
@@ -962,6 +968,17 @@ function speakNpcLine(npcs: NpcGroup, id: string, line: string): void {
 // World2App
 // ---------------------------------------------------------------------------
 
+/** One mountain's free-roam hiking state (trail + tracker + markers + SRTM field). */
+interface HikeTrailState {
+  trail: HikingTrailDef;
+  tracker: HikingTracker;
+  markers: HikingTrailMarkers;
+  mountain: RealSrtmMountainResult;
+  origin: { x: number; z: number };
+  baseY: number;
+  wasOnTrail: boolean;
+}
+
 export function World2App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef({ x: 0, y: 0 });
@@ -1353,6 +1370,14 @@ export function World2App() {
   const [constructionSites, setConstructionSites] = useState<ConstructionSiteInfo[]>([]);
   const [scenicModalOpen, setScenicModalOpen] = useState(false);
   const [scenicInitialSpot, setScenicInitialSpot] = useState<ScenicTicketSpec | null>(null);
+  const [scenicNearbyEntry, setScenicNearbyEntry] = useState<(ScenicEntryPoint & { distM: number }) | null>(null);
+  // Frame-loop mirror of scenicNearbyEntry: the per-frame callback can hold a stale
+  // state closure, so the ref is the source of truth for change detection.
+  const scenicNearbyEntryRef = useRef<(ScenicEntryPoint & { distM: number }) | null>(null);
+  const scenicCheckInRef = useRef<{ key: string }>({ key: "" });
+  const scenicRoamRef = useRef<ScenicRoam | null>(null);
+  const getScenicRoam = () => (scenicRoamRef.current ??= new ScenicRoam());
+  const hikeStateRef = useRef<HikeTrailState[] | null>(null);
   const [annualPassOwned, setAnnualPassOwned] = useState<boolean>(() => hasGbaAnnualPass());
   const [ticketQueueState, setTicketQueueState] = useState<{
     spec: ScenicTicketSpec;
@@ -1391,10 +1416,16 @@ export function World2App() {
   const currentPhotoPlace = () => {
     const game = gameRef.current;
     const actor = game?.playerActor?.group;
-    const inPark = actor ? isInsideWowReplicaPark(actor.position.x, actor.position.z) : false;
-    return inPark
-      ? nearestWowPhotoPlace(GBA_LANDMARK_SITES, actor?.position.x ?? 0, actor?.position.z ?? 0, hud.card?.title ?? null)
-      : (hud.card?.title || "湾区街头");
+    const x = actor?.position.x ?? 0;
+    const z = actor?.position.z ?? 0;
+    return resolvePhotoPlace({
+      x, z,
+      viewpoints: SCENIC_ROAM_VIEWPOINTS,
+      wowSites: GBA_LANDMARK_SITES,
+      landmarkSites: GBA_LANDMARK_SITES,
+      inWowPark: actor ? isInsideWowReplicaPark(x, z) : false,
+      cardTitle: hud.card?.title ?? null,
+    });
   };
   const finishParkRecording = () => {
     const recorder = parkRecorderRef.current;
@@ -2014,6 +2045,20 @@ export function World2App() {
       setRemaining(progress.offset > ROUTE_ACCESS_METERS + 2 ? "已偏离路线" : totalRemaining < 16 && progress.offset < 16 ? "已到路线终点"
         : progress.offset > 35 ? `距路线 ${Math.round(progress.offset)} 米`
         : `剩余 ${totalRemaining < 1000 ? `${Math.round(totalRemaining)} 米` : `${(totalRemaining / 1000).toFixed(1)} 公里`}`);
+      // 🏔️ 山水漫游：观景点抵达检测（导览模式只认当前站，自由漫游认任意未访点）
+      const roamEvents = getScenicRoam().update(livePose, ((hourRef.current % 24) + 24) % 24 * 60);
+      for (const ev of roamEvents) {
+        if (ev.kind === "arrived") {
+          const game = gameRef.current;
+          if (game) game.needs.adjust(0, 0, ev.moodBonus);
+          syncNeeds(arrivalToastText(ev));
+          const next = getScenicRoam().nextTarget();
+          if (next) setWaypoint({ name: `⛰️ ${next.name}`, x: next.x, z: next.z });
+        } else {
+          setWaypoint(null);
+          syncNeeds(`🎉 山水漫游完成！「${GBA_REGION_NAMES[regionId]}」${ev.total} 个观景点全部打卡 · 心情大好`);
+        }
+      }
       // Seamless multi-leg handover: when within 650m of the current leg's tail (or >220m off-route)
       // and the real destination is still >180m further, automatically plan the next GPS leg!
       const nowMs = Date.now();
@@ -3858,6 +3903,37 @@ export function World2App() {
       let scenicMountState: MountedActorState | null = null;
       g.constructionZones = constructionZones;
       g.scenicAttractions = scenicAttractions;
+      // 🥾 自由漫游登山：两条真实山体的步道标记 + 追踪器（山体数据来自 scenicAttractions）
+      try {
+        const mountains = scenicAttractions.getMountains();
+        const mkHikeState = (trailId: "lianhuashan" | "wutongshan"): HikeTrailState | null => {
+          const trail = getHikingTrail(trailId);
+          const m = trailId === "lianhuashan" ? mountains.lianhua : mountains.wutong;
+          const origin = trailId === "lianhuashan" ? mountains.lianhuaOrigin : mountains.wutongOrigin;
+          const baseY = trailId === "lianhuashan" ? mountains.lianhuaBaseY : mountains.wutongBaseY;
+          const markers = createHikingTrailMarkers(trail, {
+            sampleLocalHeight: (lx, lz) => m.heightAtLocal(lx, lz),
+            baseY,
+          });
+          scene.add(markers.group);
+          const tracker = createHikingTracker(trail, {
+            onWaypoint: (wp, p) => setHud((h) => ({ ...h, toast: `🥾 ${wp.label} · 已行 ${Math.round(p.distanceM)} 米 (${Math.round(p.progressPct)}%)` })),
+            onSummit: (p) => {
+              m.setSummitCelebration(true);
+              setHud((h) => ({ ...h, toast: `🏔️ 已登顶「${trail.peakName} ${trail.peakElevationM} 米」！累计爬升 ${Math.round(p.gainM)} 米` }));
+            },
+          });
+          return { trail, tracker, markers, mountain: m, origin, baseY, wasOnTrail: false };
+        };
+        const states: HikeTrailState[] = [];
+        for (const id of ["lianhuashan", "wutongshan"] as const) {
+          const st = mkHikeState(id);
+          if (st) states.push(st);
+        }
+        hikeStateRef.current = states;
+      } catch {
+        hikeStateRef.current = null;
+      }
       let scenicUiSyncAcc = 0;
       let lastScenicUiSig = "";
       let lastCareerUiSig = "";
@@ -5992,6 +6068,38 @@ export function World2App() {
                 });
               }
             }
+            // 🚶 景区 walk-up 入口 / 观景点 / 检票口打卡（scenicAttractions.update 的 one-shot 事件）
+            if (scRes.nearestEntry) {
+              if (scenicNearbyEntryRef.current?.specId !== scRes.nearestEntry.specId) {
+                scenicNearbyEntryRef.current = scRes.nearestEntry;
+                setScenicNearbyEntry(scRes.nearestEntry);
+              }
+            } else if (scenicNearbyEntryRef.current) {
+              scenicNearbyEntryRef.current = null;
+              setScenicNearbyEntry(null);
+              scenicCheckInRef.current = { key: "" }; // re-arm check-in for the next approach
+            }
+            // Arriving at a server-anchored gate records the visit via the existing path
+            // (server dedupes to one visit/day; already-visited is a graceful no-op).
+            if (scRes.nearestEntry?.serverCheckIn && scenicCheckInRef.current.key !== `entry:${scRes.nearestEntry.specId}`) {
+              scenicCheckInRef.current = { key: `entry:${scRes.nearestEntry.specId}` };
+              void recordLegacyAtlasVisit(scRes.nearestEntry.checkInName);
+            }
+            if (scRes.viewpointReached || scRes.summitReached) setScenicSnap(scSnapNow);
+            // Turnstile = first on-site moment when the player teleported in from the
+            // top-bar button instead of walking up. Map to the anchor name so the atlas
+            // lookup matches what the server returns (埃菲尔铁塔, not 世界之窗).
+            if (scRes.turnstileAttractionName) {
+              const anchorName = scRes.turnstileAttractionName.includes("世界之窗")
+                ? "埃菲尔铁塔"
+                : scRes.turnstileAttractionName.includes("欢乐港湾") || scRes.turnstileAttractionName.includes("湾区之光")
+                  ? "欢乐港湾"
+                  : scRes.turnstileAttractionName;
+              void recordLegacyAtlasVisit(anchorName);
+            }
+            // NOTE: no visit call for summitReached — the nearest 梧桐山 anchor is ~680 m
+            // from the summit, so the server would reject it; the summit stays a local
+            // milestone (toast + viewpoint marker) until anchors land nearby.
             if (seatSocket && actor && !driving) {
               // Unified parent-child socket mount via motionBinding.ts (ZERO jitter, true rigid lock!)
               const isStandingDeck = curScenicMode === "cruise" || curScenicMode === "fireworks";
@@ -6055,6 +6163,36 @@ export function World2App() {
             }
             if (scRes.toast) {
               setHud((h) => ({ ...h, toast: scRes.toast! }));
+            }
+            // 🥾 自由漫游登山：沿可视步道把主角的 Y 贴到 SRTM 山体上。街景 relief 碰撞体
+            // 与可视山体高度差可达数百米（莲花山 0m vs 86m，梧桐山顶 586m vs 183m），
+            // 不贴 Y 就走穿山体 / 浮在空中。仅在步道上生效（运动学 Y，不动 X/Z），
+            // 离开步道即恢复重力；下山出步道时可能有一次落差回位，属已知 v1 行为。
+            const hikeStates = hikeStateRef.current;
+            if (hikeStates && actor && body && !driving && curScenicMode === "none" && curEntryPhase === "none") {
+              const hx = actor.group.position.x;
+              const hz = actor.group.position.z;
+              const nearestHead = findNearestTrailHead(hx, hz);
+              const active = nearestHead.distanceM < 1200
+                ? hikeStates.find((st) => st.trail.id === nearestHead.trail.id) ?? null
+                : null;
+              if (active) {
+                const visualAlt = active.baseY + active.mountain.heightAtLocal(hx - active.origin.x, hz - active.origin.z);
+                const prog = active.tracker.update(hx, hz, visualAlt);
+                active.markers.update(hx, hz);
+                active.markers.setNextWaypoint(prog.nextWaypointIndex);
+                const owed = active.tracker.drainEnergyOwed();
+                if (owed > 0.05 && gameRef.current) gameRef.current.needs.adjust(0, -owed, 0);
+                if (prog.onTrail) {
+                  body.setMounted?.(true);
+                  body.setPosition?.(hx, visualAlt, hz);
+                  actor.group.position.set(hx, visualAlt - 0.85, hz);
+                  active.wasOnTrail = true;
+                } else if (active.wasOnTrail) {
+                  body.setMounted?.(false);
+                  active.wasOnTrail = false;
+                }
+              }
             }
             scenicUiSyncAcc += dt;
             if (scenicUiSyncAcc >= 0.48) {
@@ -6749,6 +6887,39 @@ export function World2App() {
     });
   };
 
+  const openScenicFromEntry = (entry: ScenicEntryPoint & { distM: number }) => {
+    const game = gameRef.current;
+    if (!game?.scenicAttractions) return;
+    setScenicSnap(game.scenicAttractions.snapshot());
+    setScenicInitialSpot(ALL_GBA_SCENIC_SPOTS.find((s) => s.id === entry.specId) ?? null);
+    setScenicModalOpen(true);
+    setHud((h) => ({ ...h, toast: `🎟️ 已抵达「${entry.name}」售票大厅，请确认门票后入园！` }));
+  };
+  const startScenicRoamTour = (city: ScenicRoamCity) => {
+    const roam = getScenicRoam();
+    const first = roam.startTour(city);
+    if (!first) { setHud((h) => ({ ...h, toast: "⛰️ 本城的山水漫游已走完" })); return; }
+    setGuideMode("walk");
+    setWaypoint({ name: `⛰️ ${first.name}`, x: first.x, z: first.z });
+    setHud((h) => ({ ...h, toast: `⛰️ 山水漫游开始：第一站「${first.name}」，跟着路线走过去吧` }));
+  };
+  // Best-effort bridge: meta.atlas holds 2D-map location keys, the modal wants
+  // catalog spec ids — match by place name. No new save schema.
+  const scenicVisitedIds = useMemo(() => {
+    try {
+      const meta = loadMeta();
+      const names = new Set(
+        meta.atlas.map((k) => getLocations(cityId).find((l) => `${cityId}:${l.id}` === k)?.name ?? ""),
+      );
+      return new Set(
+        ALL_GBA_SCENIC_SPOTS.filter((s) =>
+          [...names].some((n) => n && (s.name.includes(n) || n.includes(s.name.slice(0, 4)))),
+        ).map((s) => s.id),
+      );
+    } catch {
+      return new Set<string>();
+    }
+  }, [cityId, legacyStoreRefresh, scenicModalOpen]);
   const onCityAction = async (spot: WidePlace, kind: "visit" | "gig" | "shift" | "meal") => {
     const game = gameRef.current;
     if (!game) return;
@@ -7914,6 +8085,41 @@ export function World2App() {
               </button>
             </>
           )}
+          {!hud.driving && !hud.inside && !photoFraming && (
+            <button
+              type="button"
+              onClick={enterPhotoFraming}
+              title="拍照：取景、录像、自拍，走到观景点会显示地点名"
+              style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#f8fafc", color: "#0f172a", fontWeight: 800, cursor: "pointer" }}
+            >
+              📸 拍照
+            </button>
+          )}
+          {photoFraming && (
+            <>
+              <button
+                type="button"
+                onClick={() => applyPhotoLook(!photoSelfie)}
+                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#f8fafc", color: "#0f172a", fontWeight: 800, cursor: "pointer" }}
+              >
+                {photoSelfie ? "🤳 自拍中" : "🤳 自拍"}
+              </button>
+              <button
+                type="button"
+                onClick={() => takePhotoRef.current()}
+                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#0ea5e9", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                📸 拍一张
+              </button>
+              <button
+                type="button"
+                onClick={exitPhotoFraming}
+                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#334155", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                ✕ 退出取景
+              </button>
+            </>
+          )}
           {(scenicSnap.rideMode === "world_plaza" || wowTouring) && (
             <>
               <button
@@ -8230,6 +8436,7 @@ export function World2App() {
           money={hud.money}
           hasAnnualPass={annualPassOwned}
           snap={scenicSnap}
+          visitedSpotIds={scenicVisitedIds}
           initialSpot={scenicInitialSpot}
           onClose={() => { setScenicModalOpen(false); setScenicInitialSpot(null); }}
           onBuyAnnualPass={() => {
@@ -9157,6 +9364,27 @@ export function World2App() {
               style={{ height: 34, padding: "0 12px", borderRadius: 999, border: scenicModalOpen ? "1px solid rgba(56,189,248,0.8)" : "1px solid rgba(255,255,255,0.18)", background: scenicModalOpen ? "rgba(14,116,144,0.88)" : "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
             >
               🎡 景区
+            </button>
+
+            <button
+              type="button"
+              aria-label="山水漫游"
+              title="山水漫游：跟着路线打卡本城的山水观景点"
+              onClick={() => {
+                const city = regionId as ScenicRoamCity;
+                if (city !== "sz" && city !== "hz" && city !== "hk") {
+                  setHud((h) => ({ ...h, toast: "⛰️ 本城暂无漫游路线" }));
+                  return;
+                }
+                startScenicRoamTour(city);
+                setScenicModalOpen(false);
+                setConstructionModalOpen(false);
+                setCharacterStudioOpen(false);
+                setDockExpanded(false);
+              }}
+              style={{ height: 34, padding: "0 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+            >
+              ⛰️ 漫游
             </button>
 
             <button
@@ -12241,6 +12469,16 @@ export function World2App() {
             </button>
           </div>
         </div>
+      )}
+
+      {scenicNearbyEntry && !scenicModalOpen && !hud.card && !placeSpot && !citySpot && !hud.driving && (
+        <button
+          type="button"
+          onClick={() => openScenicFromEntry(scenicNearbyEntry)}
+          style={{ position: "absolute", left: 148, right: 16, bottom: 150, maxWidth: 440, marginLeft: "auto", zIndex: 31, padding: "10px 14px", borderRadius: 14, border: "1.5px solid rgba(56,189,248,0.7)", background: "rgba(8,47,73,0.92)", color: "#e0f2fe", fontSize: 13, fontWeight: 800, cursor: "pointer", textAlign: "left" }}
+        >
+          {scenicNearbyEntry.emoji} 进入「{scenicNearbyEntry.name}」售票大厅 · {Math.round(scenicNearbyEntry.distM)}m
+        </button>
       )}
 
       {hud.card && hud.card.title !== dismissedCardTitle && !placeSpot && !citySpot && (

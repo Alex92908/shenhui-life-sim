@@ -184,6 +184,18 @@ export interface RealSrtmMountainResult {
   summitLocalPos: THREE.Vector3;
   realPeakElevationM: number;
   ready: boolean;
+  /** Visual SRTM terrain height (metres, local space) at a local (x, z).
+   *  Before the async DEM finishes, falls back to the smooth trail ramp so
+   *  gameplay can already place trail markers / estimate altitude.
+   *  NOTE: this is the VISUAL mountain height field (heightScale applied).
+   *  It deliberately differs from the street-relief collider height — see
+   *  hikingTrail.ts for the free-roam ground mismatch. */
+  heightAtLocal: (lx: number, lz: number) => number;
+  /** Length of the draped trail curve in metres. */
+  trailLengthM: number;
+  /** Drive the golden summit arrival halo from free-roam hiking (not only
+   *  from the scripted `hiking` ride). Call with true on summit check-in. */
+  setSummitCelebration: (active: boolean) => void;
   updateLoaded: () => boolean;
   update: (dt: number, elapsed: number, hikeT: number, isHiking: boolean) => void;
 }
@@ -197,6 +209,9 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
   const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos((config.centerLat * Math.PI) / 180);
   let ready = false;
   let realPeakElevationM = config.id === "lianhuashan" ? 106 : 944;
+  // Free-roam summit celebration flag (drives the arrival halo outside the
+  // scripted `hiking` ride). Set via setSummitCelebration().
+  let summitCelebration = false;
 
   // Fallback smooth trail until async SRTM DEM finishes decompressing (~150ms)
   const fallbackPts = config.trailWaypointsXZ.map(([x, z], idx) => {
@@ -206,6 +221,22 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
   });
   let trailCurve = new THREE.CatmullRomCurve3(fallbackPts);
   let summitLocalPos = fallbackPts[fallbackPts.length - 1]!.clone();
+
+  // Visual-height sampler. Before the DEM loads this is the smooth ramp
+  // along the trailhead -> summit line (same profile as the fallback trail);
+  // buildFromDem() replaces it with the real SRTM sampler.
+  const fallbackMaxH = config.id === "lianhuashan" ? 42 : 120;
+  const trailheadLocal = config.trailWaypointsXZ[0]!;
+  const summitLocal = config.trailWaypointsXZ[config.trailWaypointsXZ.length - 1]!;
+  let heightAtLocalFn = (lx: number, lz: number): number => {
+    const dx = summitLocal[0] - trailheadLocal[0];
+    const dz = summitLocal[1] - trailheadLocal[1];
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq > 0
+      ? THREE.MathUtils.clamp(((lx - trailheadLocal[0]) * dx + (lz - trailheadLocal[1]) * dz) / lenSq, 0, 1)
+      : 0;
+    return 0.8 + t * fallbackMaxH;
+  };
 
   // Animated VFX handles populated once SRTM DEM builds
   const cloudPuffs: Array<{ mesh: THREE.Mesh; baseAngle: number; radius: number; baseY: number; speed: number; bobPhase: number; scale: number }> = [];
@@ -250,6 +281,8 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
       const skirt = edgeDist > 0.84 ? Math.max(0, 1 - (edgeDist - 0.84) / 0.16) : 1;
       return Math.max(0, (h - minElev) * heightScale * skirt);
     };
+    // Publish the real SRTM visual-height sampler for trail gameplay.
+    heightAtLocalFn = localHeightAt;
 
     // 2. Build high-res textured + slope-aware vertex-colored SRTM multi-peak terrain
     const geo = new THREE.PlaneGeometry(spanM, spanM, segments, segments);
@@ -647,6 +680,15 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     get realPeakElevationM() {
       return realPeakElevationM;
     },
+    heightAtLocal(lx: number, lz: number) {
+      return heightAtLocalFn(lx, lz);
+    },
+    get trailLengthM() {
+      return trailCurve.getLength();
+    },
+    setSummitCelebration(active: boolean) {
+      summitCelebration = active;
+    },
     get ready() {
       return ready;
     },
@@ -679,9 +721,10 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
         }
       }
 
-      // 3. Animate golden summit arrival aura ring
+      // 3. Animate golden summit arrival aura ring (scripted ride OR
+      // free-roam summit celebration set via setSummitCelebration()).
       if (summitPulseMesh && summitPulseMat) {
-        if (isHiking && hikeT >= 0.96) {
+        if ((isHiking && hikeT >= 0.96) || summitCelebration) {
           const p = (elapsed * 0.65) % 1;
           summitPulseMesh.scale.setScalar(0.88 + p * 0.42);
           summitPulseMat.opacity = (1 - p) * 0.55;

@@ -37,15 +37,25 @@ import type { SliceCity, SliceGreenArea, SliceRoad } from "../cityData";
 import { mixamoBone, type CharacterActor, type CharacterRig } from "./character";
 import { createGLTFLoader } from "./modelLoader";
 
-const WEAPON_GLB_MAP: Partial<Record<GbaWeaponId, { url: string; muzzle: [number, number, number]; scale?: number; dual?: boolean }>> = {
-  pistol_9mm: { url: "./models/weapons/pistol-glock.glb", muzzle: [0, 0.072, 0.20] },
-  smg_mp5: { url: "./models/weapons/smg-mp5.glb", muzzle: [0, 0.070, 0.50] },
-  shotgun_m870: { url: "./models/weapons/shotgun-m870.glb", muzzle: [0, 0.078, 0.76] },
+/**
+ * Weapon GLB map. `muzzle` is the barrel-tip point in model space (+Z forward, +Y up),
+ * verified against each GLB's measured bounding box (accessor min/max).
+ * `grip` is the grip-center point in model space: character.ts snaps the
+ * `firearm-aim-socket` origin to the RightHand palm every frame, so the gun group is
+ * shifted by -grip*scale to seat the grip itself in the palm. The model origin is NOT
+ * at the grip (shotgun origin sits ~15cm ahead of its grip; pistol/taser ~3cm above it).
+ * `scale` rescales an out-of-scale model (RPG-7 GLB is 1.70m long; the real launcher is
+ * 0.95m) and is applied to the whole gun group so muzzle/optic/laser stay consistent.
+ */
+const WEAPON_GLB_MAP: Partial<Record<GbaWeaponId, { url: string; muzzle: [number, number, number]; scale?: number; grip?: [number, number, number]; dual?: boolean }>> = {
+  pistol_9mm: { url: "./models/weapons/pistol-glock.glb", muzzle: [0, 0.072, 0.20], grip: [0, -0.03, 0.01] },
+  smg_mp5: { url: "./models/weapons/smg-mp5.glb", muzzle: [0, 0.070, 0.50], grip: [0, -0.03, -0.02] },
+  shotgun_m870: { url: "./models/weapons/shotgun-m870.glb", muzzle: [0, 0.078, 0.76], grip: [0, -0.02, -0.15] },
   minigun_m134: { url: "./models/weapons/minigun-m134.glb", muzzle: [0, 0.045, 0.91] },
-  rpg_7: { url: "./models/weapons/rpg7-launcher.glb", muzzle: [0, 0.085, 0.95] },
+  rpg_7: { url: "./models/weapons/rpg7-launcher.glb", muzzle: [0, 0.085, 0.95], scale: 0.56, grip: [0, -0.02, 0.05] },
   butterfly_swords: { url: "./models/weapons/butterfly-sword.glb", muzzle: [0, 0.0, 0.46], dual: true },
   tactical_baton: { url: "./models/weapons/tactical-baton.glb", muzzle: [0, 0.0, 0.58] },
-  taser_gun: { url: "./models/weapons/taser-gun.glb", muzzle: [0, 0.062, 0.20] },
+  taser_gun: { url: "./models/weapons/taser-gun.glb", muzzle: [0, 0.062, 0.20], grip: [0, -0.025, 0.01] },
   grenade_he: { url: "./models/weapons/grenade-he.glb", muzzle: [0, 0.04, 0.05] },
   dragon_staff: { url: "./models/weapons/dragon-staff.glb", muzzle: [0, 0.0, 1.26] },
 };
@@ -1767,7 +1777,8 @@ export function createGbaUrbanLife(
         void loadWeaponGlbTemplate(glbSpec.url).then((tpl) => {
           if (!tpl) return;
           const clone = tpl.clone(true);
-          if (glbSpec.scale) clone.scale.setScalar(glbSpec.scale);
+          // NOTE: model scale lives on the `gun` group (see below), NOT on the clone —
+          // scaling here as well would double-scale the weapon.
           // Upgrade weapon GLB materials to crisp metallic PBR (gunmetal clearcoat + micro-roughness)
           clone.traverse((c) => {
             const m = c as THREE.Mesh;
@@ -1804,7 +1815,14 @@ export function createGbaUrbanLife(
         if (isFirearmSocket) {
           // Industry-standard TPS character-space socket: character.ts positions & aims `firearm-aim-socket`
           // directly along the crosshair aim line (+Z forward, +Y up) and locks both hands via IK!
-          gun.position.set(0, 0, 0);
+          // Seat the grip in the palm: the socket origin IS the palm, so shift the whole gun
+          // (GLB + muzzle tip + optic + brake + laser — all children of `gun`) by -grip*scale,
+          // and scale the whole group so out-of-scale models (RPG-7) shrink consistently.
+          // The muzzle tip moves with the gun, so muzzle-flash/tracer alignment is preserved.
+          const s = glbSpec.scale ?? 1;
+          const gp = glbSpec.grip ?? [0, 0, 0];
+          gun.scale.setScalar(s);
+          gun.position.set(-gp[0] * s, -gp[1] * s, -gp[2] * s);
           gun.rotation.set(0, 0, 0);
         } else if (handLocal) {
           if (weaponId === "dragon_staff") {

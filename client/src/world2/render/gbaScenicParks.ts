@@ -1213,6 +1213,19 @@ function buildScenicParkLighting(
   };
 }
 
+export interface ParkGatePoint {
+  siteId: string;
+  region: WorldRegionId;
+  titleZh: string;
+  titleEn: string;
+  /** Landmark center. */
+  x: number;
+  z: number;
+  /** Entrance gate position (same math as buildPark: frontDir * gateDistM). */
+  gateX: number;
+  gateZ: number;
+}
+
 export function createGbaScenicParks(
   parent: THREE.Group,
   allSites: readonly GbaLandmarkSite[],
@@ -1521,6 +1534,23 @@ export function createGbaScenicParks(
   };
 
   return {
+    /** Entrance-gate positions for all 16 scenic parks (pure data, no build). Lets the play flow offer a walk-up entry prompt at each park gate. */
+    getParkGatePoints(): ParkGatePoint[] {
+      const points: ParkGatePoint[] = [];
+      for (const spec of SCENIC_PARK_SPECS) {
+        const site = siteById.get(spec.siteId);
+        if (!site) continue;
+        const dirLen = Math.hypot(spec.frontDir[0], spec.frontDir[1]) || 1;
+        const fx = spec.frontDir[0] / dirLen;
+        const fz = spec.frontDir[1] / dirLen;
+        const gateDist = spec.gateDistM ?? Math.max(24, (site.span ?? 36) * 0.55 + 14);
+        points.push({
+          siteId: spec.siteId, region: spec.region, titleZh: spec.titleZh, titleEn: spec.titleEn,
+          x: site.x, z: site.z, gateX: site.x + fx * gateDist, gateZ: site.z + fz * gateDist,
+        });
+      }
+      return points;
+    },
     setNightFactor(night: number) {
       currentNightFactor = night;
       for (let i = 0; i < parks.length; i++) {

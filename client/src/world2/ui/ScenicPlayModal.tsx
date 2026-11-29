@@ -25,6 +25,8 @@ export interface ScenicPlayModalProps {
   snap: ScenicSnapshot;
   /** When opened directly from a specific landmark card (e.g. OH Bay Ferris Wheel), jump straight to that attraction's ticket checkout! */
   initialSpot?: ScenicTicketSpec | null;
+  /** Catalog ids already checked in this session / on record (from meta.atlas) — shown as a ✓ badge per card. */
+  visitedSpotIds?: ReadonlySet<string>;
   onClose: () => void;
   onBuyAnnualPass: () => void;
   onEnterAttraction: (spec: ScenicTicketSpec, useVip: boolean, receipt?: ScenicPaymentReceipt) => void;
@@ -47,6 +49,7 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
   hasAnnualPass,
   snap,
   initialSpot,
+  visitedSpotIds,
   onClose,
   onBuyAnnualPass,
   onEnterAttraction,
@@ -111,7 +114,14 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-          <span style={{ fontSize: 20 }}>{spec.emoji}</span>
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ fontSize: 20 }}>{spec.emoji}</span>
+            {visitedSpotIds?.has(spec.id) && (
+              <span style={{ fontSize: 10.5, fontWeight: 800, padding: "2px 7px", borderRadius: 99, background: "rgba(34,197,94,0.24)", color: "#86efac" }}>
+                ✓ 已打卡
+              </span>
+            )}
+          </span>
           <span
             style={{
               fontSize: 11,
@@ -177,6 +187,16 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
             <div style={{ fontSize: 18, fontWeight: 800 }}>🎡 {regionName} · 11城景区售票大厅 & 自由生活动作</div>
             <div style={{ fontSize: 12, color: "rgba(203,213,225,0.78)", marginTop: 3 }}>
               先在售票处排队买票过闸机再入园游玩 · 可买 VIP 优速通免排队，或办「大湾区11城文旅年卡」全年免费畅玩
+              {visitedSpotIds && visitedSpotIds.size > 0 && (
+                <span style={{ color: "#86efac", fontWeight: 700 }}>
+                  {" "}· 📖 已打卡 {visitedSpotIds.size} / {ALL_GBA_SCENIC_SPOTS.length} 个景区
+                </span>
+              )}
+              {snap.viewpointsReached && snap.viewpointsReached.length > 0 && (
+                <span style={{ color: "#facc15", fontWeight: 700 }}>
+                  {" "}· 📷 观景点 {snap.viewpointsReached.length} / 8
+                </span>
+              )}
             </div>
           </div>
           <button

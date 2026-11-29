@@ -28,7 +28,21 @@ export interface ParkPhoto {
   savedPath?: string;
 }
 
-export function composeParkPhoto(frameUrl: string, place: string, when = new Date()): Promise<string> {
+/**
+ * Trip label for a photo caption / filename. 世界之窗 photos keep their
+ * exact existing label; anything else is a generic 湾区打卡 so a street or
+ * scenic-viewpoint photo is no longer mis-captioned "世界之窗游园".
+ */
+export function photoCaptionLabel(place: string): string {
+  return place.includes("世界之窗") ? "世界之窗游园" : "湾区打卡";
+}
+
+/** Filename prefix for photos and clips. 世界之窗 keeps its exact existing "世界之窗" prefix. */
+export function photoFilePrefix(place: string): string {
+  return place.includes("世界之窗") ? "世界之窗" : "湾区打卡";
+}
+
+export function composeParkPhoto(frameUrl: string, place: string, when = new Date(), captionLabel?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
@@ -48,7 +62,7 @@ export function composeParkPhoto(frameUrl: string, place: string, when = new Dat
       ctx.fillText(place, 36, 760);
       ctx.fillStyle = "#475569";
       ctx.font = "20px 'PingFang SC', 'Microsoft YaHei', sans-serif";
-      ctx.fillText(`世界之窗游园 · ${when.toLocaleString("zh-CN")}`, 36, 796);
+      ctx.fillText(`${captionLabel ?? photoCaptionLabel(place)} · ${when.toLocaleString("zh-CN")}`, 36, 796);
       resolve(out.toDataURL("image/png"));
     };
     img.onerror = () => reject(new Error("frame"));
@@ -59,7 +73,7 @@ export function composeParkPhoto(frameUrl: string, place: string, when = new Dat
 export function parkPhotoFilename(place: string, takenAt: number): string {
   const stamp = new Date(takenAt).toISOString().slice(0, 19).replace(/[:T]/g, "");
   const safe = place.replace(/[\\/:*?"<>|]/g, "").slice(0, 32);
-  return `世界之窗-${safe}-${stamp}.png`;
+  return `${photoFilePrefix(place)}-${safe}-${stamp}.png`;
 }
 
 export function downloadParkPhoto(png: string, filename: string): void {
@@ -108,7 +122,7 @@ export function parkClipFilename(place: string, takenAt: number, mime: string): 
   const stamp = new Date(takenAt).toISOString().slice(0, 19).replace(/[:T]/g, "");
   const safe = place.replace(/[\\/:*?"<>|]/g, "").slice(0, 32);
   const ext = mime.includes("mp4") ? "mp4" : "webm";
-  return `世界之窗-${safe}-${stamp}.${ext}`;
+  return `${photoFilePrefix(place)}-${safe}-${stamp}.${ext}`;
 }
 
 export function downloadParkBlob(blob: Blob, filename: string): void {

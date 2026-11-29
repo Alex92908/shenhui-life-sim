@@ -10,9 +10,10 @@
  */
 import * as THREE from "three";
 import { latLonToEnu } from "../cityData";
+import type { ScenicActionKind } from "../data/gba11ScenicCatalog";
 import type { CharacterActor, CharacterRig } from "../gameplay/character";
 import { attachPropToHandSocket, mountActorToSocket } from "../gameplay/motionBinding";
-import { createRealSrtmMountain } from "./realMountainTerrain";
+import { createRealSrtmMountain, type RealSrtmMountainResult } from "./realMountainTerrain";
 
 const GBA_ORIGIN = { lat: 22.54875, lon: 113.9515 };
 function gbaEnu(lat: number, lon: number): { x: number; z: number } {
@@ -67,6 +68,52 @@ export interface ScenicSnapshot {
   fishingPhase: FishingPhase;
   activeLifeAction: FreeLifeActionId | null;
   tipsyLevel: number; // 0..1
+  /** Viewpoint markers the player has walked up to this session (ids from getViewpoints()). */
+  viewpointsReached?: string[];
+}
+
+/**
+ * Walk-up entry point for one playable scenic site.
+ *
+ * VERIFIED GAP (2026-11-29): the 8 playable 3D sites render at their real GPS
+ * spots, but only 欢乐港湾 / 欢乐谷 have an in-range WidePlace E-prompt at the
+ * rendered site (欢乐港湾 7 m, 欢乐谷 entrance 0 m from its anchor); the WOW
+ * plaza, pier, both mountain trailheads/summits, Disney castle plaza and Macau
+ * Tower have none — you walk up to the big rendered attraction and nothing
+ * happens. These points sit AT the rendered attraction / trailhead so the
+ * existing E-prompt -> ticket-hall flow can fire there.
+ */
+export interface ScenicEntryPoint {
+  /** gba11ScenicCatalog id — the ticket hall opens with this spot pre-selected. */
+  specId: string;
+  name: string;
+  emoji: string;
+  actionKind: ScenicActionKind;
+  x: number;
+  z: number;
+  radiusM: number;
+  /**
+   * Name to hand to the existing server-verified visit path
+   * (World2App recordLegacyAtlasVisit -> api.world2VisitPlace). Must match a
+   * WORLD2_SCENIC anchor name, otherwise the server's 30 m anchor match fails.
+   */
+  checkInName: string;
+  /**
+   * True only where a WORLD2_SCENIC anchor sits within 30 m of this point
+   * (the server's world2VisitPlace limit). False entries still open the ticket
+   * hall — they just cannot complete a server check-in until an anchor lands
+   * nearby (server/src/world2Scenic.ts, not this file).
+   */
+  serverCheckIn: boolean;
+}
+
+/** One in-world viewpoint marker: a sign board + ground ring the player walks up to. */
+export interface ScenicViewpoint {
+  id: string;
+  name: string;
+  sub: string;
+  x: number;
+  z: number;
 }
 
 export interface ScenicAttractionsSystem {
@@ -84,6 +131,16 @@ export interface ScenicAttractionsSystem {
     turnstileVerified?: boolean;
     /** Set once, the frame the world-window theater gate opens. */
     enterInteriorName?: string;
+    /** Nearest walk-up scenic entry point (only while on foot, not riding/entering). */
+    nearestEntry?: ScenicEntryPoint & { distM: number };
+    /** Set once, the frame the player first walks up to a viewpoint marker. */
+    viewpointReached?: { id: string; name: string; reachedCount: number; totalCount: number };
+    /** Set once, the frame a hike / cable-car run first reaches the summit. */
+    summitReached?: { peakName: string; elevationM: number };
+    /** Attraction the turnstile just verified (held ticket name). */
+    turnstileAttractionName?: string;
+    /** Attraction whose entry sequence just completed (held ticket name). */
+    completedAttractionName?: string;
   };
   startRide(
     mode: ScenicRideMode,
@@ -117,6 +174,19 @@ export interface ScenicAttractionsSystem {
     ferris: { x: number; z: number };
     worldWindow: { x: number; z: number };
     pier: { x: number; z: number };
+  };
+  /** Walk-up entry points for the 8 playable scenic sites (see ScenicEntryPoint). */
+  getEntryPoints(): ScenicEntryPoint[];
+  /** In-world viewpoint markers (see ScenicViewpoint). */
+  getViewpoints(): ScenicViewpoint[];
+  /** Live SRTM mountains (visual height field + origins) for free-roam hiking. */
+  getMountains(): {
+    lianhua: RealSrtmMountainResult;
+    wutong: RealSrtmMountainResult;
+    lianhuaOrigin: { x: number; z: number };
+    wutongOrigin: { x: number; z: number };
+    lianhuaBaseY: number;
+    wutongBaseY: number;
   };
   snapshot(): ScenicSnapshot;
   dispose(): void;
@@ -1293,6 +1363,8 @@ export function createScenicAttractionsSystem(
   let hikePeakElevationM = 943;
   let hikeIsNightView = false;
   let hikeSummitAnnounced = false;
+  /** One-shot: the summitReached update event has been emitted for this climb. */
+  let summitEventSent = false;
   let bungeeClock = 0;
   let bungeeSpeedKmh = 0;
   let bungeeDoneAnnounced = false;
@@ -1372,6 +1444,158 @@ export function createScenicAttractionsSystem(
     attachPropToHandSocket(actorGroup, mesh, "scenic-paper-ticket", "RightHand");
     lastActorWithTicket = actorGroup;
   };
+
+  // -------------------------------------------------------------------------
+  // 8. 🚶 Walk-up entry points + 📷 viewpoint markers (scenic play flow)
+  //
+  // Entry points sit AT the rendered attraction / trailhead (never invented
+  // near spawn). Trailheads are the exact SRTM trail starts: Wutong
+  // trailWaypointsXZ[0] = (-420, 680) and Lianhua [0] = (0, 360) — the same
+  // spots World2App navigates hikers to. serverCheckIn is true only where a
+  // WORLD2_SCENIC anchor sits within the server's 30 m match radius:
+  // 欢乐谷 anchor 0 m, 欢乐港湾 anchor 7 m, 埃菲尔铁塔 anchor 13 m from the
+  // WOW plaza (hence checkInName "埃菲尔铁塔" there — the anchor name is what
+  // the server returns, and the atlas lookup needs an exact name match).
+  // Markers copy the placeSigns.ts pattern (canvas-texture name board on
+  // poles + ground ring), distance-culled to 150 m, animated only while
+  // visible, no scene.traverse() anywhere.
+  // -------------------------------------------------------------------------
+  const SCENIC_ENTRY_POINTS: ScenicEntryPoint[] = [
+    { specId: "sz_happy_valley", name: "深圳欢乐谷", emoji: "🎢", actionKind: "coaster", x: 3341.3, z: 862.7, radiusM: 18, checkInName: "欢乐谷", serverCheckIn: true },
+    { specId: "sz_bay_glory", name: "欢乐港湾 · 湾区之光摩天轮", emoji: "🎡", actionKind: "ferris", x: ferrisOrigin.x, z: ferrisOrigin.z, radiusM: 18, checkInName: "欢乐港湾", serverCheckIn: true },
+    { specId: "sz_world_outdoor", name: "世界之窗", emoji: "🗼", actionKind: "world_outdoor", x: worldWindowOrigin.x, z: worldWindowOrigin.z, radiusM: 18, checkInName: "埃菲尔铁塔", serverCheckIn: true },
+    { specId: "sz_bay_fishing", name: "深圳湾观海栈道", emoji: "🎣", actionKind: "fishing", x: pierOrigin.x, z: pierOrigin.z, radiusM: 18, checkInName: "深圳湾观海栈道", serverCheckIn: false },
+    { specId: "sz_wutong_sunrise", name: "梧桐山 · 爬山登顶看日出", emoji: "🌅", actionKind: "hiking_sunrise", x: mountainOrigin.x - 420, z: mountainOrigin.z + 680, radiusM: 18, checkInName: "梧桐山", serverCheckIn: false },
+    { specId: "sz_lianhuashan", name: "莲花山公园 · 山顶广场", emoji: "🏔️", actionKind: "hiking_sunrise", x: lianhuaOrigin.x, z: lianhuaOrigin.z + 360, radiusM: 18, checkInName: "莲花山公园", serverCheckIn: false },
+    { specId: "hk_disneyland", name: "香港迪士尼乐园", emoji: "🏰", actionKind: "disneyland", x: disneyOrigin.x, z: disneyOrigin.z, radiusM: 18, checkInName: "香港迪士尼乐园", serverCheckIn: false },
+    { specId: "mo_bungee", name: "澳门旅游塔 · 233m 笨猪跳", emoji: "🪂", actionKind: "bungee_drop", x: bungeeOrigin.x, z: bungeeOrigin.z, radiusM: 18, checkInName: "澳门旅游塔", serverCheckIn: false },
+  ];
+  const VIEWPOINT_VISIBLE_M = 150;
+  const VIEWPOINT_REACH_M = 6;
+
+  interface ViewpointMarker {
+    id: string;
+    name: string;
+    sub: string;
+    group: THREE.Group;
+    ring: THREE.Mesh;
+    ringMat: THREE.MeshBasicMaterial;
+    boardRedraw: (reached: boolean) => void;
+    boardTex: THREE.CanvasTexture;
+    boardMat: THREE.MeshBasicMaterial;
+    x: number;
+    z: number;
+    faceX: number;
+    faceZ: number;
+    reached: boolean;
+    positioned: boolean;
+    resolvePos: (() => { x: number; y: number; z: number } | null) | null;
+  }
+
+  const viewpointMarkers: ViewpointMarker[] = [];
+  const viewpointBoardGeo = new THREE.PlaneGeometry(3.4, 1.12);
+  const viewpointPoleGeo = new THREE.CylinderGeometry(0.055, 0.07, 2.2, 6);
+  const viewpointPoleMat = new THREE.MeshStandardMaterial({ color: 0x3d4a3a, metalness: 0.45, roughness: 0.5 });
+  const viewpointRingGeo = new THREE.RingGeometry(1.7, 2.2, 40);
+
+  function makeViewpointBoard(title: string, sub: string): { tex: THREE.CanvasTexture; redraw: (reached: boolean) => void } {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 168;
+    const ctx = canvas.getContext("2d")!;
+    const draw = (reached: boolean) => {
+      ctx.clearRect(0, 0, 512, 168);
+      ctx.fillStyle = reached ? "#0d331f" : "#12261d";
+      ctx.fillRect(0, 0, 512, 168);
+      ctx.strokeStyle = reached ? "#22c55e" : "#d4af37";
+      ctx.lineWidth = 6;
+      ctx.strokeRect(6, 6, 500, 156);
+      ctx.textAlign = "center";
+      ctx.fillStyle = reached ? "#86efac" : "#facc15";
+      ctx.font = "bold 30px system-ui, sans-serif";
+      ctx.fillText(reached ? "✓ 已打卡 · 观景点" : "📷 观景点", 256, 44, 480);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 40px system-ui, sans-serif";
+      ctx.fillText(title, 256, 98, 480);
+      ctx.fillStyle = "rgba(226,232,240,0.85)";
+      ctx.font = "26px system-ui, sans-serif";
+      ctx.fillText(sub, 256, 138, 480);
+    };
+    draw(false);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return { tex, redraw: draw };
+  }
+
+  function addViewpointMarker(
+    id: string,
+    name: string,
+    sub: string,
+    x: number,
+    z: number,
+    faceX: number,
+    faceZ: number,
+    resolvePos: ViewpointMarker["resolvePos"],
+  ): void {
+    const board = makeViewpointBoard(name, sub);
+    const boardMat = new THREE.MeshBasicMaterial({ map: board.tex, side: THREE.DoubleSide });
+    const group = new THREE.Group();
+    group.name = `scenic-viewpoint-${id}`;
+    group.visible = false;
+    const yaw = Math.atan2(faceX - x, faceZ - z);
+    const boardMesh = new THREE.Mesh(viewpointBoardGeo, boardMat);
+    boardMesh.position.set(0, 2.0, 0);
+    boardMesh.rotation.y = yaw;
+    group.add(boardMesh);
+    for (const side of [-1.35, 1.35]) {
+      const pole = new THREE.Mesh(viewpointPoleGeo, viewpointPoleMat);
+      pole.position.set(Math.cos(yaw) * side, 1.1, -Math.sin(yaw) * side);
+      group.add(pole);
+    }
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false,
+    });
+    const ring = new THREE.Mesh(viewpointRingGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.12;
+    group.add(ring);
+    root.add(group);
+    const marker: ViewpointMarker = {
+      id, name, sub, group, ring, ringMat,
+      boardRedraw: board.redraw, boardTex: board.tex, boardMat,
+      x, z, faceX, faceZ, reached: false, positioned: resolvePos === null, resolvePos,
+    };
+    if (resolvePos === null) {
+      const gy = groundHeightAt(x, z);
+      group.position.set(x, Number.isFinite(gy) ? gy : 0, z);
+    }
+    viewpointMarkers.push(marker);
+  }
+
+  addViewpointMarker("vp-coaster", "过山车观景台", "雪域雄鹰 · 95km/h 弹射俯冲", coasterOrigin.x + 30, coasterOrigin.z + 34, coasterOrigin.x, coasterOrigin.z, null);
+  addViewpointMarker("vp-ferris", "湾区之光观景台", "42m 全景座舱 · 前海湾", ferrisOrigin.x + 16, ferrisOrigin.z + 30, ferrisOrigin.x, ferrisOrigin.z, null);
+  addViewpointMarker("vp-wow", "世界之窗观景台", "108m 铁塔 · 园内仿建", worldWindowOrigin.x - 8, worldWindowOrigin.z + 34, worldWindowOrigin.x, worldWindowOrigin.z, null);
+  addViewpointMarker("vp-pier", "深圳湾观海栈道", "观海栈道 · 伶仃洋日落", pierOrigin.x, pierOrigin.z - 28, pierOrigin.x, pierOrigin.z, null);
+  addViewpointMarker("vp-disney", "迪士尼城堡广场", "奇妙梦想城堡 · 旋转木马", disneyOrigin.x, disneyOrigin.z + 30, disneyOrigin.x, disneyOrigin.z, null);
+  addViewpointMarker("vp-bungee", "澳门旅游塔观景台", "233m 极限笨猪跳", bungeeOrigin.x, bungeeOrigin.z + 22, bungeeOrigin.x, bungeeOrigin.z, null);
+  // Summit markers resolve lazily: the SRTM trail curve end is the true summit
+  // (same getPointAt(1) the hike itself walks to — never a guessed coordinate).
+  addViewpointMarker("vp-wutong-summit", "梧桐山顶 · 鹏城第一峰", "943m 日出云海", mountainOrigin.x, mountainOrigin.z, mountainOrigin.x - 420, mountainOrigin.z + 680, () => {
+    try {
+      const end = realWutong.trailCurve.getPointAt(1);
+      return { x: mountainOrigin.x + end.x, y: wutongY + end.y, z: mountainOrigin.z + end.z };
+    } catch {
+      return null;
+    }
+  });
+  addViewpointMarker("vp-lianhua-summit", "莲花山顶广场", "106m 福田 CBD 中轴线", lianhuaOrigin.x, lianhuaOrigin.z, lianhuaOrigin.x, lianhuaOrigin.z + 360, () => {
+    try {
+      const end = realLianhua.trailCurve.getPointAt(1);
+      return { x: lianhuaOrigin.x + end.x, y: lianhuaY + end.y, z: lianhuaOrigin.z + end.z };
+    } catch {
+      return null;
+    }
+  });
 
   return {
     update(dt, playerPos, actorGroup, visible) {
@@ -1556,6 +1780,49 @@ export function createScenicAttractionsSystem(
       let overridePlayerPos: { x: number; y: number; z: number; yaw: number } | undefined;
       let toast: string | undefined;
       let setSkyHour: number | undefined;
+      let nearestEntry: (ScenicEntryPoint & { distM: number }) | undefined;
+      let viewpointReachedEvent: { id: string; name: string; reachedCount: number; totalCount: number } | undefined;
+      let summitReachedEvent: { peakName: string; elevationM: number } | undefined;
+
+      // --- Walk-up entry prompt + viewpoint markers (fixed tiny arrays, no traverse) ---
+      // Summit markers resolve lazily from the live SRTM trail curve end.
+      for (const mk of viewpointMarkers) {
+        if (mk.positioned || !mk.resolvePos) continue;
+        const pos = mk.resolvePos();
+        if (!pos) continue;
+        mk.x = pos.x;
+        mk.z = pos.z;
+        mk.group.position.set(pos.x, pos.y, pos.z);
+        mk.positioned = true;
+      }
+      if (visible && rideMode === "none" && entryPhase === "none") {
+        let bestD = Infinity;
+        for (const ep of SCENIC_ENTRY_POINTS) {
+          const d = Math.hypot(ep.x - playerPos.x, ep.z - playerPos.z);
+          if (d <= ep.radiusM && d < bestD) {
+            bestD = d;
+            nearestEntry = { ...ep, distM: d };
+          }
+        }
+      }
+      for (const mk of viewpointMarkers) {
+        if (!mk.positioned) continue;
+        const d = Math.hypot(mk.x - playerPos.x, mk.z - playerPos.z);
+        const near = visible && d < VIEWPOINT_VISIBLE_M;
+        mk.group.visible = near;
+        if (!near) continue;
+        const pulse = 1 + Math.sin(elapsed * 2.4) * 0.08;
+        mk.ring.scale.setScalar(pulse);
+        mk.ringMat.opacity = mk.reached ? 0.95 : 0.55 + Math.sin(elapsed * 2.4) * 0.25;
+        if (d < VIEWPOINT_REACH_M && !mk.reached) {
+          mk.reached = true;
+          mk.boardRedraw(true);
+          mk.ringMat.color.setHex(0x22c55e);
+          const reachedCount = viewpointMarkers.filter((m) => m.reached).length;
+          viewpointReachedEvent = { id: mk.id, name: mk.name, reachedCount, totalCount: viewpointMarkers.length };
+          toast = `📷 已打卡「${mk.name}」观景点（${reachedCount}/${viewpointMarkers.length}）`;
+        }
+      }
 
       if (rideMode === "coaster") {
         const frontCar = coasterCars[0]!;
@@ -1594,6 +1861,10 @@ export function createScenicAttractionsSystem(
         }
         if (hikeT >= 1 && !hikeSummitAnnounced) {
           hikeSummitAnnounced = true;
+          if (!summitEventSent) {
+            summitEventSent = true;
+            summitReachedEvent = { peakName: hikePeakName, elevationM: hikePeakElevationM };
+          }
           if (!useLianhua) setSkyHour = hikeIsNightView ? 20.5 : 6.08;
           toast = useLianhua
             ? `🏔️ 已登顶「莲花山公园 · 山顶广场 ${realLianhua.realPeakElevationM}m」！真实 SRTM 群峰云海与福田 CBD 中轴线尽收眼底！`
@@ -1611,6 +1882,10 @@ export function createScenicAttractionsSystem(
         overridePlayerPos = { x: wx, y: wy, z: wz, yaw: Math.PI };
         if (cableT >= 1 && !hikeSummitAnnounced) {
           hikeSummitAnnounced = true;
+          if (!summitEventSent) {
+            summitEventSent = true;
+            summitReachedEvent = { peakName: hikePeakName, elevationM: hikePeakElevationM };
+          }
           setSkyHour = hikeIsNightView ? 20.5 : 6.08;
           toast = hikeIsNightView
             ? `🚠 缆车已抵达「${hikePeakName}」山顶站！维港百万夜景震撼呈现！`
@@ -1807,6 +2082,7 @@ export function createScenicAttractionsSystem(
               hikeT = 0;
               cableT = 0;
               hikeSummitAnnounced = false;
+              summitEventSent = false;
               hikePeakName = entryHikeOpts?.peakName ?? "梧桐山 · 鹏城第一峰";
               hikePeakElevationM = entryHikeOpts?.peakElevationM ?? 943;
               hikeIsNightView = Boolean(entryHikeOpts?.isNightView);
@@ -1848,6 +2124,11 @@ export function createScenicAttractionsSystem(
         completedRideMode,
         turnstileVerified,
         enterInteriorName,
+        nearestEntry,
+        viewpointReached: viewpointReachedEvent,
+        summitReached: summitReachedEvent,
+        turnstileAttractionName: turnstileVerified ? heldTicket?.attractionName : undefined,
+        completedAttractionName: completedRideMode ? heldTicket?.attractionName : undefined,
       };
     },
 
@@ -1891,6 +2172,7 @@ export function createScenicAttractionsSystem(
         hikeT = 0;
         cableT = 0;
         hikeSummitAnnounced = false;
+        summitEventSent = false;
         hikePeakName = hikeOpts?.peakName ?? "梧桐山 · 鹏城第一峰";
         hikePeakElevationM = hikeOpts?.peakElevationM ?? 943;
         hikeIsNightView = Boolean(hikeOpts?.isNightView);
@@ -1937,6 +2219,7 @@ export function createScenicAttractionsSystem(
         hikeT = 0;
         cableT = 0;
         hikeSummitAnnounced = false;
+        summitEventSent = false;
         hikePeakName = hikeOpts?.peakName ?? "梧桐山 · 鹏城第一峰";
         hikePeakElevationM = hikeOpts?.peakElevationM ?? 943;
         hikeIsNightView = Boolean(hikeOpts?.isNightView);
@@ -2259,6 +2542,25 @@ export function createScenicAttractionsSystem(
       };
     },
 
+    getEntryPoints() {
+      return SCENIC_ENTRY_POINTS.map((ep) => ({ ...ep }));
+    },
+
+    getViewpoints() {
+      return viewpointMarkers.map((mk) => ({ id: mk.id, name: mk.name, sub: mk.sub, x: mk.x, z: mk.z }));
+    },
+
+    getMountains() {
+      return {
+        lianhua: realLianhua,
+        wutong: realWutong,
+        lianhuaOrigin,
+        wutongOrigin: mountainOrigin,
+        lianhuaBaseY: lianhuaY,
+        wutongBaseY: wutongY,
+      };
+    },
+
     snapshot() {
       let alt = 0;
       if (rideMode === "coaster") {
@@ -2287,11 +2589,22 @@ export function createScenicAttractionsSystem(
         fishingPhase,
         activeLifeAction,
         tipsyLevel,
+        viewpointsReached: viewpointMarkers.filter((m) => m.reached).map((m) => m.id),
       };
     },
 
     dispose() {
       clearLifeProp();
+      for (const mk of viewpointMarkers) {
+        mk.boardTex.dispose();
+        mk.boardMat.dispose();
+        mk.ringMat.dispose();
+        mk.group.removeFromParent();
+      }
+      viewpointBoardGeo.dispose();
+      viewpointPoleGeo.dispose();
+      viewpointPoleMat.dispose();
+      viewpointRingGeo.dispose();
       scene.remove(root);
       scene.remove(fishingGroup);
       scene.remove(swimRippleGroup);
