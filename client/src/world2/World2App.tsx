@@ -9413,6 +9413,19 @@ export function World2App() {
               ⛰️ 漫游
             </button>
 
+            {/* 📸 拍照：全局入口（此前只在坐骑/钓鱼/世界之窗工具栏里出现，步行到观景点时打不开取景） */}
+            {!hud.driving && !hud.inside && !photoFraming && (
+              <button
+                type="button"
+                aria-label="拍照"
+                title="拍照：取景、录像、自拍，走到观景点会显示地点名"
+                onClick={() => enterPhotoFraming()}
+                style={{ height: 34, padding: "0 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+              >
+                📸 拍照
+              </button>
+            )}
+
             <button
               type="button"
               aria-label="手机"
