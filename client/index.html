@@ -4,8 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
-    <!-- Next-Gen Vice-Bay GBA Skyline & Harbour Neon Emblem -->
-    <link rel="icon" href="./favicon.svg?v=2" type="image/svg+xml" />
+    <!-- Next-Gen Vice-Bay GBA Skyline & Harbour Neon Emblem.
+         NOTE: no `?v=` query — Bun.build cannot resolve a query-suffixed
+         asset specifier (build fails with "Could not resolve"), and the
+         SDK's content-hashed asset name already busts caches. -->
+    <link rel="icon" href="./public/favicon.svg" type="image/svg+xml" />
     <title>湾区人生</title>
     <script src="./src/main.tsx" type="module"></script>
   </head>
