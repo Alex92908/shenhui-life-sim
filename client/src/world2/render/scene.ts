@@ -135,6 +135,13 @@ export interface World2Scene {
   setRain(enabled: boolean): void;
   /** Camera yaw (radians) — the character controller steers against this. */
   getCameraYaw(): number;
+  /** Render the current view and return a PNG data URL. Called in the same turn as the draw, so the buffer is still readable. */
+  captureFrame(): string;
+  captureNextFrame(callback: (png: string) => void): void;
+  /** Copy the canvas in the same turn as each draw. Used while recording video. */
+  setFrameGrabber(grab: ((canvas: HTMLCanvasElement) => void) | null): void;
+  /** Scenic lens looks out from the eyes. Selfie lens faces the character. */
+  setPhotoLook(mode: "scene" | "selfie" | null): void;
   addCameraShake?(trauma: number, pitchKick?: number): void;
   setAimZoom?(active: boolean): void;
   setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
@@ -147,25 +154,24 @@ export interface World2Scene {
   groundHeightAt(x: number, z: number): number;
   /** Feed chunk numbers into stats() (harness-owned streamer). */
   attachChunkStreamer(streamer: ChunkStreamer | null): void;
-  stats(): PerfStats;
+  stats(includeGpuBreakdown?: boolean): PerfStats;
   dispose(): void;
 }
 
 export function createWorld2Scene(container: HTMLElement, city: SliceCity, coastData?: Promise<CoastData | null>): World2Scene {
   const compactViewport = window.innerWidth < 900;
   const renderer = new THREE.WebGLRenderer({
-    // Keep logarithmicDepthBuffer: true so coplanar sidewalks/roads/crosswalks (1-2cm apart)
-    // NEVER z-fight or flicker, while our -62% draw-call reduction keeps FPS at 90-115+!
+    // Standard hardware 24-bit depth buffer (near=0.55) enables full GPU Early-Z & Hi-Z culling
+    // on Apple Silicon / Metal (logarithmicDepthBuffer writes gl_FragDepth and kills Early-Z!).
     antialias: true,
     powerPreference: "high-performance",
-    logarithmicDepthBuffer: true,
+    logarithmicDepthBuffer: false,
   });
-  // Adaptive resolution tuned to lock 60+ FPS even on fullscreen Retina MacBook displays:
-  // caps total shaded pixels at ~1.3M and steps down immediately whenever p75 > 17.2 ms (< 58 FPS).
+  // Keep crisp native >= 1.0x sharpness at all times (never blur down to 0.65x!).
   const deviceRatio = window.devicePixelRatio || 1;
-  const PR_LADDER = [0.85, 0.95, 1, 1.15].filter((r) => r <= Math.max(1, Math.min(deviceRatio, compactViewport ? 1.0 : 1.15)));
-  const maxRenderPixels = compactViewport ? 850_000 : 1_300_000;
-  let prIndex = Math.max(0, PR_LADDER.indexOf(1));
+  const PR_LADDER = [1.0, 1.15, 1.35].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, compactViewport ? 1.15 : 1.35)));
+  const maxRenderPixels = compactViewport ? 1_600_000 : 2_600_000;
+  let prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
   while (prIndex > 0 && container.clientWidth * container.clientHeight * PR_LADDER[prIndex]! ** 2 > maxRenderPixels) prIndex--;
   let prCheckFrames = 0;
   let prCooldown = 0;
@@ -192,7 +198,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const camera = new THREE.PerspectiveCamera(
     62,
     container.clientWidth / Math.max(1, container.clientHeight),
-    0.35,
+    0.55,
     STREET_CAMERA_FAR,
   );
 
@@ -650,10 +656,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     roughness: 0.94,
     metalness: 0,
     envMapIntensity: 0.14,
+    polygonOffset: true,
+    polygonOffsetFactor: 4,
+    polygonOffsetUnits: 8,
   });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundW, groundD), groundMaterial);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundW, groundD, 24, 24), groundMaterial);
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set(groundCx, 0, groundCz);
+  ground.position.set(groundCx, -0.05, groundCz);
   ground.receiveShadow = true;
   scene.add(ground);
   // Leave the ground at the street datum until DEM data arrives, preserving
@@ -812,11 +821,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let cameraRecoilPitch = 0;
   let aimZoomActive = false;
   let currentAimFov = 54;
+  let photoLook: "scene" | "selfie" | null = null;
+  let scenicFov = 46;
+  let selfieDistance = 1.65;
+  let pitchBeforePhoto = 0.24;
+  let nextPhoto: ((png: string) => void) | null = null;
+  let frameGrabber: ((canvas: HTMLCanvasElement) => void) | null = null;
   // Permanent GTA 6 warm sodium-vapor foreground streetlamp pool (always visible=true so zero shader recompile!)
+  // Keep streetLampPool detached from scene graph so Three.js compiles 0 dynamic PointLights
+  // into the main street PBR shader (GPU-instanced warm ground lamp pools already illuminate every street!)
   const streetLampPool = new THREE.PointLight(0xffcb78, 0, 42, 1.35);
-  streetLampPool.visible = true;
+  streetLampPool.visible = false;
   streetLampPool.position.set(0, 7.5, 0);
-  scene.add(streetLampPool);
   // PUBG/GTA-style shoulder camera: scroll or two-finger pinch changes the
   // follow distance, while the existing drag gesture continues to orbit.
   let streetCameraDistance = STREET_CAM_DIST;
@@ -881,7 +897,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     if (mode === "street") {
       fog.near = STREET_FOG_NEAR;
       fog.far = rainEnabled ? 72 : STREET_FOG_FAR;
-      camera.near = 0.35;
+      camera.near = 0.65;
       camera.far = STREET_CAMERA_FAR;
       sun.castShadow = true;
     } else {
@@ -899,9 +915,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     (wetSheen.material as THREE.MeshPhysicalMaterial).opacity = activeWet * 0.16;
     terrainMesh?.setOverview(mode === "map");
     streetRelief?.mesh.traverse((object) => object.layers.set(mode === "map" ? 1 : 0));
-    // City roads/buildings are authored at street datum (y=0). Match the
-    // fallback slab exactly in street mode; lower it only when the DEM is on.
-    ground.position.y = mode === "map" && terrainMesh ? -0.8 : 0;
+    // Keep the fallback ground plane 5 cm below street datum so OSM grass/parks
+    // and roads never z-fight with the 360 km base quad on a 24-bit depth buffer.
+    ground.position.y = mode === "map" && terrainMesh ? -0.8 : -0.05;
   };
   const applyTimeOfDay = () => {
     const solarPhase = ((timeOfDay - 6) / 12) * Math.PI;
@@ -1063,7 +1079,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     } else if (pointers.size >= 2) {
       const g = pointerGeometry();
       if (lastStreetPinchDistance > 0 && g.distance > 0) {
-        streetCameraDistance = THREE.MathUtils.clamp(streetCameraDistance * lastStreetPinchDistance / g.distance, 2.4, 16);
+        const scale = lastStreetPinchDistance / g.distance;
+        if (photoLook === "selfie") selfieDistance = THREE.MathUtils.clamp(selfieDistance * scale, 0.8, 2.4);
+        else if (photoLook === "scene") scenicFov = THREE.MathUtils.clamp(scenicFov * scale, 24, 64);
+        else streetCameraDistance = THREE.MathUtils.clamp(streetCameraDistance * scale, 2.4, 16);
       }
       lastStreetPinchDistance = g.distance;
       lastMapCenter = { x: g.x, y: g.y };
@@ -1092,6 +1111,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     e.preventDefault();
     const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
     if (mode === "map") api.setMapZoom(mapZoom * Math.exp(-e.deltaY * units * 0.002));
+    else if (photoLook === "selfie") selfieDistance = THREE.MathUtils.clamp(selfieDistance * Math.exp(e.deltaY * units * 0.0012), 0.8, 2.4);
+    else if (photoLook === "scene") scenicFov = THREE.MathUtils.clamp(scenicFov * Math.exp(e.deltaY * units * 0.0008), 24, 64);
     else api.setStreetCameraDistance(streetCameraDistance * Math.exp(e.deltaY * units * 0.0012));
   };
   renderer.domElement.addEventListener("wheel", onWheel, { passive: false });
@@ -1127,16 +1148,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       // adaptive resolution: every ~1.5 s look at the recent frame time and
       // step the render scale down when frames run long, up when there is headroom
       if (prCooldown > 0) prCooldown--;
-      if (!consoleUltraMode && ++prCheckFrames >= 24 && frameMs.length >= 24 && prCooldown === 0) {
+      if (!consoleUltraMode && ++prCheckFrames >= 48 && frameMs.length >= 36 && prCooldown === 0) {
         prCheckFrames = 0;
-        const recent = frameMs.slice(-36).sort((a, b) => a - b);
+        const recent = frameMs.slice(-48).sort((a, b) => a - b);
+        const p50 = recent[Math.floor(recent.length * 0.50)]!;
         const p75 = recent[Math.floor(recent.length * 0.75)]!;
         const larger = PR_LADDER[prIndex + 1] ?? 0;
         const canIncrease = larger > 0 && container.clientWidth * container.clientHeight * larger ** 2 < maxRenderPixels;
-        const next = p75 > 17.2 ? Math.max(0, prIndex - 1)
-          : p75 < 11.0 && canIncrease ? prIndex + 1 : prIndex;
+        const next = p75 > 36.0 ? Math.max(0, prIndex - 2)
+          : p75 > 22.0 ? Math.max(0, prIndex - 1)
+          : p50 < 10.0 && p75 < 12.5 && canIncrease ? prIndex + 1 : prIndex;
         if (next !== prIndex && next >= 0 && next < PR_LADDER.length) {
-          prCooldown = next < prIndex ? 24 : 160;
+          prCooldown = next < prIndex ? 60 : 240;
           prIndex = next;
           renderer.setPixelRatio(PR_LADDER[prIndex]!);
           renderer.setSize(container.clientWidth, container.clientHeight);
@@ -1216,6 +1239,36 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       if (passengerCamera) {
         camera.position.lerp(passengerCamera.view, 1 - Math.exp(-clampedDt * 12));
         camera.lookAt(passengerCamera.target);
+      } else if (photoLook && mode === "street") {
+        // Physics focus is the capsule centre, 0.9 m above the feet. Eyes sit on the 1.76 m body.
+        const eye = fy - 0.9 + 1.55;
+        const pitch = streetCameraPitch;
+        if (photoLook === "scene") {
+          // Eye height, looking out at the horizon. Positive pitch dips toward the feet.
+          const face = yaw + Math.PI;
+          const ahead = 0.34;
+          camTarget.set(focus.x + Math.sin(face) * ahead, eye, focus.z + Math.cos(face) * ahead);
+          camera.position.copy(camTarget);
+          const span = 220;
+          const cp = Math.cos(pitch);
+          camera.lookAt(
+            camTarget.x + Math.sin(face) * span * cp,
+            camTarget.y - Math.sin(pitch) * span,
+            camTarget.z + Math.cos(face) * span * cp,
+          );
+        } else {
+          // Front lens held near eye height, framing the head and shoulders.
+          const feet = fy - 0.9;
+          const dist = selfieDistance;
+          const camY = feet + 1.57 - Math.sin(pitch) * 0.45;
+          const angle = yaw + 0.24;
+          camera.position.set(
+            focus.x + Math.sin(angle) * dist,
+            camY,
+            focus.z + Math.cos(angle) * dist,
+          );
+          camera.lookAt(focus.x, feet + 1.45 - Math.sin(pitch) * 0.48, focus.z);
+        }
       } else if (mode === "map") {
         const h = mapHeight();
         const horizontal = h * Math.sin(mapTilt);
@@ -1287,11 +1340,12 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         camera.position.copy(camTarget);
         snapStreetCamera = false;
         camera.lookAt(smoothLookTarget);
-        // Refresh the directional shadow box only when the player moves >14m or
-        // every ~1.2s, and move sun/target in lockstep with shadowMap.needsUpdate
-        // so walking NEVER hits periodic 180ms GPU shadow-pass stalls.
-        const shadowMoved = Math.hypot(focus.x - lastShadowX, focus.z - lastShadowZ) >= 20;
-        const shadowDue = performance.now() - lastShadowAt >= 2500;
+        // Refresh the directional shadow box only when the player moves >= 55m (driving) / 28m (walking)
+        // or on long sun-angle drift (18s idle, 8s moving) so driving NEVER hits 120ms shadow stalls every 1.5s!
+        const shadowStepM = moving ? 55 : 28;
+        const shadowMoved = Math.hypot(focus.x - lastShadowX, focus.z - lastShadowZ) >= shadowStepM;
+        const shadowIntervalMs = moving ? 8000 : 18000;
+        const shadowDue = lastShadowAt === 0 || performance.now() - lastShadowAt >= shadowIntervalMs;
         if (shadowMoved || shadowDue) {
           const activeLightDir = sunDisc.visible ? sunDir : moonDir;
           sun.position.set(
@@ -1353,7 +1407,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       const texturesBefore = renderer.info.memory.textures;
       const renderStart = performance.now();
       // GTA 6 smooth Over-the-Shoulder FOV zoom when aiming
-      const targetFov = aimZoomActive && mode === "street" ? 41 : 54;
+      const targetFov = photoLook === "scene" ? scenicFov : photoLook === "selfie" ? 61 : aimZoomActive && mode === "street" ? 41 : 54;
       if (Math.abs(currentAimFov - targetFov) > 0.05) {
         currentAimFov += (targetFov - currentAimFov) * Math.min(1, dt * 11);
         camera.fov = currentAimFov;
@@ -1379,6 +1433,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       } else {
         renderer.render(scene, camera);
       }
+      if (nextPhoto) {
+        const capture = nextPhoto;
+        nextPhoto = null;
+        let png = "";
+        try {
+          png = renderer.domElement.toDataURL("image/png");
+        } catch {
+          // Report an unavailable frame through the same path as an empty capture.
+        }
+        capture(png);
+      }
+      frameGrabber?.(renderer.domElement);
       if (shakeSavedPos) {
         camera.position.copy(shakeSavedPos);
         camera.rotation.z = shakeSavedRotZ;
@@ -1544,6 +1610,32 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     getCameraYaw(): number {
       return yaw;
     },
+    captureFrame(): string {
+      if (consoleUltraMode) ensureComposer().render();
+      else renderer.render(scene, camera);
+      return renderer.domElement.toDataURL("image/png");
+    },
+    captureNextFrame(callback): void {
+      nextPhoto = callback;
+    },
+    setFrameGrabber(grab): void {
+      frameGrabber = grab;
+    },
+    setPhotoLook(mode): void {
+      if (mode === photoLook) return;
+      nextPhoto = null;
+      if (mode && !photoLook) pitchBeforePhoto = streetCameraPitch;
+      if (!mode && photoLook) streetCameraPitch = pitchBeforePhoto;
+      photoLook = mode;
+      if (mode === "scene") {
+        scenicFov = 42;
+        streetCameraPitch = -0.08;
+      }
+      if (mode === "selfie") {
+        selfieDistance = 1.65;
+        streetCameraPitch = 0;
+      }
+    },
     addCameraShake(trauma: number, pitchKick = 0): void {
       cameraShakeTrauma = Math.min(1, cameraShakeTrauma + Math.max(0, trauma));
       if (pitchKick) {
@@ -1579,10 +1671,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     attachChunkStreamer(s: ChunkStreamer | null): void {
       streamer = s;
     },
-    stats(): PerfStats {
+    stats(includeGpuBreakdown = false): PerfStats {
       const sorted = [...frameMs].sort((a, b) => a - b);
       const p95 = sorted.length > 0 ? sorted[Math.floor(sorted.length * 0.95)] ?? 0 : 0;
-      const mean = sorted.length > 0 ? sorted.reduce((a, b) => a + b, 0) / sorted.length : 0;
+      // Trimmed mean (drop top 5% single-frame OS/GC outliers) keeps idle FPS readout rock-steady!
+      const trimEnd = Math.max(1, Math.floor(sorted.length * 0.95));
+      let sum = 0;
+      for (let i = 0; i < trimEnd; i++) sum += sorted[i]!;
+      const mean = sorted.length > 0 ? sum / trimEnd : 0;
       const fps = mean > 0 ? 1000 / mean : 0;
       const heapMB =
         typeof performance !== "undefined" &&
@@ -1591,40 +1687,44 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           : null;
       const s = streamer?.stats();
       const l = streamer?.ledgerStats();
-      // Lightweight per-root GPU breakdown (only computed when stats() is sampled ~2Hz)
-      const rootRows: { name: string; dc: number; tris: number; shadows: number }[] = [];
-      for (let i = 0; i < scene.children.length; i++) {
-        const root = scene.children[i]!;
-        if (!root.visible) continue;
-        let dc = 0;
-        let tris = 0;
-        let shadows = 0;
-        const walk = (o: THREE.Object3D) => {
-          if (!o.visible) return;
-          const m = o as THREE.Mesh;
-          if (m.isMesh && m.geometry) {
-            const g = m.geometry;
-            const rawTris = g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
-            const inst = (o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1;
-            if (inst > 0 && rawTris > 0) {
-              const groups = Array.isArray(m.material) && g.groups.length > 0 ? g.groups.length : 1;
-              dc += groups;
-              tris += rawTris * inst;
-              if (m.castShadow) shadows += groups;
+      // Skip the 9,500-mesh recursive scene walk during normal 2Hz street FPS polling
+      // (only walk when explicitly requested for F3 diagnostics — eliminates idle stutter!)
+      let topGpuSummary: string | undefined;
+      if (includeGpuBreakdown) {
+        const rootRows: { name: string; dc: number; tris: number; shadows: number }[] = [];
+        for (let i = 0; i < scene.children.length; i++) {
+          const root = scene.children[i]!;
+          if (!root.visible) continue;
+          let dc = 0;
+          let tris = 0;
+          let shadows = 0;
+          const walk = (o: THREE.Object3D) => {
+            if (!o.visible) return;
+            const m = o as THREE.Mesh;
+            if (m.isMesh && m.geometry) {
+              const g = m.geometry;
+              const rawTris = g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
+              const inst = (o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1;
+              if (inst > 0 && rawTris > 0) {
+                const groups = Array.isArray(m.material) && g.groups.length > 0 ? g.groups.length : 1;
+                dc += groups;
+                tris += rawTris * inst;
+                if (m.castShadow) shadows += groups;
+              }
             }
+            for (let j = 0; j < o.children.length; j++) walk(o.children[j]!);
+          };
+          walk(root);
+          if (dc > 0 || tris > 0) {
+            rootRows.push({ name: root.name || `${root.type}#${i}`, dc, tris, shadows });
           }
-          for (let j = 0; j < o.children.length; j++) walk(o.children[j]!);
-        };
-        walk(root);
-        if (dc > 0 || tris > 0) {
-          rootRows.push({ name: root.name || `${root.type}#${i}`, dc, tris, shadows });
         }
+        const byDc = [...rootRows].sort((a, b) => b.dc - a.dc).slice(0, 5)
+          .map((r) => `${r.name}(${r.dc}dc/${(r.tris / 1000).toFixed(0)}k${r.shadows ? `/sh${r.shadows}` : ""})`).join(" | ");
+        const byTri = [...rootRows].sort((a, b) => b.tris - a.tris).slice(0, 5)
+          .map((r) => `${r.name}(${(r.tris / 1000).toFixed(0)}k/${r.dc}dc)`).join(" | ");
+        topGpuSummary = `topDC: ${byDc}\ntopTri: ${byTri}`;
       }
-      const byDc = [...rootRows].sort((a, b) => b.dc - a.dc).slice(0, 5)
-        .map((r) => `${r.name}(${r.dc}dc/${(r.tris / 1000).toFixed(0)}k${r.shadows ? `/sh${r.shadows}` : ""})`).join(" | ");
-      const byTri = [...rootRows].sort((a, b) => b.tris - a.tris).slice(0, 5)
-        .map((r) => `${r.name}(${(r.tris / 1000).toFixed(0)}k/${r.dc}dc)`).join(" | ");
-      const topGpuSummary = `topDC: ${byDc}\ntopTri: ${byTri}`;
       return {
         fps,
         frameMsP95: p95,

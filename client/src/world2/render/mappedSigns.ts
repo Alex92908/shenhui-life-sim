@@ -156,24 +156,27 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
     update(x: number, z: number, enabled: boolean, dt: number) {
       root.visible = enabled;
       if (!enabled) return;
-      const cell = `${Math.floor(x / 12)},${Math.floor(z / 12)}`;
+      const cell = `${Math.floor(x / 16)},${Math.floor(z / 16)}`;
       if (cell !== previousCell) {
         previousCell = cell;
         const nearby: Sign[] = [];
-        for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+        for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
           for (const sign of regions.get(keyAt(x + i * CELL, z + j * CELL)) ?? []) {
-            if ((sign.x - x) ** 2 + (sign.z - z) ** 2 < 105 ** 2) nearby.push(sign);
+            if ((sign.x - x) ** 2 + (sign.z - z) ** 2 < 220 ** 2) nearby.push(sign);
           }
         }
         nearby.sort((a, b) => (a.x - x) ** 2 + (a.z - z) ** 2 - (b.x - x) ** 2 - (b.z - z) ** 2);
-        const kept = [...nearby.filter((s) => s.road).slice(0, 10), ...nearby.filter((s) => !s.road).slice(0, 18)];
+        const kept = [...nearby.filter((s) => s.road).slice(0, 18), ...nearby.filter((s) => !s.road).slice(0, 24)];
         const wanted = new Set(kept.map((s) => s.id));
         for (const id of visible.keys()) if (!wanted.has(id)) remove(id);
         queue = kept.filter((s) => !visible.has(s.id));
       }
-      // One label upload per frame so changes during driving stay cheap.
-      const next = queue.shift();
-      if (next) place(next);
+      // Upload up to 3 signs per frame so road signs appear smoothly well ahead while driving.
+      for (let k = 0; k < 3; k++) {
+        const next = queue.shift();
+        if (!next) break;
+        place(next);
+      }
       for (const record of visible.values()) {
         const fall = record.fall;
         if (!fall || fall.angle >= 1.54) continue;

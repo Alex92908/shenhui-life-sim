@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import { buildingDisplayName, type SliceBuilding, type SliceCity } from "../cityData";
+import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
 import { footprintArea, hashStr } from "./buildings";
 
 export type GbaKitArchetype =
@@ -160,6 +161,27 @@ function computeFootprintObb(footprint: readonly [number, number][]): ObbResult 
   return { cx: bestCx, cz: bestCz, width: bestW, depth: bestD, yaw: bestYaw, area: bestArea };
 }
 
+export function isInsideWowReplicaPark(x: number, z: number): boolean {
+  return Math.abs(x - 1880.9) < 330 && Math.abs(z - 1349) < 335;
+}
+
+// O(1) spatial index over ALL 232 bespoke 1:1 landmarks (pack100 + scenic) so generic OSM boxes
+// never clip through any hero landmark across all 11 GBA cities!
+const BESPOKE_CELL_M = 128;
+const bespokeGrid = new Map<string, Array<{ x: number; z: number; rSq: number }>>();
+for (const lm of GBA_ICONIC_PACK70_SITES) {
+  // Skip tiny outdoor WOW miniatures (handled as a whole by isInsideWowReplicaPark)
+  if (isInsideWowReplicaPark(lm.x, lm.z)) continue;
+  const rad = Math.max(22, Math.min(56, (lm.span ?? lm.radius ?? 34) * 0.56));
+  const entry = { x: lm.x, z: lm.z, rSq: rad * rad };
+  const gx = Math.floor(lm.x / BESPOKE_CELL_M);
+  const gz = Math.floor(lm.z / BESPOKE_CELL_M);
+  const k = `${gx},${gz}`;
+  const bucket = bespokeGrid.get(k);
+  if (bucket) bucket.push(entry);
+  else bespokeGrid.set(k, [entry]);
+}
+
 export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
   const name = b.name ?? "";
   if (
@@ -195,6 +217,19 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
   if (Math.abs(cx - (-1747.8)) < 68 && Math.abs(cz - 2888.8) < 58) return true; // Tencent Binhai
   if (Math.abs(cx - (-1305.5)) < 70 && Math.abs(cz - (-3211.6)) < 60) return true; // DJI Sky City
   if (Math.abs(cx - (-1737.5)) < 50 && Math.abs(cz - 617.8) < 46) return true; // Hanking Center
+  if (isInsideWowReplicaPark(cx, cz)) return true; // Window of the World replicas
+  // Automatically exclude generic OSM boxes under all 11-city pack100 bespoke 1:1 landmarks
+  const gx = Math.floor(cx / BESPOKE_CELL_M);
+  const gz = Math.floor(cz / BESPOKE_CELL_M);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      const bucket = bespokeGrid.get(`${gx + dx},${gz + dz}`);
+      if (!bucket) continue;
+      for (const entry of bucket) {
+        if ((cx - entry.x) ** 2 + (cz - entry.z) ** 2 <= entry.rSq) return true;
+      }
+    }
+  }
   return false;
 }
 

@@ -26,6 +26,7 @@
 
 import * as THREE from "three";
 import { createGLTFLoader } from "./modelLoader";
+import { fitHandToBox, type FingerContact } from "./handContact";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { addAccessory, disposeGroup, faceSpecFor, makeFigure } from "../../figure";
 import { matchesKeyAction } from "./keybindings";
@@ -148,7 +149,10 @@ export interface CharacterActor {
   /** Trigger a short procedural recoil/swing kick on attack or gunfire. */
   triggerWeaponAction?(kind: "fire" | "melee"): void;
   /** Play a real Mixamo upper-body gesture (wave/cheer/clap/greet/text/look) over locomotion. */
-  playGesture?(gesture: UpperGestureId): void;
+  playGesture?(gesture: UpperGestureId, loop?: boolean): void;
+  /** Drop a held gesture and return to idle. */
+  stopGesture?(): void;
+  setSelfiePose?(active: boolean): void;
   /** Play a 360° athletic tactical dodge-roll somersault. */
   playDodgeRoll?(): void;
   /** Notify actor of touchdown impact speed for realistic landing knee/hip absorption. */
@@ -242,6 +246,263 @@ export function mixamoBone(root: THREE.Object3D, name: string): THREE.Object3D |
     root.getObjectByName(`mixamorig:${suffix}`) ??
     root.getObjectByName(suffix)
   );
+}
+
+let iphoneScreenTexture: THREE.CanvasTexture | null = null;
+
+const PHONE_HALF_SIZE = new THREE.Vector3(0.036, 0.074, 0.004);
+const SELFIE_WRIST = new THREE.Vector3(-0.21, 1.49, 0.42);
+const SELFIE_ELBOW = new THREE.Vector3(-0.54, 1.19, 0.24);
+// Raise left hand naturally beside the left cheek/shoulder for a clear upward V-sign (比耶)
+const SELFIE_LEFT_WRIST = new THREE.Vector3(0.20, 1.53, 0.15);
+const SELFIE_LEFT_ELBOW = new THREE.Vector3(0.42, 1.22, 0.06);
+const UP = new THREE.Vector3(0, 1, 0);
+
+function createSelfieHold(body: THREE.Object3D, hand: THREE.Object3D) {
+  const phone = makeIphone();
+  const forward = new THREE.Vector3(0, 0, -1);
+  const across = new THREE.Vector3().crossVectors(forward, UP);
+  const wristInBody = new THREE.Quaternion().setFromRotationMatrix(
+    new THREE.Matrix4().makeBasis(UP, across, forward),
+  );
+  const wristTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.34);
+  wristInBody.multiply(wristTurn);
+  const wristWorld = new THREE.Quaternion();
+  const lowerArm = hand.parent!;
+  const neutralHand = hand.quaternion.clone().invert();
+  const parentRotation = new THREE.Quaternion();
+  const forearmTwist = new THREE.Quaternion();
+  const twistDelta = new THREE.Quaternion();
+  const inverseForearm = new THREE.Quaternion();
+  const worldToUpperArm = new THREE.Quaternion();
+  const wristCorrection = new THREE.Quaternion();
+  const neutralCorrection = new THREE.Quaternion();
+  const forearm = new THREE.Vector3();
+  const palm = new THREE.Vector3();
+  const elbow = new THREE.Vector3();
+  const animatedWrist = new THREE.Vector3();
+  const animatedLeftWrist = new THREE.Vector3();
+
+  // Natural upper-body bones (head tilt & subtle spine lean; left arm stays relaxed in natural idle)
+  const headBone = mixamoBone(body, "Head");
+  const neckBone = mixamoBone(body, "Neck");
+  const spine2Bone = mixamoBone(body, "Spine2");
+  const rightShoulder = mixamoBone(body, "RightShoulder");
+  const headTiltQ = new THREE.Quaternion();
+  const neckTiltQ = new THREE.Quaternion();
+  const spineLeanQ = new THREE.Quaternion();
+  const rightShoulderQ = new THREE.Quaternion();
+  let elapsed = 0;
+
+  const poseArm = (t = 0) => {
+    const swayY = Math.sin(t * 1.65) * 0.008;
+    const swayX = Math.cos(t * 1.1) * 0.005;
+    // Gently lift right clavicle so the shoulder/sleeve rotates cleanly without pinching
+    if (rightShoulder) {
+      rightShoulderQ.setFromEuler(new THREE.Euler(0.12, 0.06, -0.14));
+      rightShoulder.quaternion.multiply(rightShoulderQ);
+    }
+    animatedWrist.set(SELFIE_WRIST.x + swayX, SELFIE_WRIST.y + swayY, SELFIE_WRIST.z);
+    applyCyclingLimbIK(body, "Right", "Arm", "ForeArm", "Hand", -1, animatedWrist, SELFIE_ELBOW);
+    body.getWorldQuaternion(wristWorld).multiply(wristInBody);
+    hand.getWorldPosition(forearm).sub(lowerArm.getWorldPosition(elbow)).normalize();
+    palm.copy(UP).applyQuaternion(wristWorld);
+    const angle = palm.angleTo(forearm);
+    const maxWristBend = THREE.MathUtils.degToRad(24);
+    if (angle > maxWristBend) {
+      wristCorrection.setFromUnitVectors(palm, forearm);
+      wristCorrection.slerp(neutralCorrection, maxWristBend / angle);
+      wristWorld.premultiply(wristCorrection);
+    }
+    lowerArm.getWorldQuaternion(parentRotation);
+    // Share pronation with the forearm while keeping the elbow-to-wrist line fixed.
+    twistDelta.copy(wristWorld).multiply(neutralHand).multiply(inverseForearm.copy(parentRotation).invert());
+    const projection = twistDelta.x * forearm.x + twistDelta.y * forearm.y + twistDelta.z * forearm.z;
+    const roll = 2 * Math.atan2(projection, twistDelta.w);
+    const shortestRoll = Math.atan2(Math.sin(roll), Math.cos(roll));
+    const maxRoll = THREE.MathUtils.degToRad(68);
+    forearmTwist.setFromAxisAngle(forearm, THREE.MathUtils.clamp(shortestRoll, -maxRoll, maxRoll));
+    parentRotation.premultiply(forearmTwist);
+    lowerArm.parent!.getWorldQuaternion(worldToUpperArm);
+    lowerArm.quaternion.copy(worldToUpperArm.invert().multiply(parentRotation));
+    hand.quaternion.copy(parentRotation.invert().multiply(wristWorld));
+
+    // Friendly selfie head tilt & upper-spine lean (left arm stays naturally relaxed in idle)
+    const blend = Math.min(1, t / 0.28);
+    const smooth = blend * blend * (3 - 2 * blend);
+    if (smooth > 0.001) {
+      if (spine2Bone) {
+        spineLeanQ.setFromEuler(new THREE.Euler(0.03 * smooth, -0.07 * smooth, 0.04 * smooth));
+        spine2Bone.quaternion.multiply(spineLeanQ);
+      }
+      if (neckBone) {
+        neckTiltQ.setFromEuler(new THREE.Euler(0.04 * smooth, -0.05 * smooth, 0.05 * smooth));
+        neckBone.quaternion.multiply(neckTiltQ);
+      }
+      if (headBone) {
+        const microNod = Math.sin(t * 1.4) * 0.015;
+        headTiltQ.setFromEuler(new THREE.Euler((0.05 + microNod) * smooth, -0.08 * smooth, 0.10 * smooth));
+        headBone.quaternion.multiply(headTiltQ);
+      }
+    }
+  };
+
+  poseArm(0);
+  hand.add(phone);
+  const scale = hand.getWorldScale(new THREE.Vector3()).x;
+  phone.scale.setScalar(1 / scale);
+  // Keep phone strictly PARALLEL to the palm/fingers plane (never apply wristTurn.invert(),
+  // which tilted the phone diagonally by 20° so the slab sliced straight through the knuckles!).
+  phone.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, -1, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1),
+  ));
+
+  // Seat phone strictly IN FRONT OF the palm (+Z in hand space = toward the face/screen side)
+  // with clean clearance so the entire palm & all 4 fingers rest behind the rear panel with ZERO clipping.
+  const digits = ["Thumb", "Index", "Middle", "Ring", "Pinky"] as const;
+  const chains = digits.map((digit) => [1, 2, 3].map((joint) =>
+    mixamoBone(hand, `RightHand${digit}${joint}`)));
+  const [, , middle, , pinky] = chains;
+  if (middle?.[0] && middle[1] && pinky?.[0]) {
+    const center = hand.worldToLocal(middle[0].getWorldPosition(new THREE.Vector3()));
+    const along = hand.worldToLocal(middle[1].getWorldPosition(new THREE.Vector3()))
+      .sub(center).normalize();
+    const pinkyBase = hand.worldToLocal(pinky[0].getWorldPosition(new THREE.Vector3()));
+    phone.position.copy(center).addScaledVector(along, 0.010 / scale);
+    phone.position.x = pinkyBase.x + 0.044 / scale;
+    phone.position.z = center.z + 0.028 / scale;
+  }
+
+  // Ultra-gentle anatomical finger rest behind the rear panel (6–10 deg, never curling into the screen!)
+  const fingerCurled: Array<{ bone: THREE.Object3D; rest: THREE.Quaternion; held: THREE.Quaternion }> = [];
+  const curlSpec: Record<string, [number, number, number]> = {
+    Thumb: [10, 10, 8],
+    Index: [4, 8, 6],
+    Middle: [5, 8, 6],
+    Ring: [6, 10, 8],
+    Pinky: [8, 12, 8],
+  };
+  for (let d = 0; d < digits.length; d++) {
+    const name = digits[d]!;
+    const angles = curlSpec[name]!;
+    const chain = chains[d]!;
+    for (let j = 0; j < 3; j++) {
+      const bone = chain[j];
+      if (!bone) continue;
+      const rest = bone.quaternion.clone();
+      const q = rest.clone();
+      const rad = THREE.MathUtils.degToRad(angles[j]!);
+      if (name === "Thumb") {
+        q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(rad * 0.6, 0, -rad * 0.7)));
+      } else {
+        q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(rad, 0, 0)));
+      }
+      fingerCurled.push({ bone, rest, held: q });
+    }
+  }
+  return {
+    update(dt = 1 / 60) {
+      elapsed += Math.min(0.05, Math.max(0.001, dt));
+      poseArm(elapsed);
+      for (let i = 0; i < fingerCurled.length; i++) {
+        fingerCurled[i]!.bone.quaternion.copy(fingerCurled[i]!.held);
+      }
+    },
+    dispose() {
+      for (let i = 0; i < fingerCurled.length; i++) {
+        fingerCurled[i]!.bone.quaternion.copy(fingerCurled[i]!.rest);
+      }
+      for (const child of phone.children) {
+        const mesh = child as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+      }
+      phone.removeFromParent();
+    },
+  };
+}
+
+/** Portrait iPhone: titanium frame, camera app on the glass, island and rear camera plateau. */
+function makeIphone(): THREE.Group {
+  const phone = new THREE.Group();
+  phone.name = "iphone";
+  const frame = new THREE.Mesh(
+    new THREE.BoxGeometry(0.072, 0.148, 0.008),
+    new THREE.MeshStandardMaterial({ color: 0xc5c8ce, metalness: 0.86, roughness: 0.24 }),
+  );
+  const glass = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.064, 0.138),
+    new THREE.MeshStandardMaterial({
+      map: iphoneScreenMap(),
+      emissive: 0xffffff,
+      emissiveMap: iphoneScreenMap(),
+      emissiveIntensity: 0.9,
+      roughness: 0.18,
+      metalness: 0.04,
+    }),
+  );
+  glass.position.z = 0.0043;
+  const island = new THREE.Mesh(
+    new THREE.BoxGeometry(0.024, 0.0072, 0.001),
+    new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 0.45, metalness: 0.1 }),
+  );
+  island.position.set(0, 0.058, 0.0048);
+  const plateau = new THREE.Mesh(
+    new THREE.BoxGeometry(0.03, 0.03, 0.0024),
+    new THREE.MeshStandardMaterial({ color: 0x1a1a1c, metalness: 0.55, roughness: 0.32 }),
+  );
+  plateau.position.set(-0.015, 0.046, -0.005);
+  const lensMat = new THREE.MeshStandardMaterial({ color: 0x0b1a33, metalness: 0.4, roughness: 0.15, emissive: 0x123056, emissiveIntensity: 0.35 });
+  const lensA = new THREE.Mesh(new THREE.CircleGeometry(0.0055, 16), lensMat);
+  const lensB = lensA.clone();
+  lensA.position.set(-0.022, 0.053, -0.0064);
+  lensB.position.set(-0.009, 0.040, -0.0064);
+  lensA.rotation.y = Math.PI;
+  lensB.rotation.y = Math.PI;
+  phone.add(frame, glass, island, plateau, lensA, lensB);
+  return phone;
+}
+
+function iphoneScreenMap(): THREE.CanvasTexture {
+  if (iphoneScreenTexture) return iphoneScreenTexture;
+  const canvas = document.createElement("canvas");
+  canvas.width = 180;
+  canvas.height = 390;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    iphoneScreenTexture = new THREE.CanvasTexture(canvas);
+    return iphoneScreenTexture;
+  }
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, 180, 390);
+  const preview = ctx.createLinearGradient(0, 48, 0, 280);
+  preview.addColorStop(0, "#8eb0cf");
+  preview.addColorStop(0.42, "#9bb57a");
+  preview.addColorStop(1, "#355233");
+  ctx.fillStyle = preview;
+  ctx.fillRect(10, 46, 160, 236);
+  ctx.fillStyle = "#f5f5f7";
+  ctx.font = "600 18px sans-serif";
+  ctx.fillText("9:41", 16, 32);
+  ctx.font = "12px sans-serif";
+  ctx.fillStyle = "#ffd60a";
+  ctx.fillText("照片", 74, 304);
+  ctx.fillStyle = "rgba(245,245,247,0.72)";
+  ctx.fillText("人像", 28, 304);
+  ctx.fillText("视频", 124, 304);
+  ctx.strokeStyle = "#f5f5f7";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(90, 344, 22, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = "#f5f5f7";
+  ctx.beginPath();
+  ctx.arc(90, 344, 15, 0, Math.PI * 2);
+  ctx.fill();
+  iphoneScreenTexture = new THREE.CanvasTexture(canvas);
+  iphoneScreenTexture.colorSpace = THREE.SRGBColorSpace;
+  iphoneScreenTexture.anisotropy = 4;
+  return iphoneScreenTexture;
 }
 
 /** Two-bone IK places the wrist/ankle on a measured bike contact point. */
@@ -532,7 +793,9 @@ function createGlbActor(
   const usesStrippedMixamoBones = !model.getObjectByName("mixamorig:Hips");
   let activeMocapAction: THREE.AnimationAction | null = null;
   let gestureTimer = 0;
-  let phoneProp: THREE.Mesh | null = null;
+  let gestureSerial = 0;
+  let phoneProp: THREE.Object3D | null = null;
+  let selfieHold: ReturnType<typeof createSelfieHold> | null = null;
   let weaponPosture: WeaponPosture = "none";
   let targetDuckAmount = 0;
   let currentDuckAmount = 0;
@@ -641,7 +904,22 @@ function createGlbActor(
       if (kind === "fire") weaponAimHoldTimer = 1.65;
       if (kind === "melee") meleeComboParity = (meleeComboParity + 1) % 3;
     },
-    playGesture(gesture: UpperGestureId) {
+    stopGesture() {
+      gestureSerial += 1;
+      gestureTimer = 0.01;
+    },
+    setSelfiePose(active) {
+      if (active === Boolean(selfieHold)) return;
+      if (!active) {
+        selfieHold?.dispose();
+        selfieHold = null;
+        return;
+      }
+      const hand = mixamoBone(group, "RightHand");
+      if (hand) selfieHold = createSelfieHold(group, hand);
+    },
+    playGesture(gesture: UpperGestureId, loop = false) {
+      const serial = ++gestureSerial;
       if (gesture === "sit") {
         // Toggle real Mixamo Sitting_Idle pose (stays seated cleanly on bench/ground until player moves or clicks again!)
         const sitAct = actions.get("sit");
@@ -671,6 +949,7 @@ function createGlbActor(
       if (gesture === "sit") return;
       const loader = createGLTFLoader();
       void loader.loadAsync(files[gesture]).then((gltf) => {
+        if (serial !== gestureSerial) return;
         const raw = gltf.animations[0];
         if (!raw) return;
         const c = raw.clone();
@@ -690,36 +969,44 @@ function createGlbActor(
             }
             return ct;
           });
+        // Mixamo "Texting While Standing": loop the two-hand hold, not the reach in and out.
+        const held = gesture === "text" && loop
+          ? THREE.AnimationUtils.subclip(c, "text-hold", 195, 270, 30)
+          : c;
         if (activeMocapAction) {
           activeMocapAction.fadeOut(0.14);
         }
-        const action = mixer.clipAction(c, group);
-        action.reset().setLoop(THREE.LoopOnce, 1);
+        const action = mixer.clipAction(held, group);
+        action.reset().setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
         // Clamp final frame & start crossfading back 0.2s BEFORE clip ends so it NEVER flashes T-pose!
-        action.clampWhenFinished = true;
+        action.clampWhenFinished = !loop;
         const prev = actions.get(current);
         if (prev) prev.crossFadeTo(action, 0.16, false);
         action.play();
         activeMocapAction = action;
-        gestureTimer = Math.min(3.2, Math.max(0.85, (c.duration || 2.0) - 0.20));
-        // Mount a real glowing 3D smartphone prop in RightHand while playing "看手机"
+        gestureTimer = loop ? 9999 : Math.min(3.2, Math.max(0.85, (held.duration || 2.0) - 0.20));
         if (phoneProp) { phoneProp.removeFromParent(); phoneProp = null; }
         if (gesture === "text") {
+          const phone = makeIphone();
+          phoneProp = phone;
           const rHand = mixamoBone(group, "RightHand");
           if (rHand) {
+            // Measured on the Mixamo hold (t = 7s): fingers run along the hand's +Y,
+            // the other palm sits on +Z, and the face is on +X. Screen (+Z) turns toward the face.
             rHand.updateWorldMatrix(true, false);
             const ws = new THREE.Vector3();
             rHand.getWorldScale(ws);
             const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
-            const phone = new THREE.Mesh(
-              new THREE.BoxGeometry(0.075, 0.145, 0.012),
-              new THREE.MeshStandardMaterial({ color: 0x111827, emissive: 0x38bdf8, emissiveIntensity: 0.65, roughness: 0.2 }),
-            );
             phone.scale.setScalar(inv);
-            phone.position.set(0.01 * inv, 0.09 * inv, 0.03 * inv);
-            phone.rotation.set(0.3, 0, 0);
+            phone.position.set(0, 0.058 * inv, 0.04 * inv);
+            phone.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+              new THREE.Vector3(0, 0, -1),
+              new THREE.Vector3(0, 1, 0),
+              new THREE.Vector3(1, 0, 0),
+            ));
             rHand.add(phone);
-            phoneProp = phone;
+          } else {
+            group.add(phone);
           }
         }
       }).catch(() => {});
@@ -1065,8 +1352,8 @@ function createGlbActor(
         } else if (weaponPosture === "cuffed") {
           // Arrested handcuffed posture: both wrists locked together in front of waist + subtle head droop
           group.updateMatrixWorld(true);
-          const rCuff = new THREE.Vector3(-0.075, 0.96, 0.22);
-          const lCuff = new THREE.Vector3(0.075, 0.96, 0.22);
+          const rCuff = new THREE.Vector3(-0.056, 0.96, 0.22);
+          const lCuff = new THREE.Vector3(0.056, 0.96, 0.22);
           applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rCuff, new THREE.Vector3(0.42, 0.96, -0.05));
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lCuff, new THREE.Vector3(0.42, 0.96, -0.05));
           const neck = mixamoBone(group, "Neck");
@@ -1099,6 +1386,7 @@ function createGlbActor(
           }
         }
       }
+      selfieHold?.update(dt);
       if (landSquashTimer > 0 && !alignSeat && bikeCadence === 0) {
         landSquashTimer = Math.max(0, landSquashTimer - dt);
         const p = landSquashTimer / 0.22;
@@ -1123,6 +1411,7 @@ function createGlbActor(
       }
     },
     dispose() {
+      selfieHold?.dispose();
       mixer.stopAllAction();
       // Source GLTF geometry/materials are cached across actors. Dispose
       // only per-person material clones and accessory meshes here.

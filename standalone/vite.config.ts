@@ -3,8 +3,10 @@
 // file: dependency), so no game file changes.
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { existsSync, rmSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
@@ -29,6 +31,56 @@ const missingPhotos = (): Plugin => ({
   },
 });
 
+const PARK_EXPORT_DIR = join(homedir(), "Downloads", "世界之窗");
+
+/** Dev-only: write park photos and videos into ~/Downloads/世界之窗. */
+const parkExports = (): Plugin => ({
+  name: "park-exports",
+  apply: "serve",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname !== "/__park-export") return next();
+      mkdirSync(PARK_EXPORT_DIR, { recursive: true });
+      if (req.method === "GET") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ dir: PARK_EXPORT_DIR }));
+        return;
+      }
+      if (req.method !== "POST") return next();
+      const filename = decodeURIComponent(url.searchParams.get("name") ?? "");
+      if (!/^[^/\\]+\.(png|webm|mp4)$/i.test(filename) || filename.includes("..")) {
+        res.statusCode = 400;
+        res.end("bad name");
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 48 * 1024 * 1024) {
+          res.statusCode = 413;
+          res.end("too big");
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (res.writableEnded) return;
+        const file = join(PARK_EXPORT_DIR, filename);
+        writeFileSync(file, Buffer.concat(chunks));
+        if (url.searchParams.get("reveal") === "1") {
+          const child = spawn("open", ["-R", file], { detached: true, stdio: "ignore" });
+          child.unref();
+        }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ path: file, dir: PARK_EXPORT_DIR }));
+      });
+    });
+  },
+});
+
 /** Large optional media/world data is mounted beside the web bundle and fetched only when needed. */
 const externalWorldAssets = (): Plugin => ({
   name: "external-world-assets",
@@ -44,7 +96,7 @@ const externalWorldAssets = (): Plugin => ({
 export default defineConfig({
   root: resolve(HERE, "../client"),
   base: "./",
-  plugins: [missingPhotos(), externalWorldAssets(), react(), tailwindcss()],
+  plugins: [missingPhotos(), parkExports(), externalWorldAssets(), react(), tailwindcss()],
   build: {
     outDir: resolve(HERE, "dist"), emptyOutDir: true, chunkSizeWarningLimit: 4000,
     // libraries in their own files: a game update re-downloads only the game code,

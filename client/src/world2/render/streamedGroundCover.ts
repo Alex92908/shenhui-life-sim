@@ -50,7 +50,7 @@ export function createStreamedGroundCover(
     const pitch = kind === "pitch";
     const surfaceKind = surface?.toLowerCase().replaceAll(" ", "_");
     const surfaceKey = surfaceKind && ({ asphalt: "asphalt", paved: "paved", concrete: "concrete", "concrete:plates": "concrete", paving_stones: "paving", sett: "paving", cobblestone: "paving", gravel: "gravel", fine_gravel: "gravel", compacted: "gravel", ground: "soil", dirt: "soil", earth: "soil", sand: "sand", wood: "wood", grass: "green" } as Record<string, string>)[surfaceKind];
-    const key = pitch ? "pitch" : kind === "garden_seating" ? "terracotta" : surfaceKey ?? (kind === "beach" ? "beach" : /sand|bare_rock|scree/i.test(kind) ? "sand" : /wetland|mud/i.test(kind) ? "marsh" : /flowerbed|flower/i.test(kind) ? "flowerbed" : /scrub|shrub|heath/i.test(kind) ? "scrub" : /wood|forest|nature_reserve/i.test(kind) ? "forest" : /garden|park|grass|meadow|orchard|allotment|common|golf_course|cemetery|recreation_ground|village_green/i.test(kind) ? "green" : kind === "residential_court" ? "paving" : kind === "parking" || kind === "pedestrian_area" ? "concrete" : "land");
+    const key = pitch ? "pitch" : kind === "garden_seating" ? "terracotta" : surfaceKey ?? (kind === "beach" ? "beach" : /sand|bare_rock|scree/i.test(kind) ? "sand" : /wetland|mud/i.test(kind) ? "marsh" : /flowerbed|flower/i.test(kind) ? "flowerbed" : /scrub|shrub|heath|street_planting/i.test(kind) ? "scrub" : /wood|forest|nature_reserve/i.test(kind) ? "forest" : /garden|park|grass|meadow|orchard|allotment|common|golf_course|cemetery|recreation_ground|village_green/i.test(kind) ? "green" : kind === "residential_court" ? "paving" : kind === "parking" || kind === "pedestrian_area" ? "concrete" : "land");
     let material = materials.get(key);
     if (!material) {
       const ck = coverKind(key);
@@ -59,6 +59,9 @@ export function createStreamedGroundCover(
           map: surfaceCanvas(ck),
           roughness: 0.92,
           side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
         });
       if (ck === "grass" || ck === "forest") {
         attachTidewaterGrassShader(material, ck === "forest" ? "forest" : key === "scrub" || key === "marsh" ? "scrub" : "meadow");
@@ -110,8 +113,99 @@ export function createStreamedGroundCover(
       mesh.userData.worldWater = water;
       root.add(mesh);
     };
+    // Pre-collect ground-level motor road segments & sample points so small OSM culvert/reflecting-pool
+    // water polygons and urban canals/streams (e.g. Guangzhou 赤岗涌 crossing 艺苑路) cleanly enter a
+    // culvert at the road shoulder instead of bleeding across flat asphalt avenues & sidewalks!
+    const motorPts: Array<[number, number]> = [];
+    const motorSegs: Array<[number, number, number, number, number, number, number, number, number]> = [];
+    for (const r of city.roads ?? []) {
+      if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel) continue;
+      if (/footway|pedestrian|path|steps|cycleway|service|track/i.test(r.kind)) continue;
+      const halfW = Math.max(4.5, (r.widthM && r.widthM > 0 ? r.widthM : 10) * 0.5) + 3.4;
+      const clearSq = halfW * halfW;
+      const pts = r.points;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1]!, [bx, bz] = pts[i]!;
+        motorSegs.push([
+          ax, az, bx, bz, clearSq,
+          Math.min(ax, bx) - halfW, Math.max(ax, bx) + halfW,
+          Math.min(az, bz) - halfW, Math.max(az, bz) + halfW,
+        ]);
+        const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 8));
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          motorPts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+        }
+      }
+    }
+    const isOnMotorRoad = (px: number, pz: number): boolean => {
+      for (let i = 0; i < motorSegs.length; i++) {
+        const s = motorSegs[i]!;
+        if (px < s[5] || px > s[6] || pz < s[7] || pz > s[8]) continue;
+        const dx = s[2] - s[0], dz = s[3] - s[1];
+        const lenSq = dx * dx + dz * dz;
+        const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - s[0]) * dx + (pz - s[1]) * dz) / lenSq)) : 0;
+        const ex = px - (s[0] + dx * t), ez = pz - (s[1] + dz * t);
+        if (ex * ex + ez * ez <= s[4]) return true;
+      }
+      return false;
+    };
+    const clipWaterwayForRoads = (points: [number, number][]): [number, number][][] => {
+      if (!motorSegs.length || points.length < 2) return [points];
+      const runs: [number, number][][] = [];
+      let current: [number, number][] = [];
+      const flush = () => {
+        if (current.length >= 2) runs.push(current);
+        current = [];
+      };
+      for (let i = 1; i < points.length; i++) {
+        const [ax, az] = points[i - 1]!, [bx, bz] = points[i]!;
+        const segLen = Math.hypot(bx - ax, bz - az);
+        const steps = Math.max(1, Math.ceil(segLen / 2.5));
+        for (let s = 0; s <= steps; s++) {
+          if (i > 1 && s === 0) continue;
+          const t = s / steps;
+          const px = ax + (bx - ax) * t;
+          const pz = az + (bz - az) * t;
+          if (isOnMotorRoad(px, pz)) {
+            flush();
+          } else {
+            current.push([px, pz]);
+          }
+        }
+      }
+      flush();
+      return runs;
+    };
+    const smallWaterCrossesRoad = (fp: [number, number][]): boolean => {
+      if (!motorPts.length || fp.length < 3) return false;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, z] of fp) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      if (maxX - minX > 180 || maxZ - minZ > 180) return false;
+      for (let k = 0; k < motorPts.length; k++) {
+        const [px, pz] = motorPts[k]!;
+        if (px < minX || px > maxX || pz < minZ || pz > maxZ) continue;
+        let inside = false;
+        for (let i = 0, j = fp.length - 1; i < fp.length; j = i++) {
+          const xi = fp[i]![0], zi = fp[i]![1];
+          const xj = fp[j]![0], zj = fp[j]![1];
+          if ((zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi) inside = !inside;
+        }
+        if (inside) return true;
+      }
+      return false;
+    };
     for (const area of city.greenAreas ?? []) {
       if (!baseAreaIds.has(area.id)) {
+        if ((area.kind === "water" || area.kind === "aquaculture") && smallWaterCrossesRoad(area.footprint)) {
+          yield;
+          continue;
+        }
         if (area.kind === "garden_seating" || area.kind === "street_seating" || area.kind === "street_planting") {
           const [x, z] = area.footprint[0]!;
           const cx = Math.floor(x / 96), cz = Math.floor(z / 96);
@@ -133,7 +227,7 @@ export function createStreamedGroundCover(
           }
           bucket.geos.push(geometry);
           if (area.kind === "water" && area.footprint.length <= 420) {
-            const shelf = buildLakeShelf(area.footprint, area.holes ?? [], groundCoverElevation(area) + 0.004);
+            const shelf = buildLakeShelf(area.footprint, area.holes ?? [], groundCoverElevation(area) + 0.002);
             if (shelf) bankGeos.push(shelf);
           }
         }
@@ -151,13 +245,24 @@ export function createStreamedGroundCover(
     const riverGeos: THREE.BufferGeometry[] = [];
     for (const waterway of city.waterways ?? []) {
       if (!baseWaterwayIds.has(waterway.id)) {
+        // Skip urban drainage culverts/ditches — in OSM these frequently run underground beneath avenues
+        // and otherwise render as blue water strips cutting across city streets & sidewalks!
+        if (waterway.kind === "drain" || waterway.kind === "ditch") {
+          yield;
+          continue;
+        }
         const width = Math.min(80, waterway.widthM && waterway.widthM > 0 ? waterway.widthM : fallbackWidth[waterway.kind] ?? 3);
-        const ribbon = polylineRibbon(waterway.points, width, 0.024);
-        if (ribbon.count) {
-          const geometry = new THREE.BufferGeometry();
-          geometry.setAttribute("position", new THREE.BufferAttribute(ribbon.positions, 3));
-          geometry.computeVertexNormals();
-          riverGeos.push(geometry);
+        // Clip urban canals/streams (<24m wide) at ground motor-road shoulders so they pass cleanly
+        // through underground culverts instead of painting blue water across asphalt avenues & sidewalks.
+        const spans = width < 24 ? clipWaterwayForRoads(waterway.points) : [waterway.points];
+        for (const span of spans) {
+          const ribbon = polylineRibbon(span, width, 0.014);
+          if (ribbon.count) {
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.BufferAttribute(ribbon.positions, 3));
+            geometry.computeVertexNormals();
+            riverGeos.push(geometry);
+          }
         }
       }
       yield;

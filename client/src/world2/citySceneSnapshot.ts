@@ -1,4 +1,89 @@
-import { buildingDisplayName, createEmptySliceCity, mergeFullCityTiles, type SliceCity } from "./cityData";
+import { buildingDisplayName, createEmptySliceCity, mergeFullCityTiles, type SliceBuilding, type SliceCity, type SliceRoad } from "./cityData";
+import { roadWidth } from "./render/roads";
+
+const PUBLIC_MOTOR_ROAD_RE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$/;
+
+function pointInRing(x: number, z: number, ring: ReadonlyArray<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i]![0], zi = ring[i]![1];
+    const xj = ring[j]![0], zj = ring[j]![1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/**
+ * Strip non-enterable OSM buildings (canopies, toll roofs, overhead skybridges/depots without
+ * min_level) whose ground-level footprint overlaps an active ground motor road carriageway,
+ * matching `punchRoadCorridors` in `gbaProBlocks.ts` so visual meshes and physics colliders
+ * never disagree or leave invisible walls on open plazas/shoulders.
+ */
+function filterRoadBlockingBuildings(
+  buildings: readonly SliceBuilding[],
+  roads: readonly SliceRoad[],
+): SliceBuilding[] {
+  if (!buildings.length || !roads.length) return buildings as SliceBuilding[];
+  const CELL = 32;
+  const roadGrid = new Map<string, Array<[number, number, number]>>();
+  const addSample = (x: number, z: number, halfW: number) => {
+    const k = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
+    const bucket = roadGrid.get(k);
+    if (bucket) bucket.push([x, z, halfW]);
+    else roadGrid.set(k, [[x, z, halfW]]);
+  };
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i]!;
+    if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || !PUBLIC_MOTOR_ROAD_RE.test(r.kind)) continue;
+    const halfW = roadWidth(r.kind, r.widthM) * 0.45;
+    const pts = r.points;
+    for (let j = 1; j < pts.length; j++) {
+      const [ax, az] = pts[j - 1]!;
+      const [bx, bz] = pts[j]!;
+      const len = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(1, Math.ceil(len / 6));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        addSample(ax + (bx - ax) * t, az + (bz - az) * t, halfW);
+      }
+    }
+  }
+  if (!roadGrid.size) return buildings as SliceBuilding[];
+
+  return buildings.filter((b) => {
+    if (b.enterable || b.footprint.length < 3) return true;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < b.footprint.length; i++) {
+      const [x, z] = b.footprint[i]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const gx0 = Math.floor((minX - 10) / CELL);
+    const gx1 = Math.floor((maxX + 10) / CELL);
+    const gz0 = Math.floor((minZ - 10) / CELL);
+    const gz1 = Math.floor((maxZ + 10) / CELL);
+    const bCx = (minX + maxX) * 0.5;
+    const bCz = (minZ + maxZ) * 0.5;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const bucket = roadGrid.get(`${gx},${gz}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const [px, pz, halfW] = bucket[k]!;
+          if (px < minX - halfW || px > maxX + halfW || pz < minZ - halfW || pz > maxZ + halfW) continue;
+          if (pointInRing(px, pz, b.footprint)) return false;
+          // Also strip tiny roadside utility sheds (< 18m span) whose center falls inside the road carriageway
+          if ((maxX - minX) < 18 && (maxZ - minZ) < 18 && Math.hypot(bCx - px, bCz - pz) < halfW + 2.0) return false;
+        }
+      }
+    }
+    return true;
+  });
+}
 
 /**
  * One authoritative, versioned view of the outdoor city.
@@ -84,8 +169,16 @@ export function createCitySceneSnapshot(
   revision: number,
   centerKey: string,
 ): CitySceneSnapshot {
-  const detailCity = mergeFullCityTiles(createEmptySliceCity(), detailTiles);
-  const city = mergeFullCityTiles(base, detailTiles);
+  const rawDetailCity = mergeFullCityTiles(createEmptySliceCity(), detailTiles);
+  const rawCity = mergeFullCityTiles(base, detailTiles);
+  const city: SliceCity = {
+    ...rawCity,
+    buildings: filterRoadBlockingBuildings(rawCity.buildings, rawCity.roads),
+  };
+  const detailCity: SliceCity = {
+    ...rawDetailCity,
+    buildings: filterRoadBlockingBuildings(rawDetailCity.buildings, rawCity.roads),
+  };
   return Object.freeze({
     revision,
     centerKey,

@@ -812,36 +812,62 @@ export function playVehicleImpact(severity: number) {
   noiseHit(now + 0.012, 0.09 + strength * 0.09, 0.11 * strength, 280 + strength * 550);
 }
 
-const FOOTSTEP_OFFSETS = [0, 0.49, 0.94, 1.43] as const;
-let footstepBuffer: AudioBuffer | undefined;
-let loadingFootsteps: Promise<void> | undefined;
+let footstepNoiseBuf: AudioBuffer | undefined;
 let footstepIndex = 0;
+
+/**
+ * Clean, natural sneaker-on-pavement procedural footstep (heel thud + subtle sole scuff).
+ * Replaces abrupt 0.18s gated slices of a noisy street MP3 recording that sounded choppy/hissy.
+ */
 export function playPlayerFootstep(running: boolean) {
   if (!ctx || !master || !soundOn()) return;
-  if (!footstepBuffer) {
-    const audio = ctx;
-    loadingFootsteps ??= fetch(soundUrl("sfx/city/footsteps.mp3"))
-      .then((response) => {
-        if (!response.ok) throw new Error("Footstep sample unavailable");
-        return response.arrayBuffer();
-      })
-      .then((bytes) => audio.decodeAudioData(bytes))
-      .then((buffer) => { footstepBuffer = buffer; })
-      .catch(() => {});
-    return;
-  }
-  const step = ctx.createBufferSource();
-  const gain = ctx.createGain();
   const now = ctx.currentTime;
-  step.buffer = footstepBuffer;
-  step.playbackRate.value = (running ? 1.15 : 1.0) + (footstepIndex % 2) * 0.035;
-  const offset = FOOTSTEP_OFFSETS[footstepIndex++ % FOOTSTEP_OFFSETS.length]!;
-  gain.gain.setValueAtTime(0, now);
-  gain.gain.linearRampToValueAtTime(running ? 0.52 : 0.39, now + 0.01);
-  gain.gain.linearRampToValueAtTime(0, now + 0.18);
-  step.connect(gain).connect(master);
-  step.onended = () => { step.disconnect(); gain.disconnect(); };
-  step.start(now, offset, 0.21);
+  const side = footstepIndex++ % 2; // subtle left/right foot pitch & timbre alternation
+  const jitter = (Math.random() - 0.5) * 0.06;
+
+  // 1. Soft heel-strike weight thud (warm low-end body, zero harsh click)
+  const osc = ctx.createOscillator();
+  const thudGain = ctx.createGain();
+  osc.type = "triangle";
+  const fStart = (running ? 112 : 96) * (side === 0 ? 1.0 : 0.94) * (1 + jitter);
+  osc.frequency.setValueAtTime(fStart, now);
+  osc.frequency.exponentialRampToValueAtTime(42, now + 0.055);
+  const thudVol = running ? 0.115 : 0.075;
+  thudGain.gain.setValueAtTime(0.0001, now);
+  thudGain.gain.linearRampToValueAtTime(thudVol, now + 0.006);
+  thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+  osc.connect(thudGain).connect(master);
+  osc.onended = () => { osc.disconnect(); thudGain.disconnect(); };
+  osc.start(now);
+  osc.stop(now + 0.072);
+
+  // 2. Crisp rubber-sole-on-granite scuff (band-pass filtered short noise burst)
+  if (!footstepNoiseBuf) {
+    const len = Math.floor(ctx.sampleRate * 0.09);
+    footstepNoiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = footstepNoiseBuf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      // Gentle pink-ish filtered noise for natural shoe-sole texture
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.28 * white) / 1.28;
+      data[i] = last * 1.8;
+    }
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = footstepNoiseBuf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = "bandpass";
+  bp.frequency.setValueAtTime((running ? 1050 : 820) * (side === 0 ? 1.04 : 0.96) * (1 + jitter), now);
+  bp.Q.setValueAtTime(1.35, now);
+  const scuffGain = ctx.createGain();
+  const scuffVol = running ? 0.095 : 0.058;
+  scuffGain.gain.setValueAtTime(0.0001, now);
+  scuffGain.gain.linearRampToValueAtTime(scuffVol, now + 0.01);
+  scuffGain.gain.exponentialRampToValueAtTime(0.0001, now + (running ? 0.075 : 0.065));
+  src.connect(bp).connect(scuffGain).connect(master);
+  src.onended = () => { src.disconnect(); bp.disconnect(); scuffGain.disconnect(); };
+  src.start(now, 0, 0.085);
 }
 
 type TransportSound = "car" | "motorcycle" | "electric" | "bicycle" | "helicopter" | "plane" | "rail" | "boat";

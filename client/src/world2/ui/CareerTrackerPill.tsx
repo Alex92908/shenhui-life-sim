@@ -35,7 +35,6 @@ export const CareerTrackerPill: React.FC<CareerTrackerPillProps> = ({
           fontSize: 11,
           fontWeight: 800,
           cursor: "pointer",
-          backdropFilter: "blur(10px)",
           boxShadow: "0 4px 12px rgba(0,0,0,0.24)",
         }}
       >
@@ -58,7 +57,6 @@ export const CareerTrackerPill: React.FC<CareerTrackerPillProps> = ({
         border: "1px solid rgba(251,191,36,0.34)",
         background: "rgba(10, 16, 26, 0.80)",
         color: "#f8fafc",
-        backdropFilter: "blur(12px)",
         boxShadow: "0 8px 20px rgba(0,0,0,0.28)",
         pointerEvents: "auto",
       }}

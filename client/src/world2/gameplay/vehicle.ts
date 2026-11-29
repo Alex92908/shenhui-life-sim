@@ -166,6 +166,7 @@ export interface VehicleControllerOpts {
   /** Real-time traffic & signal light perception for L4 rule compliance. */
   getAutopilotTraffic?: (pos: { x: number; z: number }, heading: number) => {
     redLightDist: number | null;
+    redLightRemainingSec?: number | null;
     leadVehicleDist: number | null;
     leadVehicleSpeedKmh: number;
     leadVehicleLateral: number;
@@ -180,6 +181,8 @@ export interface VehicleControllerOpts {
     kind: "pedestrian" | "sign" | "pole" | "building";
   }>;
   /** Nearby roads for free-cruise L4 lane keeping when no destination waypoint is set. */
+  getElevatedDeckCenter?: (x: number, z: number, floorY?: number) => { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number } | null;
+  getDeckHeightAt?: (x: number, z: number, floorY?: number) => number | null;
   getNearbyRoads?: () => ReadonlyArray<{ kind: string; points: [number, number][] }>;
   /** Shoreline / coastal water geofence so L4 Autopilot NEVER drives into water. */
   isWater?: (x: number, z: number) => boolean;
@@ -570,9 +573,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   });
   const roadBeam = new THREE.Mesh(beamGeo, beamMat);
   roadBeam.renderOrder = 3;
+  // Keep headSpot detached from scene graph so Three.js compiles 0 dynamic SpotLights into
+  // every city PBR fragment shader (emissive roadBeam + headLeft/headRight already illuminate the road!)
   const headSpot = new THREE.SpotLight(0xfff4d2, 3.2, 26, Math.PI / 4.2, 0.55, 1.4);
   headSpot.castShadow = false;
-  nightLights.add(headLeft, headRight, tailLeft, tailRight, roadBeam, headSpot, headSpot.target);
+  nightLights.add(headLeft, headRight, tailLeft, tailRight, roadBeam);
   nightLights.visible = false;
   inner.add(nightLights);
 
@@ -697,12 +702,10 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   driverDoorPivot.visible = false;
   cockpitGroup.add(driverDoorPivot);
 
-  // Warm interior dome light (illuminates cabin when door opens) + Dynamic Headlight PointLight (penetrates night streets!)
+  // Keep cabinDomeLight & headlightPoint detached from scene graph so Three.js doesn't compile
+  // extra PointLights into every city PBR fragment shader (headSpot + emissive beam cones already light the road!)
   const cabinDomeLight = new THREE.PointLight(0xffe0a3, 0, 4.5, 1.6);
-  cabinDomeLight.position.set(0, 1.24, 0.05);
   const headlightPoint = new THREE.PointLight(0xfff4d6, 0, 32, 1.4);
-  headlightPoint.position.set(0, 0.85, 4.8);
-  cockpitGroup.add(cabinDomeLight, headlightPoint);
   inner.add(cockpitGroup);
 
   let cockpitAudioCtx: AudioContext | null = null;
@@ -908,12 +911,30 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       }
       const model = gltf.scene;
       simplifyVehicleGlass(model);
-      const sourceBox = new THREE.Box3().setFromObject(model);
+      const safeBox3 = (rootObj: THREE.Object3D): THREE.Box3 => {
+        rootObj.updateMatrixWorld(true);
+        const out = new THREE.Box3();
+        const pt = new THREE.Vector3();
+        rootObj.traverse((node) => {
+          if (!(node instanceof THREE.Mesh)) return;
+          const pos = node.geometry?.getAttribute("position");
+          if (!pos) return;
+          for (let i = 0; i < pos.count; i++) {
+            const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+            if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) continue;
+            if (Math.abs(vx) > 1e5 || Math.abs(vy) > 1e5 || Math.abs(vz) > 1e5) continue;
+            pt.set(vx, vy, vz).applyMatrix4(node.matrixWorld);
+            out.expandByPoint(pt);
+          }
+        });
+        return out.isEmpty() ? new THREE.Box3().setFromObject(rootObj) : out;
+      };
+      const sourceBox = safeBox3(model);
       const sourceSize = sourceBox.getSize(new THREE.Vector3());
       // Convert models authored lengthwise along X to our local +Z forward.
       if (sourceSize.x > sourceSize.z * 1.12) model.rotation.y = -Math.PI / 2;
       if (ride.reverseModel) model.rotation.y += Math.PI;
-      const box = new THREE.Box3().setFromObject(model);
+      const box = safeBox3(model);
       const size = box.getSize(new THREE.Vector3());
       const longest = Math.max(size.x, size.z);
       let modelScaleY = 1;
@@ -928,7 +949,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         modelScaleY = k;
         model.scale.multiplyScalar(k);
       }
-      const box2 = new THREE.Box3().setFromObject(model);
+      const box2 = safeBox3(model);
       const c = box2.getCenter(new THREE.Vector3());
       model.position.set(-c.x, -box2.min.y, -c.z);
       const fitted = new THREE.Group();
@@ -1073,12 +1094,36 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let fsdSteerDeg = 0;
   let fsdPulsePhase = 0;
   let fsdStuckSec = 0;
+  let fsdProgressX = 0;
+  let fsdProgressZ = 0;
+  let fsdProgressTimer = 0;
+  let fsdWallBypassSec = 0;
+  let fsdMacroTimer = 0;
+  let fsdMacroX = 0;
+  let fsdMacroZ = 0;
+  let fsdRepeatStuckCount = 0;
+  let fsdLastStuckX = Infinity;
+  let fsdLastStuckZ = Infinity;
   let fsdReverseSec = 0;
+  let fsdReverseSpotX = Infinity;
+  let fsdReverseSpotZ = Infinity;
+  let fsdReverseSpotCount = 0;
+  let fsdReverseCooldownSec = 0;
+  let fsdBlockedStillSec = 0;
+  let fsdClosestDestM = Infinity;
+  let fsdNoCloserSec = 0;
+  let fsdEscapeSec = 0;
+  let fsdEscapeHeading = 0;
   let fsdLeadWaitSec = 0;
   let fsdReverseSteer = 1;
   let fsdSpinSec = 0;
   let fsdBreakoutSec = 0;
   let fsdSmoothedSteer = 0;
+  let fsdSmoothedAvoidance = 0;
+  let fsdDodgeBiasM = 0;
+  let fsdDodgeHoldSec = 0;
+  let fsdPedWaitSec = 0;
+  let fsdPedHonked = false;
   let fsdRouteSegIdx = 0;
   let fsdRouteSig = "";
   let fsdLocalChain: AvPoint2D[] = [];
@@ -1171,12 +1216,17 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   window.addEventListener("blur", clearKeys);
 
   const previousPosition = new THREE.Vector3();
+  let smoothedVisualY: number | null = null;
+  let lastSyncMs = performance.now();
   const syncMesh = () => {
     const ride = RIDE_TYPES[selectedIndex]!;
     const p = body.renderPosition?.() ?? body.position();
+    const nowMs = performance.now();
+    const syncDt = Math.min(0.05, Math.max(0.004, (nowMs - lastSyncMs) * 0.001));
+    lastSyncMs = nowMs;
     let bobY = 0;
     if (ride.watercraft) {
-      const t = performance.now() * 0.0022;
+      const t = nowMs * 0.0022;
       const spd = Math.abs(body.speedKmh());
       bobY = Math.sin(t) * 0.09 + Math.cos(t * 1.7) * 0.04;
       inner.rotation.x = THREE.MathUtils.clamp(-spd * 0.0028 + Math.sin(t * 1.1) * 0.025, -0.14, 0.06);
@@ -1199,7 +1249,18 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       waterWakeGroup.visible = false;
       contactShadow.visible = true;
     }
-    group.position.set(p.x, p.y - ride.spec.height / 2 + bobY, p.z);
+    // Ground asphalt sits at ROAD_Y = 0.042m above physics y=0; lift ground-level vehicles
+    // onto the rendered road plane so motorcycle/scooter/car tires never sink into the asphalt.
+    const isTwoWheel = /摩托|踏板|自行车|电动车/.test(ride.name);
+    const roadLift = !ride.watercraft && (p.y - ride.spec.height / 2) < 0.25 ? (isTwoWheel ? 0.056 : 0.044) : 0;
+    const rawVisualY = p.y - ride.spec.height / 2 + roadLift + bobY;
+    if (smoothedVisualY === null || ride.watercraft || Math.abs(rawVisualY - smoothedVisualY) > 0.65) {
+      smoothedVisualY = rawVisualY;
+    } else {
+      // Damp high-frequency vertical micro-jitter from trimesh bridge ramp triangle seams
+      smoothedVisualY = THREE.MathUtils.damp(smoothedVisualY, rawVisualY, 18, syncDt);
+    }
+    group.position.set(p.x, smoothedVisualY, p.z);
     // Physics heading 0 = +x east; three rotation.y = -heading (see above).
     group.rotation.y = -(body.renderHeading?.() ?? body.heading());
   };
@@ -1234,10 +1295,22 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         fsdRouteSig = "";
         fsdStuckSec = 0;
         fsdReverseSec = 0;
+        fsdReverseSpotCount = 0;
+        fsdReverseCooldownSec = 0;
+        fsdBlockedStillSec = 0;
+        fsdClosestDestM = Infinity;
+        fsdNoCloserSec = 0;
+        fsdEscapeSec = 0;
       } else {
         fsdModeLabel = "L4 智驾领航";
         fsdStuckSec = 0;
         fsdReverseSec = 0;
+        fsdReverseSpotCount = 0;
+        fsdReverseCooldownSec = 0;
+        fsdBlockedStillSec = 0;
+        fsdClosestDestM = Infinity;
+        fsdNoCloserSec = 0;
+        fsdEscapeSec = 0;
         // If the car was summoned off-road (e.g. inside a courtyard/plaza >12m from the
         // planned OSM road route), place it cleanly onto the nearest road lane point aligned
         // with the route direction so L4 Autopilot never drives into courtyard walls.
@@ -1581,6 +1654,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
 
       if (autopilotActive) {
         fsdCarpetGroup.visible = true;
+        fsdCarpetGroup.rotation.y = 0;
         fsdPulsePhase += dt * 4.2;
         fsdRing.scale.setScalar(1 + Math.sin(fsdPulsePhase) * 0.08);
         for (let i = 0; i < fsdChevrons.length; i++) {
@@ -1624,14 +1698,58 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           }
         }
 
-        // Tight urban arc-length lookahead (9.5–18.0 m) hugs every 90° intersection cleanly at 25–38 km/h
-        const lookaheadM = THREE.MathUtils.clamp(9.5 + (speedKmh / 3.6) * 0.65, 9.5, 18.0);
+        // Critically damped speed-scaled lookahead (9.2–21.5 m): eliminates S-curve hunting
+        // oscillation on straight & curved urban roads while still tracking 90° turns cleanly!
+        const lookaheadM = THREE.MathUtils.clamp(9.2 + (speedKmh / 3.6) * 1.15, 9.2, 21.5);
         let activeProjection: RouteProjection | null = null;
+        if (fsdReverseCooldownSec > 0) fsdReverseCooldownSec = Math.max(0, fsdReverseCooldownSec - dt);
+
+        // Unconditional Curbside Arrival (applies to BOTH GPS route AND local chain fallback!):
+        // Landmark/skyscraper centers sit 25–45m inside building footprints off the street.
+        // Never spin in circles outside the destination — stop & park cleanly at the curb!
+        if (dest) {
+          const destDirectM = Math.hypot(dest.x - pos.x, dest.z - pos.z);
+          if (destDirectM < fsdClosestDestM - 1.5) {
+            fsdClosestDestM = destDirectM;
+            fsdNoCloserSec = 0;
+          } else {
+            fsdNoCloserSec += dt;
+          }
+          const destInBuilding = Boolean(opts.isBlocked?.(dest.x, dest.z, 1.4));
+          const arrivedCurbside =
+            destDirectM <= 14.0 ||
+            (destInBuilding && destDirectM <= 42.0) ||
+            (destDirectM <= 50.0 && fsdNoCloserSec >= 2.0) ||
+            (destDirectM <= 52.0 && fsdReverseSec > 0);
+          if (arrivedCurbside) {
+            autopilotActive = false;
+            fsdCarpetGroup.visible = false;
+            fsdModeLabel = destDirectM <= 14.0 ? "已到达目的地" : "已平稳抵达目的地路边";
+            body.drive(0, 0, true, false);
+            opts.onAutopilotArrive?.();
+            return;
+          }
+        } else {
+          fsdClosestDestM = Infinity;
+          fsdNoCloserSec = 0;
+        }
 
         // Detect whether `route` is a genuine multi-segment GPS road trajectory (>=3 pts)
         // vs a raw 2-point straight-line fallback across buildings/plazas.
         const isTrueGpsRoute = route.length >= 3 || (route.length === 2 && Math.hypot(route[1]!.x - route[0]!.x, route[1]!.z - route[0]!.z) <= 55);
 
+        const activeRideSpec = RIDE_TYPES[selectedIndex]!;
+        // True wheel-bottom elevation (pos.y is rigidbody center = floorY + height / 2!)
+        const wheelFloorY = pos.y - activeRideSpec.spec.height * 0.5;
+        const elevDeck = !activeRideSpec.watercraft
+          ? (opts.getElevatedDeckCenter?.(pos.x, pos.z, wheelFloorY) ?? null)
+          : null;
+        const onElevatedDeck = Boolean(elevDeck) || wheelFloorY >= 0.35;
+
+        // On elevated bridges/ramps, track exact bridge centerline (0m offset)
+        // so one-way viaduct ramps NEVER scrape the right-hand concrete guardrail!
+        const deckLaneOffset = onElevatedDeck ? 0 : 0.95;
+        let useLocalChainFallback = !isTrueGpsRoute;
         if (isTrueGpsRoute) {
           fsdModeLabel = "🛰️ L4 GPS 轨迹领航 (NOA)";
           const sig = `${route.length}:${Math.round(route[0]!.x)},${Math.round(route[0]!.z)}:${Math.round(route[route.length - 1]!.x)},${Math.round(route[route.length - 1]!.z)}`;
@@ -1639,19 +1757,38 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
             fsdRouteSig = sig;
             fsdRouteSegIdx = 0;
           }
-          activeProjection = sampleRouteLookahead(pos, route, fsdRouteSegIdx, lookaheadM, 1.65);
+          activeProjection = sampleRouteLookahead(pos, route, fsdRouteSegIdx, lookaheadM, deckLaneOffset);
           fsdRouteSegIdx = activeProjection.segIdx;
-          fsdRemainingMeters = activeProjection.remainingM;
-          if (fsdRemainingMeters < 10.0) {
+          const routeTail = route[route.length - 1]!;
+          const tailStraight = dest ? Math.hypot(dest.x - routeTail.x, dest.z - routeTail.z) : 0;
+          const destDirectM = dest ? Math.hypot(dest.x - pos.x, dest.z - pos.z) : activeProjection.remainingM;
+          const destInBuilding = dest ? Boolean(opts.isBlocked?.(dest.x, dest.z, 1.4)) : false;
+          fsdRemainingMeters = activeProjection.remainingM + (tailStraight > 120 ? tailStraight * 1.22 : 0);
+          // Curbside Arrival: landmark/building coordinates often sit at the building center 25–60m off-road.
+          // Once the car reaches the curbside drop-off at the end of the road route, park cleanly instead of
+          // steering into the building facade!
+          const reachedCurbsideDropoff =
+            (tailStraight <= 80 && activeProjection.remainingM < 14.0) ||
+            (destInBuilding && destDirectM < 48.0 && activeProjection.remainingM < 22.0);
+          if (fsdRemainingMeters < 10.0 || reachedCurbsideDropoff) {
             autopilotActive = false;
             fsdCarpetGroup.visible = false;
-            fsdModeLabel = "已到达目的地";
+            fsdModeLabel = reachedCurbsideDropoff ? "已到达目的地路边" : "已到达目的地";
             body.drive(0, 0, true, false);
             opts.onAutopilotArrive?.();
             return;
           }
-          lookTarget = activeProjection.lookTarget;
-        } else {
+          // If we reached the end of an intermediate multi-leg GPS chunk while the next leg is
+          // loading in the worker, NEVER lock lookTarget behind us at the finished leg tail —
+          // smoothly continue forward via connected local road chain until the next leg arrives!
+          if (activeProjection.remainingM < 35 && tailStraight > 80) {
+            activeProjection = null;
+            useLocalChainFallback = true;
+          } else {
+            lookTarget = activeProjection.lookTarget;
+          }
+        }
+        if (useLocalChainFallback) {
           if (dest) {
             fsdRemainingMeters = Math.hypot(dest.x - pos.x, dest.z - pos.z);
             if (fsdRemainingMeters < 12.0) {
@@ -1677,7 +1814,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
             fsdRouteSegIdx = 0;
           }
           if (fsdLocalChain.length >= 2) {
-            activeProjection = sampleRouteLookahead(pos, fsdLocalChain, fsdRouteSegIdx, lookaheadM, 1.65);
+            activeProjection = sampleRouteLookahead(pos, fsdLocalChain, fsdRouteSegIdx, lookaheadM, 0.95);
             fsdRouteSegIdx = activeProjection.segIdx;
             lookTarget = activeProjection.lookTarget;
           } else if (dest) {
@@ -1690,79 +1827,258 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           }
         }
 
-        // Hard Water / Shoreline Geofence & Building Wall Probe: NEVER drive into water or walls!
-        if (opts.isWater) {
-          const waterAhead =
-            opts.isWater(pos.x + fwdX * 6, pos.z + fwdZ * 6) ||
-            opts.isWater(pos.x + fwdX * 12, pos.z + fwdZ * 12) ||
-            (lookTarget ? opts.isWater(lookTarget.x, lookTarget.z) : false);
-          if (waterAhead) {
-            fsdModeLabel = "🌊 L4 岸线防落水保护";
-            fsdReverseSec = Math.max(fsdReverseSec, 1.4);
-            fsdReverseSteer = fsdReverseSteer >= 0 ? -1 : 1;
-            fsdLocalChain = [];
+        // When physically driving ON an elevated bridge/ramp, smoothly clamp ONLY the lateral
+        // deviation of lookTarget inside the deck corridor (continuous, zero threshold toggling!)
+        // so curves & off-ramps steer smoothly with zero steering oscillation and zero rail scraping.
+        if (onElevatedDeck && elevDeck && lookTarget) {
+          const toLookX = lookTarget.x - pos.x;
+          const toLookZ = lookTarget.z - pos.z;
+          const refX = Math.hypot(toLookX, toLookZ) > 1 ? toLookX : fwdX;
+          const refZ = Math.hypot(toLookX, toLookZ) > 1 ? toLookZ : fwdZ;
+          const sign = elevDeck.dirX * refX + elevDeck.dirZ * refZ >= 0 ? 1 : -1;
+          const dux = elevDeck.dirX * sign;
+          const duz = elevDeck.dirZ * sign;
+          const rx = -duz;
+          const rz = dux;
+          const targetAlong = Math.max(10, (lookTarget.x - elevDeck.x) * dux + (lookTarget.z - elevDeck.z) * duz);
+          const targetLat = (lookTarget.x - elevDeck.x) * rx + (lookTarget.z - elevDeck.z) * rz;
+          const safeMargin = Math.max(0.65, elevDeck.halfW - 1.45);
+          if (Math.abs(targetLat) > safeMargin * 0.55) {
+            const clampedLat = THREE.MathUtils.clamp(targetLat, -safeMargin * 0.55, safeMargin * 0.55);
+            lookTarget = {
+              x: elevDeck.x + dux * targetAlong + rx * clampedLat,
+              z: elevDeck.z + duz * targetAlong + rz * clampedLat,
+            };
           }
+          fsdSmoothedAvoidance = 0;
         }
-        if (opts.isBlocked && fsdReverseSec <= 0) {
-          const wallAhead = opts.isBlocked(pos.x + fwdX * 6.5, pos.z + fwdZ * 6.5, 1.4);
-          if (wallAhead) {
-            const leftClear = !opts.isBlocked(pos.x + (fwdX * 0.6 - rightX * 0.8) * 6.5, pos.z + (fwdZ * 0.6 - rightZ * 0.8) * 6.5, 1.4);
-            const rightClear = !opts.isBlocked(pos.x + (fwdX * 0.6 + rightX * 0.8) * 6.5, pos.z + (fwdZ * 0.6 + rightZ * 0.8) * 6.5, 1.4);
-            if (leftClear && !rightClear) {
-              lookTarget = { x: pos.x + (fwdX * 0.4 - rightX * 0.9) * 14, z: pos.z + (fwdZ * 0.4 - rightZ * 0.9) * 14 };
-              fsdModeLabel = "🛡️ L4 建筑避障左绕";
-            } else if (rightClear) {
-              lookTarget = { x: pos.x + (fwdX * 0.4 + rightX * 0.9) * 14, z: pos.z + (fwdZ * 0.4 + rightZ * 0.9) * 14 };
-              fsdModeLabel = "🛡️ L4 建筑避障右绕";
-            } else {
-              fsdReverseSec = Math.max(fsdReverseSec, 1.2);
-              fsdReverseSteer = fsdReverseSteer >= 0 ? -1 : 1;
-              fsdLocalChain = [];
+
+        // Anti-orbit breakout runs BEFORE 9-ray occupancy planner so recovery STILL avoids walls & water!
+        if (fsdBreakoutSec > 0) {
+          fsdBreakoutSec = Math.max(0, fsdBreakoutSec - dt);
+          if (dest) {
+            const ddx = dest.x - pos.x;
+            const ddz = dest.z - pos.z;
+            const dd = Math.max(1, Math.hypot(ddx, ddz));
+            lookTarget = { x: pos.x + (ddx / dd) * 28, z: pos.z + (ddz / dd) * 28 };
+          } else {
+            lookTarget = { x: pos.x + fwdX * 28, z: pos.z + fwdZ * 28 };
+          }
+          activeProjection = null;
+          fsdModeLabel = "🛣️ L4 自动回正拉直";
+        }
+
+        // Prevent close-range waypoint orbiting: if lookTarget is inside our turning radius (<10.5m)
+        // and off-heading while far from destination, extend it forward so the car never circles it!
+        if (lookTarget && (fsdRemainingMeters === 0 || fsdRemainingMeters > 16)) {
+          const ldx = lookTarget.x - pos.x;
+          const ldz = lookTarget.z - pos.z;
+          const ld = Math.hypot(ldx, ldz);
+          if (ld < 10.5 && ld > 0.1) {
+            const lang = Math.atan2(ldz, ldx);
+            const lerr = Math.abs(Math.atan2(Math.sin(lang - heading), Math.cos(lang - heading)));
+            if (lerr > 0.7) {
+              lookTarget = { x: pos.x + (ldx / ld) * 16, z: pos.z + (ldz / ld) * 16 };
             }
           }
         }
 
-        // ── Real-Time L4 Sensor Fusion: Traffic Lights, Vehicles, Pedestrians & Road Signs ──
+        // ── Tesla FSD 9-Ray Occupancy Trajectory Planner (Evaluates 9 candidate headings) ──
+        // Replaces naive reactive bumping: probes [-52°, ..., 0°, ..., +52°] against buildings,
+        // construction enclosures, and water/rivers. Steers cleanly down the widest collision-free
+        // corridor; if ALL forward rays are blocked, executes a true 3-point reverse-and-turn!
+        // When driving ON TOP of an elevated bridge/ramp, NEVER trigger ground-level pier/pole/water
+        // blocks directly underneath the bridge deck!
+        const isPointBlocked = (px: number, pz: number, r = 1.25): boolean => {
+          if (onElevatedDeck) return false;
+          if (!activeRideSpec.watercraft && wheelFloorY < 1.5 && opts.isWater?.(px, pz)) return true;
+          if (opts.isBlocked?.(px, pz, r)) return true;
+          return false;
+        };
+        const rayClearDist = (ang: number, maxD = 13.0): number => {
+          const rx = Math.cos(ang);
+          const rz = Math.sin(ang);
+          for (const d of [2.8, 5.2, 7.8, 10.4, maxD]) {
+            if (isPointBlocked(pos.x + rx * d, pos.z + rz * d, 1.15)) return d - 2.2;
+          }
+          return maxD;
+        };
+        let fsdUsedRayBypass = false;
+        if (fsdEscapeSec > 0 && fsdReverseSec <= 0) {
+          fsdEscapeSec = Math.max(0, fsdEscapeSec - dt);
+          lookTarget = { x: pos.x + Math.cos(fsdEscapeHeading) * 20, z: pos.z + Math.sin(fsdEscapeHeading) * 20 };
+          activeProjection = null;
+          fsdModeLabel = "🧭 FSD 沿开阔车道脱困";
+        }
+        if (fsdReverseSec <= 0 && lookTarget) {
+          const desiredAng = Math.atan2(lookTarget.z - pos.z, lookTarget.x - pos.x);
+          const centerClear = rayClearDist(heading, 13.0);
+          if (centerClear < 8.5) {
+            const rayOffsets = [-0.90, -0.66, -0.42, -0.21, 0, 0.21, 0.42, 0.66, 0.90];
+            let bestAng = heading;
+            let bestScore = -Infinity;
+            let bestClear = 0;
+            for (const off of rayOffsets) {
+              const cand = heading + off;
+              const clear = rayClearDist(cand, 13.0);
+              if (clear > bestClear) bestClear = clear;
+              if (clear < 5.5) continue;
+              const diff = Math.abs(Math.atan2(Math.sin(cand - desiredAng), Math.cos(cand - desiredAng)));
+              const score = clear * 1.4 - diff * 5.2 - Math.abs(off) * 1.1;
+              if (score > bestScore) {
+                bestScore = score;
+                bestAng = cand;
+              }
+            }
+            if (bestScore > -Infinity) {
+              // Steer smoothly down the open collision-free corridor & disable conflicting Stanley pull!
+              lookTarget = { x: pos.x + Math.cos(bestAng) * 12, z: pos.z + Math.sin(bestAng) * 12 };
+              activeProjection = null;
+              fsdUsedRayBypass = true;
+              fsdModeLabel = "🧠 FSD 视觉规划绕行";
+            } else if (bestClear < 5.2) {
+              const nearDestM = dest ? Math.hypot(dest.x - pos.x, dest.z - pos.z) : Infinity;
+              // If already curbside next to a landmark/building destination (<55m), arrive & park cleanly!
+              if (dest && nearDestM < 55.0) {
+                autopilotActive = false;
+                fsdCarpetGroup.visible = false;
+                fsdModeLabel = "已平稳抵达目的地路边";
+                body.drive(0, 0, true, false);
+                opts.onAutopilotArrive?.();
+                return;
+              }
+              // Only trigger 3-point reverse when genuinely physically stalled (<2.8 km/h for >=1.1s
+              // or hard nose-in <2.6m) AND off cooldown (6s). On an open divided avenue while moving,
+              // steer down the widest side angle instead of slamming reverse and spinning in place!
+              if (Math.abs(speedKmh) < 2.8) fsdBlockedStillSec += dt;
+              else fsdBlockedStillSec = Math.max(0, fsdBlockedStillSec - dt * 2);
+              const physicallyStalled = (fsdBlockedStillSec >= 1.1 || bestClear < 2.6) && fsdReverseCooldownSec <= 0;
+              if (!physicallyStalled) {
+                let bestSideAng = heading;
+                let maxSideOpen = -1;
+                for (const off of [-Math.PI * 0.45, Math.PI * 0.45, -Math.PI * 0.65, Math.PI * 0.65, -Math.PI * 0.3, Math.PI * 0.3]) {
+                  const c = rayClearDist(heading + off, 16.0);
+                  if (c > maxSideOpen) {
+                    maxSideOpen = c;
+                    bestSideAng = heading + off;
+                  }
+                }
+                lookTarget = { x: pos.x + Math.cos(bestSideAng) * 16, z: pos.z + Math.sin(bestSideAng) * 16 };
+                activeProjection = null;
+                fsdUsedRayBypass = true;
+                fsdModeLabel = "🧠 FSD 平滑绕障";
+              } else {
+                const sameSpot = Math.hypot(pos.x - fsdReverseSpotX, pos.z - fsdReverseSpotZ) < 20.0;
+                if (sameSpot) {
+                  fsdReverseSpotCount++;
+                } else {
+                  fsdReverseSpotX = pos.x;
+                  fsdReverseSpotZ = pos.z;
+                  fsdReverseSpotCount = 1;
+                }
+                // Anti-spin loop protection: if >=2 reversals happen within 20m, advance route index
+                // forward and lock an open-road escape heading so we drive away instead of spinning!
+                if (fsdReverseSpotCount >= 2) {
+                  fsdRouteSegIdx = Math.min(Math.max(0, route.length - 2), fsdRouteSegIdx + 3);
+                  let escapeAng = heading + Math.PI * 0.5;
+                  let maxOpen = -1;
+                  for (const off of [-Math.PI * 0.5, Math.PI * 0.5, -Math.PI * 0.75, Math.PI * 0.75, Math.PI, -Math.PI * 0.35, Math.PI * 0.35]) {
+                    const c = rayClearDist(heading + off, 18.0);
+                    if (c > maxOpen) {
+                      maxOpen = c;
+                      escapeAng = heading + off;
+                    }
+                  }
+                  fsdEscapeHeading = escapeAng;
+                  fsdEscapeSec = 3.6;
+                  fsdReverseSpotCount = 0;
+                }
+                const leftOpen = rayClearDist(heading - Math.PI * 0.5, 11.0) + rayClearDist(heading - Math.PI * 0.75, 11.0);
+                const rightOpen = rayClearDist(heading + Math.PI * 0.5, 11.0) + rayClearDist(heading + Math.PI * 0.75, 11.0);
+                const openSide = leftOpen >= rightOpen ? -1 : 1;
+                fsdReverseSteer = -openSide;
+                fsdReverseSec = 1.35;
+                fsdReverseCooldownSec = 6.0;
+                fsdBlockedStillSec = 0;
+                fsdLocalChain = [];
+                fsdModeLabel = "🔄 FSD 三点倒车换向";
+              }
+            } else {
+              fsdBlockedStillSec = Math.max(0, fsdBlockedStillSec - dt * 2);
+            }
+          }
+        }
+
+        // ── Real-Time L4 Sensor Fusion: Traffic Lights, Vehicles, Pedestrians, Construction & Road Signs ──
         const trafficSense = opts.getAutopilotTraffic?.(pos, heading);
-        const obstacles = opts.getAutopilotObstacles?.(pos, 18) ?? [];
+        const obstacles = opts.getAutopilotObstacles?.(pos, 26) ?? [];
 
         let waitingForRule = false;
         let hazardSpeedCapKmh = roadSpeedLimitKmh;
         let lateralAvoidanceM = 0;
         let emergencyStop = false;
 
-        // 1. Red-light compliance (stop cleanly 4 m before stop line)
+        // 1. Red-light compliance with live countdown seconds (stop cleanly 4 m before stop line)
         if (trafficSense && trafficSense.redLightDist !== null) {
           const d = trafficSense.redLightDist;
+          const remSec = trafficSense.redLightRemainingSec ?? null;
+          const countdownSuffix = remSec !== null ? ` · ${remSec}s` : "";
           if (d <= 6.2) {
             emergencyStop = true;
             waitingForRule = true;
             hazardSpeedCapKmh = 0;
-            fsdModeLabel = "🚦 L4 红灯停车等待";
+            fsdModeLabel = `🚦 L4 红灯停车等待${countdownSuffix}`;
           } else {
             const smoothCap = Math.max(4, (d - 4.5) * 2.6);
             if (smoothCap < hazardSpeedCapKmh) {
               hazardSpeedCapKmh = smoothCap;
-              fsdModeLabel = "🚦 L4 前方红灯减速";
+              fsdModeLabel = `🚦 L4 前方红灯减速${countdownSuffix}`;
             }
-            if (d <= 10 && speedKmh < 3) waitingForRule = true;
+            if (d <= 10 && speedKmh < 3) {
+              waitingForRule = true;
+              fsdModeLabel = `🚦 L4 红灯停车等待${countdownSuffix}`;
+            }
           }
         }
 
-        // 2. Leading vehicle ACC & smart safe overtaking (passes left when clear, or auto-bypasses right after 1.5s!)
+        // 2. Leading vehicle ACC & safe AEB (stops cleanly 9.5m behind stopped cars, and
+        // automatically bypasses/overtakes if a stopped or head-on NPC vehicle deadlocks > 1.4s!)
         if (trafficSense && trafficSense.leadVehicleDist !== null) {
           const d = trafficSense.leadVehicleDist;
-          if (d <= 6.5) {
+          if (d <= 9.5) {
             fsdLeadWaitSec += dt;
-            if (trafficSense.leadVehicleSpeedKmh < 8 && trafficSense.leftLaneClear && trafficSense.redLightDist === null) {
-              lateralAvoidanceM -= 2.2;
-              hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 20);
+            if (d <= 6.8) {
+              if (fsdLeadWaitSec >= 1.4 && trafficSense.leadVehicleSpeedKmh < 3 && trafficSense.redLightDist === null) {
+                // Deadlock breaker: head-on truck or stalled NPC blocking lane > 1.4s ->
+                // steer around laterally first; if boxed in > 3.2s, reverse & swing around!
+                const openSide = trafficSense.leadVehicleLateral >= 0 ? -1 : 1;
+                if (fsdLeadWaitSec >= 3.2) {
+                  fsdReverseSteer = -openSide;
+                  fsdReverseSec = 1.05;
+                  fsdDodgeBiasM = openSide * 2.2;
+                  fsdDodgeHoldSec = 2.0;
+                  fsdLeadWaitSec = 0;
+                  fsdModeLabel = "🔄 FSD 倒车绕行死锁前车";
+                } else {
+                  lateralAvoidanceM += openSide * 2.6;
+                  hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 14);
+                  fsdModeLabel = "↪️ FSD 侧移绕行前方来车";
+                }
+              } else {
+                // Hard AEB bumper protection for initial 1.4s
+                emergencyStop = true;
+                waitingForRule = true;
+                hazardSpeedCapKmh = 0;
+                fsdModeLabel = "🛑 L4 前车防追尾急停";
+              }
+            } else if (trafficSense.leadVehicleSpeedKmh < 8 && trafficSense.leftLaneClear && trafficSense.redLightDist === null) {
+              lateralAvoidanceM -= 2.4;
+              hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 16);
               fsdModeLabel = "↪️ L4 安全借道超车";
-            } else if (fsdLeadWaitSec >= 1.4) {
-              // Never deadlock forever behind a slow/stopped vehicle or scooter: bypass cleanly to the open side
-              lateralAvoidanceM += trafficSense.leadVehicleLateral >= 0 ? -2.2 : 2.2;
-              hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 20);
-              fsdModeLabel = "↪️ L4 智能绕行";
+            } else if (fsdLeadWaitSec >= 1.2 && d > 6.8) {
+              lateralAvoidanceM += trafficSense.leadVehicleLateral >= 0 ? -2.6 : 2.6;
+              hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 16);
+              fsdModeLabel = "↪️ L4 智能绕行前车";
             } else {
               emergencyStop = true;
               waitingForRule = true;
@@ -1771,8 +2087,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
             }
           } else {
             fsdLeadWaitSec = Math.max(0, fsdLeadWaitSec - dt * 2);
-            if (d <= 20) {
-              const followCap = Math.max(trafficSense.leadVehicleSpeedKmh * 0.92, (d - 5.5) * 2.2);
+            if (d <= 28) {
+              const followCap = Math.max(trafficSense.leadVehicleSpeedKmh * 0.88, (d - 8.5) * 2.0);
               if (followCap < hazardSpeedCapKmh) {
                 hazardSpeedCapKmh = followCap;
                 if (!waitingForRule) fsdModeLabel = "🚗 L4 智能跟车巡航";
@@ -1783,72 +2099,338 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           fsdLeadWaitSec = 0;
         }
 
-        // 3. Pedestrian yield & static road-sign / pole / shelter avoidance
+        // 3. Pedestrian yield (with deadlock-free polite horn + slow lateral bypass after 1.6s!),
+        // construction enclosure bypass & static pillar / pole / sign avoidance
+        const rideSpec = RIDE_TYPES[selectedIndex]!.spec;
+        let maxLatClamp = 1.8;
+        let pedInFront = false;
         for (const obs of obstacles) {
           const dx = obs.x - pos.x;
           const dz = obs.z - pos.z;
           const forward = dx * fwdX + dz * fwdZ;
           const lateral = dx * rightX + dz * rightZ; // + = right, - = left
-          if (forward < 0.4 || forward > 15) continue;
-          const safeHalfWidth = 1.08 + obs.radius;
+          const lookahead = obs.kind === "building" ? Math.max(18, obs.radius + 13) : 15;
+          if (forward < -obs.radius * 0.4 || forward > lookahead) continue;
+          const safeHalfWidth = Math.max(1.15, rideSpec.width * 0.56) + obs.radius;
           if (obs.kind === "pedestrian") {
-            if (forward < 10.0 && Math.abs(lateral) < safeHalfWidth + 0.45) {
-              emergencyStop = true;
-              waitingForRule = true;
-              hazardSpeedCapKmh = 0;
-              fsdModeLabel = "🚶 L4 礼让行人";
+            if (forward > 0.3 && forward < 9.5 && Math.abs(lateral) < safeHalfWidth + 0.40) {
+              pedInFront = true;
+              if (fsdPedWaitSec < 1.6) {
+                emergencyStop = true;
+                waitingForRule = true;
+                hazardSpeedCapKmh = 0;
+                fsdModeLabel = "🚶 L4 礼让行人";
+              } else {
+                // Pedestrian stood still > 1.6s -> polite horn once + slow safe lateral bypass!
+                if (!fsdPedHonked) {
+                  fsdPedHonked = true;
+                  opts.onHorn?.(pos);
+                }
+                const pushDir = lateral >= 0 ? -1 : 1;
+                maxLatClamp = Math.max(maxLatClamp, 2.6);
+                lateralAvoidanceM += pushDir * 2.2;
+                hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 13);
+                fsdModeLabel = "↪️ L4 缓行绕过前方行人";
+              }
             }
-          } else if (Math.abs(lateral) < safeHalfWidth && forward < 10.5) {
-            // Only dodge obstacles actually inside our lane (ignore sidewalk poles & streetlamps!)
-            const urgency = 1 - forward / 10.5;
-            const pushDir = lateral >= 0 ? -1 : 1;
-            lateralAvoidanceM += pushDir * (safeHalfWidth + 0.4 - Math.abs(lateral)) * (0.45 + urgency * 0.35);
-            hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 22);
-            if (!waitingForRule) fsdModeLabel = "🛡️ L4 避让前方障碍";
+          } else if (obs.kind === "building") {
+            if (forward > 0.2 && Math.abs(lateral) < safeHalfWidth + 0.5) {
+              const pushDir = lateral >= 0 ? -1 : 1;
+              const clearance = safeHalfWidth + 0.8 - Math.abs(lateral);
+              maxLatClamp = Math.max(maxLatClamp, Math.min(5.2, safeHalfWidth + 0.9));
+              lateralAvoidanceM += pushDir * Math.max(1.8, clearance);
+              hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 20);
+              if (!waitingForRule) fsdModeLabel = "🚧 L4 绕行前方施工围挡";
+              // Only reverse-escape if bumper is actually about to touch the construction barrier
+              if (forward < obs.radius + 1.2 && Math.abs(lateral) < obs.radius * 0.72) {
+                emergencyStop = true;
+                hazardSpeedCapKmh = 0;
+                fsdReverseSec = Math.max(fsdReverseSec, 1.05);
+                fsdReverseSteer = pushDir;
+                fsdModeLabel = "🛑 L4 围挡急停绕行";
+              }
+            }
+          } else if (forward > 0.35 && forward < 14.0) {
+            // Skip ground-level pole/pier avoidance when driving on an elevated bridge ramp or deck
+            if (!onElevatedDeck) {
+              // Proactively steer left/right around bridge piers, utility poles & road signs
+              // strictly inside our front bumper corridor (never panic-swerve for sidewalk poles!)
+              const hitHalf = rideSpec.width * 0.48 + obs.radius + 0.15;
+              if (Math.abs(lateral) < hitHalf) {
+                const leftBlocked = isPointBlocked(obs.x - rightX * 2.4, obs.z - rightZ * 2.4, 0.85);
+                const rightBlocked = isPointBlocked(obs.x + rightX * 2.4, obs.z + rightZ * 2.4, 0.85);
+                const pushDir = leftBlocked && !rightBlocked
+                  ? 1
+                  : rightBlocked && !leftBlocked
+                    ? -1
+                    : lateral >= 0 ? -1 : 1;
+                const urgency = 1 - forward / 14.0;
+                const neededShift = Math.min(2.2, Math.max(1.25, hitHalf + 0.35 - Math.abs(lateral)));
+                maxLatClamp = Math.max(maxLatClamp, 2.4);
+                lateralAvoidanceM += pushDir * neededShift * (0.65 + urgency * 0.35);
+                hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, forward < 6.0 ? 20 : 28);
+                if (!waitingForRule) fsdModeLabel = "🛡️ L4 左右偏移绕行立柱";
+              }
+            }
           }
         }
-        lateralAvoidanceM = THREE.MathUtils.clamp(lateralAvoidanceM, -1.6, 1.6);
+        if (pedInFront) {
+          fsdPedWaitSec += dt;
+        } else {
+          fsdPedWaitSec = 0;
+          fsdPedHonked = false;
+        }
+        // Hold brief lateral bypass offset after a pillar/obstacle reverse-escape so we steer
+        // cleanly around the obstacle without swinging into the opposite curb!
+        if (fsdDodgeHoldSec > 0) {
+          if (fsdReverseSec <= 0) fsdDodgeHoldSec = Math.max(0, fsdDodgeHoldSec - dt);
+          if (fsdDodgeHoldSec > 0 && fsdReverseSec <= 0) {
+            maxLatClamp = Math.max(maxLatClamp, 2.2);
+            lateralAvoidanceM += fsdDodgeBiasM * Math.min(1, fsdDodgeHoldSec / 0.6);
+            hazardSpeedCapKmh = Math.min(hazardSpeedCapKmh, 24);
+            if (!waitingForRule) fsdModeLabel = "↪️ FSD 侧移绕过障碍立柱";
+          } else if (fsdDodgeHoldSec <= 0) {
+            fsdDodgeBiasM = 0;
+          }
+        }
+        lateralAvoidanceM = THREE.MathUtils.clamp(lateralAvoidanceM, -maxLatClamp, maxLatClamp);
+        // Fast response (7.5/s) when actively dodging a pillar/obstacle, smooth decay (3.2/s) back to center!
+        const avoidDampRate = Math.abs(lateralAvoidanceM) > Math.abs(fsdSmoothedAvoidance) + 0.25 ? 7.5 : 3.2;
+        fsdSmoothedAvoidance = THREE.MathUtils.damp(fsdSmoothedAvoidance, lateralAvoidanceM, avoidDampRate, dt);
+        lateralAvoidanceM = Math.abs(fsdSmoothedAvoidance) < 0.08 ? 0 : fsdSmoothedAvoidance;
+
+        // Helper: locate a clear, CONNECTED through-road lane (never dead-end service stubs!)
+        // advancing PAST any blocking wall/overhang toward destination with verified open asphalt ahead
+        const findNearestClearRoadPose = (minAwayM = 0): { x: number; z: number; heading: number } | null => {
+          const minAwaySq = minAwayM * minAwayM;
+          const destDistNow = dest ? Math.hypot(dest.x - pos.x, dest.z - pos.z) : Infinity;
+          const searchPass = (maxR: number, arteriesOnly: boolean, requireProgress: boolean): { x: number; z: number; heading: number } | null => {
+            let bestDistSq = maxR * maxR;
+            let bestPose: { x: number; z: number; heading: number } | null = null;
+            for (const r of roads) {
+              if ((r.layer ?? 0) !== 0 || r.bridge) continue;
+              if (/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor|service|living_street/i.test(r.kind)) continue;
+              if (arteriesOnly && !/trunk|primary|secondary|tertiary/i.test(r.kind)) continue;
+              for (let i = 0; i < r.points.length - 1; i++) {
+                const [ax, az] = r.points[i]!;
+                const [bx, bz] = r.points[i + 1]!;
+                const dx = bx - ax, dz = bz - az;
+                const len2 = dx * dx + dz * dz;
+                if (len2 < 100) continue; // skip tiny <10m dead-end stubs!
+                const t = Math.max(0.15, Math.min(0.85, ((pos.x - ax) * dx + (pos.z - az) * dz) / len2));
+                const px = ax + dx * t;
+                const pz = az + dz * t;
+                const dSq = (px - pos.x) ** 2 + (pz - pos.z) ** 2;
+                if (dSq < minAwaySq || dSq >= bestDistSq) continue;
+                if (requireProgress && dest && Math.hypot(dest.x - px, dest.z - pz) >= destDistNow - 8) continue;
+                if (isPointBlocked(px, pz, 1.55)) continue;
+                let h = Math.atan2(dz, dx);
+                if (dest) {
+                  const toDestX = dest.x - px, toDestZ = dest.z - pz;
+                  if (toDestX * Math.cos(h) + toDestZ * Math.sin(h) < 0) h += Math.PI;
+                }
+                // Verify at least 10m ahead along the chosen road heading is NOT blocked or water!
+                if (isPointBlocked(px + Math.cos(h) * 6, pz + Math.sin(h) * 6, 1.25)) continue;
+                if (isPointBlocked(px + Math.cos(h) * 11, pz + Math.sin(h) * 11, 1.25)) continue;
+                bestDistSq = dSq;
+                bestPose = { x: px, z: pz, heading: h };
+              }
+            }
+            return bestPose;
+          };
+          return (
+            searchPass(220, true, true) ??
+            searchPass(220, false, true) ??
+            searchPass(220, true, false) ??
+            searchPass(220, false, false)
+          );
+        };
+
+        const recoverToNearestRoad = () => {
+          let roadPose: { x: number; z: number; heading: number } | null = null;
+          // Priority 1: Advance cleanly 32–120m FORWARD along the active GPS route past any
+          // blocking building overhang, tunnel wall, or ramp onto verified open asphalt ahead!
+          if (isTrueGpsRoute && route.length >= 2) {
+            for (const advanceM of [32, 56, 85, 120]) {
+              const proj = sampleRouteLookahead(pos, route, fsdRouteSegIdx, advanceM, 0.95);
+              const rx = proj.lookTarget.x;
+              const rz = proj.lookTarget.z;
+              if (Math.hypot(rx - pos.x, rz - pos.z) < 18) continue;
+              const h = proj.pathHeading;
+              if (
+                !isPointBlocked(rx, rz, 1.55) &&
+                !isPointBlocked(rx + Math.cos(h) * 7, rz + Math.sin(h) * 7, 1.25) &&
+                !isPointBlocked(rx + Math.cos(h) * 13, rz + Math.sin(h) * 13, 1.25)
+              ) {
+                roadPose = { x: rx, z: rz, heading: h };
+                break;
+              }
+            }
+          }
+          // Priority 2: Nearest clear through-road at least 20m away making progress toward dest
+          roadPose ??= findNearestClearRoadPose(20) ?? findNearestClearRoadPose(0);
+          if (roadPose) {
+            const groundY = opts.groundHeightAt ? opts.groundHeightAt(roadPose.x, roadPose.z) : 0;
+            const deckY = opts.getDeckHeightAt?.(roadPose.x, roadPose.z, wheelFloorY) ?? null;
+            const ny = deckY !== null ? Math.max(groundY, deckY + 0.04) : groundY;
+            body.place(roadPose.x, roadPose.z, roadPose.heading, ny);
+            fsdProgressX = roadPose.x;
+            fsdProgressZ = roadPose.z;
+            fsdMacroX = roadPose.x;
+            fsdMacroZ = roadPose.z;
+          } else if (lookTarget) {
+            const adx = lookTarget.x - pos.x;
+            const adz = lookTarget.z - pos.z;
+            const ad = Math.max(1, Math.hypot(adx, adz));
+            const jumpDist = Math.min(28, ad);
+            const nx = pos.x + (adx / ad) * jumpDist;
+            const nz = pos.z + (adz / ad) * jumpDist;
+            const nHeading = Math.atan2(adz, adx);
+            const groundY = opts.groundHeightAt ? opts.groundHeightAt(nx, nz) : 0;
+            const deckY = opts.getDeckHeightAt?.(nx, nz, wheelFloorY) ?? null;
+            const ny = deckY !== null ? Math.max(groundY, deckY + 0.04) : groundY;
+            body.place(nx, nz, nHeading, ny);
+            fsdProgressX = nx;
+            fsdProgressZ = nz;
+            fsdMacroX = nx;
+            fsdMacroZ = nz;
+          }
+          fsdRepeatStuckCount = 0;
+          fsdReverseSec = 0;
+          fsdStuckSec = 0;
+          fsdDodgeBiasM = 0;
+          fsdDodgeHoldSec = 0;
+          fsdWallBypassSec = 0;
+          fsdMacroTimer = 0;
+          fsdLocalChain = [];
+          fsdRouteSegIdx = 0;
+          fsdRouteSig = "";
+          fsdModeLabel = "⚡ FSD 脱困越障重入主路";
+        };
+
+        // Global FSD Displacement + Wall/Courtyard Trap Watchdog (runs even when pacing at 20 km/h along a wall!)
+        if (!waitingForRule) {
+          if (fsdUsedRayBypass) fsdWallBypassSec += dt;
+          else fsdWallBypassSec = Math.max(0, fsdWallBypassSec - dt * 1.5);
+
+          if (fsdMacroTimer === 0) {
+            fsdMacroX = pos.x;
+            fsdMacroZ = pos.z;
+          }
+          fsdMacroTimer += dt;
+
+          if (fsdWallBypassSec >= 3.0) {
+            // Stuck pacing along a building facade / courtyard wall -> advance past obstruction onto open road!
+            recoverToNearestRoad();
+          } else if (fsdMacroTimer >= 3.5) {
+            const macroMovedM = Math.hypot(pos.x - fsdMacroX, pos.z - fsdMacroZ);
+            fsdMacroX = pos.x;
+            fsdMacroZ = pos.z;
+            fsdMacroTimer = 0.001;
+            if (macroMovedM < 6.0) {
+              // Back-and-forth pacing or boxed in against a wall without net travel -> advance past onto open road!
+              recoverToNearestRoad();
+            }
+          }
+
+          if (fsdProgressTimer === 0) {
+            fsdProgressX = pos.x;
+            fsdProgressZ = pos.z;
+          }
+          fsdProgressTimer += dt;
+          if (fsdProgressTimer >= 1.8) {
+            const movedM = Math.hypot(pos.x - fsdProgressX, pos.z - fsdProgressZ);
+            fsdProgressX = pos.x;
+            fsdProgressZ = pos.z;
+            fsdProgressTimer = 0.001;
+            if (movedM < 1.25) {
+              if (Math.hypot(pos.x - fsdLastStuckX, pos.z - fsdLastStuckZ) < 14) {
+                fsdRepeatStuckCount++;
+              } else {
+                fsdRepeatStuckCount = 1;
+              }
+              fsdLastStuckX = pos.x;
+              fsdLastStuckZ = pos.z;
+              if (fsdRepeatStuckCount >= 2) {
+                recoverToNearestRoad();
+              } else {
+                // Attempt 1: 3-point turn swinging nose toward the more open side + hold lateral bypass
+                const leftOpen = rayClearDist(heading - Math.PI * 0.5, 11.0);
+                const rightOpen = rayClearDist(heading + Math.PI * 0.5, 11.0);
+                const openSide = leftOpen >= rightOpen ? -1 : 1;
+                fsdReverseSteer = -openSide;
+                fsdReverseSec = 1.05;
+                fsdDodgeBiasM = openSide * 1.45;
+                fsdDodgeHoldSec = 1.5;
+                fsdStuckSec = 0;
+              }
+            } else if (movedM > 4.5) {
+              fsdRepeatStuckCount = 0;
+            }
+          }
+        } else {
+          fsdProgressTimer = 0;
+          fsdMacroTimer = 0;
+          fsdWallBypassSec = 0;
+        }
 
         if (fsdReverseSec > 0) {
           fsdReverseSec = Math.max(0, fsdReverseSec - dt);
-          fsdModeLabel = "L4 智驾倒车脱困";
-          throttle = -0.65;
-          steer = fsdReverseSteer * 0.85;
+          fsdModeLabel = "🔄 FSD 三点倒车换向";
+          throttle = -0.72;
+          // Turn wheel 0.72 while reversing to actually swing the front nose 45-70° toward open road!
+          steer = fsdReverseSteer * 0.72;
           brake = false;
-          fsdSteerDeg = steer * 30;
-          fsdTargetSpeedKmh = 10;
+          fsdSteerDeg = steer * 32;
+          fsdTargetSpeedKmh = 12;
+          // Early exit reverse as soon as nose is lined up with open road & target (< 55° off)
+          if (lookTarget && fsdReverseSec < 1.05) {
+            const targAng = Math.atan2(lookTarget.z - pos.z, lookTarget.x - pos.x);
+            const hErr = Math.abs(Math.atan2(Math.sin(targAng - heading), Math.cos(targAng - heading)));
+            if (hErr < 0.95 && rayClearDist(heading, 8.5) >= 6.5) {
+              fsdReverseSec = 0;
+            }
+          }
           if (fsdReverseSec === 0) {
             fsdRouteSegIdx = 0;
-        fsdRouteSig = "";
+            fsdRouteSig = "";
             fsdStuckSec = 0;
+            fsdSpinSec = 0;
+            fsdBreakoutSec = 0.85;
           }
         } else if (lookTarget) {
-          if (!waitingForRule && speedKmh < 1.2) {
+          // 1) True 3-Point K-Turn: if target is BEHIND the car (> 100° off heading),
+          // NEVER drive forward in a wide donut — immediately reverse-swing nose toward target!
+          const targAngNow = Math.atan2(lookTarget.z - pos.z, lookTarget.x - pos.x);
+          const headingErrNow = Math.atan2(Math.sin(targAngNow - heading), Math.cos(targAngNow - heading));
+          if (!waitingForRule && speedKmh < 14 && Math.abs(headingErrNow) > 1.75 && fsdBreakoutSec <= 0) {
+            fsdReverseSteer = headingErrNow >= 0 ? -1 : 1; // reverse steer opposite to target side swings nose toward target!
+            fsdReverseSec = 1.25;
+            fsdSpinSec = 0;
+            fsdModeLabel = "🔄 FSD 掉头三点换向";
+          }
+
+          if (!waitingForRule && speedKmh < 1.5) {
             fsdStuckSec += dt;
-            if (fsdStuckSec >= 1.6) {
-              fsdReverseSec = 1.3;
-              fsdReverseSteer = fsdReverseSteer * -1;
+            if (fsdStuckSec >= 0.85) {
+              const leftOpen = rayClearDist(heading - Math.PI * 0.45, 11.0);
+              const rightOpen = rayClearDist(heading + Math.PI * 0.45, 11.0);
+              const openSide = leftOpen >= rightOpen ? -1 : 1;
+              fsdReverseSec = 1.0;
+              fsdReverseSteer = -openSide;
+              fsdDodgeBiasM = openSide * 1.45;
+              fsdDodgeHoldSec = 1.5;
               fsdStuckSec = 0;
             }
           } else {
             fsdStuckSec = Math.max(0, fsdStuckSec - dt * 2.5);
           }
 
-          // Anti-orbit watchdog: if full-lock turning persists >2.2s while moving, break out straight toward destination!
-          if (fsdBreakoutSec > 0) {
-            fsdBreakoutSec = Math.max(0, fsdBreakoutSec - dt);
-            if (dest) {
-              const ddx = dest.x - pos.x;
-              const ddz = dest.z - pos.z;
-              const dd = Math.max(1, Math.hypot(ddx, ddz));
-              lookTarget = { x: pos.x + (ddx / dd) * 34, z: pos.z + (ddz / dd) * 34 };
-            } else {
-              lookTarget = { x: pos.x + fwdX * 34, z: pos.z + fwdZ * 34 };
-            }
-            fsdModeLabel = "🛣️ L4 自动回正拉直";
-          }
+          // Slow down sharply on tight turns (> 32°) so turning radius stays small and NEVER orbits!
+          const turnSpeedCap = Math.abs(headingErrNow) > 0.55
+            ? Math.max(8, 22 - Math.abs(headingErrNow) * 10)
+            : hazardSpeedCapKmh;
 
-          const rideSpec = RIDE_TYPES[selectedIndex]!.spec;
           const avCmd = computeOpenPilotLateral(
             {
               x: pos.x,
@@ -1858,25 +2440,25 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
               wheelbaseM: Math.max(1.5, rideSpec.length * 0.62),
             },
             lookTarget,
-            lateralAvoidanceM,
-            Math.min(rideSpec.maxSpeedKmh, hazardSpeedCapKmh),
+            onElevatedDeck ? 0 : lateralAvoidanceM,
+            Math.min(rideSpec.maxSpeedKmh, hazardSpeedCapKmh, turnSpeedCap),
             activeProjection,
+            deckLaneOffset, // Exact match with sampleRouteLookahead (0m centered on bridges/ramps, 0.95m on ground roads!)
           );
-          const maxSteerCap = fsdBreakoutSec > 0 ? 0.45 : 1.0;
-          fsdSmoothedSteer = THREE.MathUtils.damp(
-            fsdSmoothedSteer,
-            THREE.MathUtils.clamp(avCmd.steer, -maxSteerCap, maxSteerCap),
-            9.0,
-            dt,
-          );
+          const maxSteerCap = fsdBreakoutSec > 0 ? 0.42 : 1.0;
+          const rawSteer = Math.abs(avCmd.steer) < 0.045 ? 0 : THREE.MathUtils.clamp(avCmd.steer, -maxSteerCap, maxSteerCap);
+          // Slew-rate limiter (instead of phase-laggy low-pass damp) eliminates left-right steering hunting!
+          const maxSteerStep = 1.45 * dt;
+          fsdSmoothedSteer += THREE.MathUtils.clamp(rawSteer - fsdSmoothedSteer, -maxSteerStep, maxSteerStep);
           steer = fsdSmoothedSteer;
-          if (Math.abs(steer) > 0.78 && speedKmh > 2.5 && fsdBreakoutSec <= 0) {
+          // Fast Anti-Donut Watchdog: if sustained hard turning (> 0.62) lasts > 1.8s, skip trapped waypoint & straighten out!
+          if (Math.abs(steer) > 0.62 && speedKmh > 2.0 && fsdBreakoutSec <= 0) {
             fsdSpinSec += dt;
-            if (fsdSpinSec >= 3.5) {
+            if (fsdSpinSec >= 1.8) {
               fsdSpinSec = 0;
-              fsdRouteSegIdx = 0;
-              fsdRouteSig = "";
-              fsdBreakoutSec = 1.6;
+              fsdRouteSegIdx = Math.min(Math.max(0, fsdRoute.length - 1), fsdRouteSegIdx + 2);
+              fsdLocalChain = [];
+              fsdBreakoutSec = 1.5;
             }
           } else {
             fsdSpinSec = Math.max(0, fsdSpinSec - dt * 2.5);
@@ -1896,7 +2478,44 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           }
         }
       } else {
-        fsdCarpetGroup.visible = false;
+        // Manual Self-Driving AR Navigation (🚗 自驾导航): keep glowing cyan 3D navigation carpet
+        // & animated chevrons pointing toward the upcoming GPS route turn while manually steering!
+        const manualDest = opts.getAutopilotDestination?.() ?? null;
+        const manualRawRoute = opts.getAutopilotRoute?.() ?? [];
+        const hasManualNav = Boolean(manualDest) || manualRawRoute.length >= 2;
+        fsdCarpetGroup.visible = hasManualNav;
+        if (hasManualNav) {
+          fsdPulsePhase += dt * 4.2;
+          fsdRing.scale.setScalar(1 + Math.sin(fsdPulsePhase) * 0.06);
+          for (let i = 0; i < fsdChevrons.length; i++) {
+            const c = fsdChevrons[i]!;
+            const progress = ((fsdPulsePhase * 0.45 + i * 0.25) % 1);
+            c.position.z = 3.2 + progress * 9.5;
+            (c.material as THREE.MeshBasicMaterial).opacity = Math.sin(progress * Math.PI) * 0.72;
+          }
+          const mPos = body.position();
+          const mHeading = body.heading();
+          let mTarget: { x: number; z: number } | null = manualDest;
+          if (manualRawRoute.length >= 2) {
+            const mRoute = manualRawRoute.map((pt) =>
+              Array.isArray(pt) ? { x: pt[0], z: pt[1] } : (pt as { x: number; z: number }),
+            );
+            const proj = sampleRouteLookahead(mPos, mRoute, 0, 18, 0.45);
+            mTarget = proj.lookTarget;
+          }
+          if (mTarget) {
+            const targAng = Math.atan2(mTarget.z - mPos.z, mTarget.x - mPos.x);
+            const diff = Math.atan2(Math.sin(targAng - mHeading), Math.cos(targAng - mHeading));
+            fsdCarpetGroup.rotation.y = THREE.MathUtils.damp(
+              fsdCarpetGroup.rotation.y,
+              THREE.MathUtils.clamp(-diff, -0.85, 0.85),
+              8,
+              dt,
+            );
+          }
+        } else {
+          fsdCarpetGroup.rotation.y = 0;
+        }
         const automatic = opts.autoForward?.() === true;
         if (automatic && (reverse || brake || throttle < -0.12)) opts.onStopAutoForward?.();
         if (gasPressed || (automatic && !reverse && !brake && throttle >= -0.12)) throttle += 1;
@@ -1910,6 +2529,56 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         : RIDE_TYPES[selectedIndex]!.railModel ? "rail" : "car";
       rideAudio.update(voice, body.speedKmh());
       body.drive(steer, throttle, brake, keys.has("shift") || opts.boost?.() === true);
+      // Anti-tunnel bridge-ramp/deck lock: prevents a dynamic rigidbody from clipping under a
+      // zero-thickness trimesh ramp leading edge or falling through a bridge deck seam!
+      // Only engages when the deck is within 1.45 m above the car (never pulls ground cars up to 5.3 m overpasses).
+      // Seamless momentum-preserving ramp/bridge deck elevation assist:
+      // 1) Prevents a lockRotations() cuboid from snagging on ramp lips or tunneling under thin trimesh ramps.
+      // 2) Uses body.liftToFloor() (never body.place()) so forward speed & steering stay 100% fluid!
+      // 3) Uses true wheel-bottom floorY (postPos.y - height/2) so ground cars under 5.3m overpasses are NEVER pulled up!
+      let postPos = body.position();
+      const postHeading = body.heading();
+      const activeRide = RIDE_TYPES[selectedIndex]!;
+      let postFloorY = postPos.y - activeRide.spec.height * 0.5;
+      let postDeckY: number | null = null;
+      if (!activeRide.watercraft) {
+        postDeckY = opts.getDeckHeightAt?.(postPos.x, postPos.z, postFloorY) ?? null;
+        // Strictly flush with exact deck height under the vehicle center (NEVER lift above the ramp
+        // into mid-air, which caused 60Hz gravity-vs-lift bouncing!).
+        if (postDeckY !== null && postDeckY > postFloorY + 0.015 && postDeckY - postFloorY < 1.55) {
+          body.liftToFloor(postDeckY);
+          postPos = body.position();
+          postFloorY = postPos.y - activeRide.spec.height * 0.5;
+        }
+      }
+      const movingForward = throttle >= -0.05;
+      // Only enforce ground-level water/pier/pole barriers when strictly on ground (NOT on any
+      // elevated bridge deck or lower bridge ramp!); on bridges/ramps, Rapier's 1.65m concrete
+      // guardrails keep the car safely on the deck and we NEVER snap an elevated/ramp car down to y = 0!
+      const onBridgeNow = postFloorY >= 0.18 || (postDeckY !== null && postDeckY >= 0.06 && Math.abs(postDeckY - postFloorY) < 1.55);
+      const hitWater = !onBridgeNow && movingForward && !activeRide.watercraft && opts.isWater?.(postPos.x, postPos.z);
+      const hitBarrier = !onBridgeNow && movingForward && opts.isBlocked?.(postPos.x, postPos.z, Math.max(0.75, activeRide.spec.width * 0.44));
+      if ((hitWater && !opts.isWater?.(previousPosition.x, previousPosition.z)) ||
+          (hitBarrier && !opts.isBlocked?.(previousPosition.x, previousPosition.z, 0.55))) {
+        const bdx = previousPosition.x - postPos.x;
+        const bdz = previousPosition.z - postPos.z;
+        const bd = Math.hypot(bdx, bdz);
+        const pushX = bd > 1e-3 ? previousPosition.x + (bdx / bd) * 0.65 : previousPosition.x;
+        const pushZ = bd > 1e-3 ? previousPosition.z + (bdz / bd) * 0.65 : previousPosition.z;
+        const groundY = opts.groundHeightAt ? opts.groundHeightAt(pushX, pushZ) : 0;
+        const pushDeckY = opts.getDeckHeightAt?.(pushX, pushZ, postFloorY) ?? null;
+        const safeY = pushDeckY !== null ? Math.max(groundY, pushDeckY + 0.04) : groundY;
+        body.place(pushX, pushZ, postHeading, safeY);
+        if (autopilotActive && fsdReverseSec <= 0) {
+          const openSide = fsdReverseSteer >= 0 ? -1 : 1;
+          fsdReverseSec = 1.0;
+          fsdReverseSteer = -openSide;
+          fsdDodgeBiasM = openSide * 1.45;
+          fsdDodgeHoldSec = 1.5;
+          fsdLocalChain = [];
+          fsdModeLabel = hitWater ? "🌊 FSD 岸线防涉水换向" : "🔄 FSD 立柱/障碍倒车侧移绕行";
+        }
+      }
       // Anti-wall-trap guard: every 0.30s verify the vehicle hasn't clipped inside a building/podium
       if (opts.recoverEmbedded && now - lastEmbedCheckAt >= 300) {
         lastEmbedCheckAt = now;
@@ -1932,13 +2601,15 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const targetPitch = isTwoWheel
         ? THREE.MathUtils.clamp(-longAccel * 0.0045, -0.04, 0.04)
         : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055);
-      // 2-wheelers lean INTO the turn; 4-wheel cars roll slightly OUTWARD on suspension springs
-      const speedFactor = Math.min(1, Math.abs(curSpeedMs) / 10);
+      // 2-wheelers lean INTO the turn; 4-wheel cars have subtle, silky luxury-sedan body roll (zero left-right wobble!)
+      const speedFactor = Math.min(1, Math.abs(curSpeedMs) / 12);
       const targetRoll = isTwoWheel
-        ? THREE.MathUtils.clamp(-steer * speedFactor * 0.24, -0.26, 0.26)
-        : THREE.MathUtils.clamp(steer * speedFactor * 0.048, -0.055, 0.055);
-      suspPitch = THREE.MathUtils.damp(suspPitch, targetPitch, 9.5, dt);
-      suspRoll = THREE.MathUtils.damp(suspRoll, targetRoll, 9.5, dt);
+        ? THREE.MathUtils.clamp(-steer * speedFactor * 0.22, -0.24, 0.24)
+        : autopilotActive && Math.abs(steer) < 0.28
+          ? 0
+          : THREE.MathUtils.clamp(steer * speedFactor * (autopilotActive ? 0.005 : 0.016), -0.02, 0.02);
+      suspPitch = THREE.MathUtils.damp(suspPitch, targetPitch, 6.5, dt);
+      suspRoll = THREE.MathUtils.damp(suspRoll, targetRoll, 5.2, dt);
       inner.rotation.x = suspPitch;
       inner.rotation.z = suspRoll;
       const hit = body.consumeImpact?.() ?? 0;

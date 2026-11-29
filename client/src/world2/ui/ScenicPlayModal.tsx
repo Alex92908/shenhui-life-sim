@@ -23,6 +23,8 @@ export interface ScenicPlayModalProps {
   money: number;
   hasAnnualPass: boolean;
   snap: ScenicSnapshot;
+  /** When opened directly from a specific landmark card (e.g. OH Bay Ferris Wheel), jump straight to that attraction's ticket checkout! */
+  initialSpot?: ScenicTicketSpec | null;
   onClose: () => void;
   onBuyAnnualPass: () => void;
   onEnterAttraction: (spec: ScenicTicketSpec, useVip: boolean, receipt?: ScenicPaymentReceipt) => void;
@@ -44,22 +46,26 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
   money,
   hasAnnualPass,
   snap,
+  initialSpot,
   onClose,
   onBuyAnnualPass,
   onEnterAttraction,
   onLifeAction,
 }) => {
   const [useVip, setUseVip] = useState(false);
-  const [cityFilter, setCityFilter] = useState<WorldRegionId | "all">(regionId);
-  const [checkoutSpec, setCheckoutSpec] = useState<ScenicTicketSpec | null>(null);
-  const [payMethod, setPayMethod] = useState<ScenicPaymentMethod>("meituan");
+  const [cityFilter, setCityFilter] = useState<WorldRegionId | "all">(initialSpot && initialSpot.cityId !== "all" ? initialSpot.cityId : regionId);
+  const [checkoutSpec, setCheckoutSpec] = useState<ScenicTicketSpec | null>(initialSpot ?? null);
+  const [payMethod, setPayMethod] = useState<ScenicPaymentMethod>(hasAnnualPass ? "annual_pass" : "meituan");
   const [payState, setPayState] = useState<"idle" | "scanning" | "paid">("idle");
   const [verifyCode, setVerifyCode] = useState<string>("8842 9106 3357");
 
-  const filteredSpots =
+  const baseSpots =
     cityFilter === "all"
       ? ALL_GBA_SCENIC_SPOTS
       : ALL_GBA_SCENIC_SPOTS.filter((s) => s.cityId === cityFilter || s.cityId === "all");
+  const filteredSpots = initialSpot
+    ? [initialSpot, ...baseSpots.filter((s) => s.id !== initialSpot.id)]
+    : baseSpots;
 
   const openCheckoutOrEnter = (spec: ScenicTicketSpec) => {
     const isFree = spec.ticketPrice === 0;

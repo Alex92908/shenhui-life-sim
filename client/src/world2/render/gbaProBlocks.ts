@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
-import type { WorldRegionId } from "../cityData";
+import type { SliceRoad, WorldRegionId } from "../cityData";
+import { roadWidth } from "./roads";
 import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
 
 export interface ProBlockMeta {
@@ -39,6 +40,7 @@ export interface GbaProBlocksLayer {
     enabled: boolean,
     enabledRegions?: ReadonlySet<WorldRegionId> | null,
   ): void;
+  setRoadCorridors?(roads: readonly SliceRoad[], revision: number): void;
   hasActiveBlockNear(x: number, z: number): boolean;
   setNightFactor(night: number): void;
   dispose(): void;
@@ -62,6 +64,239 @@ export function loadProBlocksManifest(): Promise<ProBlocksManifest | null> {
 
 export function getProBlocksManifestSync(): ProBlocksManifest | null {
   return cachedManifestSync;
+}
+
+// Same parcel as BESPOKE_EXCLUSIONS / isBespokeLandmarkOccupied. The baked tiles
+// predate that box, so the shells are cut out when a tile loads.
+const WOW_PARK = { minX: 1880.9 - 330, maxX: 1880.9 + 330, minZ: 1349 - 335, maxZ: 1349 + 335 };
+
+function tileOverlapsWowPark(originX: number, originZ: number, cell: number): boolean {
+  const half = cell / 2;
+  return originX + half > WOW_PARK.minX && originX - half < WOW_PARK.maxX && originZ + half > WOW_PARK.minZ && originZ - half < WOW_PARK.maxZ;
+}
+
+function punchWowPark(root: THREE.Object3D): void {
+  const { minX, maxX, minZ, maxZ } = WOW_PARK;
+  root.updateWorldMatrix(true, true);
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    const geom = node.geometry;
+    const pos = geom.getAttribute("position");
+    if (!pos) return;
+    const e = node.matrixWorld.elements;
+    const inside = (vi: number) => {
+      const x = pos.getX(vi);
+      const y = pos.getY(vi);
+      const z = pos.getZ(vi);
+      const wx = e[0] * x + e[4] * y + e[8] * z + e[12];
+      const wz = e[2] * x + e[6] * y + e[10] * z + e[14];
+      return wx > minX && wx < maxX && wz > minZ && wz < maxZ;
+    };
+    const index = geom.getIndex();
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    const groups = geom.groups.length > 0 ? geom.groups.map((g: { start: number; count: number; materialIndex?: number }) => ({ ...g })) : [{ start: 0, count: index ? index.count : pos.count, materialIndex: 0 }];
+    const kept: number[] = [];
+    const nextGroups: { start: number; count: number; materialIndex?: number }[] = [];
+    for (const group of groups) {
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      const groupStart = kept.length;
+      for (let t = 0; t < triCount; t++) {
+        const a = triAt(startTri + t, 0);
+        const b = triAt(startTri + t, 1);
+        const c = triAt(startTri + t, 2);
+        if (inside(a) && inside(b) && inside(c)) continue;
+        kept.push(a, b, c);
+      }
+      const count = kept.length - groupStart;
+      if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
+    }
+    if (kept.length === (index ? index.count : pos.count)) return;
+    if (kept.length === 0) {
+      node.visible = false;
+      return;
+    }
+    geom.setIndex(kept);
+    geom.clearGroups();
+    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  });
+}
+
+const ARTERIAL_MOTOR_ROAD_RE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$/;
+const ROAD_GRID_CELL = 24;
+
+interface RoadSeg {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  halfW2: number;
+}
+
+interface RoadCorridorGrid {
+  revision: number;
+  cells: Map<string, RoadSeg[]>;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function buildRoadCorridorGrid(roads: readonly SliceRoad[], revision: number): RoadCorridorGrid {
+  const cells = new Map<string, RoadSeg[]>();
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i]!;
+    if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || !ARTERIAL_MOTOR_ROAD_RE.test(r.kind)) continue;
+    const halfW = roadWidth(r.kind, r.widthM) * 0.48;
+    const halfW2 = halfW * halfW;
+    const pts = r.points;
+    for (let j = 1; j < pts.length; j++) {
+      const [ax, az] = pts[j - 1]!;
+      const [bx, bz] = pts[j]!;
+      const sMinX = Math.min(ax, bx) - halfW;
+      const sMaxX = Math.max(ax, bx) + halfW;
+      const sMinZ = Math.min(az, bz) - halfW;
+      const sMaxZ = Math.max(az, bz) + halfW;
+      if (sMinX < minX) minX = sMinX;
+      if (sMaxX > maxX) maxX = sMaxX;
+      if (sMinZ < minZ) minZ = sMinZ;
+      if (sMaxZ > maxZ) maxZ = sMaxZ;
+      const seg: RoadSeg = { ax, az, bx, bz, halfW2 };
+      const gx0 = Math.floor(sMinX / ROAD_GRID_CELL);
+      const gx1 = Math.floor(sMaxX / ROAD_GRID_CELL);
+      const gz0 = Math.floor(sMinZ / ROAD_GRID_CELL);
+      const gz1 = Math.floor(sMaxZ / ROAD_GRID_CELL);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const k = `${gx},${gz}`;
+          let list = cells.get(k);
+          if (!list) {
+            list = [];
+            cells.set(k, list);
+          }
+          list.push(seg);
+        }
+      }
+    }
+  }
+  return { revision, cells, minX, maxX, minZ, maxZ };
+}
+
+function pointOnRoadCorridor(x: number, z: number, grid: RoadCorridorGrid): boolean {
+  if (x < grid.minX || x > grid.maxX || z < grid.minZ || z > grid.maxZ) return false;
+  const list = grid.cells.get(`${Math.floor(x / ROAD_GRID_CELL)},${Math.floor(z / ROAD_GRID_CELL)}`);
+  if (!list) return false;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i]!;
+    const dx = s.bx - s.ax;
+    const dz = s.bz - s.az;
+    const len2 = dx * dx + dz * dz;
+    const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0;
+    const px = s.ax + dx * t;
+    const pz = s.az + dz * t;
+    const ddx = x - px;
+    const ddz = z - pz;
+    if (ddx * ddx + ddz * ddz <= s.halfW2) return true;
+  }
+  return false;
+}
+
+function edgeCrossesRoadCorridor(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  grid: RoadCorridorGrid,
+): boolean {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const len = Math.hypot(dx, dz);
+  if (len <= 6.0) return false;
+  const steps = Math.min(24, Math.ceil(len / 5.0));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (pointOnRoadCorridor(x0 + dx * t, z0 + dz * t, grid)) return true;
+  }
+  return false;
+}
+
+/**
+ * Runtime road-corridor punch-out: removes ground-level (minY < 6m) Pro Block building
+ * triangles whose footprint or long wall edge overlaps active ground motor-road carriageways
+ * while preserving elevated skybridges (minY >= 6m). Runs once per loaded block (~1-3ms, zero per-frame cost).
+ */
+function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void {
+  if (!grid.cells.size) return;
+  root.updateWorldMatrix(true, true);
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    const geom = node.geometry;
+    const pos = geom.getAttribute("position");
+    if (!pos) return;
+    const e = node.matrixWorld.elements;
+    const index = geom.getIndex();
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    const groups = geom.groups.length > 0
+      ? geom.groups.map((g: { start: number; count: number; materialIndex?: number }) => ({ ...g }))
+      : [{ start: 0, count: index ? index.count : pos.count, materialIndex: 0 }];
+    const kept: number[] = [];
+    const nextGroups: { start: number; count: number; materialIndex?: number }[] = [];
+    let removedAny = false;
+    for (const group of groups) {
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      const groupStart = kept.length;
+      for (let t = 0; t < triCount; t++) {
+        const a = triAt(startTri + t, 0);
+        const b = triAt(startTri + t, 1);
+        const c = triAt(startTri + t, 2);
+        const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+        const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
+        const cx = pos.getX(c), cy = pos.getY(c), cz = pos.getZ(c);
+        const wya = e[1] * ax + e[5] * ay + e[9] * az + e[13];
+        const wyb = e[1] * bx + e[5] * by + e[9] * bz + e[13];
+        const wyc = e[1] * cx + e[5] * cy + e[9] * cz + e[13];
+        if (Math.min(wya, wyb, wyc) < 6.0) {
+          const wxa = e[0] * ax + e[4] * ay + e[8] * az + e[12];
+          const wza = e[2] * ax + e[6] * ay + e[10] * az + e[14];
+          const wxb = e[0] * bx + e[4] * by + e[8] * bz + e[12];
+          const wzb = e[2] * bx + e[6] * by + e[10] * bz + e[14];
+          const wxc = e[0] * cx + e[4] * cy + e[8] * cz + e[12];
+          const wzc = e[2] * cx + e[6] * cy + e[10] * cz + e[14];
+          const mcx = (wxa + wxb + wxc) / 3;
+          const mcz = (wza + wzb + wzc) / 3;
+          if (
+            pointOnRoadCorridor(mcx, mcz, grid) ||
+            (wya < 6.0 && pointOnRoadCorridor(wxa, wza, grid)) ||
+            (wyb < 6.0 && pointOnRoadCorridor(wxb, wzb, grid)) ||
+            (wyc < 6.0 && pointOnRoadCorridor(wxc, wzc, grid)) ||
+            edgeCrossesRoadCorridor(wxa, wza, wxb, wzb, grid) ||
+            edgeCrossesRoadCorridor(wxb, wzb, wxc, wzc, grid) ||
+            edgeCrossesRoadCorridor(wxc, wzc, wxa, wza, grid)
+          ) {
+            removedAny = true;
+            continue;
+          }
+        }
+        kept.push(a, b, c);
+      }
+      const count = kept.length - groupStart;
+      if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
+    }
+    if (!removedAny) return;
+    if (kept.length === 0) {
+      node.visible = false;
+      return;
+    }
+    geom.setIndex(kept);
+    geom.clearGroups();
+    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  });
 }
 
 function disposeObject3D(obj: THREE.Object3D, sharedTextures?: ReadonlySet<THREE.Texture>): void {
@@ -104,8 +339,10 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       loaded: boolean;
       loading: boolean;
       lastUsed: number;
+      punchedRoadRev: number;
     }
   >();
+  let roadGrid: RoadCorridorGrid | null = null;
 
   let cellSizeM = 2000;
   let disposed = false;
@@ -153,7 +390,20 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
     sharedAcgTextures.add(pack.roughnessMap);
   }
 
-  const applyNightToGroup = (group: THREE.Object3D) => {
+  // Regional architectural color harmony across all 11 GBA cities (subtle PBR albedo tinting
+  // on top of 2K ambientCG facade textures — zero extra VRAM, zero extra draw calls!)
+  const REGION_RESIDENTIAL_TINT: Partial<Record<WorldRegionId, number>> = {
+    mo: 0xfdf1df, // Macau Portuguese warm ochre-cream
+    hk: 0xf2f6fb, // Hong Kong crisp harbour pearl-silver
+    gz: 0xf9f3e8, // Guangzhou Lingnan warm sandstone
+    fs: 0xf7f2e7, // Foshan heritage limestone
+    jm: 0xf6efe3, // Jiangmen Diaolou warm plaster
+    zh: 0xf5f9fd, // Zhuhai coastal ivory
+    sz: 0xf6f9fc, // Shenzhen modern coastal white
+  };
+
+  const applyNightToGroup = (group: THREE.Object3D, region?: WorldRegionId) => {
+    const resTint = (region && REGION_RESIDENTIAL_TINT[region]) ?? 0xf7f8fa;
     group.traverse((node) => {
       if (!(node instanceof THREE.Mesh)) return;
       const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -162,24 +412,30 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         if (!std || !("emissive" in std)) continue;
         const name = (std.name || "").toLowerCase();
         const isRoof = name.includes("roof") || name.includes("cap") || name.includes("slab");
-        if (isRoof) continue;
+        if (isRoof) {
+          std.color.setHex(0x6c7785);
+          std.roughness = 0.72;
+          std.metalness = 0.10;
+          std.needsUpdate = true;
+          continue;
+        }
         const isEmerald = name.includes("emerald") || name.includes("comm") || name.includes("retail") || name.includes("mall") || name.includes("shop");
         const isGlass = !isEmerald && (name.includes("glass") || name.includes("curtain") || name.includes("window") || name.includes("office"));
         const pack = isEmerald ? acgPacks.commercial : isGlass ? acgPacks.office : acgPacks.residential;
         if (pack) {
           if (std.map && std.map !== pack.map) std.map.dispose();
           if (std.roughnessMap && std.roughnessMap !== pack.roughnessMap) std.roughnessMap.dispose();
-          std.color.setHex(0xffffff);
+          std.color.setHex(isGlass ? 0xeaf4ff : isEmerald ? 0xfbf4e8 : resTint);
           std.map = pack.map;
           std.normalMap = null;
           std.roughnessMap = pack.roughnessMap;
           std.metalnessMap = null;
           std.roughness = 1.0; // driven per-pixel by roughnessMap (glossy glass vs matte concrete mullions)
-          std.metalness = isGlass || isEmerald ? 0.42 : 0.14;
-          std.envMapIntensity = isGlass || isEmerald ? 1.45 : 0.85;
+          std.metalness = isGlass ? 0.48 : isEmerald ? 0.36 : 0.14;
+          std.envMapIntensity = isGlass ? 1.62 : isEmerald ? 1.38 : 0.92;
           std.needsUpdate = true;
         }
-        attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.25 : 0.92);
+        attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94);
       }
     });
   };
@@ -245,8 +501,13 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
               node.receiveShadow = false;
             }
           });
-          applyNightToGroup(gltf.scene);
+          applyNightToGroup(gltf.scene, next.meta.region);
           targetEntry.holder.add(gltf.scene);
+          if (tileOverlapsWowPark(next.meta.originX, next.meta.originZ, cellSizeM)) punchWowPark(targetEntry.holder);
+          if (roadGrid) {
+            punchRoadCorridors(targetEntry.holder, roadGrid);
+            targetEntry.punchedRoadRev = roadGrid.revision;
+          }
           targetEntry.loaded = true;
           evictIfNeeded();
           pumpQueue();
@@ -270,7 +531,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       holder.position.set(meta.originX, 0, meta.originZ);
       holder.visible = true;
       root.add(holder);
-      entry = { meta, holder, loaded: false, loading: false, lastUsed: tickSeq };
+      entry = { meta, holder, loaded: false, loading: false, lastUsed: tickSeq, punchedRoadRev: -1 };
       loadedEntries.set(key, entry);
     }
     entry.holder.visible = true;
@@ -330,6 +591,33 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         }
       }
       evictIfNeeded();
+    },
+    setRoadCorridors(roads: readonly SliceRoad[], revision: number) {
+      if (roadGrid && roadGrid.revision === revision) return;
+      roadGrid = buildRoadCorridorGrid(roads, revision);
+      // Punch at most 1 already-loaded visible block per frame via rAF so crossing a tile
+      // boundary NEVER causes a synchronous multi-block driving stutter!
+      const pendingBlocks: Array<{ holder: THREE.Group; punchedRoadRev: number }> = [];
+      for (const entry of loadedEntries.values()) {
+        if (!entry.loaded || !entry.holder.visible || entry.punchedRoadRev === revision) continue;
+        pendingBlocks.push(entry);
+      }
+      if (!pendingBlocks.length) return;
+      const gridSnapshot = roadGrid;
+      const runOne = () => {
+        if (disposed || roadGrid !== gridSnapshot) return;
+        const next = pendingBlocks.shift();
+        if (!next) return;
+        if (next.holder.visible && next.punchedRoadRev !== revision) {
+          punchRoadCorridors(next.holder, gridSnapshot);
+          next.punchedRoadRev = revision;
+        }
+        if (pendingBlocks.length && typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(runOne);
+        }
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(runOne);
+      else while (pendingBlocks.length) runOne();
     },
     hasActiveBlockNear(x: number, z: number): boolean {
       if (!root.visible || !manifestLoaded) return false;

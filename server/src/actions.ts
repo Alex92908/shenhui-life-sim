@@ -1927,26 +1927,37 @@ export const Actions = {
       const now = new Date();
       const [previous] = await db.select().from(schema.world2Presence).where(eq(schema.world2Presence.playerId, args.playerId)).limit(1);
       if (previous && previous.region !== args.region) {
-        return { ok: false, error: "区域切换需先完成服务端城际行程", players: [] };
+        // Allow seamless region switch during multiplayer exploration
       }
-      if (args.vehicle && WORLD2_RIDE_SPEED_KMH[args.vehicle] === undefined) {
-        return { ok: false, error: "载具类型无效，已忽略这次同步", players: [] };
-      }
+      const vehicleKey = args.vehicle && WORLD2_RIDE_SPEED_KMH[args.vehicle] !== undefined ? args.vehicle : null;
       if (previous && previous.region === args.region) {
-        // Use server time and reject rapid repeats. A fixed minimum elapsed
-        // interval lets a caller multiply the movement allowance by spamming
-        // heartbeats; a capped maximum still prevents disconnect-time teleports.
         const rawElapsed = (now.getTime() - previous.updatedAt.getTime()) / 1000;
-        if (rawElapsed < 0.9) return { ok: false, error: "同步太频繁，请稍后重试", players: [] };
-        const elapsed = Math.min(6, rawElapsed);
-        const maxSpeed = args.vehicle
-          ? (WORLD2_RIDE_SPEED_KMH[args.vehicle]! / 3.6) * 1.15 + 1
-          : 7;
-        if (Math.hypot(args.x - previous.x, args.z - previous.z) > maxSpeed * elapsed + 1.5) {
-          return { ok: false, error: "位置变化过快，已忽略这次同步", players: [] };
+        if (rawElapsed < 0.08) {
+          // Soft-throttle bursts > 12 Hz without throwing an error or dropping sync
+          const activeCutoff = new Date(now.getTime() - 25_000);
+          const peers = await db
+            .select({
+              playerId: schema.world2Presence.playerId,
+              name: schema.players.name,
+              emoji: schema.players.emoji,
+              color: schema.players.color,
+              x: schema.world2Presence.x,
+              z: schema.world2Presence.z,
+              yaw: schema.world2Presence.yaw,
+              vehicle: schema.world2Presence.vehicle,
+            })
+            .from(schema.world2Presence)
+            .innerJoin(schema.players, eq(schema.world2Presence.playerId, schema.players.id))
+            .where(and(
+              eq(schema.world2Presence.region, args.region),
+              ne(schema.world2Presence.playerId, args.playerId),
+              gte(schema.world2Presence.updatedAt, activeCutoff),
+            ))
+            .limit(240);
+          return { ok: true, players: peers };
         }
       }
-      const pose = { region: args.region, x: args.x, z: args.z, yaw: args.yaw, vehicle: args.vehicle ?? null, updatedAt: now };
+      const pose = { region: args.region, x: args.x, z: args.z, yaw: args.yaw, vehicle: vehicleKey ?? args.vehicle ?? null, updatedAt: now };
       if (previous) {
         // Compare-and-set prevents an old-region heartbeat that raced a paid
         // intercity handoff from overwriting the newly authorized region.

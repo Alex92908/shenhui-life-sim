@@ -124,6 +124,10 @@ export function createPets(scene: THREE.Scene, nav: PetNav, spawn: Vec3Like, sav
     update(dt, playerPosition) {
       clock += dt;
       for (const pet of pets) {
+        const nearPlayer = !playerPosition ||
+          (playerPosition.x - pet.position.x) ** 2 + (playerPosition.z - pet.position.z) ** 2 <= 85 * 85;
+        pet.group.visible = nearPlayer;
+        if (!nearPlayer) continue;
         const isBeingPetted = clock < pet.petUntil;
         if (!isBeingPetted) {
           if (!pet.target) {

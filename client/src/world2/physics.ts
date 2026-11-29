@@ -548,6 +548,8 @@ export interface VehicleBody {
   setParked(parked: boolean): void;
   configure(spec: VehicleSpec): void;
   place(x: number, z: number, heading: number, floorY?: number): void;
+  /** Smoothly elevate the vehicle onto a ramp/bridge deck without zeroing forward speed. */
+  liftToFloor(floorY: number): void;
 }
 
 /** Heading (0 = +x east, + toward +z south) to a Y-axis quaternion.
@@ -670,6 +672,17 @@ export function createVehicle(
     previousRenderHeading = currentRenderHeading = heading;
   }
 
+  function liftToFloor(floorY: number): void {
+    const p = body.translation();
+    const targetY = floorY + spec.height / 2;
+    if (p.y >= targetY) return;
+    body.setTranslation({ x: p.x, y: targetY, z: p.z }, true);
+    const v = body.linvel();
+    if (v.y < 0) body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    currentRenderPosition = { x: p.x, y: targetY, z: p.z };
+    previousRenderPosition = { x: previousRenderPosition.x, y: targetY, z: previousRenderPosition.z };
+  }
+
   function forward(): { x: number; z: number } {
     return { x: Math.cos(currentHeading), z: Math.sin(currentHeading) };
   }
@@ -772,6 +785,7 @@ export function createVehicle(
     },
     configure,
     place,
+    liftToFloor,
     setParked(next) {
       if (next === parked) return;
       parked = next;

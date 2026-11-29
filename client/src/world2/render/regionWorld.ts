@@ -190,7 +190,7 @@ if (uUseCoverage) {
     if (cell.buildings.length) {
       type Batch = { vertices: number[]; normals: number[]; colors: number[]; uv: number[] };
       const batches = new Map<string, Batch>();
-      const bucketSize = 512;
+      const bucketSize = 4096;
       let buildingCount = 0;
       const normal = new THREE.Vector3();
       const vertex = (batch: Batch, x: number, y: number, z: number, c: THREE.Color, u = 0.04, v = 0.03) => {

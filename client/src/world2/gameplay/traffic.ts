@@ -7,6 +7,8 @@ import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideCont
 import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from "./vehicleRig";
 import { DETAILED_SEDAN_URL, finishSedan } from "./sedanFinish";
 import { roadLaneCount, roadWidth } from "../render/roads";
+import { isInsideWowReplicaPark } from "../render/gbaBuildingKit";
+import { isInsideTicketedScenicPark } from "../render/gbaScenicParks";
 
 type TrafficVehicleId = "sedan" | "taxi" | "robotaxi" | "van" | "delivery" | "truck" | "heavytruck" | "motorcycle" | "bus" | "bicycle" | "ebike";
 const TRAFFIC_ROSTER: TrafficVehicleId[] = [
@@ -59,7 +61,7 @@ interface Route {
 function makeRoute(road: SliceRoad): Route | null {
   if ((road.layer ?? 0) !== 0 || road.bridge) return null;
   const points = road.oneway === -1 ? [...road.points].reverse() : road.points;
-  if (points.length < 2 || /footway|pedestrian|path|steps|cycleway|bridleway/i.test(road.kind)) return null;
+  if (points.length < 2 || /footway|pedestrian|path|steps|cycleway|bridleway|service|track/i.test(road.kind)) return null;
   const cumulative = [0];
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1]!;
@@ -98,7 +100,7 @@ function* createRouteGraphSteps(roads: SliceRoad[]): Generator<void, { direction
   const roadAtNode = new Map<string, string>();
   const junctionNodes = new Set<string>();
   for (const road of roads) {
-    if ((road.layer ?? 0) === 0 && !road.bridge && !/footway|pedestrian|path|steps|cycleway|bridleway/i.test(road.kind)) {
+    if ((road.layer ?? 0) === 0 && !road.bridge && !/footway|pedestrian|path|steps|cycleway|bridleway|service|track/i.test(road.kind)) {
       for (const [x, z] of road.points) {
         const key = nodeKey(x, z);
         const neighbor = roadAtNode.get(key);
@@ -805,7 +807,8 @@ export function createTraffic(
         if (!route) continue;
         const p = pointOnRoute(route, actor.distance, laneFor(route, actor.cycle));
         const blend = 1 - THREE.MathUtils.smoothstep(actor.distance, 0, 5);
-        actor.group.position.set(p.x + actor.connector.x * blend, 0, p.z + actor.connector.y * blend);
+        const roadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
+        actor.group.position.set(p.x + actor.connector.x * blend, roadY, p.z + actor.connector.y * blend);
         const yawDelta = actor.turnFromYaw === null ? 0 : Math.atan2(Math.sin(actor.turnFromYaw - p.yaw), Math.cos(actor.turnFromYaw - p.yaw));
         actor.group.rotation.y = p.yaw + yawDelta * blend;
         const distanceSquared = focus
@@ -854,7 +857,8 @@ export function createTraffic(
                 actor.distance = previousDistance;
                 actor.turnFromYaw = previousTurn;
                 actor.connector.set(cx, cz);
-                actor.group.position.set(previousX, 0, previousZ);
+                const prevRoadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
+                actor.group.position.set(previousX, prevRoadY, previousZ);
                 actor.group.rotation.y = previousYaw;
               }
             } else {
@@ -864,6 +868,16 @@ export function createTraffic(
               show = false;
             }
           }
+        }
+        if (isInsideWowReplicaPark(actor.group.position.x, actor.group.position.z)) {
+          show = false;
+          actor.distance = Math.min(route.length, actor.distance + 24);
+        }
+        if (
+          (actor.modelId === "ebike" || actor.modelId === "delivery") &&
+          isInsideTicketedScenicPark(pose.x, pose.z)
+        ) {
+          show = false;
         }
         actor.group.visible = show;
         if (actor.nightLights) actor.nightLights.visible = show && isNight;
@@ -937,6 +951,7 @@ export function createTraffic(
      */
     getAutopilotPerception(pos: { x: number; z: number }, heading: number): {
       redLightDist: number | null;
+      redLightRemainingSec: number | null;
       leadVehicleDist: number | null;
       leadVehicleSpeedKmh: number;
       leadVehicleLateral: number;
@@ -950,6 +965,7 @@ export function createTraffic(
       const yaw = Math.atan2(fwdX, fwdZ);
 
       let redLightDist: number | null = null;
+      let redLightRemainingSec: number | null = null;
       const phase = elapsed % 12;
       for (const signal of activeSignals) {
         const dx = signal.x - pos.x;
@@ -961,6 +977,8 @@ export function createTraffic(
         const green = axis === 0 ? phase < 4.8 : phase >= 6 && phase < 10.8;
         if (!green && (redLightDist === null || forward < redLightDist)) {
           redLightDist = forward;
+          const rem = axis === 0 ? 12 - phase : (phase < 6 ? 6 - phase : 18 - phase);
+          redLightRemainingSec = Math.max(1, Math.ceil(rem));
         }
       }
 
@@ -998,6 +1016,7 @@ export function createTraffic(
 
       return {
         redLightDist,
+        redLightRemainingSec,
         leadVehicleDist,
         leadVehicleSpeedKmh,
         leadVehicleLateral,

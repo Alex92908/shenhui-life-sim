@@ -34,8 +34,7 @@ export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
         borderRadius: 999,
         background: "rgba(8,13,20,0.8)",
         border: "1px solid rgba(255,255,255,0.16)",
-        backdropFilter: "blur(10px)",
-      }}
+        }}
     >
       <span
         style={{

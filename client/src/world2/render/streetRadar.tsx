@@ -21,12 +21,14 @@ import { COAST, METRO_STOPS, SHENZHEN_PLACES } from "../data/shenzhenWide";
 import { livePose, miniToEnu, radarOffset } from "../gameplay/miniFrame";
 import { GBA_LANDMARK_SITES, type GbaLandmarkSite } from "./gbaLandmarks";
 
-const RANGE_M = 118;
+const RANGE_M = 185;
 const SIZE = 256;
 const REDRAW_INTERVAL_MS = 1000 / 15;
 const MARKS = SHENZHEN_PLACES.filter((place) => place.shape);
 
-const SKIP_KIND = new Set(["footway", "path", "steps", "corridor", "cycleway"]);
+const FOOT_KIND = new Set(["footway", "pedestrian", "path", "steps", "corridor", "cycleway"]);
+const radarFallbackTiles = new Map<string, SliceCity | null>();
+const radarLoadingTiles = new Set<string>();
 
 let legacyRoads: [number, number, number, number][] | null = null;
 type Bounds = { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -78,6 +80,7 @@ export function StreetRadar({
     let lastDrawAt = -Infinity;
     let cell = "";
     let lastRoads: SliceRoad[] | undefined, lastBuildings: SliceBuilding[] | undefined;
+    let lastFallbackCount = -1;
     let roads: SliceRoad[] = [],
       buildings: SliceBuilding[] = [];
     const draw = (now: number) => {
@@ -91,23 +94,53 @@ export function StreetRadar({
       const gx = Math.floor(here.x / 64),
         gz = Math.floor(here.z / 64);
       const key = gx + "," + gz;
-      if (key !== cell || lastRoads !== streamedCity?.roads || lastBuildings !== streamedCity?.buildings) {
+      if (
+        key !== cell ||
+        lastRoads !== streamedCity?.roads ||
+        lastBuildings !== streamedCity?.buildings ||
+        lastFallbackCount !== radarFallbackTiles.size
+      ) {
         cell = key;
         lastRoads = streamedCity?.roads;
         lastBuildings = streamedCity?.buildings;
+        lastFallbackCount = radarFallbackTiles.size;
         const pad = RANGE_M * 1.6;
         const overlaps = (b: Bounds) =>
           b.maxX >= gx * 64 - pad &&
           b.minX <= (gx + 1) * 64 + pad &&
           b.maxZ >= gz * 64 - pad &&
           b.minZ <= (gz + 1) * 64 + pad;
-        roads = (lastRoads ?? []).filter((road) => {
-          if (SKIP_KIND.has(road.kind)) return false;
+        const srcRoads: SliceRoad[] = [...(lastRoads ?? [])];
+        const srcBuildings: SliceBuilding[] = [...(lastBuildings ?? [])];
+        // Pull nearby explorationAtlas 2km map tiles as fallback so minimap ALWAYS has roads & buildings
+        // in all 11 GBA cities even immediately after teleporting before full-detail tiles finish!
+        const tx0 = Math.floor((here.x - pad) / 2000), tx1 = Math.floor((here.x + pad) / 2000);
+        const tz0 = Math.floor((here.z - pad) / 2000), tz1 = Math.floor((here.z + pad) / 2000);
+        for (let tx = tx0; tx <= tx1; tx++) {
+          for (let tz = tz0; tz <= tz1; tz++) {
+            const tk = `${tx},${tz}`;
+            const cached = radarFallbackTiles.get(tk);
+            if (cached) {
+              if (srcRoads.length === 0) srcRoads.push(...cached.roads);
+              if (srcBuildings.length === 0) srcBuildings.push(...cached.buildings);
+            } else if (cached === undefined && !radarLoadingTiles.has(tk)) {
+              radarLoadingTiles.add(tk);
+              void loadMapTile(tk).then((tile) => {
+                radarLoadingTiles.delete(tk);
+                radarFallbackTiles.set(tk, tile);
+              }).catch(() => {
+                radarLoadingTiles.delete(tk);
+                radarFallbackTiles.set(tk, null);
+              });
+            }
+          }
+        }
+        roads = srcRoads.filter((road) => {
           const b = roadBounds.get(road) ?? bounds(road.points);
           roadBounds.set(road, b);
           return overlaps(b);
         });
-        buildings = (lastBuildings ?? []).filter((building) => {
+        buildings = srcBuildings.filter((building) => {
           const b = buildingBounds.get(building) ?? bounds(building.footprint);
           buildingBounds.set(building, b);
           return overlaps(b);
@@ -146,12 +179,26 @@ export function StreetRadar({
       }
 
       g.lineCap = "round";
-      g.strokeStyle = "rgba(225, 236, 242, 0.92)";
       const inTile = roads.length > 0;
       if (inTile) {
+        // Draw park/plaza walkways subtly first, then crisp white motor roads on top
+        g.strokeStyle = "rgba(168, 192, 208, 0.45)";
+        g.lineWidth = 1.6;
         for (const road of roads) {
+          if (!FOOT_KIND.has(road.kind)) continue;
+          g.beginPath();
+          road.points.forEach(([x, z], index) => {
+            const p = project(x, z);
+            if (index) g.lineTo(p.x, p.y);
+            else g.moveTo(p.x, p.y);
+          });
+          g.stroke();
+        }
+        g.strokeStyle = "rgba(225, 236, 242, 0.94)";
+        for (const road of roads) {
+          if (FOOT_KIND.has(road.kind)) continue;
           const wide = road.kind === "primary" || road.kind === "trunk" || road.kind === "motorway";
-          g.lineWidth = wide ? 5.2 : road.kind === "residential" || road.kind === "service" ? 2.4 : 3.6;
+          g.lineWidth = wide ? 4.8 : road.kind === "residential" || road.kind === "service" ? 2.2 : 3.4;
           g.beginPath();
           road.points.forEach(([x, z], index) => {
             const p = project(x, z);
@@ -161,6 +208,7 @@ export function StreetRadar({
           g.stroke();
         }
       } else {
+        g.strokeStyle = "rgba(225, 236, 242, 0.92)";
         g.lineWidth = 3;
         for (const [x1, z1, x2, z2] of cityRoads()) {
           if (!near(x1, z1, 40) && !near(x2, z2, 40)) continue;
@@ -198,13 +246,52 @@ export function StreetRadar({
         g.fillStyle = "#3ddc97";
         g.fillRect(p.x - 3.5, p.y - 3.5, 7, 7);
       }
-      for (const place of [...MARKS, ...GBA_LANDMARK_SITES]) {
-        if (!near(place.x, place.z)) continue;
+
+      // Draw crisp pins + smart non-overlapping labels on minimap for scenic spots & named outside buildings
+      const miniPlaced: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+      const tryDrawMiniLabel = (text: string, px: number, py: number, color: string) => {
+        if (px < 26 || px > SIZE - 26 || py < 24 || py > SIZE - 20) return;
+        const short = text.length > 7 ? `${text.slice(0, 6)}…` : text;
+        g.font = "700 13px 'PingFang SC', system-ui, sans-serif";
+        g.textAlign = "center";
+        g.textBaseline = "bottom";
+        const tw = g.measureText(short).width;
+        const box = { x0: px - tw * 0.5 - 3, y0: py - 18, x1: px + tw * 0.5 + 3, y1: py - 3 };
+        for (const b of miniPlaced) {
+          if (box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0) return;
+        }
+        miniPlaced.push(box);
+        g.strokeStyle = "rgba(10, 18, 26, 0.92)";
+        g.lineWidth = 3.2;
+        g.strokeText(short, px, py - 6);
+        g.fillStyle = color;
+        g.fillText(short, px, py - 6);
+      };
+
+      const nearPlaces = [...MARKS, ...GBA_LANDMARK_SITES]
+        .filter((place) => near(place.x, place.z))
+        .sort((a, b) => Math.hypot(a.x - here.x, a.z - here.z) - Math.hypot(b.x - here.x, b.z - here.z));
+      for (const place of nearPlaces) {
         const p = project(place.x, place.z);
         g.fillStyle = "#f0c14a";
         g.beginPath();
-        g.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        g.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
         g.fill();
+        const shortName = place.name.startsWith("世界之窗") && place.name.length > 4 ? place.name.slice(4) : place.name;
+        tryDrawMiniLabel(shortName, p.x, p.y, "#fde68a");
+      }
+
+      // Named outside buildings on minimap
+      for (const building of buildings) {
+        const raw = (building.name ?? "").trim();
+        if (!raw || raw.length < 2 || /^[0-9A-Za-z#-]{1,2}$/.test(raw)) continue;
+        const b = buildingBounds.get(building);
+        if (!b) continue;
+        const bx = (b.minX + b.maxX) * 0.5;
+        const bz = (b.minZ + b.maxZ) * 0.5;
+        if (!near(bx, bz, -8)) continue;
+        const p = project(bx, bz);
+        tryDrawMiniLabel(raw, p.x, p.y + 4, "#bae6fd");
       }
 
       if (route.length > 1) {
@@ -215,9 +302,24 @@ export function StreetRadar({
           else g.moveTo(p.x, p.y);
         });
         g.lineJoin = "round";
-        g.lineWidth = 6;
-        g.strokeStyle = "#48cae4";
+        g.lineWidth = 8.5;
+        g.strokeStyle = "rgba(8, 47, 73, 0.85)";
         g.stroke();
+        g.lineWidth = 5;
+        g.strokeStyle = "#38bdf8";
+        g.stroke();
+      } else if (waypoint) {
+        // Fallback bearing line while road route is still computing or target is off-road
+        const wp = project(waypoint.x, waypoint.z);
+        g.save();
+        g.setLineDash([6, 6]);
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(wp.x, wp.y);
+        g.lineWidth = 3.2;
+        g.strokeStyle = "rgba(56, 189, 248, 0.78)";
+        g.stroke();
+        g.restore();
       }
       if (waypoint) {
         const point = project(waypoint.x, waypoint.z);
@@ -596,28 +698,54 @@ export function StreetDetailMap({
         }
       }
 
-      // 7. GBA Cultural & Skyline Landmarks (always visible on the map at every zoom level!)
-      for (const site of GBA_LANDMARK_SITES) {
+      // 7. GBA Cultural & Skyline Landmarks (smart zoom-aware anti-overlap so every scenic spot is readable!)
+      const placedLandmarkBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+      const sortedLandmarks = [...GBA_LANDMARK_SITES].sort((a, b) => {
+        const aWow = a.id.startsWith("gba-pack-sz-wow-") ? 1 : 0;
+        const bWow = b.id.startsWith("gba-pack-sz-wow-") ? 1 : 0;
+        if (aWow !== bWow) return aWow - bWow;
+        return (b.height ?? 0) - (a.height ?? 0);
+      });
+      for (const site of sortedLandmarks) {
         const lx = xAt(site.x);
         const lz = yAt(site.z);
         if (lx < -40 || lx > width + 40 || lz < -40 || lz > height + 40) continue;
         const isCurrentRegion = site.region === region;
+        const isWow = site.id.startsWith("gba-pack-sz-wow-");
         g.fillStyle = isCurrentRegion ? "#f6c945" : "rgba(246, 201, 69, 0.45)";
         g.strokeStyle = "#111d27";
-        g.lineWidth = 2.2;
+        g.lineWidth = 2;
         g.beginPath();
-        g.arc(lx, lz, isCurrentRegion ? 5.5 : 3.8, 0, Math.PI * 2);
+        g.arc(lx, lz, isWow ? (scale >= 0.45 ? 4.5 : 3.0) : (isCurrentRegion ? 5.5 : 3.8), 0, Math.PI * 2);
         g.fill();
         g.stroke();
 
         if (isCurrentRegion || scale >= 0.012) {
-          g.font = isCurrentRegion ? "800 12px system-ui, sans-serif" : "600 11px system-ui, sans-serif";
+          const shortName = isWow && site.name.startsWith("世界之窗") && site.name.length > 4
+            ? site.name.slice(4)
+            : site.name;
+          const label = `★ ${shortName}`;
+          g.font = isWow
+            ? (scale >= 0.55 ? "700 11px system-ui, sans-serif" : "600 10px system-ui, sans-serif")
+            : (isCurrentRegion ? "800 12px system-ui, sans-serif" : "600 11px system-ui, sans-serif");
           g.textAlign = "center";
-          g.strokeStyle = "#0e1720";
-          g.lineWidth = 3.5;
-          g.strokeText(`★ ${site.name}`, lx, lz - 11);
-          g.fillStyle = isCurrentRegion ? "#ffe484" : "rgba(255, 228, 132, 0.72)";
-          g.fillText(`★ ${site.name}`, lx, lz - 11);
+          const tw = g.measureText(label).width;
+          const box = { x0: lx - tw * 0.5 - 3, y0: lz - 22, x1: lx + tw * 0.5 + 3, y1: lz - 6 };
+          let overlaps = false;
+          for (const p of placedLandmarkBoxes) {
+            if (box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (!overlaps) {
+            placedLandmarkBoxes.push(box);
+            g.strokeStyle = "#0e1720";
+            g.lineWidth = 3.2;
+            g.strokeText(label, lx, lz - 10);
+            g.fillStyle = isCurrentRegion ? "#ffe484" : "rgba(255, 228, 132, 0.72)";
+            g.fillText(label, lx, lz - 10);
+          }
         }
       }
 
@@ -785,7 +913,6 @@ export function StreetDetailMap({
           borderRadius: 14,
           background: "rgba(13, 23, 33, 0.88)",
           border: "1px solid rgba(255,255,255,0.16)",
-          backdropFilter: "blur(8px)",
           color: "#ecf3f8",
         }}
       >

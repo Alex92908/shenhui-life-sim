@@ -26,6 +26,7 @@ import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideCont
 import { createGLTFLoader } from "./modelLoader";
 import type { SliceFixture, SliceRoad } from "../cityData";
 import { isElevatedRoad, roadWidth, sidewalkWidth } from "../render/roads";
+import { isInsideTicketedScenicPark } from "../render/gbaScenicParks";
 
 export type NpcRole = "commuter" | "guard" | "shopkeeper" | "wanderer" | "courier";
 
@@ -382,37 +383,110 @@ function hashName(name: string): number {
   return Math.abs(h);
 }
 
-/** Attach crisp, low-draw-call PBR street accessories & silhouette diversity
- *  (8 distinct GBA street archetypes: tech coder, Central executive ponytail/tote,
- *  streetwear cap/sunglasses, security guard peaked cap, engineer hi-vis vest + hard hat,
- *  Cantonese tea-goer bucket hat, student headphones + backpack) so NPCs never look like clones. */
+const DYNAMIC_OUTFIT_PALETTE = [
+  0xf8fafc, 0xf43f5e, 0x10b981, 0xf59e0b, 0x3b82f6, 0x8b5cf6, 0xec4899, 0x14b8a6,
+  0xea580c, 0x84cc16, 0x06b6d4, 0x6366f1, 0xd97706, 0xbe123c, 0x334155, 0xe2d5c3,
+];
+const DYNAMIC_SHOE_PALETTE = [0xf8fafc, 0x18181b, 0x7c2d12, 0x1e3a8a, 0x991b1b, 0x475569];
+const DYNAMIC_HAIR_PALETTE = [0x141414, 0x3b2417, 0x6e4228, 0x9a6b3e, 0x262b38, 0x5c2323, 0x8a8a90, 0x2c1c12];
+
+function attachHueShift(mat: THREE.MeshStandardMaterial, hueShiftRad: number, satScale: number, valScale: number): void {
+  mat.customProgramCacheKey = () => `npc-hue-${Math.round(hueShiftRad * 100)}-${Math.round(satScale * 10)}-${Math.round(valScale * 10)}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNpcHue = { value: hueShiftRad };
+    shader.uniforms.uNpcSat = { value: satScale };
+    shader.uniforms.uNpcVal = { value: valScale };
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+uniform float uNpcHue;
+uniform float uNpcSat;
+uniform float uNpcVal;
+vec3 npcShiftHsv(vec3 c, float dh, float ds, float dv) {
+  float cosA = cos(dh), sinA = sin(dh);
+  vec3 k = vec3(0.57735);
+  vec3 rot = c * cosA + cross(k, c) * sinA + k * dot(k, c) * (1.0 - cosA);
+  float luma = dot(rot, vec3(0.299, 0.587, 0.114));
+  vec3 sat = mix(vec3(luma), rot, ds);
+  return clamp(sat * dv, 0.0, 1.0);
+}`,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+  diffuseColor.rgb = npcShiftHsv(diffuseColor.rgb, uNpcHue, uNpcSat, uNpcVal);`,
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+/** Attach crisp, low-draw-call PBR street accessories & dynamic outfit/hair/silhouette diversity
+ *  across all 3 GLB rigs (remy, athletic_man, npc_boss) so street NPCs never look like clones. */
 function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gender: "male" | "female" = "male"): void {
   const head = actorGroup.getObjectByName("mixamorig:Head") ?? actorGroup.getObjectByName("Head");
   const spine = actorGroup.getObjectByName("mixamorig:Spine2") ?? actorGroup.getObjectByName("Spine2");
   const archetype = seed % 8;
-  const accentColor = STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]!;
-  const hairCol = STREET_HAIR_PALETTE[(seed >> 11) % STREET_HAIR_PALETTE.length]!;
+  const accentColor = DYNAMIC_OUTFIT_PALETTE[seed % DYNAMIC_OUTFIT_PALETTE.length]!;
+  const hairCol = DYNAMIC_HAIR_PALETTE[(seed >> 11) % DYNAMIC_HAIR_PALETTE.length]!;
+  const shoeCol = DYNAMIC_SHOE_PALETTE[(seed >> 7) % DYNAMIC_SHOE_PALETTE.length]!;
 
-  // Stronger vivid clothing tint so crowd outfits stand out clearly from the player protagonist
+  // Dynamic GPU outfit/hair/shoe variation + hue-shift for baked multi-material GLBs (athletic_man & npc_boss)
   const outfitColor = new THREE.Color(accentColor);
   const pantsColor = new THREE.Color(STREET_PANTS_PALETTE[(seed >> 3) % STREET_PANTS_PALETTE.length]!);
+  const hairColor = new THREE.Color(hairCol);
+  const shoeColor = new THREE.Color(shoeCol);
+  const hueRad = ((seed % 12) / 12) * Math.PI * 2;
+  const satScale = 0.72 + ((seed >> 4) % 5) * 0.16;
+  const valScale = 0.78 + ((seed >> 6) % 5) * 0.12;
+  let hasSculptedHair = false;
+
   actorGroup.traverse((child) => {
     if (!(child instanceof THREE.Mesh)) return;
-    const mats = Array.isArray(child.material) ? child.material : [child.material];
-    for (const m of mats) {
-      const std = m as THREE.MeshStandardMaterial;
-      if (!std || !("color" in std)) continue;
-      const n = (std.name || child.name || "").toLowerCase();
-      if (/(top|shirt|torso|body|jacket|hoodie|sweater|cloth)/i.test(n)) {
-        std.color.lerp(outfitColor, 0.72);
-      } else if (/(bottom|pant|jean|trouser|short|leg)/i.test(n)) {
-        std.color.lerp(pantsColor, 0.65);
-      }
+    const childLower = (child.name || "").toLowerCase();
+    // Randomly toggle glasses on npc_boss.glb so half wear glasses and half don't
+    if (childLower.includes("glasses")) {
+      child.visible = (seed % 2) === 0;
+      return;
     }
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    const clonedMats = mats.map((m) => {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std || !("color" in std)) return m;
+      const n = (std.name || child.name || "").toLowerCase();
+      if (/hair/.test(n)) hasSculptedHair = true;
+      if (/(top|shirt|torso|jacket|hoodie|sweater|cloth|outfit|avaturn_look)/i.test(n)) {
+        const c = std.clone();
+        if (/(outfit|avaturn_look)/i.test(n) && c.map) {
+          // Baked denim/suit texture: real GPU hue-shift transforms 1 outfit into 12+ distinct styles!
+          attachHueShift(c, hueRad, satScale, valScale);
+        } else {
+          c.color.lerp(outfitColor, 0.78);
+        }
+        return c;
+      }
+      if (/(bottom|pant|jean|trouser|short)/i.test(n)) {
+        const c = std.clone();
+        c.color.lerp(pantsColor, 0.75);
+        return c;
+      }
+      if (/hair/i.test(n)) {
+        const c = std.clone();
+        c.color.lerp(hairColor, 0.68);
+        return c;
+      }
+      if (/shoe|boot/i.test(n)) {
+        const c = std.clone();
+        c.color.lerp(shoeColor, 0.75);
+        return c;
+      }
+      return m;
+    });
+    child.material = Array.isArray(child.material) ? clonedMats : clonedMats[0]!;
   });
 
-  // Female / long-hair silhouette (ponytail or high bun)
-  if (head && (gender === "female" || archetype === 1)) {
+  // Only attach primitive ponytail/bun on rigs that don't already have sculpted long hair (never on athletic_man.glb!)
+  if (head && !hasSculptedHair && (gender === "female" || archetype === 1)) {
     const hairMat = new THREE.MeshStandardMaterial({ color: hairCol, roughness: 0.78 });
     if (seed % 2 === 0) {
       const pony = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.22, 6, 10), hairMat);
@@ -507,17 +581,18 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
     const vest = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.42, 0.23), vestMat);
     vest.position.set(0, 0.02, 0);
     spine.add(vest);
-  } else if (spine && (archetype === 0 || archetype === 6 || archetype === 7)) {
-    // Commuter backpack (varied colors)
+  } else if (spine && (archetype === 0 || archetype === 6)) {
+    // Sleek commuter backpack (varied neutral/accent colors, only on ~25% of pedestrians)
+    const packPalette = [0x1e2530, 0x334155, 0x0f766e, 0x4b5563, 0x78350f, 0x1e3a5f];
     const packMat = new THREE.MeshStandardMaterial({
-      color: archetype === 0 ? 0x1e2530 : archetype === 6 ? 0x991b1b : 0x0f766e,
+      color: packPalette[(seed >> 2) % packPalette.length]!,
       roughness: 0.72,
       metalness: 0.08,
     });
-    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.13), packMat);
-    pack.position.set(0, 0.04, -0.155);
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.30, 0.11), packMat);
+    pack.position.set(0, 0.04, -0.145);
     spine.add(pack);
-  } else if (spine && archetype === 1) {
+  } else if (spine && archetype === 1 && gender === "male") {
     // Executive crossbody tote bag
     const toteMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.48, metalness: 0.15 });
     const tote = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.24), toteMat);
@@ -536,18 +611,29 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
 
   const rigs = opts.rigs && opts.rigs.length > 0 ? opts.rigs : [opts.rig];
   const femaleRig = rigs.find((r) => r.variant === "athletic_man" || r.variant === "michelle");
-  const maleRig = rigs.find((r) => r.variant !== "athletic_man" && r.variant !== "michelle") ?? rigs[0]!;
+  const bossRig = rigs.find((r) => r.variant === "npc_boss");
+  const maleRig = rigs.find((r) => r.variant === "remy") ?? rigs.find((r) => r.variant !== "athletic_man" && r.variant !== "michelle" && r.variant !== "hero_exec") ?? rigs[0]!;
   let femaleModelCount = 0;
+  let bossModelCount = 0;
   for (let i = 0; i < opts.cast.length; i++) {
     const entry = opts.cast[i]!;
     const npc = entry.npc;
     const gender = npc.gender ?? "male";
     const seed = hashName(npc.name + ":" + i);
-    // Use the real female GLB model for female NPCs like 小美 (capped at 4 instances for 60+ FPS hygiene)
-    const useFemaleRig = gender === "female" && Boolean(femaleRig) && femaleModelCount < 4;
-    if (useFemaleRig) femaleModelCount++;
-    const rig = useFemaleRig ? femaleRig! : maleRig;
     const isCourier = entry.role === "courier" || /外卖|骑手|跑腿/.test(npc.job);
+    // Distribute 3 distinct multi-material GLB rigs (remy + athletic_man + npc_boss) across the crowd
+    // while keeping heavy skinned rigs capped for 60–100+ FPS hygiene!
+    const useFemaleRig = gender === "female" && Boolean(femaleRig) && femaleModelCount < 6;
+    const preferBoss =
+      !useFemaleRig &&
+      !isCourier &&
+      gender === "male" &&
+      Boolean(bossRig) &&
+      bossModelCount < 5 &&
+      (/老板|经理|高管|金融|律师|保安|教头|店长|商务|主管/.test(npc.job) || seed % 3 === 0);
+    if (useFemaleRig) femaleModelCount++;
+    if (preferBoss) bossModelCount++;
+    const rig = useFemaleRig ? femaleRig! : preferBoss ? bossRig! : maleRig;
     const courierBrandColor = COURIER_BRAND_COLORS[seed % COURIER_BRAND_COLORS.length]!;
     const actor = rig.createActor({
       shirt: isCourier ? (npc.shirt ?? courierBrandColor) : (npc.shirt ?? STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]),
@@ -1055,9 +1141,11 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         // --- distance culling & animation LOD (zero people removed; culls off-range NPCs > 78m to save ~350 draw calls!) ---
         const distToFocus = focus ? Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) : 0;
-        const inViewRange = !focus || distToFocus <= 78;
+        const barredCourier = Boolean(n.courierScooter) && isInsideTicketedScenicPark(n.pos.x, n.pos.z);
+        const inViewRange = !barredCourier && (!focus || distToFocus <= 78);
         if (n.courierScooter) n.courierScooter.visible = inViewRange;
         n.actor.group.visible = inViewRange;
+        n.collisionBody?.setEnabled(!barredCourier);
         if (!inViewRange) {
           n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: (opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0) + 0.79, z: n.pos.z });
           continue;

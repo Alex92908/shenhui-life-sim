@@ -5,6 +5,48 @@ import { GBA_LANDMARK_SITES } from "./gbaLandmarks";
 
 type Destination = { id: WorldRegionId; x: number; z: number; name: string; fare: number; mode?: string };
 
+export type BayTravelModeOption = {
+  id: "hsr" | "bus" | "metro" | "ferry" | "taxi" | "carpool" | "planner";
+  icon: string;
+  label: string;
+  fare: number;
+  etaMin: number;
+  accent: string;
+};
+
+const COASTAL_FERRY_REGIONS = new Set<WorldRegionId>(["sz", "hk", "mo", "zh", "gz", "zs", "dg"]);
+
+function buildIntercityModes(from: Destination | undefined, to: Destination): BayTravelModeOption[] {
+  const distKm = from ? Math.max(12, Math.hypot(to.x - from.x, to.z - from.z) / 1000) : 65;
+  const hsrFare = Math.max(18, Math.round(to.fare || distKm * 0.72));
+  const hsrMin = Math.max(14, Math.round((distKm / 210) * 60 + 8));
+  const busFare = Math.max(15, Math.round(distKm * 0.42));
+  const busMin = Math.max(28, Math.round((distKm / 78) * 60 + 10));
+  const metroFare = Math.max(6, Math.min(36, Math.round(distKm * 0.28)));
+  const metroMin = Math.max(25, Math.round((distKm / 52) * 60 + 12));
+  const ferryFare = Math.max(68, Math.round(distKm * 1.45));
+  const ferryMin = Math.max(30, Math.round((distKm / 55) * 60 + 12));
+  const taxiFare = Math.max(48, Math.round(distKm * 3.1));
+  const taxiMin = Math.max(22, Math.round((distKm / 85) * 60 + 6));
+  const carpoolFare = Math.max(24, Math.round(distKm * 1.05));
+  const carpoolMin = Math.max(26, Math.round((distKm / 80) * 60 + 10));
+
+  const modes: BayTravelModeOption[] = [
+    { id: "hsr", icon: "🚄", label: "高铁/城际", fare: hsrFare, etaMin: hsrMin, accent: "linear-gradient(135deg, #d9a441, #b7791f)" },
+    { id: "bus", icon: "🚌", label: "城际大巴", fare: busFare, etaMin: busMin, accent: "linear-gradient(135deg, #0ea5e9, #0284c7)" },
+    { id: "metro", icon: "🚇", label: "地铁接驳", fare: metroFare, etaMin: metroMin, accent: "linear-gradient(135deg, #2563eb, #1d4ed8)" },
+  ];
+  if (!from || COASTAL_FERRY_REGIONS.has(from.id) || COASTAL_FERRY_REGIONS.has(to.id)) {
+    modes.push({ id: "ferry", icon: "⛴️", label: "船运/轮渡", fare: ferryFare, etaMin: ferryMin, accent: "linear-gradient(135deg, #06b6d4, #0891b2)" });
+  }
+  modes.push(
+    { id: "taxi", icon: "🚕", label: "跨城打车", fare: taxiFare, etaMin: taxiMin, accent: "linear-gradient(135deg, #f59e0b, #ea580c)" },
+    { id: "carpool", icon: "🚗", label: "顺风车", fare: carpoolFare, etaMin: carpoolMin, accent: "linear-gradient(135deg, #10b981, #059669)" },
+    { id: "planner", icon: "🚆", label: "8合1全方案", fare: 0, etaMin: 0, accent: "linear-gradient(135deg, #6366f1, #4f46e5)" },
+  );
+  return modes;
+}
+
 export function BayOverview({
   region,
   cities,
@@ -12,7 +54,7 @@ export function BayOverview({
 }: {
   region: WorldRegionId;
   cities: readonly Destination[];
-  onTravel: (region: WorldRegionId) => void;
+  onTravel: (region: WorldRegionId, mode?: BayTravelModeOption) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [data, setData] = useState<Awaited<ReturnType<typeof loadAtlasRegions>>>();
@@ -158,15 +200,17 @@ export function BayOverview({
     return () => observer.disconnect();
   }, [cities, data, pan.x, pan.y, region, selected, zoomFactor]);
 
+  const originCity = cities.find((city) => city.id === region);
   const destination = cities.find((city) => city.id === selected);
   const selectedLandmarks = GBA_LANDMARK_SITES.filter((s) => s.region === selected);
+  const travelModes = destination && destination.id !== region ? buildIntercityModes(originCity, destination) : [];
 
   return (
-    <div className="world2-bay-atlas" style={{ position: "relative" }}>
+    <div className="world2-bay-atlas" style={{ position: "absolute", inset: 0 }}>
       <canvas
         ref={canvas}
         aria-label="粤港澳大湾区城市轮廓"
-        style={{ touchAction: "none", cursor: "grab" }}
+        style={{ width: "100%", height: "100%", display: "block", touchAction: "none", cursor: "grab" }}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -211,37 +255,60 @@ export function BayOverview({
           setSelected(bestCity);
         }}
       />
-      <div className="world2-detail-map-tools" style={{ bottom: 56 }}>
+      <div className="world2-detail-map-tools" style={{ bottom: destination && destination.id !== region ? 108 : 62 }}>
         <button type="button" aria-label="放大湾区地图" onClick={() => setZoomFactor((z) => Math.min(8, z * 1.4))}>＋</button>
         <button type="button" aria-label="缩小湾区地图" onClick={() => setZoomFactor((z) => Math.max(0.85, z / 1.4))}>－</button>
         <button type="button" onClick={() => { setZoomFactor(1); setPan({ x: 0, y: 0 }); }}>重置</button>
       </div>
-      <div className="world2-bay-atlas-choices" aria-label="选择城市">
-        {cities.map((city) => (
-          <button
-            type="button"
-            key={city.id}
-            aria-pressed={selected === city.id}
-            onClick={() => setSelected(city.id)}
-          >
-            {REGION_NAMES[city.id]}
-          </button>
-        ))}
+      <div
+        className="world2-bay-atlas-choices"
+        aria-label="选择城市与城际出行方式"
+        style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "10px 14px 14px" }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 6 }}>
+          {cities.map((city) => (
+            <button
+              type="button"
+              key={city.id}
+              aria-pressed={selected === city.id}
+              onClick={() => setSelected(city.id)}
+            >
+              {city.id === region ? `📍 ${REGION_NAMES[city.id]}` : REGION_NAMES[city.id]}
+            </button>
+          ))}
+        </div>
         {destination && (
-          <button
-            type="button"
-            disabled={destination.id === region}
-            onClick={() => onTravel(destination.id)}
-            style={
-              destination.id !== region
-                ? { background: "#d9a441", color: "#141d29", fontWeight: 900 }
-                : undefined
-            }
-          >
-            {destination.id === region
-              ? `当前在${REGION_NAMES[destination.id]}`
-              : `🚄 前往${REGION_NAMES[destination.id]} · ¥${destination.fare}`}
-          </button>
+          destination.id === region ? (
+            <div style={{ fontSize: 12, color: "#94a3b8", fontWeight: 600 }}>
+              当前在 <strong style={{ color: "#7dd3fc" }}>{REGION_NAMES[destination.id]}</strong> · 点击地图或上方城市即可选择高铁 / 大巴 / 地铁 / 船运 / 打车 / 顺风车跨城出行
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", alignItems: "center", gap: 6 }}>
+              <span style={{ fontSize: 12, color: "#e2e8f0", fontWeight: 700, marginRight: 2 }}>
+                前往 {REGION_NAMES[destination.id]}：
+              </span>
+              {travelModes.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onTravel(destination.id, m)}
+                  style={{
+                    background: m.accent,
+                    color: "#fff",
+                    border: "1px solid rgba(255,255,255,0.22)",
+                    fontWeight: 800,
+                    padding: "5px 10px",
+                    borderRadius: 999,
+                    cursor: "pointer",
+                  }}
+                >
+                  {m.id === "planner"
+                    ? `${m.icon} ${m.label}`
+                    : `${m.icon} ${m.label} · ¥${m.fare} · ${m.etaMin}分`}
+                </button>
+              ))}
+            </div>
+          )
         )}
       </div>
       {selectedLandmarks.length > 0 && (

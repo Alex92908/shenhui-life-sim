@@ -81,18 +81,16 @@ export function createMappedCoast(data: CoastData) {
         const key = queue.shift()!;
         const cell = new THREE.Group();
         data.cells[key]!.forEach((polygons, layer) => {
-          const pieces = polygons.flatMap(([outer, ...holes]) => areaGeometry(outer!, 0.019 + 0.003 * layer, holes) ?? []);
+          const pieces = polygons.flatMap(([outer, ...holes]) => areaGeometry(outer!, 0.012 + 0.002 * layer, holes) ?? []);
           if (!pieces.length) return;
           const geometry = pieces.length === 1 ? pieces[0]! : mergeGeometries(pieces);
           if (pieces.length > 1) for (const piece of pieces) piece.dispose();
           if (!geometry) return;
           const surface = new THREE.Mesh(geometry, surfaces[layer]);
           surface.name = layer ? "沿岸浅水" : "海面";
-          if (layer) {
-            surfaces[layer]!.polygonOffset = true;
-            surfaces[layer]!.polygonOffsetFactor = -1;
-            surfaces[layer]!.polygonOffsetUnits = -1;
-          }
+          surfaces[layer]!.polygonOffset = true;
+          surfaces[layer]!.polygonOffsetFactor = 1;
+          surfaces[layer]!.polygonOffsetUnits = 2;
           cell.add(surface);
         });
         live.set(key, cell);

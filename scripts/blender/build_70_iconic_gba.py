@@ -319,7 +319,7 @@ PACK70_SPECS = [
     ("sz-civic-center", "sz", "深圳 · 福田中心区", "深圳市民中心", 22.5431, 114.0579, 85, 168, "flying_wing", "red_accent", "white"),
     ("sz-mocape", "sz", "深圳 · 福田中心区", "深圳当代艺术与城市规划馆", 22.5472, 114.0596, 46, 98, "zaha_pebble", "silver", "glass_blue"),
     ("sz-baoan-t3", "sz", "深圳 · 宝安国际机场", "深圳宝安国际机场 T3 航站楼", 22.6258, 113.8124, 52, 172, "flying_wing", "white", "glass_blue"),
-    ("sz-wow-eiffel", "sz", "深圳 · 南山华侨城", "世界之窗埃菲尔铁塔", 22.5364, 113.9734, 108, 42, "eiffel", "gold_trim", "led_glow"),
+    ("sz-wow-eiffel", "sz", "深圳 · 世界之窗", "世界之窗埃菲尔铁塔", 22.5370361, 113.9693083, 108, 42, "eiffel", "gold_trim", "led_glow"),
     ("sz-universiade", "sz", "深圳 · 龙岗大运新城", "深圳大运中心「水晶石」", 22.6952, 114.2178, 56, 134, "zaha_pebble", "glass_blue", "white"),
 
     # 香港 (12)
@@ -419,6 +419,9 @@ def main():
     sizes = {}
     for spec in PACK70_SPECS:
         slug, region, city_label, name, lat, lon, h, span, shape_key, m1, m2 = spec
+        if slug == "sz-wow-eiffel":
+            # 108 m × 42 m replica is baked by build_wow_miniatures.py. This loop would overwrite it.
+            continue
         clear_objects()
         fn = BUILDERS[shape_key]
         if shape_key in ("cruise_ship", "euro_castle"):

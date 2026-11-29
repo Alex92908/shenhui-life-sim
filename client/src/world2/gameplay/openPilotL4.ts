@@ -204,17 +204,19 @@ export function computeOpenPilotLateral(
     headingError = normalizeAngle(projection.pathHeading - state.heading);
     const desiredRight = desiredLaneRightM + lateralAvoidanceM;
     crossTrackM = THREE.MathUtils.clamp(desiredRight - projection.crossTrackRightM, -4.5, 4.5);
-    const stanleyCrossTerm = THREE.MathUtils.clamp(Math.atan((0.75 * crossTrackM) / (v + 2.5)), -0.32, 0.32);
+    const stanleyCrossTerm = THREE.MathUtils.clamp(Math.atan((0.36 * crossTrackM) / (v + 4.5)), -0.20, 0.20);
     const stanleyRad = headingError + stanleyCrossTerm;
-    // Blend 35% Stanley (crisp lane centering) + 65% Pure-Pursuit (smooth corner tracking)
-    combinedRad = stanleyRad * 0.35 + ppSteerRad * 0.65;
+    // Critically damped blend: 20% Stanley + 80% Pure-Pursuit (eliminates left-right lane hunting!)
+    combinedRad = stanleyRad * 0.20 + ppSteerRad * 0.80;
   }
 
-  // Normalize steering angle to [-1, 1] (max front wheel lock ≈ 34 deg = 0.59 rad)
-  const maxWheelRad = 0.59;
+  // Normalize steering angle to [-1, 1] with deadband so straight roads stay rail-steady at steer = 0
+  const maxWheelRad = 0.86;
   const steer = Math.abs(alpha) >= Math.PI * 0.55
     ? Math.sign(alpha) * 0.92
-    : THREE.MathUtils.clamp(combinedRad / maxWheelRad, -1, 1);
+    : Math.abs(combinedRad) < 0.025
+      ? 0
+      : THREE.MathUtils.clamp(combinedRad / maxWheelRad, -1, 1);
 
   // 3. comma.ai openpilot physical curvature speed limit: v = sqrt(a_lat_max / |kappa|)
   const absKappa = Math.abs(curvature);

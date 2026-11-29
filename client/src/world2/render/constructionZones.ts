@@ -15,6 +15,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { createGLTFLoader } from "../gameplay/modelLoader";
+import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
 import type { SliceRoad, WorldRegionId } from "../cityData";
 import {
   GBA_11_CITY_PROJECTS,
@@ -52,6 +53,7 @@ export interface ConstructionZonesSystem {
   /** True if (x, z) intrudes into an active fenced construction / demolition zone (for L4 & vehicle avoidance). */
   isBlocked(x: number, z: number, radius?: number): boolean;
   getSites(playerPos: { x: number; z: number }): ConstructionSiteInfo[];
+  forEachActiveSite(cb: (x: number, z: number, halfW: number, halfL: number) => void): void;
   advanceSite(siteId: string, deltaPct: number): { progress: number; completedNow: boolean; dividend: number };
   investInSite(siteId: string): boolean;
   dispose(): void;
@@ -602,9 +604,36 @@ export function createConstructionZonesSystem(
     }
   };
 
+  // Keep ALL scenic theme parks, waterfront parks, mountains, and 11-city scenic landmarks 100% clean —
+  // never spawn urban-village demolition or road-repair barriers inside any scenic zone!
+  const SCENIC_EXCLUSION_ZONES: ReadonlyArray<[number, number, number]> = [
+    [-7487, 269, 420],    // 宝安欢乐港湾 · 湾区之光摩天轮
+    [2952, 792, 380],     // 深圳欢乐谷
+    [1831, 1297, 520],    // 世界之窗 & 华侨城景区
+    [-51, 3073, 380],     // 深圳湾公园观海栈道
+    [11001, -526, 650],   // 莲花山公园
+    [26967, -3040, 1250], // 梧桐山风景区
+    [9256, 26069, 520],   // 香港迪士尼乐园
+    [-42646, 40872, 340], // 澳门旅游塔滨海区
+  ];
+  const isInsideScenicPark = (x: number, z: number): boolean => {
+    if (x >= 1380 && x <= 2340 && z >= 520 && z <= 1780) return true;
+    for (const [sx, sz, r] of SCENIC_EXCLUSION_ZONES) {
+      if ((x - sx) ** 2 + (z - sz) ** 2 <= r * r) return true;
+    }
+    for (const lm of GBA_ICONIC_PACK70_SITES) {
+      if (lm.kind === "attraction" || lm.kind === "historic" || /公园|景区|广场|海湾|港湾|乐园|山|塔|博物馆/.test(lm.name)) {
+        if ((x - lm.x) ** 2 + (z - lm.z) ** 2 <= 180 * 180) return true;
+      }
+    }
+    return false;
+  };
+
   const spawnSitesForCity = (cityId: string, playerPos: { x: number; z: number }, roads: ReadonlyArray<SliceRoad>) => {
     for (const s of sites) root.remove(s.group);
     sites.length = 0;
+
+    if (isInsideScenicPark(playerPos.x, playerPos.z)) return;
 
     const regionKey = (cityId in GBA_11_CITY_PROJECTS ? cityId : "sz") as WorldRegionId;
     const blueprints = GBA_11_CITY_PROJECTS[regionKey];
@@ -615,6 +644,7 @@ export function createConstructionZonesSystem(
       const saved = savedStore[id];
       let sx = playerPos.x + bp.offsetX;
       let sz = playerPos.z + bp.offsetZ;
+      if (isInsideScenicPark(sx, sz)) continue;
       let yaw = 0;
 
       // Snap road/metro & shop-reno sites cleanly alongside an actual OSM street curb if available
@@ -637,7 +667,8 @@ export function createConstructionZonesSystem(
               const uz = (b[1] - a[1]) / segLen;
               const nx = -uz;
               const nz = ux;
-              const sideOffset = bp.kind === "metro_road" ? 4.2 : 9.2;
+              // Place metro_road enclosure cleanly on the roadside shoulder (never blocking the active lane!)
+              const sideOffset = bp.kind === "metro_road" ? 7.8 : 9.6;
               sx = mx + nx * sideOffset;
               sz = mz + nz * sideOffset;
               yaw = Math.atan2(ux, uz);
@@ -705,7 +736,7 @@ export function createConstructionZonesSystem(
 
       for (const s of sites) {
         const dist = Math.hypot(s.x - playerPos.x, s.z - playerPos.z);
-        s.group.visible = dist < CULL_RADIUS_M;
+        s.group.visible = dist < CULL_RADIUS_M && !isInsideScenicPark(s.x, s.z);
         const showMachinery = dist < 82;
         for (const mNode of s.machineryNodes) {
           mNode.visible = showMachinery;
@@ -785,6 +816,13 @@ export function createConstructionZonesSystem(
         }
       }
       return false;
+    },
+
+    forEachActiveSite(cb) {
+      for (const s of sites) {
+        if (s.progress >= 100) continue;
+        cb(s.x, s.z, s.halfW, s.halfL);
+      }
     },
 
     getSites(playerPos) {

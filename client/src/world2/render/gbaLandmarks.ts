@@ -13,6 +13,8 @@ import type { WorldRegionId } from "../cityData";
 import type { WidePlace } from "../data/shenzhenWide";
 import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
 import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
+import { createWindowOfTheWorldPark } from "./windowOfTheWorldPark";
+import { createGbaScenicParks } from "./gbaScenicParks";
 
 export type LandmarkArchetype =
   | "ancient-gate"
@@ -52,41 +54,41 @@ export type LandmarkArchetype =
   | "fs-qiandenghu-twin";
 
 export const LANDMARK_GLB_PATHS: Record<LandmarkArchetype, string> = {
-  "ancient-gate": "./models/world/landmarks/landmark-ancient-gate.glb",
-  "pagoda": "./models/world/landmarks/landmark-pagoda.glb",
-  "supertall-spire": "./models/world/landmarks/landmark-supertall-spire.glb",
-  "bay-wheel": "./models/world/landmarks/landmark-bay-wheel.glb",
-  "stadium-shell": "./models/world/landmarks/landmark-stadium-shell.glb",
-  "canton-tower": "./models/world/landmarks/landmark-canton-tower.glb",
-  "chunsun": "./models/world/landmarks/landmark-chunsun.glb",
-  "pingan": "./models/world/landmarks/landmark-pingan.glb",
-  "boc-tower": "./models/world/landmarks/landmark-boc-tower.glb",
-  "st-pauls": "./models/world/landmarks/landmark-st-pauls.glb",
-  "cocoon": "./models/world/landmarks/landmark-cocoon.glb",
-  "zhuhai-opera": "./models/world/landmarks/landmark-zhuhai-opera.glb",
-  "foshan-lotus": "./models/world/landmarks/landmark-foshan-lotus.glb",
-  "dongguan-ifc": "./models/world/landmarks/landmark-dongguan-ifc.glb",
-  "zhongshan-wheel": "./models/world/landmarks/landmark-zhongshan-wheel.glb",
-  "huizhou-sizhou": "./models/world/landmarks/landmark-huizhou-sizhou.glb",
-  "jiangmen-diaolou": "./models/world/landmarks/landmark-jiangmen-diaolou.glb",
-  "zhaoqing-qixing": "./models/world/landmarks/landmark-zhaoqing-qixing.glb",
-  "skyworth": "./models/world/landmarks/landmark-skyworth.glb",
-  "tencent-binhai": "./models/world/landmarks/landmark-tencent-binhai.glb",
-  "dji-skycity": "./models/world/landmarks/landmark-dji-skycity.glb",
-  "hanking-center": "./models/world/landmarks/landmark-hanking-center.glb",
-  "gz-ctf": "./models/world/landmarks/landmark-gz-ctf.glb",
-  "hk-ifc2": "./models/world/landmarks/landmark-hk-ifc2.glb",
-  "sz-kk100": "./models/world/landmarks/landmark-sz-kk100.glb",
-  "sz-diwang": "./models/world/landmarks/landmark-sz-diwang.glb",
-  "sz-onebay": "./models/world/landmarks/landmark-sz-onebay.glb",
-  "gz-ifc": "./models/world/landmarks/landmark-gz-ifc.glb",
-  "gz-citic": "./models/world/landmarks/landmark-gz-citic.glb",
-  "hk-central-plaza": "./models/world/landmarks/landmark-hk-central-plaza.glb",
-  "hk-clock-tower": "./models/world/landmarks/landmark-hk-clock-tower.glb",
-  "mo-grand-lisboa": "./models/world/landmarks/landmark-mo-grand-lisboa.glb",
-  "mo-tower": "./models/world/landmarks/landmark-mo-tower.glb",
-  "zh-hengqin-ifc": "./models/world/landmarks/landmark-zh-hengqin-ifc.glb",
-  "fs-qiandenghu-twin": "./models/world/landmarks/landmark-fs-qiandenghu-twin.glb",
+  "ancient-gate": "./models/world/landmarks/landmark-ancient-gate.glb?v=2",
+  "pagoda": "./models/world/landmarks/landmark-pagoda.glb?v=2",
+  "supertall-spire": "./models/world/landmarks/landmark-supertall-spire.glb?v=2",
+  "bay-wheel": "./models/world/landmarks/landmark-bay-wheel.glb?v=2",
+  "stadium-shell": "./models/world/landmarks/landmark-stadium-shell.glb?v=2",
+  "canton-tower": "./models/world/landmarks/landmark-canton-tower.glb?v=2",
+  "chunsun": "./models/world/landmarks/landmark-chunsun.glb?v=2",
+  "pingan": "./models/world/landmarks/landmark-pingan.glb?v=2",
+  "boc-tower": "./models/world/landmarks/landmark-boc-tower.glb?v=2",
+  "st-pauls": "./models/world/landmarks/landmark-st-pauls.glb?v=2",
+  "cocoon": "./models/world/landmarks/landmark-cocoon.glb?v=2",
+  "zhuhai-opera": "./models/world/landmarks/landmark-zhuhai-opera.glb?v=2",
+  "foshan-lotus": "./models/world/landmarks/landmark-foshan-lotus.glb?v=2",
+  "dongguan-ifc": "./models/world/landmarks/landmark-dongguan-ifc.glb?v=2",
+  "zhongshan-wheel": "./models/world/landmarks/landmark-zhongshan-wheel.glb?v=2",
+  "huizhou-sizhou": "./models/world/landmarks/landmark-huizhou-sizhou.glb?v=2",
+  "jiangmen-diaolou": "./models/world/landmarks/landmark-jiangmen-diaolou.glb?v=2",
+  "zhaoqing-qixing": "./models/world/landmarks/landmark-zhaoqing-qixing.glb?v=2",
+  "skyworth": "./models/world/landmarks/landmark-skyworth.glb?v=2",
+  "tencent-binhai": "./models/world/landmarks/landmark-tencent-binhai.glb?v=2",
+  "dji-skycity": "./models/world/landmarks/landmark-dji-skycity.glb?v=2",
+  "hanking-center": "./models/world/landmarks/landmark-hanking-center.glb?v=2",
+  "gz-ctf": "./models/world/landmarks/landmark-gz-ctf.glb?v=2",
+  "hk-ifc2": "./models/world/landmarks/landmark-hk-ifc2.glb?v=2",
+  "sz-kk100": "./models/world/landmarks/landmark-sz-kk100.glb?v=2",
+  "sz-diwang": "./models/world/landmarks/landmark-sz-diwang.glb?v=2",
+  "sz-onebay": "./models/world/landmarks/landmark-sz-onebay.glb?v=2",
+  "gz-ifc": "./models/world/landmarks/landmark-gz-ifc.glb?v=2",
+  "gz-citic": "./models/world/landmarks/landmark-gz-citic.glb?v=2",
+  "hk-central-plaza": "./models/world/landmarks/landmark-hk-central-plaza.glb?v=2",
+  "hk-clock-tower": "./models/world/landmarks/landmark-hk-clock-tower.glb?v=2",
+  "mo-grand-lisboa": "./models/world/landmarks/landmark-mo-grand-lisboa.glb?v=2",
+  "mo-tower": "./models/world/landmarks/landmark-mo-tower.glb?v=2",
+  "zh-hengqin-ifc": "./models/world/landmarks/landmark-zh-hengqin-ifc.glb?v=2",
+  "fs-qiandenghu-twin": "./models/world/landmarks/landmark-fs-qiandenghu-twin.glb?v=2",
 };
 
 const GBA_ORIGIN = { lat: 22.54875, lon: 113.9515 };
@@ -189,7 +191,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 后海深圳湾",
     name: "深圳湾体育中心「春茧」",
     kind: "stadium",
-    ...enu(22.51775, 113.94932),
+    ...enu(22.51763, 113.94954),
     blurb: "银白色单层折面空间钢网壳把体育场、体育馆与游泳馆包裹在同一枚通透『春茧』之中。",
     action: "漫步春茧海风树下广场",
     cost: 0,
@@ -238,14 +240,14 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 南山滨海大道",
     name: "腾讯滨海大厦",
     kind: "attraction",
-    ...enu(22.5228, 113.9345),
+    ...enu(22.52288, 113.93445),
     blurb: "腾讯全球总部标志性建筑，248米北塔与194米南塔之间由三道标志性空中连廊相连，充满未来互联感。",
     action: "参观腾讯滨海大厦",
     cost: 0,
     mood: 25,
-    radius: 44,
+    radius: 36,
     height: 248,
-    span: 108,
+    span: 72,
     gig: "科技园互联网沙龙",
     workPay: 240,
     workEnergy: 22,
@@ -286,7 +288,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 南山深南大道",
     name: "汉京中心",
     kind: "attraction",
-    ...enu(22.5432, 113.9346),
+    ...enu(22.54320, 113.93435),
     blurb: "350米全钢结构分离式核心筒摩天楼，外置核心筒与主塔楼之间由多道采光连桥连接，造型前卫利落。",
     action: "仰望汉京中心外置核心筒",
     cost: 0,
@@ -310,7 +312,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "广州 · 珠江新城",
     name: "广州周大福金融中心「东塔」",
     kind: "attraction",
-    ...enu(23.1195, 113.3282),
+    ...enu(23.12052, 113.32076),
     blurb: "530米广州第一高楼，四段逐级退台的陶土百叶玻璃幕墙与广州塔隔江相望，尽显珠江新城天际气势。",
     action: "打卡广州东塔天际线",
     cost: 0,
@@ -334,7 +336,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "香港 · 中环海滨",
     name: "国际金融中心二期 IFC 2",
     kind: "attraction",
-    ...enu(22.2850, 114.1590),
+    ...enu(22.28513, 114.15900),
     blurb: "415米维港南岸核心摩天楼，逐级收分的银灰玻璃方尖碑与楼顶雕塑感翼片皇冠成为中环天际线名片。",
     action: "仰望中环 IFC 2 维港天际",
     cost: 0,
@@ -358,7 +360,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 罗湖蔡屋围",
     name: "京基100大厦",
     kind: "attraction",
-    ...enu(22.5432, 114.1066),
+    ...enu(22.54320, 114.10685),
     blurb: "441.8米罗湖金融中心标志性摩天楼，流线拱形穹顶玻璃幕墙见证深圳特区腾飞。",
     action: "仰望京基100拱形天际",
     cost: 0,
@@ -382,7 +384,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 罗湖深南东路",
     name: "信兴广场·地王大厦",
     kind: "attraction",
-    ...enu(22.5446, 114.1098),
+    ...enu(22.54448, 114.10958),
     blurb: "384米经典翠绿幕墙双尖塔摩天楼，曾为亚洲第一高楼，承载一代深圳人的城市记忆。",
     action: "打卡地王大厦深港之窗",
     cost: 0,
@@ -406,7 +408,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 后海深圳湾",
     name: "深圳湾一号",
     kind: "attraction",
-    ...enu(22.5236, 113.9462),
+    ...enu(22.52349, 113.94627),
     blurb: "341米后海滨海标志性水晶玻璃与香槟金立面地标，顶层配备湾区著名云端停机坪。",
     action: "参观深圳湾一号滨海地标",
     cost: 0,
@@ -430,7 +432,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "广州 · 珠江新城",
     name: "广州国际金融中心「西塔」",
     kind: "attraction",
-    ...enu(23.1180, 113.3237),
+    ...enu(23.12025, 113.31786),
     blurb: "439米弧面三角斜交钢网水晶塔，与东塔隔花城广场相望，构成珠江新城双子中轴。",
     action: "仰望广州西塔通透幕墙",
     cost: 0,
@@ -454,7 +456,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "广州 · 天河北中轴",
     name: "广州中信广场",
     kind: "attraction",
-    ...enu(23.1419, 113.3249),
+    ...enu(23.14460, 113.31905),
     blurb: "391米天河北经典双尖顶摩天楼，矗立于广州新中轴北端，俯瞰天河体育中心与珠江新城。",
     action: "打卡天河北中信广场",
     cost: 0,
@@ -598,7 +600,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "佛山 · 南海千灯湖",
     name: "千灯湖保利洲际双塔",
     kind: "attraction",
-    ...enu(23.0635, 113.1518),
+    ...enu(23.06384, 113.15159),
     blurb: "千灯湖金融高新区标志性滨湖蓝银玻璃双子塔，夜晚灯光倒映湖面熠熠生辉。",
     action: "漫步千灯湖双子塔水岸",
     cost: 0,
@@ -646,7 +648,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "深圳 · 南山高新园",
     name: "华润置地大厦云端双塔",
     kind: "attraction",
-    ...enu(22.54595, 113.95395),
+    ...enu(22.54591, 113.95388),
     blurb: "紧邻深南大道与万象天地的科技园超高层玻璃幕墙地标，俯瞰大沙河生态长廊与南山科创中轴。",
     action: "打卡高新园摩天云塔",
     cost: 0,
@@ -789,7 +791,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     highlights: ["世界文化遗产", "中西合璧花岗岩浮雕", "68级葡式碎石长阶", "大炮台山城垣"],
   },
   {
-    id: "gba-mo-tower",
+    id: "gba-mo-tower-skywalk",
     region: "mo",
     cityLabel: "澳门 · 南湾湖畔",
     name: "澳门旅游塔观光中心",
@@ -820,7 +822,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "广州 · 海珠赤岗塔",
     name: "广州塔「小蛮腰」",
     kind: "attraction",
-    ...enu(23.10642, 113.32446),
+    ...enu(23.10901, 113.31915),
     blurb: "600米珠江新城中轴线制高点，24根钢柱与椭圆环梁交织出纤细扭转的斜交网格腰身，夜色下流光溢彩。",
     action: "登广州塔488米摄影观景台",
     cost: 150,
@@ -868,7 +870,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "广州 · 越秀六榕路",
     name: "六榕寺千佛花塔",
     kind: "historic",
-    ...enu(23.12745, 113.25712),
+    ...enu(23.12745, 113.25726),
     blurb: "苏东坡题写『六榕』匾额的千年古刹，八角九层穿壁绕平座花塔高57米，朱栏白墙宛如花柱矗立老城。",
     action: "瞻仰千年花塔与东坡碑刻",
     cost: 0,
@@ -1068,7 +1070,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "中山 · 石岐烟墩山",
     name: "烟墩山阜峰文塔",
     kind: "historic",
-    ...enu(22.52382, 113.37718),
+    ...enu(22.52382, 113.37737),
     blurb: "建于明万历三十六年的七层八角砖塔，矗立于石岐烟墩山顶，山下即是孙文西路南洋骑楼步行街。",
     action: "登烟墩山仰望四百年阜峰文塔",
     cost: 0,
@@ -1092,7 +1094,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "中山 · 石岐岐江畔",
     name: "兴中广场「幻彩摩天轮」",
     kind: "attraction",
-    ...enu(22.52105, 113.37128),
+    ...enu(22.52092, 113.37114),
     blurb: "建在岐江河畔骑楼商业群屋顶上的83米江景摩天轮，与岐江桥、孙文西路历史街区同框。",
     action: "乘岐江摩天轮赏两岸骑楼夜色",
     cost: 58,
@@ -1260,7 +1262,30 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     guideNarration: "您现在看到的是肇庆西江北岸的明代古塔——崇禧塔。明万历十年由岭西副使王泮主持兴建，取『文运兴旺、鸿福永昌』之意，九层八角穿壁绕平座，与江对岸的白沙龙母庙遥相呼应。",
     highlights: ["明万历十年西江名塔", "57.5米八角九级楼阁砖塔", "西江千里水道画卷", "星湖喀斯特山水背景"],
   },
-  ...GBA_ICONIC_PACK70_SITES,
+  ...GBA_ICONIC_PACK70_SITES.filter((site) => {
+    // Strip remaining un-upgraded low-poly placeholders while enabling all 13 newly
+    // Blender-upgraded realistic models (tulip, stmark, uffington, maze, brasilia, olmec,
+    // pueblo, maori, mapfountain, islamst, asiast, eurochurch, glassarch)!
+    const lowPolyWowIds = new Set([
+      "gba-pack-sz-wow-nazca",
+      "gba-pack-sz-wow-hawaii",
+      "gba-pack-sz-wow-mara",
+      "gba-pack-sz-wow-redsquare",
+      "gba-pack-sz-wow-ordinary",
+      "gba-pack-sz-wow-village",
+      "gba-pack-sz-wow-warriors",
+      "gba-pack-sz-wow-signoria",
+      "gba-pack-sz-wow-trajan",
+      "gba-pack-sz-wow-stepwell",
+      "gba-pack-sz-wow-ruwan",
+      "gba-pack-sz-wow-liongate",
+      "gba-pack-sz-wow-xieng",
+      "gba-pack-sz-wow-gyeongbok",
+      "gba-pack-sz-wow-onepillar",
+      "gba-pack-sz-wow-swayambhu",
+    ]);
+    return !lowPolyWowIds.has(site.id);
+  }),
 ];
 
 /** Match any WidePlace or RealPlace to one of our 5 Blender landmark archetypes. */
@@ -1304,6 +1329,7 @@ export function lookupGbaLandmarkMeta(spot: {
   region?: WorldRegionId;
 }): {
   archetype: LandmarkArchetype;
+  customGlbUrl?: string;
   cityLabel: string;
   narration: string;
   highlights: string[];
@@ -1314,6 +1340,7 @@ export function lookupGbaLandmarkMeta(spot: {
   if (exact) {
     return {
       archetype: exact.archetype,
+      customGlbUrl: exact.customGlbUrl,
       cityLabel: exact.cityLabel,
       narration: exact.guideNarration,
       highlights: exact.highlights,
@@ -1369,6 +1396,65 @@ export function lookupGbaLandmarkMeta(spot: {
 let cachedLandmarkTemplatesPromise: Promise<Map<LandmarkArchetype, THREE.Group> | null> | null = null;
 let cachedLandmarkTemplatesSync: Map<LandmarkArchetype, THREE.Group> | null = null;
 const singleArchetypeCache = new Map<LandmarkArchetype, Promise<THREE.Group | null>>();
+let sharedPodiumPack: { map: THREE.Texture; rough: THREE.Texture } | null = null;
+
+function dressUntexturedTowerPodium(scene: THREE.Object3D, key: string): void {
+  if (typeof document === "undefined") return;
+  if (!/(ifc|ctf|kk100|diwang|spire|pingan|chunsun|boc-tower|hanking|skyworth|tencent|dji|onebay|citic|central|plaza|icc|tower|center|bank)/i.test(key)) return;
+  if (!sharedPodiumPack) {
+    const tl = new THREE.TextureLoader();
+    const map = tl.load("./textures/ambientcg/commercial_color.jpg");
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(3, 1.5);
+    map.anisotropy = 4;
+    const rough = tl.load("./textures/ambientcg/commercial_rough.jpg");
+    rough.wrapS = THREE.RepeatWrapping;
+    rough.wrapT = THREE.RepeatWrapping;
+    rough.repeat.set(3, 1.5);
+    rough.anisotropy = 2;
+    sharedPodiumPack = { map, rough };
+  }
+  const pack = sharedPodiumPack;
+  scene.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const n = `${child.parent?.name ?? ""} ${child.name ?? ""}`.toLowerCase();
+    // Skip thin spires, antennas, roof caps, gold trim, or glowing logos; dress any large untextured base/podium/wall
+    if (/(spire|antenna|mast|roof|cap|gold|logo|sign|light|beacon|crown|ring)/i.test(n)) return;
+    const geom = child.geometry;
+    if (!geom.boundingBox) geom.computeBoundingBox();
+    const bb = geom.boundingBox;
+    const isNamedBase = /(podium|base|plinth|plaza|cube|box|tower|body|wing)/i.test(n);
+    const isLargeBox = bb ? Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) >= 2.0 && (bb.max.y - bb.min.y) >= 1.5 : false;
+    if (!isNamedBase && !isLargeBox) return;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const m of mats) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std || !("map" in std) || std.map) continue;
+      if (!geom.getAttribute("uv")) {
+        const pos = geom.getAttribute("position");
+        const norm = geom.getAttribute("normal");
+        if (pos) {
+          const uvs = new Float32Array(pos.count * 2);
+          for (let i = 0; i < pos.count; i++) {
+            const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+            const nx = norm ? Math.abs(norm.getX(i)) : 0;
+            uvs[i * 2] = (nx > 0.5 ? z : x) * 0.08;
+            uvs[i * 2 + 1] = y * 0.08;
+          }
+          geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+        }
+      }
+      std.map = pack.map;
+      std.roughnessMap = pack.rough;
+      std.color.setHex(0xeaf2fa);
+      std.roughness = 0.85;
+      std.metalness = 0.32;
+      std.needsUpdate = true;
+    }
+  });
+}
 
 function loadSingleArchetypeTemplate(key: LandmarkArchetype): Promise<THREE.Group | null> {
   if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve(null);
@@ -1382,6 +1468,7 @@ function loadSingleArchetypeTemplate(key: LandmarkArchetype): Promise<THREE.Grou
   const promise = loader.loadAsync(url).then((gltf) => {
     const root = new THREE.Group();
     root.name = `landmark-template-${key}`;
+    dressUntexturedTowerPodium(gltf.scene, key);
     gltf.scene.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(gltf.scene);
     const size = new THREE.Vector3();
@@ -1425,6 +1512,7 @@ export function loadLandmarkTemplates(): Promise<Map<LandmarkArchetype, THREE.Gr
         const center = new THREE.Vector3();
         box.getSize(size);
         box.getCenter(center);
+        dressUntexturedTowerPodium(gltf.scene, key);
         // Normalize template so bottom sits at y=0 and XZ center sits at (0,0)
         gltf.scene.position.set(-center.x, -box.min.y, -center.z);
         root.add(gltf.scene);
@@ -1552,10 +1640,11 @@ function loadCustomGlbTemplate(url: string): Promise<THREE.Group | null> {
       box.getCenter(center);
       gltf.scene.position.set(-center.x, -box.min.y, -center.z);
       root.add(gltf.scene);
+      // Replica meshes can be under a metre. A 1 m floor makes the fitter squash them.
       root.userData.templateSize = {
-        x: Math.max(1, size.x),
-        y: Math.max(1, size.y),
-        z: Math.max(1, size.z),
+        x: Math.max(0.05, size.x),
+        y: Math.max(0.05, size.y),
+        z: Math.max(0.05, size.z),
       };
       return root;
     })
@@ -1606,11 +1695,19 @@ export function createGbaLandmarks(
     loadingCustom?: boolean;
   }> = [];
 
+  const landmarkGroundY = (site: GbaLandmarkSite) => {
+    // Window of the World park lies on the flat mapped street datum (y=0);
+    // SRTM elevation around OCT/Window of the World rises 4-20m above the flat park grass
+    // and would otherwise float central monuments (Eiffel, Bull, Arch, Big Ben) in mid-air.
+    if (site.id.includes("sz-wow-")) return 0;
+    const y = groundHeightAt(site.x, site.z);
+    return Number.isFinite(y) ? y : 0;
+  };
+
   for (const site of GBA_LANDMARK_SITES) {
     const holder = new THREE.Group();
     holder.name = `gba-landmark-${site.id}`;
-    const y = groundHeightAt(site.x, site.z);
-    holder.position.set(site.x, Number.isFinite(y) ? y : 0, site.z);
+    holder.position.set(site.x, landmarkGroundY(site), site.z);
     holder.visible = false;
 
     root.add(holder);
@@ -1630,7 +1727,12 @@ export function createGbaLandmarks(
         if (disposed || !tpl || node.modelAttached) return;
         const model = fitTemplateClone(tpl, node.site.height, node.site.span);
         node.holder.add(model);
-        registerNightMats(model);
+        // Outdoor Window-of-the-World stone/bronze/mountain miniatures do not have
+        // glass office windows; skipping custom onBeforeCompile night-window shaders
+        // avoids compiling dozens of redundant WebGL programs and boosts FPS.
+        if (!node.site.id.startsWith("gba-pack-sz-wow-")) {
+          registerNightMats(model);
+        }
         node.modelAttached = true;
       });
       return;
@@ -1671,8 +1773,200 @@ export function createGbaLandmarks(
   const VISIBLE_RADIUS_SUPERTALL = 1_550;
   const VISIBLE_RADIUS_REGULAR = 820;
   const MAX_VISIBLE_LANDMARKS = 4;
+  const MAX_VISIBLE_WOW_REPLICAS = 14;
   const nightUniform: NightWindowUniform = { value: 0 };
   let currentNight = 0;
+
+  // ── Egypt / Giza Desert Sand Biome under the Window of the World Pyramids ──
+  // Replaces green grass under Khufu, Khafre, Menkaure, Sphinx, Abu Simbel & Pharos
+  // with a rippled golden Sahara sand desert surface + soft feathered edge.
+  const egyptDesertGroup = new THREE.Group();
+  egyptDesertGroup.name = "sz-wow-egypt-desert-ground";
+  const sandTex = (() => {
+    const c = document.createElement("canvas");
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      // Base warm Giza golden sand
+      ctx.fillStyle = "#d9b97e";
+      ctx.fillRect(0, 0, 512, 512);
+      // Wind-blown desert dune ripples
+      for (let y = 0; y < 512; y += 3) {
+        const wave = Math.sin(y * 0.14) * 10;
+        const alpha = 0.08 + 0.06 * Math.sin(y * 0.27);
+        ctx.strokeStyle = y % 6 === 0 ? `rgba(246, 224, 174, ${alpha})` : `rgba(176, 134, 74, ${alpha})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let x = 0; x <= 512; x += 32) {
+          const yy = y + Math.sin((x + wave) * 0.035) * 4.5;
+          if (x === 0) ctx.moveTo(x, yy);
+          else ctx.lineTo(x, yy);
+        }
+        ctx.stroke();
+      }
+      // Fine sandstone grit & warm sun-baked patches
+      for (let i = 0; i < 1400; i++) {
+        const x = (i * 197) % 512;
+        const y = (i * 313 + Math.floor(i / 7) * 29) % 512;
+        const r = 1 + (i % 4) * 0.7;
+        ctx.fillStyle = i % 3 === 0 ? "rgba(250,235,195,0.16)" : "rgba(155,114,58,0.14)";
+        ctx.fillRect(x, y, r, r);
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(14, 16);
+    return t;
+  })();
+  const desertAlphaTex = (() => {
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const grad = ctx.createRadialGradient(128, 128, 52, 128, 128, 124);
+      grad.addColorStop(0, "rgba(255,255,255,1)");
+      grad.addColorStop(0.68, "rgba(255,255,255,0.96)");
+      grad.addColorStop(0.88, "rgba(255,255,255,0.45)");
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 256, 256);
+    }
+    const t = new THREE.CanvasTexture(c);
+    return t;
+  })();
+  const desertMat = new THREE.MeshStandardMaterial({
+    map: sandTex,
+    alphaMap: desertAlphaTex,
+    transparent: true,
+    depthWrite: false,
+    roughness: 0.94,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const gizaPatchGeo = new THREE.PlaneGeometry(185, 205, 1, 1);
+  gizaPatchGeo.rotateX(-Math.PI / 2);
+  const gizaPatch = new THREE.Mesh(gizaPatchGeo, desertMat);
+  // Covers Khufu (1600.9,1379), Khafre (1575.9,1404), Menkaure (1625.9,1366),
+  // Sphinx (1602.9,1401), Pharos (1570.9,1324), Abu Simbel (1660.9,1454)
+  gizaPatch.position.set(1612, 0.045, 1396);
+  gizaPatch.receiveShadow = true;
+  gizaPatch.castShadow = false;
+  const karnakPatchGeo = new THREE.PlaneGeometry(92, 96, 1, 1);
+  karnakPatchGeo.rotateX(-Math.PI / 2);
+  const karnakPatch = new THREE.Mesh(karnakPatchGeo, desertMat);
+  // Covers Karnak Temple (1624.9, 1584)
+  karnakPatch.position.set(1625, 0.045, 1574);
+  karnakPatch.receiveShadow = true;
+  karnakPatch.castShadow = false;
+  egyptDesertGroup.add(gizaPatch, karnakPatch);
+  egyptDesertGroup.visible = false;
+  root.add(egyptDesertGroup);
+
+  // ── 11-City Scenic Landmark Plazas & Coastal Sand Biomes ──
+  // Renders feathered stone plazas / Portuguese calcada / coastal sand beneath major
+  // landmarks across all 10 other GBA cities (culled to 0 draw calls when >480m away!).
+  const makePlazaTex = (kind: "calcada" | "plaza") => {
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      if (kind === "calcada") {
+        // Macau Portuguese wave cobblestone pattern
+        ctx.fillStyle = "#ece6d8";
+        ctx.fillRect(0, 0, 256, 256);
+        ctx.strokeStyle = "#2b323c";
+        ctx.lineWidth = 10;
+        for (let y = 16; y < 256; y += 36) {
+          ctx.beginPath();
+          for (let x = 0; x <= 256; x += 16) {
+            const yy = y + Math.sin((x / 256) * Math.PI * 4) * 10;
+            if (x === 0) ctx.moveTo(x, yy);
+            else ctx.lineTo(x, yy);
+          }
+          ctx.stroke();
+        }
+      } else {
+        // Clean architectural travertine stone tile plaza
+        ctx.fillStyle = "#d8d4ca";
+        ctx.fillRect(0, 0, 256, 256);
+        ctx.strokeStyle = "rgba(110, 108, 102, 0.35)";
+        ctx.lineWidth = 2;
+        for (let p = 0; p < 256; p += 32) {
+          ctx.beginPath();
+          ctx.moveTo(p, 0); ctx.lineTo(p, 256);
+          ctx.moveTo(0, p); ctx.lineTo(256, p);
+          ctx.stroke();
+        }
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(8, 8);
+    return t;
+  };
+  const calcadaTex = makePlazaTex("calcada");
+  const stonePlazaTex = makePlazaTex("plaza");
+  const calcadaMat = new THREE.MeshStandardMaterial({
+    map: calcadaTex,
+    alphaMap: desertAlphaTex,
+    transparent: true,
+    depthWrite: false,
+    roughness: 0.86,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const stonePlazaMat = new THREE.MeshStandardMaterial({
+    map: stonePlazaTex,
+    alphaMap: desertAlphaTex,
+    transparent: true,
+    depthWrite: false,
+    roughness: 0.84,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  const scenicBiomeDefs: Array<{ region: WorldRegionId; siteId: string; radius: number; mat: THREE.Material }> = [
+    { region: "zh", siteId: "gba-zh-sunmoon", radius: 130, mat: desertMat },        // 珠海日月贝情侣路金沙滩
+    { region: "mo", siteId: "gba-mo-ruins", radius: 95, mat: calcadaMat },          // 澳门大三巴葡式波浪碎石广场
+    { region: "gz", siteId: "gba-gz-cantontower", radius: 120, mat: stonePlazaMat },// 广州塔滨江花城石板广场
+    { region: "hk", siteId: "gba-hk-wheel", radius: 105, mat: stonePlazaMat },      // 香港中环维港海滨观景广场
+    { region: "fs", siteId: "gba-fs-zumiao", radius: 90, mat: stonePlazaMat },      // 佛山祖庙岭南青石广场
+    { region: "fs", siteId: "gba-fs-lotus", radius: 95, mat: stonePlazaMat },       // 佛山千灯湖市民广场
+    { region: "dg", siteId: "gba-dg-guomao", radius: 95, mat: stonePlazaMat },      // 东莞民盈国贸中心广场
+    { region: "zs", siteId: "gba-zs-fufeng", radius: 85, mat: stonePlazaMat },      // 中山阜峰文塔石阶广场
+    { region: "hz", siteId: "gba-hz-sizhou", radius: 85, mat: stonePlazaMat },      // 惠州西湖泗洲塔亲水广场
+    { region: "jm", siteId: "gba-jm-diaolou", radius: 85, mat: stonePlazaMat },     // 江门开平碉楼晒谷石坪
+  ];
+  const scenicBiomeMeshes: Array<{ mesh: THREE.Mesh; region: WorldRegionId; x: number; z: number; geo: THREE.PlaneGeometry }> = [];
+  for (const def of scenicBiomeDefs) {
+    const site = GBA_LANDMARK_SITES.find((s) => s.id === def.siteId);
+    if (!site) continue;
+    const geo = new THREE.PlaneGeometry(def.radius * 2, def.radius * 2, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, def.mat);
+    mesh.position.set(site.x, 0.042, site.z);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.visible = false;
+    root.add(mesh);
+    scenicBiomeMeshes.push({ mesh, region: def.region, x: site.x, z: site.z, geo });
+  }
+  const wowPark = createWindowOfTheWorldPark(root, GBA_LANDMARK_SITES, groundHeightAt);
+  const gbaScenicParks = createGbaScenicParks(root, GBA_LANDMARK_SITES, groundHeightAt);
+
+  let lastUpdateX = Infinity;
+  let lastUpdateZ = Infinity;
+  let lastRegionSig = "";
+  let lastSuppressFerris = false;
 
   const registerNightMats = (obj: THREE.Object3D) => {
     obj.traverse((child) => {
@@ -1697,10 +1991,35 @@ export function createGbaLandmarks(
       if (Math.abs(clamped - currentNight) < 0.015) return;
       currentNight = clamped;
       nightUniform.value = clamped;
+      wowPark.setNightFactor(clamped);
+      gbaScenicParks.setNightFactor(clamped);
     },
-    update(focus, _dt, visible = true, enabledRegions = null, suppressFerris = false) {
+    update(focus, dt, visible = true, enabledRegions = null, suppressFerris = false) {
       root.visible = visible;
       if (!visible) return;
+      const szAllowedNow = !enabledRegions || enabledRegions.has("sz");
+      wowPark.update(focus, szAllowedNow, dt);
+      gbaScenicParks.update(focus, enabledRegions, dt);
+      const regionSig = enabledRegions ? [...enabledRegions].sort().join(",") : "*";
+      if (
+        Math.hypot(focus.x - lastUpdateX, focus.z - lastUpdateZ) < 3.5 &&
+        regionSig === lastRegionSig &&
+        suppressFerris === lastSuppressFerris
+      ) {
+        return;
+      }
+      lastUpdateX = focus.x;
+      lastUpdateZ = focus.z;
+      lastRegionSig = regionSig;
+      lastSuppressFerris = suppressFerris;
+
+      const szAllowed = !enabledRegions || enabledRegions.has("sz");
+      egyptDesertGroup.visible = szAllowed && Math.hypot(focus.x - 1612, focus.z - 1430) < 480;
+      for (const b of scenicBiomeMeshes) {
+        const regOk = !enabledRegions || enabledRegions.has(b.region);
+        b.mesh.visible = regOk && Math.hypot(focus.x - b.x, focus.z - b.z) < 480;
+      }
+
       const inRangeCandidates: Array<{ node: (typeof nodes)[number]; dist: number }> = [];
       for (const node of nodes) {
         const regionAllowed = !enabledRegions || enabledRegions.has(node.site.region);
@@ -1709,27 +2028,42 @@ export function createGbaLandmarks(
           continue;
         }
         const dist = Math.hypot(node.site.x - focus.x, node.site.z - focus.z);
-        const maxR = (node.site.height ?? 80) >= 140 ? VISIBLE_RADIUS_SUPERTALL : VISIBLE_RADIUS_REGULAR;
+        const height = node.site.height ?? 80;
+        const isParkMiniature = node.site.id.startsWith("gba-pack-sz-wow-");
+        const maxR = isParkMiniature
+          ? (height >= 80 ? VISIBLE_RADIUS_REGULAR : height >= 16 ? 240 : height >= 6 ? 130 : 88)
+          : (height >= 140 ? VISIBLE_RADIUS_SUPERTALL : VISIBLE_RADIUS_REGULAR);
         if (dist <= maxR) {
           inRangeCandidates.push({ node, dist });
         } else {
           node.holder.visible = false;
         }
       }
-      if (inRangeCandidates.length > MAX_VISIBLE_LANDMARKS) {
-        inRangeCandidates.sort((a, b) => a.dist - b.dist);
+      const wowReplicas = inRangeCandidates.filter((item) => item.node.site.id.startsWith("gba-pack-sz-wow-"));
+      const capped = inRangeCandidates.filter((item) => !item.node.site.id.startsWith("gba-pack-sz-wow-"));
+      if (wowReplicas.length > MAX_VISIBLE_WOW_REPLICAS) {
+        wowReplicas.sort((a, b) => {
+          const aHero = (a.node.site.height ?? 0) >= 16 ? 0 : 1;
+          const bHero = (b.node.site.height ?? 0) >= 16 ? 0 : 1;
+          return aHero !== bHero ? aHero - bHero : a.dist - b.dist;
+        });
+      }
+      if (capped.length > MAX_VISIBLE_LANDMARKS) {
+        capped.sort((a, b) => a.dist - b.dist);
       }
       const allowedSet = new Set<(typeof nodes)[number]>();
-      for (let i = 0; i < Math.min(MAX_VISIBLE_LANDMARKS, inRangeCandidates.length); i++) {
-        allowedSet.add(inRangeCandidates[i]!.node);
+      for (let i = 0; i < Math.min(MAX_VISIBLE_WOW_REPLICAS, wowReplicas.length); i++) {
+        allowedSet.add(wowReplicas[i]!.node);
+      }
+      for (let i = 0; i < Math.min(MAX_VISIBLE_LANDMARKS, capped.length); i++) {
+        allowedSet.add(capped[i]!.node);
       }
       for (const { node } of inRangeCandidates) {
         const shouldShow = allowedSet.has(node);
         if (node.holder.visible !== shouldShow) {
           node.holder.visible = shouldShow;
           if (shouldShow) {
-            const y = groundHeightAt(node.site.x, node.site.z);
-            if (Number.isFinite(y)) node.holder.position.y = y;
+            node.holder.position.y = landmarkGroundY(node.site);
             ensureNodeModel(node);
           }
         }
@@ -1763,6 +2097,18 @@ export function createGbaLandmarks(
     },
     dispose() {
       disposed = true;
+      sandTex.dispose();
+      desertAlphaTex.dispose();
+      desertMat.dispose();
+      gizaPatchGeo.dispose();
+      karnakPatchGeo.dispose();
+      calcadaTex.dispose();
+      stonePlazaTex.dispose();
+      calcadaMat.dispose();
+      stonePlazaMat.dispose();
+      for (const b of scenicBiomeMeshes) b.geo.dispose();
+      wowPark.dispose();
+      gbaScenicParks.dispose();
       root.removeFromParent();
     },
   };

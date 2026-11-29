@@ -269,9 +269,40 @@ export function createLivingDiorama(
   const shelterPositions: Array<{ x: number; z: number; yaw: number }> = [];
   const sculpturePositions: Array<{ x: number; z: number }> = [];
 
-  // Place Cantonese Pavilions in green areas / parks or scenic overlooks
-  for (const green of (city.greenAreas ?? []).slice(0, 6)) {
+  // Strict road & water clearance check so NO pavilion, transit shelter, or sculpture
+  // can EVER land on a highway, bridge exit, or carriageway!
+  const isClearOfMotorRoads = (px: number, pz: number, pad: number): boolean => {
+    for (const r of city.roads) {
+      if (/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(r.kind)) continue;
+      const halfW = (r.widthM && r.widthM > 0 ? r.widthM : r.kind === "primary" || r.kind === "trunk" ? 14 : r.kind === "secondary" ? 10 : 7) * 0.5;
+      const lim = halfW + pad;
+      const lim2 = lim * lim;
+      for (let i = 1; i < r.points.length; i++) {
+        const [ax, az] = r.points[i - 1]!;
+        const [bx, bz] = r.points[i]!;
+        const dx = bx - ax, dz = bz - az;
+        const len2 = dx * dx + dz * dz;
+        const t = len2 > 1e-4 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2)) : 0;
+        const fx = ax + dx * t, fz = az + dz * t;
+        if ((px - fx) ** 2 + (pz - fz) ** 2 < lim2) return false;
+      }
+    }
+    return true;
+  };
+  const pointInRing = (px: number, pz: number, ring: ReadonlyArray<readonly [number, number]>): boolean => {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i]![0], zi = ring[i]![1];
+      const xj = ring[j]![0], zj = ring[j]![1];
+      if (((zi > pz) !== (zj > pz)) && (px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-9) + xi)) inside = !inside;
+    }
+    return inside;
+  };
+
+  // Place Cantonese Pavilions strictly INSIDE verified parks/gardens well clear of ALL motor roads (>= 9m)
+  for (const green of city.greenAreas ?? []) {
     if (!green.footprint || green.footprint.length < 3) continue;
+    if (!/park|garden|grass|meadow|wood|forest|recreation_ground/i.test(green.kind)) continue;
     let cx = 0;
     let cz = 0;
     for (const pt of green.footprint) {
@@ -280,47 +311,44 @@ export function createLivingDiorama(
     }
     cx /= green.footprint.length;
     cz /= green.footprint.length;
+    if (!pointInRing(cx, cz, green.footprint)) continue;
+    if (!isClearOfMotorRoads(cx, cz, 9.0)) continue;
     if (pavilionPositions.every((p) => Math.hypot(p.x - cx, p.z - cz) > 160)) {
       pavilionPositions.push({ x: cx, z: cz, yaw: (pavilionPositions.length * 0.85) % (Math.PI * 2) });
     }
     if (pavilionPositions.length >= 4) break;
   }
-  if (pavilionPositions.length === 0) {
-    pavilionPositions.push(
-      { x: anchorCenter.x + 68, z: anchorCenter.z - 54, yaw: 0.4 },
-      { x: anchorCenter.x - 145, z: anchorCenter.z + 110, yaw: 1.8 },
-    );
-  }
 
-  // Place Cyber Transit Shelters and Kinetic Sculptures along major streets
+  // Place Cyber Transit Shelters and Kinetic Sculptures strictly off ALL motor roads
   for (const road of city.roads) {
+    if ((road.layer ?? 0) !== 0 || road.bridge) continue;
     if (road.points.length < 2) continue;
     const mid = road.points[Math.floor(road.points.length / 2)]!;
     const prev = road.points[Math.max(0, Math.floor(road.points.length / 2) - 1)]!;
     const yaw = Math.atan2(mid[0] - prev[0], mid[1] - prev[1]);
     const roadW = road.widthM ?? 12;
-    const nx = Math.cos(yaw) * (roadW * 0.5 + 3.2);
-    const nz = -Math.sin(yaw) * (roadW * 0.5 + 3.2);
+    const nx = Math.cos(yaw) * (roadW * 0.5 + 3.8);
+    const nz = -Math.sin(yaw) * (roadW * 0.5 + 3.8);
     const sx = mid[0] + nx;
     const sz = mid[1] + nz;
 
     if (
       shelterPositions.length < 6 &&
       (road.kind === "primary" || road.kind === "secondary" || road.kind === "tertiary") &&
+      isClearOfMotorRoads(sx, sz, 3.0) &&
       shelterPositions.every((p) => Math.hypot(p.x - sx, p.z - sz) > 140)
     ) {
       shelterPositions.push({ x: sx, z: sz, yaw: yaw + Math.PI / 2 });
     } else if (
       sculpturePositions.length < 4 &&
+      isClearOfMotorRoads(sx + nx * 0.6, sz + nz * 0.6, 4.5) &&
       sculpturePositions.every((p) => Math.hypot(p.x - sx, p.z - sz) > 220)
     ) {
       sculpturePositions.push({ x: sx + nx * 0.6, z: sz + nz * 0.6 });
     }
     if (shelterPositions.length >= 6 && sculpturePositions.length >= 4) break;
   }
-  if (sculpturePositions.length === 0) {
-    sculpturePositions.push({ x: anchorCenter.x + 26, z: anchorCenter.z + 24 });
-  }
+  void anchorCenter;
 
   let kineticRotors: THREE.Object3D[] = [];
 
@@ -621,6 +649,11 @@ export function createLivingDiorama(
 
       // 1. Rotate kinetic skyline sculptures smoothly and distance-cull landmarks in street mode
       const dioramaActive = isMapMode || config.dioramaActive;
+      // Entire Nanshan diorama lives around (0, 0) within ~550m; when exploring distant
+      // scenic parks (> 680m away in street mode), hide the whole group (saves 507k tris + 80 shadow casters!)
+      const nearBaseSlice = dioramaActive || (focus.x * focus.x + focus.z * focus.z) <= 680 * 680;
+      root.visible = nearBaseSlice;
+      if (!nearBaseSlice) return;
       for (const child of kitLandmarksGroup.children) {
         child.visible = dioramaActive || Math.hypot(child.position.x - focus.x, child.position.z - focus.z) <= 185;
       }
@@ -684,7 +717,7 @@ export function createLivingDiorama(
       lastSeaFogOpacity = targetOpacity;
       // In street mode, only show coastal sea fog when user boosts density or during rain/dusk/dawn
       // to prevent 22 giant 420×420m alpha-blended planes from burning GPU fill-rate every frame.
-      seaFogGroup.visible = targetOpacity > 0.015 && (dioramaActive || rainEnabled || dawnFactor > 0.18 || config.seaFogDensity > 1.15);
+      seaFogGroup.visible = targetOpacity > 0.015 && (dioramaActive || rainEnabled || config.seaFogDensity > 1.35);
 
       if (seaFogGroup.visible) {
         // Tint fog warm gold at dawn/dusk, cool silver-blue at night, crisp white-cyan by day

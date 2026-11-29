@@ -11,8 +11,63 @@ import { applyCyclingLimbIK, mixamoBone } from "./character";
 import { YukaPoliceSteeringWorld, createPoliceBehaviorTree, type PoliceBtContext, type PoliceDecision } from "./yukaCityBrain";
 
 const POLICE_CAR_GLB_URL = "./models/vehicles/graphite-sedan-street.glb";
+const AMBULANCE_GLB_URL = "./models/vehicles/van-street.glb";
+const FIRETRUCK_GLB_URL = "./models/vehicles/truck-street.glb";
 let policeCarTemplatePromise: Promise<THREE.Group | null> | null = null;
 let policeCarTemplateSync: THREE.Group | null = null;
+const emergencyVehicleTemplates = new Map<string, Promise<THREE.Group | null>>();
+
+function loadEmergencyVehicleTemplate(url: string, targetLength: number, paintHex: number): Promise<THREE.Group | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  const key = `${url}:${paintHex}`;
+  const cached = emergencyVehicleTemplates.get(key);
+  if (cached) return cached;
+  const loader = createGLTFLoader();
+  const promise = loader
+    .loadAsync(url)
+    .then((gltf) => {
+      const scene = gltf.scene;
+      scene.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(scene);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const scale = targetLength / Math.max(0.5, Math.max(size.x, size.z));
+      const root = new THREE.Group();
+      const pivot = new THREE.Group();
+      scene.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+      scene.scale.setScalar(scale);
+      pivot.add(scene);
+      if (size.x > size.z * 1.12) pivot.rotation.y = Math.PI / 2;
+      scene.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        child.castShadow = false;
+        child.receiveShadow = true;
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        const nextMats = mats.map((m) => {
+          const orig = m as THREE.MeshStandardMaterial;
+          const name = (orig.name || child.name || "").toLowerCase();
+          if (name.includes("glass") || name.includes("window")) {
+            return new THREE.MeshStandardMaterial({ color: 0x1a2c3e, roughness: 0.14, metalness: 0.48, transparent: true, opacity: 0.56 });
+          }
+          if (name.includes("tire") || name.includes("wheel") || name.includes("rubber") || name.includes("chrome") || name.includes("light")) {
+            return orig.clone();
+          }
+          if (orig.color && (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) > 0.14) {
+            return new THREE.MeshStandardMaterial({ color: paintHex, roughness: 0.28, metalness: 0.22 });
+          }
+          return orig.clone();
+        });
+        child.material = Array.isArray(child.material) ? nextMats : nextMats[0]!;
+      });
+      root.add(pivot);
+      return root;
+    })
+    .catch(() => null);
+  emergencyVehicleTemplates.set(key, promise);
+  return promise;
+}
 
 function loadPoliceCarTemplate(): Promise<THREE.Group | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
@@ -644,42 +699,31 @@ function buildMilitaryApc(): PoliceUnit {
 function buildAmbulance(): { group: THREE.Group; redLight: THREE.Mesh; blueLight: THREE.Mesh; healRing: THREE.Mesh } {
   const g = new THREE.Group();
   g.name = "city-law-ambulance-120";
-  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf7f9fc, roughness: 0.3, metalness: 0.18 });
   const redMat = new THREE.MeshStandardMaterial({ color: 0xe02424, roughness: 0.35, metalness: 0.2 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1a2c3a, roughness: 0.12, metalness: 0.72 });
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x181c20, roughness: 0.85 });
 
-  const body = new THREE.Mesh(new THREE.BoxGeometry(2.08, 1.56, 4.95), whiteMat);
-  body.position.y = 1.16;
-  body.castShadow = true;
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.22, 4.98), redMat);
-  stripe.position.y = 0.96;
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.58, 0.14), glassMat);
-  windshield.position.set(0, 1.54, 2.44);
+  // Load HD street-optimized van-street.glb with pearl-white emergency ambulance livery
+  const hullHolder = new THREE.Group();
+  g.add(hullHolder);
+  void loadEmergencyVehicleTemplate(AMBULANCE_GLB_URL, 5.05, 0xf7f9fc).then((tpl) => {
+    if (tpl) hullHolder.add(tpl.clone(true));
+  });
 
-  // Red cross emblems on roof & both sides
+  // Roof red cross emblem + flashing red/blue emergency lightbar
   const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.9), redMat);
-  crossV.position.set(0, 1.96, -0.35);
+  crossV.position.set(0, 2.08, -0.35);
   const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.05, 0.24), redMat);
-  crossH.position.set(0, 1.96, -0.35);
-  for (const side of [-1, 1] as const) {
-    const sv = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.56, 0.18), redMat);
-    sv.position.set(side * 1.06, 1.44, -0.35);
-    const sh = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.18, 0.56), redMat);
-    sh.position.set(side * 1.06, 1.44, -0.35);
-    g.add(sv, sh);
-  }
+  crossH.position.set(0, 2.08, -0.35);
 
   const redLight = new THREE.Mesh(
     new THREE.BoxGeometry(0.46, 0.14, 0.24),
     new THREE.MeshBasicMaterial({ color: 0xff2636, toneMapped: false }),
   );
-  redLight.position.set(-0.34, 2.02, 1.95);
+  redLight.position.set(-0.34, 2.12, 1.35);
   const blueLight = new THREE.Mesh(
     new THREE.BoxGeometry(0.46, 0.14, 0.24),
     new THREE.MeshBasicMaterial({ color: 0x1e90ff, toneMapped: false }),
   );
-  blueLight.position.set(0.34, 2.02, 1.95);
+  blueLight.position.set(0.34, 2.12, 1.35);
 
   const healRing = new THREE.Mesh(
     new THREE.RingGeometry(2.2, 2.75, 28),
@@ -689,39 +733,29 @@ function buildAmbulance(): { group: THREE.Group; redLight: THREE.Mesh; blueLight
   healRing.position.y = 0.08;
   healRing.visible = false;
 
-  const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.26, 14);
-  wheelGeo.rotateZ(Math.PI / 2);
-  for (const [wx, wz] of [[-0.98, 1.55], [0.98, 1.55], [-0.98, -1.55], [0.98, -1.55]] as const) {
-    const w = new THREE.Mesh(wheelGeo, wheelMat);
-    w.position.set(wx, 0.38, wz);
-    g.add(w);
-  }
-  g.add(body, stripe, windshield, crossV, crossH, redLight, blueLight, healRing);
+  g.add(crossV, crossH, redLight, blueLight, healRing);
   return { group: g, redLight, blueLight, healRing };
 }
 
 function buildFiretruck(): { group: THREE.Group; waterJet: THREE.Mesh; beacon: THREE.Mesh } {
   const g = new THREE.Group();
   g.name = "city-law-firetruck-119";
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xc81d25, roughness: 0.32, metalness: 0.4 });
   const silverMat = new THREE.MeshStandardMaterial({ color: 0xd9e2ec, roughness: 0.28, metalness: 0.8 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1b2b38, roughness: 0.12, metalness: 0.7 });
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x16191d, roughness: 0.85 });
 
-  const body = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.65, 6.4), redMat);
-  body.position.y = 1.28;
-  body.castShadow = true;
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.24, 6.44), silverMat);
-  stripe.position.y = 1.05;
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.62, 0.14), glassMat);
-  windshield.position.set(0, 1.72, 3.16);
-  const ladder = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.24, 4.6), silverMat);
-  ladder.position.set(0, 2.24, -0.5);
+  // Load HD street-optimized truck-street.glb with fire-engine red livery
+  const hullHolder = new THREE.Group();
+  g.add(hullHolder);
+  void loadEmergencyVehicleTemplate(FIRETRUCK_GLB_URL, 6.4, 0xc81d25).then((tpl) => {
+    if (tpl) hullHolder.add(tpl.clone(true));
+  });
+
+  const ladder = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.22, 4.4), silverMat);
+  ladder.position.set(0, 2.68, -0.5);
   const beacon = new THREE.Mesh(
     new THREE.BoxGeometry(1.1, 0.16, 0.26),
     new THREE.MeshBasicMaterial({ color: 0xff2b2b, toneMapped: false }),
   );
-  beacon.position.set(0, 2.22, 2.55);
+  beacon.position.set(0, 2.65, 2.15);
 
   const waterJet = new THREE.Mesh(
     new THREE.CylinderGeometry(0.08, 0.24, 9.5, 10),
@@ -731,14 +765,7 @@ function buildFiretruck(): { group: THREE.Group; waterJet: THREE.Mesh; beacon: T
   waterJet.position.set(0, 1.85, 7.6);
   waterJet.visible = false;
 
-  const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.32, 14);
-  wheelGeo.rotateZ(Math.PI / 2);
-  for (const [wx, wz] of [[-1.12, 2.1], [1.12, 2.1], [-1.12, -1.8], [1.12, -1.8]] as const) {
-    const w = new THREE.Mesh(wheelGeo, wheelMat);
-    w.position.set(wx, 0.46, wz);
-    g.add(w);
-  }
-  g.add(body, stripe, windshield, ladder, beacon, waterJet);
+  g.add(ladder, beacon, waterJet);
   return { group: g, waterJet, beacon };
 }
 

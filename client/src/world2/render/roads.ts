@@ -22,7 +22,11 @@ import type { BBox } from "./buildings";
 
 /** Carriageway width by OSM highway kind (meters). */
 export function roadWidth(kind: string, mappedWidthM?: number | null): number {
-  if (mappedWidthM != null && Number.isFinite(mappedWidthM) && mappedWidthM >= 1.5 && mappedWidthM <= 80) return mappedWidthM;
+  const isFoot = /^(footway|pedestrian|path|steps|cycleway)$/.test(kind);
+  if (mappedWidthM != null && Number.isFinite(mappedWidthM) && mappedWidthM >= 1.5 && mappedWidthM <= 80) {
+    // Never let an oversized OSM pedestrian plaza width (e.g. 50–80 m) blanket an adjacent motor road
+    return isFoot ? Math.min(8, mappedWidthM) : mappedWidthM;
+  }
   switch (kind) {
     case "primary":
       return 14;
@@ -180,8 +184,8 @@ const MARKING = 0xf5f4ee;
 const CENTER_LINE = 0xecc846;
 
 /** Layer heights above the ground plane (y = 0): stacked to avoid z-fighting. */
-export const ROAD_Y = 0.036;
-export const SIDEWALK_Y = 0.055;
+export const ROAD_Y = 0.042;
+export const SIDEWALK_Y = 0.060;
 export const MARKING_Y = 0.073;
 
 export function isElevatedRoad(road: SliceRoad): boolean {
@@ -571,6 +575,9 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
     metalness: kind === "asphalt" ? 0.08 : 0.03,
     envMapIntensity: kind === "asphalt" ? 1.28 : 1.05,
     map: held.texture,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   applyDetailMaps(material, held.detail, kind === "asphalt" ? 1.15 : 0.9, 0.92);
   material.roughness = roughness / 0.92; // keep each road type's overall roughness
@@ -773,7 +780,9 @@ export function buildRoads(
       && !/^(asphalt|wood|dirt|earth|ground|gravel|fine_gravel|grass|compacted)$/.test(road.surface ?? "");
     const sharedPaving = !road.surface && road.kind === "living_street";
     for (const run of clipPolylineToRect(road.points, bounds)) {
-      const g = ribbonGeometry(run, w, pavedFootway ? SIDEWALK_Y : ROAD_Y, pavedFootway ? SIDEWALK : mappedRoadSurfaceColor(sharedPaving ? "paving_stones" : road.surface));
+      // Footways sit above grass/parks (0.019) but BELOW motor asphalt (ROAD_Y = 0.036)
+      // so a wide pedestrian crossing/plaza ribbon NEVER blankets over a highway carriageway!
+      const g = ribbonGeometry(run, w, pavedFootway ? ROAD_Y - 0.008 : ROAD_Y, pavedFootway ? SIDEWALK : mappedRoadSurfaceColor(sharedPaving ? "paving_stones" : road.surface));
       if (g) (pavedFootway ? sidewalks : asphalt).push(g);
       const sw = sidewalkWidth(road.kind);
       if (sw > 0) {

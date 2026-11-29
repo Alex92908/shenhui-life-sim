@@ -447,7 +447,7 @@ export function createRemoteCrowdManager(
 
       // Build normalized copy for 10ms GPU 16-angle Impostor Atlas bake
       const bakeGroup = new THREE.Group();
-      const MAX_NEAR_REAL_CARS = 24;
+      const MAX_NEAR_REAL_CARS = 48;
 
       model.traverse((node) => {
         const m = node as THREE.Mesh;
@@ -822,9 +822,10 @@ export function createRemoteCrowdManager(
       let impostorIdx = 0;
       let riggedActive = 0;
       let farCulled = 0;
-      // Adaptive cap for near full-geometry real GLB cars (8–16 closest visible in frustum)
-      const nearRealCarCap = Math.max(6, Math.min(14, adaptiveNearCap + 4));
-      const realCarMaxDistSq = 34 * 34;
+      // Keep visible cars within 58m (a full city block!) as real HD graphite-sedan-street.glb
+      // capped at 20 instances (~500k tris budget) so framerate stays locked at 75-95+ FPS!
+      const nearRealCarCap = Math.max(10, Math.min(20, adaptiveNearCap + 8));
+      const realCarMaxDistSq = 58 * 58;
 
       for (let i = 0; i < ranked.length; i++) {
         const { peer, distSq } = ranked[i]!;

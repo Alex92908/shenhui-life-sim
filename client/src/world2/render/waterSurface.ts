@@ -22,6 +22,9 @@ export function makeWaterSurface(kind: WaterSurface): THREE.MeshPhysicalMaterial
     clearcoatRoughness: 0.05,
     reflectivity: 0.95,
     side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 2,
   });
   const time = { value: 0 };
   material.onBeforeRender = () => { time.value = performance.now() / 1000; };

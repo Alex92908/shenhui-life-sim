@@ -7,10 +7,10 @@ import { ringContains, ringDistance } from "./shoreGeometry";
 
 const STEP = 12;
 const CELLS = 58;
-const CENTER_STEP = 128;
+const CENTER_STEP = 192;
 const WIDTH = CELLS * STEP;
 const SIZE = CELLS + 1;
-const SHOULDER = 24;
+const SHOULDER = 28;
 const CUT = 80;
 const UPLAND = 48;
 
@@ -22,7 +22,10 @@ export function createStreetRelief(
   surveyHeight = (elevation: number) => elevation,
 ) {
   const texture = surfaceCanvas("rock");
-  const material = new THREE.MeshStandardMaterial({ map: texture, vertexColors: true, roughness: 0.98 });
+  const material = new THREE.MeshStandardMaterial({
+    map: texture, vertexColors: true, roughness: 0.98,
+    polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
+  });
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
   mesh.name = "SRTM walkable street relief";
   mesh.receiveShadow = true;
@@ -110,6 +113,7 @@ export function createStreetRelief(
       const limit = (
         minX: number, minZ: number, maxX: number, maxZ: number,
         distance: (x: number, z: number) => number,
+        ignoreUpland = false,
       ) => {
         if (maxX < west || minX > west + WIDTH || maxZ < north || minZ > north + WIDTH) return;
         const startX = Math.max(0, Math.ceil((minX - west) / STEP));
@@ -118,13 +122,14 @@ export function createStreetRelief(
         const endZ = Math.min(CELLS, Math.floor((maxZ - north) / STEP));
         for (let row = startZ; row <= endZ; row++) for (let col = startX; col <= endX; col++) {
           const id = row * SIZE + col;
-          if ((elevations[id]! <= 0 && sandHeight[id]! <= 0) || elevations[id]! > UPLAND || grade[id] === 0) continue;
+          if ((elevations[id]! <= 0 && sandHeight[id]! <= 0) || (!ignoreUpland && elevations[id]! > UPLAND) || grade[id] === 0) continue;
           grade[id] = Math.min(grade[id]!, Math.max(0, distance(west + col * STEP, north + row * STEP)));
         }
       };
       const roadMargin = CUT + SHOULDER;
       for (const road of snapshot.roads) {
         if (road.bridge || (road.layer ?? 0) !== 0) continue;
+        const trail = /^(path|footway|steps|bridleway|track)$/.test(road.kind);
         const padding = roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + SHOULDER;
         for (let i = 1; i < road.points.length; i++) {
           const [ax, az] = road.points[i - 1]!;
@@ -135,17 +140,18 @@ export function createStreetRelief(
           if (Math.max(ax, bx) < west - roadMargin || Math.min(ax, bx) > west + WIDTH + roadMargin ||
             Math.max(az, bz) < north - roadMargin || Math.min(az, bz) > north + WIDTH + roadMargin) continue;
           const centreHeight = sample((ax + bx) / 2, (az + bz) / 2);
-          const trail = /^(path|footway|steps|bridleway|track)$/.test(road.kind);
-          if (centreHeight > UPLAND || (trail && centreHeight > 16)) {
+          // Only drape hiking trails over mountain slopes; ALWAYS carve flat corridors for ALL motor roads
+          // at ANY elevation so SRTM hill relief NEVER pokes through or buries a highway!
+          if (trail && centreHeight > 16) {
             const width = roadWidth(road.kind, road.widthM);
-            hillPaths.push({ ax, az, bx, bz, width: trail ? Math.min(3.5, width) : width });
+            hillPaths.push({ ax, az, bx, bz, width: Math.min(3.5, width) });
             continue;
           }
           const margin = padding + CUT;
           limit(Math.min(ax, bx) - margin, Math.min(az, bz) - margin, Math.max(ax, bx) + margin, Math.max(az, bz) + margin, (x, z) => {
             const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / square, 0, 1);
             return Math.hypot(x - ax - t * dx, z - az - t * dz) - padding;
-          });
+          }, !trail);
         }
       }
       const flattenFootprint = (footprint: [number, number][]) => {
@@ -178,11 +184,11 @@ export function createStreetRelief(
       const raw = elevations.slice();
       for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
         const id = row * SIZE + col;
-        // Blend out sea-level grading as the original DEM climbs into upland.
-        const cut = Math.min(raw[id]!, 24) * (1 - THREE.MathUtils.smoothstep(raw[id]!, 24, UPLAND));
+        // Smoothly carve ALL SRTM hills down to exact y = 0 on every paved road/building corridor
+        // (regardless of elevation) so hillsides NEVER cover or block asphalt roads!
         const height = surface[id] === 3
           ? sandHeight[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, 14)
-          : raw[id]! - cut * (1 - THREE.MathUtils.smoothstep(grade[id]!, 0, CUT));
+          : raw[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, CUT);
         const px = west + col * STEP, pz = north + row * STEP;
         elevations[id] = height;
         positions.set([px, height, pz], id * 3);

@@ -1398,20 +1398,44 @@ export function createGbaUrbanLife(
       if ((road.layer ?? 0) !== 0 || road.points.length < 2) continue;
       if (r % 4 !== 0 && r % 6 !== 1 && r % 7 !== 2) continue;
       if (!/^(primary|secondary|tertiary|residential|living_street|pedestrian)$/.test(road.kind)) continue;
+      if ((road.layer ?? 0) !== 0 || road.bridge) continue;
 
       const p0 = road.points[0]!;
       const p1 = road.points[Math.min(1, road.points.length - 1)]!;
       const dx = p1[0] - p0[0];
       const dz = p1[1] - p0[1];
       const len = Math.hypot(dx, dz);
-      if (len < 18) continue;
+      if (len < 24) continue;
 
       const tx = dx / len;
       const tz = dz / len;
       const nx = -tz;
       const nz = tx;
-      const midX = (p0[0] + p1[0]) / 2 + nx * 6.8;
-      const midZ = (p0[1] + p1[1]) / 2 + nz * 6.8;
+      const roadHalfW = (road.widthM && road.widthM > 0 ? road.widthM : road.kind === "primary" ? 14 : road.kind === "secondary" ? 10 : 7) * 0.5;
+      const curbOff = roadHalfW + 3.2;
+      const midX = (p0[0] + p1[0]) / 2 + nx * curbOff;
+      const midZ = (p0[1] + p1[1]) / 2 + nz * curbOff;
+      // Strict cross-road & multi-lane clearance so NO vending kiosk, parcel locker, police booth,
+      // or night-market stall can EVER land on any motor carriageway or zebra crossing!
+      let hitsMotorRoad = false;
+      for (const mr of roads) {
+        if ((mr.layer ?? 0) !== 0 || mr.bridge) continue;
+        if (/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(mr.kind)) continue;
+        const mHalf = (mr.widthM && mr.widthM > 0 ? mr.widthM : mr.kind === "primary" || mr.kind === "trunk" ? 14 : mr.kind === "secondary" ? 10 : 7) * 0.5 + 2.4;
+        const mLim2 = mHalf * mHalf;
+        for (let k = 1; k < mr.points.length; k++) {
+          const a = mr.points[k - 1]!, b = mr.points[k]!;
+          const sdx = b[0] - a[0], sdz = b[1] - a[1];
+          const sl2 = sdx * sdx + sdz * sdz;
+          const t = sl2 > 1e-4 ? Math.max(0, Math.min(1, ((midX - a[0]) * sdx + (midZ - a[1]) * sdz) / sl2)) : 0;
+          if ((midX - (a[0] + sdx * t)) ** 2 + (midZ - (a[1] + sdz * t)) ** 2 < mLim2) {
+            hitsMotorRoad = true;
+            break;
+          }
+        }
+        if (hitsMotorRoad) break;
+      }
+      if (hitsMotorRoad) continue;
       const y = groundAt(midX, midZ);
       const yaw = Math.atan2(tx, tz);
 

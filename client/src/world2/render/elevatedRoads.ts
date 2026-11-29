@@ -52,6 +52,53 @@ function stairNetwork(roads: SliceRoad[], decks: SliceRoad[]) {
 export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
   const valid = roads.filter((road) => road.points.length >= 2 && road.points.every(([x, z]) => Number.isFinite(x) && Number.isFinite(z)));
   const decks = valid.filter((road) => isElevatedRoad(road) && road.kind !== "steps");
+  // Spatial index of ground-level motor roads so NO elevated bridge or footbridge ramp
+  // can ever dip below 5.3 m clearance across a perpendicular drivable carriageway!
+  const MOTOR_CELL = 64;
+  type MotorSeg = { ax: number; az: number; bx: number; bz: number; clearR: number; roadId: string };
+  const motorGrid = new Map<string, MotorSeg[]>();
+  const groundMotorByNode = new Map<string, Set<string>>();
+  for (const r of valid) {
+    if ((r.layer ?? 0) !== 0 || isElevatedRoad(r) || pedestrian(r)) continue;
+    const clearR = widthOf(r) * 0.5 + 2.8;
+    for (const pt of r.points) {
+      const nk = nodeKey(pt);
+      let s = groundMotorByNode.get(nk);
+      if (!s) { s = new Set(); groundMotorByNode.set(nk, s); }
+      s.add(r.id);
+    }
+    for (let i = 1; i < r.points.length; i++) {
+      const [ax, az] = r.points[i - 1]!;
+      const [bx, bz] = r.points[i]!;
+      const seg: MotorSeg = { ax, az, bx, bz, clearR, roadId: r.id };
+      const x0 = Math.floor((Math.min(ax, bx) - clearR) / MOTOR_CELL);
+      const x1 = Math.floor((Math.max(ax, bx) + clearR) / MOTOR_CELL);
+      const z0 = Math.floor((Math.min(az, bz) - clearR) / MOTOR_CELL);
+      const z1 = Math.floor((Math.max(az, bz) + clearR) / MOTOR_CELL);
+      for (let gx = x0; gx <= x1; gx++) {
+        for (let gz = z0; gz <= z1; gz++) {
+          const k = `${gx},${gz}`;
+          const b = motorGrid.get(k);
+          if (b) b.push(seg);
+          else motorGrid.set(k, [seg]);
+        }
+      }
+    }
+  }
+  const isOverMotorRoad = (px: number, pz: number, ignoreRoadIds?: Set<string>): boolean => {
+    const bucket = motorGrid.get(`${Math.floor(px / MOTOR_CELL)},${Math.floor(pz / MOTOR_CELL)}`);
+    if (!bucket) return false;
+    for (let i = 0; i < bucket.length; i++) {
+      const s = bucket[i]!;
+      if (ignoreRoadIds && ignoreRoadIds.has(s.roadId)) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const len2 = dx * dx + dz * dz;
+      const t = len2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / len2, 0, 1) : 0;
+      const fx = s.ax + dx * t, fz = s.az + dz * t;
+      if ((px - fx) ** 2 + (pz - fz) ** 2 <= s.clearR * s.clearR) return true;
+    }
+    return false;
+  };
   const byNode = new Map<string, Array<{ road: SliceRoad; at: number }>>();
   const addNodes = (road: SliceRoad) => {
     road.points.forEach((point, at) => {
@@ -67,26 +114,33 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
   const profiles: Profile[] = [];
   const sourceById = new Map(valid.map((road) => [road.id, road]));
   const heightsByRoad = new Map<SliceRoad, number[]>();
-  for (const road of decks) {
-    const length = horizontalLength(road.points);
-    if (length < 0.5) continue;
-    const foot = pedestrian(road);
-    const tall = crossingHeight(road);
-    const endHeight = (point: Point) => {
-      const k = nodeKey(point);
-      const peers = (byNode.get(k) ?? []).filter(({ road: peer, at }) => peer !== road &&
-        (foot ? pedestrian(peer) : !pedestrian(peer) &&
-          (layer(peer) === layer(road) || (at === 0 || at === peer.points.length - 1) &&
-            (road.kind.endsWith("_link") || peer.kind.endsWith("_link")))));
-      if (!peers.length) return 0;
-      return foot ? tall : Math.max(tall, ...peers.map(({ road: peer }) => crossingHeight(peer)));
-    };
-    const start = endHeight(road.points[0]!);
-    const end = endHeight(road.points.at(-1)!);
-    const clearance = start > 0 || end > 0 ? tall : Math.min(tall, length * (foot ? 0.14 : 0.19));
-    // Keep coastal greenway / highway bridge ramps gentle (~8-12% grade) instead of a 40° ski jump
-    const ramp = Math.min(foot ? Math.max(20, clearance / 0.14) : clearance / 0.08, length * (start || end ? 0.92 : 0.47));
-    const bridgeWidth = road.kind === "cycleway" ? Math.max(3.8, widthOf(road)) : widthOf(road);
+
+  type DeckMeta = {
+    road: SliceRoad;
+    length: number;
+    foot: boolean;
+    tall: number;
+    clearance: number;
+    bridgeWidth: number;
+    effStart: number;
+    effEnd: number;
+    profileIdx: number;
+  };
+  const deckMetas: DeckMeta[] = [];
+
+  const sampleDeckProfile = (
+    road: SliceRoad,
+    length: number,
+    foot: boolean,
+    tall: number,
+    clearance: number,
+    bridgeWidth: number,
+    effStart: number,
+    effEnd: number,
+  ): { points: Point[]; heights: number[]; widths: number[]; origHeights: number[] } => {
+    const bothVary = Math.abs(effStart - clearance) > 0.05 && Math.abs(effEnd - clearance) > 0.05;
+    const maxRampFrac = bothVary ? 0.48 : (effStart || effEnd ? 0.92 : 0.47);
+    const ramp = Math.min(foot ? Math.max(20, clearance / 0.14) : clearance / 0.065, length * maxRampFrac);
     const heights: number[] = [];
     const widths: number[] = [];
     const points: Point[] = [];
@@ -99,16 +153,125 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
       for (let j = i === 1 ? 0 : 1; j <= count; j++) {
         const t = j / count;
         const distance = along + t * span;
-        points.push(j === 0 ? a : j === count ? b : [THREE.MathUtils.lerp(a[0], b[0], t), THREE.MathUtils.lerp(a[1], b[1], t)]);
+        const pt: Point = j === 0 ? a : j === count ? b : [THREE.MathUtils.lerp(a[0], b[0], t), THREE.MathUtils.lerp(a[1], b[1], t)];
+        points.push(pt);
         const left = THREE.MathUtils.smoothstep(distance, 0, ramp);
         const right = THREE.MathUtils.smoothstep(length - distance, 0, ramp);
-        heights.push(clearance + (start - clearance) * (1 - left) + (end - clearance) * (1 - right));
+        let h = clearance + (effStart - clearance) * (1 - left) + (effEnd - clearance) * (1 - right);
+        // Only enforce full clearance on interior mid-span points (never snapping a 0m ground
+        // abutment back up into a floating cliff in mid-air!)
+        const awayFromFreeStart = effStart > 0 || distance > Math.min(12, ramp * 0.45);
+        const awayFromFreeEnd = effEnd > 0 || (length - distance) > Math.min(12, ramp * 0.45);
+        if (foot && h < tall && awayFromFreeStart && awayFromFreeEnd && isOverMotorRoad(pt[0], pt[1])) {
+          h = tall;
+        }
+        heights.push(h);
         widths.push(bridgeWidth);
       }
       along += span;
     }
-    heightsByRoad.set(road, road.points.map((p) => heights[points.indexOf(p)] ?? clearance));
-    profiles.push({ road: { ...road, points }, heights, widths, approaches: [], stairs: false });
+    const origHeights = road.points.map((p) => {
+      const idx = points.indexOf(p);
+      return idx >= 0 ? heights[idx]! : clearance;
+    });
+    return { points, heights, widths, origHeights };
+  };
+
+  const connectedPeersAt = (road: SliceRoad, foot: boolean, point: Point) => {
+    const k = nodeKey(point);
+    return (byNode.get(k) ?? []).filter(({ road: peer, at }) => peer !== road &&
+      (foot ? pedestrian(peer) : !pedestrian(peer) &&
+        (layer(peer) === layer(road) || at === 0 || at === peer.points.length - 1)));
+  };
+
+  for (const road of decks) {
+    const length = horizontalLength(road.points);
+    if (length < 0.5) continue;
+    const foot = pedestrian(road);
+    const tall = crossingHeight(road);
+    const endHeight = (point: Point) => {
+      const peers = connectedPeersAt(road, foot, point);
+      if (!peers.length) return 0;
+      return foot ? tall : Math.max(tall, ...peers.map(({ road: peer }) => crossingHeight(peer)));
+    };
+    const start = endHeight(road.points[0]!);
+    const end = endHeight(road.points.at(-1)!);
+    // Collect ground-level motor roads directly connected to this motor bridge's own start/end
+    // abutments so a drivable highway bridge ALWAYS ramps smoothly from y = 0 at its entrance
+    // instead of creating a 5.3m vertical cliff wall!
+    const connectedGroundIds = new Set<string>();
+    if (!foot) {
+      for (const endPt of [road.points[0]!, road.points.at(-1)!]) {
+        const linked = groundMotorByNode.get(nodeKey(endPt));
+        if (linked) for (const id of linked) connectedGroundIds.add(id);
+      }
+    }
+    // Check if this elevated bridge crosses any NON-connected ground-level motor road
+    const crossesMotorRoad = road.points.some(([px, pz]) => isOverMotorRoad(px, pz, foot ? undefined : connectedGroundIds));
+    // Any bridge crossing a motor road reaches full >= 5.3m bus/truck clearance at mid-span
+    const clearance = start > 0 || end > 0 || crossesMotorRoad ? tall : Math.min(tall, length * (foot ? 0.14 : 0.19));
+    // Never allow a free, unconnected bridge endpoint (`start === 0` or `end === 0`) to float
+    // in mid-air as a 5.3m cliff! Free endpoints always ramp cleanly down to ground level (y = 0);
+    // skip short dangling orphan footbridge stubs whose unconnected ends terminate over a road.
+    const startOverRoad = isOverMotorRoad(road.points[0]![0], road.points[0]![1]);
+    const endOverRoad = isOverMotorRoad(road.points.at(-1)![0], road.points.at(-1)![1]);
+    if (foot && ((start === 0 && startOverRoad) || (end === 0 && endOverRoad))) {
+      continue;
+    }
+    const bridgeWidth = road.kind === "cycleway" ? Math.max(3.8, widthOf(road)) : widthOf(road);
+    const sampled = sampleDeckProfile(road, length, foot, tall, clearance, bridgeWidth, start, end);
+    heightsByRoad.set(road, sampled.origHeights);
+    const profileIdx = profiles.length;
+    profiles.push({ road: { ...road, points: sampled.points }, heights: sampled.heights, widths: sampled.widths, approaches: [], stairs: false });
+    deckMetas.push({ road, length, foot, tall, clearance, bridgeWidth, effStart: start, effEnd: end, profileIdx });
+  }
+
+  // Pass 2: Shared-node height harmonization (2 iterations).
+  // When a branch ramp splits off an interior node of an ascending/descending main viaduct
+  // (e.g. Guangzhou 广州大道中 -> 中山一立交 ramp r457900649 at y=2.6m), snap the branch's
+  // endpoint to the host deck's ACTUAL ramp elevation instead of floating at full crossingHeight!
+  for (let iter = 0; iter < 2; iter++) {
+    let anyChanged = false;
+    for (const meta of deckMetas) {
+      const resolveEnd = (point: Point, fallback: number): number => {
+        const peers = connectedPeersAt(meta.road, meta.foot, point);
+        if (!peers.length) return 0;
+        const interiorHeights: number[] = [];
+        const endpointHeights: number[] = [];
+        for (const { road: peer, at } of peers) {
+          const peerH = heightsByRoad.get(peer)?.[at];
+          if (peerH === undefined) continue;
+          if (at > 0 && at < peer.points.length - 1) interiorHeights.push(peerH);
+          else endpointHeights.push(peerH);
+        }
+        if (interiorHeights.length) {
+          return interiorHeights.reduce((a, b) => a + b, 0) / interiorHeights.length;
+        }
+        if (endpointHeights.length) {
+          return Math.max(fallback, ...endpointHeights);
+        }
+        return fallback;
+      };
+      const nextStart = resolveEnd(meta.road.points[0]!, meta.effStart);
+      const nextEnd = resolveEnd(meta.road.points.at(-1)!, meta.effEnd);
+      if (Math.abs(nextStart - meta.effStart) > 0.02 || Math.abs(nextEnd - meta.effEnd) > 0.02) {
+        meta.effStart = nextStart;
+        meta.effEnd = nextEnd;
+        const sampled = sampleDeckProfile(
+          meta.road, meta.length, meta.foot, meta.tall, meta.clearance, meta.bridgeWidth, nextStart, nextEnd,
+        );
+        heightsByRoad.set(meta.road, sampled.origHeights);
+        profiles[meta.profileIdx] = {
+          road: { ...meta.road, points: sampled.points },
+          heights: sampled.heights,
+          widths: sampled.widths,
+          approaches: [],
+          stairs: false,
+        };
+        anyChanged = true;
+      }
+    }
+    if (!anyChanged) break;
   }
 
   const linkedWays = new Set(stairs.roads);
@@ -252,7 +415,9 @@ function overlapsOtherVehicleDeck(allProfiles: readonly Profile[] | undefined, s
   for (let i = 0; i < allProfiles.length; i++) {
     const other = allProfiles[i]!;
     if (other.road.id === selfId || pedestrian(other.road)) continue;
-    const otherY = deckHeightOnProfile(other, x, z, 0.35);
+    // Use negative pad (-0.45) so adjacent parallel twin bridge decks KEEP their inner guardrails
+    // instead of opening a narrow drop-off gap between twin carriageways!
+    const otherY = deckHeightOnProfile(other, x, z, -0.45);
     if (otherY !== null && Math.abs(otherY - y) < 1.85) return true;
   }
   return false;
@@ -264,7 +429,8 @@ export function buildElevatedRoadGeometry(profile: Profile, allProfiles?: readon
   const points = road.points;
   const support: Support[] = [];
   const foot = pedestrian(road);
-  const railHeight = foot ? 0.92 : 0.55;
+  const railHeight = foot ? 0.92 : 1.05;
+  const railColliderHeight = foot ? 0.98 : 1.65;
   const topOffset = ((road.osmId || 0) % 11) * 0.0007;
   let nextSupport = 17;
   let along = 0;
@@ -282,7 +448,7 @@ export function buildElevatedRoadGeometry(profile: Profile, allProfiles?: readon
       nextSupport = along + 19;
     }
   }
-  const buffers = { deck: [] as number[], floor: [] as number[], rim: [] as number[], rails: [] as number[], paint: [] as number[] };
+  const buffers = { deck: [] as number[], floor: [] as number[], rim: [] as number[], rails: [] as number[], railColliders: [] as number[], paint: [] as number[] };
   const quad = (out: number[], a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3) => {
     for (const vertex of [a, b, c, a, c, d]) out.push(vertex.x, vertex.y, vertex.z);
   };
@@ -319,6 +485,7 @@ export function buildElevatedRoadGeometry(profile: Profile, allProfiles?: readon
         const mid = start.clone().lerp(end, 0.5);
         if (insideApproach(approaches, mid) || (!foot && overlapsOtherVehicleDeck(allProfiles, road.id, mid.x, mid.y, mid.z))) continue;
         quad(buffers.rails, start, end, offset(end, railHeight), offset(start, railHeight));
+        quad(buffers.railColliders, start, end, offset(end, railColliderHeight), offset(start, railColliderHeight));
       }
     }
     if (!foot) {
@@ -344,7 +511,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
   const guard = new THREE.MeshStandardMaterial({ color: 0x7c8789, metalness: 0.42, roughness: 0.55, side: THREE.DoubleSide });
   const white = new THREE.MeshStandardMaterial({ color: 0xe8e0c8, roughness: 0.85, side: THREE.DoubleSide });
   const pier = new THREE.BoxGeometry(1, 1, 1);
-  const live = new Map<string, { group: THREE.Group; bodies: Collider[]; profile: Profile }>();
+  const live = new Map<string, { group: THREE.Group; bodies: Collider[]; profile: Profile; piers: Array<{ x: number; z: number }> }>();
   let profiles: Profile[] = [];
   let groundRoads: SliceRoad[] = [];
   let incoming: SliceRoad[] | null = initial;
@@ -362,7 +529,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     });
     live.delete(id);
   };
-  const supportClearsGround = (point: Support) => {
+  const supportClearsGround = (point: Support, selfRoadId?: string) => {
     for (const road of groundRoads) for (let i = 1; i < road.points.length; i++) {
       const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
       const clearance = widthOf(road) / 2 + sidewalkWidth(road.kind) + 1.05;
@@ -371,6 +538,12 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       const dx = bx - ax, dz = bz - az;
       const t = THREE.MathUtils.clamp(((point.x - ax) * dx + (point.z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
       if ((point.x - ax - t * dx) ** 2 + (point.z - az - t * dz) ** 2 < clearance ** 2) return false;
+    }
+    // Also ensure NO bridge pier ever pokes through or grazes ANY other elevated bridge deck!
+    for (const other of profiles) {
+      if (other.road.id === selfRoadId) continue;
+      const otherY = deckHeightOnProfile(other, point.x, point.z, 2.4);
+      if (otherY !== null) return false;
     }
     return true;
   };
@@ -434,12 +607,14 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       if (floor) physics.markWalkableSlope(body);
     };
     addSurface(buffers.floor, true);
-    addSurface(buffers.rails);
-    const clearSupports = buffers.support.filter(supportClearsGround);
+    addSurface(buffers.railColliders);
+    const clearSupports = buffers.support.filter((s) => supportClearsGround(s, road.id));
+    const piers: Array<{ x: number; z: number }> = [];
     if (clearSupports.length > 0) {
       const pierInst = new THREE.InstancedMesh(pier, concrete, clearSupports.length);
       const dummy = new THREE.Object3D();
       clearSupports.forEach((support, idx) => {
+        piers.push({ x: support.x, z: support.z });
         dummy.position.set(support.x, support.height / 2, support.z);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1.25, support.height, 1.25);
@@ -452,18 +627,85 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       group.add(pierInst);
     }
     root.add(group);
-    live.set(road.id, { group, bodies, profile });
+    live.set(road.id, { group, bodies, profile, piers });
   }
   return {
     setRoads(next: SliceRoad[]) { incoming = next; },
     get count() { return live.size; },
-    deckHeightAt(x: number, z: number): number | null {
-      let best: number | null = null;
+    isPierBlocked(x: number, z: number, radius = 1.25): boolean {
+      const lim = radius + 0.85;
+      const lim2 = lim * lim;
       for (const item of live.values()) {
+        for (let i = 0; i < item.piers.length; i++) {
+          const p = item.piers[i]!;
+          const dx = p.x - x;
+          const dz = p.z - z;
+          if (dx * dx + dz * dz < lim2) return true;
+        }
+      }
+      return false;
+    },
+    forEachActivePier(cb: (x: number, z: number) => void): void {
+      for (const item of live.values()) {
+        for (let i = 0; i < item.piers.length; i++) {
+          const p = item.piers[i]!;
+          cb(p.x, p.z);
+        }
+      }
+    },
+    deckHeightAt(x: number, z: number, currentFloorY?: number): number | null {
+      let best: number | null = null;
+      let bestDy = Infinity;
+      for (const item of live.values()) {
+        if (pedestrian(item.profile.road)) continue;
         const y = deckHeightOnProfile(item.profile, x, z, 0.35);
-        if (y !== null && y >= 0.08 && (best === null || y > best)) best = y;
+        if (y === null || y < 0.04) continue;
+        if (currentFloorY !== undefined) {
+          // Only match decks reachable from the vehicle's current vertical level
+          // (never pull a ground car up to a 5.3m overpass or jump between Layer 1 & Layer 2)
+          if (y < currentFloorY - 1.45 || y > currentFloorY + 1.55) continue;
+          const dy = Math.abs(y - currentFloorY);
+          if (dy < bestDy) {
+            bestDy = dy;
+            best = y;
+          }
+        } else if (best === null || y > best) {
+          best = y;
+        }
       }
       return best;
+    },
+    /** Returns the centerline point, height & direction of the elevated motor bridge deck containing (x, z). */
+    nearestDeckCenter(x: number, z: number, currentFloorY?: number): { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number } | null {
+      let best: { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number; score: number } | null = null;
+      for (const item of live.values()) {
+        const { road, heights, widths } = item.profile;
+        if (pedestrian(road)) continue;
+        const pts = road.points;
+        for (let i = 1; i < pts.length; i++) {
+          const [ax, az] = pts[i - 1]!, [bx, bz] = pts[i]!;
+          const dx = bx - ax, dz = bz - az;
+          const l2 = dx * dx + dz * dz;
+          if (l2 < 1e-4) continue;
+          const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1);
+          const px = ax + t * dx, pz = az + t * dz;
+          const halfW = (widths[i - 1]! + (widths[i]! - widths[i - 1]!) * t) * 0.5;
+          const d2 = (x - px) ** 2 + (z - pz) ** 2;
+          if (d2 <= (halfW + 0.55) ** 2) {
+            const y = ROAD_Y + heights[i - 1]! + (heights[i]! - heights[i - 1]!) * t;
+            if (y < 0.08) continue;
+            if (currentFloorY !== undefined && (y < currentFloorY - 1.45 || y > currentFloorY + 1.55)) continue;
+            // Prefer closest vertical level first, then closest bridge centerline
+            const dy = currentFloorY !== undefined ? Math.abs(y - currentFloorY) : 0;
+            const score = dy * dy * 12 + d2;
+            if (!best || score < best.score) {
+              const len = Math.sqrt(l2);
+              best = { x: px, z: pz, y, dirX: dx / len, dirZ: dz / len, halfW, score };
+            }
+          }
+        }
+      }
+      return best ? { x: best.x, z: best.z, y: best.y, dirX: best.dirX, dirZ: best.dirZ, halfW: best.halfW } : null;
     },
     update(x: number, z: number, visible: boolean) {
       root.visible = visible;
@@ -477,16 +719,26 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       const cell = `${Math.floor(x / 28)},${Math.floor(z / 28)}`;
       if (cell !== last) {
         const nearby = profiles.flatMap((profile) => {
-          const near = profile.road.points.reduce((d, p) => Math.min(d, (p[0] - x) ** 2 + (p[1] - z) ** 2), Infinity);
-          return near < 240 ** 2 ? [{ profile, near }] : [];
+          const pts = profile.road.points;
+          let near = Infinity;
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i]!;
+            const d2 = (p[0] - x) ** 2 + (p[1] - z) ** 2;
+            if (d2 < near) near = d2;
+          }
+          return near < 420 ** 2 ? [{ profile, near }] : [];
         }).sort((a, b) => a.near - b.near);
         const keep = new Set(nearby.map(({ profile }) => profile.road.id));
         for (const id of live.keys()) if (!keep.has(id)) release(id);
         queued = nearby.map(({ profile }) => profile).filter((profile) => live.get(profile.road.id)?.profile !== profile);
         last = cell;
       }
-      const next = queued.shift();
-      if (next) place(next);
+      // Place up to 4 elevated spans per frame so multi-deck highway interchanges load seamlessly ahead.
+      for (let k = 0; k < 4; k++) {
+        const next = queued.shift();
+        if (!next) break;
+        place(next);
+      }
     },
     dispose() {
       for (const id of live.keys()) release(id);

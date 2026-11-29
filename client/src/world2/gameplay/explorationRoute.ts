@@ -60,6 +60,7 @@ export function planSmartExplorationRoute(
   mode: RouteMode,
   strategy: RouteStrategy = "fastest",
   congestion: readonly CongestionZone[] = [],
+  maxAccessMeters = ROUTE_ACCESS_METERS,
 ): SmartRouteResult {
   const start: MapPoint = [from.x, from.z], finish: MapPoint = [to.x, to.z];
   const nodes = new Map<string, { point: MapPoint; edges: Edge[] }>();
@@ -117,14 +118,20 @@ export function planSmartExplorationRoute(
       segments.push({ a, b, from: fromKey, to: toKey, forward, backward, speedMps: effSpeed });
     }
   }
-  const choices = (point: MapPoint) => segments.flatMap((segment) => {
-    const padding = ROUTE_ACCESS_METERS;
+  const choices = (point: MapPoint, maxRadius = ROUTE_ACCESS_METERS) => segments.flatMap((segment) => {
+    const padding = maxRadius;
     if (Math.max(segment.a[0], segment.b[0]) < point[0] - padding || Math.min(segment.a[0], segment.b[0]) > point[0] + padding ||
       Math.max(segment.a[1], segment.b[1]) < point[1] - padding || Math.min(segment.a[1], segment.b[1]) > point[1] + padding) return [];
     const snap = nearSegment(point, segment.a, segment.b);
     return snap.offset <= padding ? [{ segment, ...snap }] : [];
   }).sort((a, b) => a.offset - b.offset).slice(0, 12);
-  const starts = choices(start), ends = choices(finish);
+  // Large scenic parks / landmarks (e.g. Window of the World, Lianhuashan) can sit 100-400m
+  // inside pedestrian grounds away from the nearest drivable road; gracefully snap to the
+  // closest real road drop-off point instead of failing with an empty path!
+  let starts = choices(start, ROUTE_ACCESS_METERS);
+  if (!starts.length && maxAccessMeters > ROUTE_ACCESS_METERS) starts = choices(start, maxAccessMeters);
+  let ends = choices(finish, ROUTE_ACCESS_METERS);
+  if (!ends.length && maxAccessMeters > ROUTE_ACCESS_METERS) ends = choices(finish, maxAccessMeters);
   if (!starts.length || !ends.length) return { path: [], distanceM: 0, etaSec: 0, strategy };
   nodes.set("start", { point: start, edges: [] });
   nodes.set("finish", { point: finish, edges: [] });

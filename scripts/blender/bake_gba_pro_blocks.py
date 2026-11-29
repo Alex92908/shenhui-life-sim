@@ -62,6 +62,7 @@ BESPOKE_EXCLUSIONS = [
     (-1747.8, 2888.8, 68.0, 58.0),  # Tencent Binhai
     (-1305.5, -3211.6, 70.0, 60.0), # DJI Sky City
     (-1737.5, 617.8, 52.0, 48.0),   # Hanking Center
+    (1880.9, 1349.0, 330.0, 335.0),  # Window of the World replicas
 ]
 
 

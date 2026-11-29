@@ -69,11 +69,8 @@ export function createStreetAmenities(
   const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, 150);
   const pools = new THREE.InstancedMesh(poolGeo, poolMat, 150);
   pools.renderOrder = 2;
-  const lampLights = Array.from({ length: 4 }, () => {
-    const light = new THREE.PointLight(0xffdfb0, 0, 28, 2);
-    scene.add(light);
-    return light;
-  });
+  // Warm glowing ground pools (`pools` InstancedMesh) + emissive bulbs illuminate every lamp at 0 GPU PointLight cost!
+  const lampLights: THREE.PointLight[] = [];
   const stone = new THREE.InstancedMesh(box, masonry, 150);
   const gateTrim = new THREE.InstancedMesh(box, metal, 150);
   const barriers = new THREE.InstancedMesh(box, striped, 30);
@@ -94,6 +91,7 @@ export function createStreetAmenities(
   const baseStops = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "bus_stop").map((f) => f.id));
   const baseFurniture = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "bench" || f.kind === "waste_basket").map((f) => f.id));
   let lamps = new Map<string, Lamp[]>();
+  let activeLampList: Array<{ x: number; z: number }> = [];
   let gates = new Map<string, Gate[]>();
   let stops = new Map<string, BusStop[]>();
   let furniture = new Map<string, Furniture[]>();
@@ -150,10 +148,51 @@ export function createStreetAmenities(
       return name;
     }
     function* index() {
-      for (const road of city.roads) { placement.addRoad(road); yield; }
+      // Build O(1) spatial grid of all ground-level motor road carriageways so NO street lamp pole
+      // can EVER land on a crossing road, ramp merge, or parallel auxiliary lane!
+      const ROAD_CELL = 48;
+      type MotorSeg = { ax: number; az: number; bx: number; bz: number; halfW: number };
+      const motorGrid = new Map<string, MotorSeg[]>();
+      for (const road of city.roads) {
+        placement.addRoad(road);
+        if ((road.layer ?? 0) === 0 && !road.bridge && !/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(road.kind)) {
+          const halfW = (road.widthM && road.widthM > 0 ? road.widthM : road.kind === "primary" || road.kind === "trunk" ? 14 : road.kind === "secondary" ? 10 : 7) * 0.5;
+          for (let i = 1; i < road.points.length; i++) {
+            const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
+            const seg: MotorSeg = { ax, az, bx, bz, halfW };
+            const x0 = Math.floor((Math.min(ax, bx) - halfW - 2) / ROAD_CELL);
+            const x1 = Math.floor((Math.max(ax, bx) + halfW + 2) / ROAD_CELL);
+            const z0 = Math.floor((Math.min(az, bz) - halfW - 2) / ROAD_CELL);
+            const z1 = Math.floor((Math.max(az, bz) + halfW + 2) / ROAD_CELL);
+            for (let gx = x0; gx <= x1; gx++) {
+              for (let gz = z0; gz <= z1; gz++) {
+                const k = `${gx},${gz}`;
+                const b = motorGrid.get(k);
+                if (b) b.push(seg);
+                else motorGrid.set(k, [seg]);
+              }
+            }
+          }
+        }
+        yield;
+      }
+      const isClearOfAllMotorRoads = (px: number, pz: number, pad = 1.15): boolean => {
+        const bucket = motorGrid.get(`${Math.floor(px / ROAD_CELL)},${Math.floor(pz / ROAD_CELL)}`);
+        if (!bucket) return true;
+        for (let i = 0; i < bucket.length; i++) {
+          const s = bucket[i]!;
+          const dx = s.bx - s.ax, dz = s.bz - s.az;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / l2, 0, 1) : 0;
+          const lim = s.halfW + pad;
+          if ((px - (s.ax + dx * t)) ** 2 + (pz - (s.az + dz * t)) ** 2 < lim * lim) return false;
+        }
+        return true;
+      };
       for (const fixture of city.fixtures ?? []) {
         if (fixture.kind === "street_lamp") {
           const point = { ...placement.pose(fixture), height: 7 };
+          if (!isClearOfAllMotorRoads(point.x, point.z, 1.15)) { yield; continue; }
           append(occupancy, point);
           if (!baseLamps.has(fixture.id)) append(nextLamps, point);
         } else if (fixture.kind === "barrier" && (fixture.subkind === "gate" || fixture.subkind === "lift_gate")) {
@@ -166,6 +205,7 @@ export function createStreetAmenities(
           if (!nearby(nextStops, stop.x, stop.z, 1).some((other) => (other.x - stop.x) ** 2 + (other.z - stop.z) ** 2 < 6 ** 2)) append(nextStops, stop);
         } else if ((fixture.kind === "bench" || fixture.kind === "waste_basket") && !baseFurniture.has(fixture.id)) {
           const pose = placement.pose(fixture);
+          if (!isClearOfAllMotorRoads(pose.x, pose.z, 0.9)) { yield; continue; }
           append(nextFurniture, { x: pose.x, z: pose.z, yaw: fixture.yaw ?? pose.yaw + Math.PI / 2, kind: fixture.kind });
         }
         yield;
@@ -173,6 +213,7 @@ export function createStreetAmenities(
       for (const road of city.roads) {
         if (baseRoads.has(road.id)) { yield; continue; }
         for (const point of roadsideLampPoints(road)) {
+          if (!isClearOfAllMotorRoads(point.x, point.z, 1.15)) continue;
           if (nearby(occupancy, point.x, point.z, 1).some((lamp) => (point.x - lamp.x) ** 2 + (point.z - lamp.z) ** 2 < 12 ** 2)) continue;
           append(occupancy, point);
           append(nextLamps, point);
@@ -272,14 +313,34 @@ export function createStreetAmenities(
         }).slice(0, 9).map((stop) => ({ ...stop, route: "" }));
     },
     get count() { return { lamps: poles.count, entrances: entranceCount, busStops: seats.count, furniture: furnitureCount }; },
+    isPoleBlocked(px: number, pz: number, radius = 0.85): boolean {
+      const lim = radius + 0.24;
+      const lim2 = lim * lim;
+      for (let i = 0; i < activeLampList.length; i++) {
+        const l = activeLampList[i]!;
+        const dx = l.x - px;
+        const dz = l.z - pz;
+        if (dx * dx + dz * dz < lim2) return true;
+      }
+      return false;
+    },
+    forEachActivePole(cb: (px: number, pz: number, r: number) => void): void {
+      for (let i = 0; i < activeLampList.length; i++) {
+        const l = activeLampList[i]!;
+        cb(l.x, l.z, 0.32);
+      }
+    },
     update(x: number, z: number, daylight: number, visible: boolean) {
       root.visible = visible;
       if (!visible) {
         for (const light of lampLights) light.intensity = 0;
         return;
       }
-      const nextLabel = pendingLabels.shift();
-      if (nextLabel) addLabel(nextLabel);
+      for (let k = 0; k < 3; k++) {
+        const nextLabel = pendingLabels.shift();
+        if (!nextLabel) break;
+        addLabel(nextLabel);
+      }
       const isNight = daylight >= 17.8 || daylight < 6.2;
       lens.emissiveIntensity = isNight ? 2.6 : 0.08;
       bulbMat.opacity = isNight ? 0.98 : 0;
@@ -290,10 +351,11 @@ export function createStreetAmenities(
       if (c === last) return;
       last = c;
       const distance = (p: { x: number; z: number }) => (p.x - x) ** 2 + (p.z - z) ** 2;
-      const list = nearby(lamps, x, z, 3)
-        .filter((lamp) => distance(lamp) < 180 ** 2 && !excludeLampAt?.(lamp.x, lamp.z))
+      const list = nearby(lamps, x, z, 4)
+        .filter((lamp) => distance(lamp) < 225 ** 2 && !excludeLampAt?.(lamp.x, lamp.z))
         .sort((a, b) => distance(a) - distance(b))
         .slice(0, 150);
+      activeLampList = list;
       list.forEach((lamp, i) => {
         const dx = Math.cos(lamp.yaw), dz = -Math.sin(lamp.yaw);
         const ground = groundHeight(lamp.x, lamp.z);
@@ -320,7 +382,7 @@ export function createStreetAmenities(
       });
 
       let stoneCount = 0, trimCount = 0, armCount = 0;
-      const nearbyGates = new Set(nearby(gates, x, z, 2).filter((g) => distance(g) < 130 ** 2).sort((a, b) => distance(a) - distance(b)).slice(0, 30));
+      const nearbyGates = new Set(nearby(gates, x, z, 3).filter((g) => distance(g) < 210 ** 2).sort((a, b) => distance(a) - distance(b)).slice(0, 30));
       for (const [gate, colliders] of gateColliders) {
         if (nearbyGates.has(gate)) continue;
         for (const collider of colliders) physics.world.removeCollider(collider, true);

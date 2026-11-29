@@ -17,6 +17,7 @@ import {
   lookupGbaLandmarkMeta,
   type LandmarkArchetype,
 } from "./gbaLandmarks";
+import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { WorldRegionId } from "../cityData";
 
 export interface Panorama360SpotInput {
@@ -289,29 +290,57 @@ export function Panorama360View({
     };
 
     let unmounted = false;
-    void loadLandmarkTemplates().then((templates) => {
-      if (unmounted) return;
-      if (!templates) {
-        buildFallbackCenterpiece(meta.archetype);
-        return;
-      }
-      const targetH =
-        meta.archetype === "supertall-spire"
-          ? 42
-          : meta.archetype === "bay-wheel"
-            ? 34
-            : meta.archetype === "pagoda"
-              ? 30
-              : 22;
-      const targetSpan =
-        meta.archetype === "stadium-shell" ? 30 : meta.archetype === "bay-wheel" ? 26 : 22;
-      const model = instantiateLandmarkModel(templates, meta.archetype, targetH, targetSpan);
-      if (model) {
+    const loadArchetypeFallback = () => {
+      void loadLandmarkTemplates().then((templates) => {
+        if (unmounted) return;
+        if (!templates) {
+          buildFallbackCenterpiece(meta.archetype);
+          return;
+        }
+        const targetH =
+          meta.archetype === "supertall-spire"
+            ? 42
+            : meta.archetype === "bay-wheel"
+              ? 34
+              : meta.archetype === "pagoda"
+                ? 30
+                : 22;
+        const targetSpan =
+          meta.archetype === "stadium-shell" ? 30 : meta.archetype === "bay-wheel" ? 26 : 22;
+        const model = instantiateLandmarkModel(templates, meta.archetype, targetH, targetSpan);
+        if (model) {
+          centerpieceHolder.add(model);
+        } else {
+          buildFallbackCenterpiece(meta.archetype);
+        }
+      });
+    };
+
+    if (meta.customGlbUrl) {
+      // Load the exact bespoke 1:1 pack100 GLB (e.g. Eiffel Tower, Taj Mahal, Civic Center)
+      // with uniform proportional scaling so the 360° preview matches the real monument!
+      const gltfLoader = createGLTFLoader();
+      void gltfLoader.loadAsync(meta.customGlbUrl).then((gltf) => {
+        if (unmounted) return;
+        const model = gltf.scene;
+        model.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(model);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        const maxDim = Math.max(0.5, size.x, size.y, size.z);
+        const targetMax = size.y > Math.max(size.x, size.z) * 1.6 ? 34 : 26;
+        const scale = targetMax / maxDim;
+        model.scale.setScalar(scale);
+        model.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
         centerpieceHolder.add(model);
-      } else {
-        buildFallbackCenterpiece(meta.archetype);
-      }
-    });
+      }).catch(() => {
+        if (!unmounted) loadArchetypeFallback();
+      });
+    } else {
+      loadArchetypeFallback();
+    }
 
     // Interactive spherical camera state (360° yaw & pitch + zoom distance)
     let yaw = 0.35;

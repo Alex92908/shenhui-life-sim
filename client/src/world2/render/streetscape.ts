@@ -27,9 +27,9 @@ function stableHash(value: string): number {
 /** Fine vertical separation for mapped categories which overlap in OSM. */
 export function groundCoverElevation(area: NonNullable<SliceCity["greenAreas"]>[number]): number {
   const kind = area.kind;
-  const priority = /water|wetland|aquaculture/i.test(kind) ? 0.026
-    : /flowerbed|pitch|parking|pedestrian_area|garden_seating/i.test(kind) ? 0.028
+  const priority = /flowerbed|pitch|parking|pedestrian_area|garden_seating/i.test(kind) ? 0.028
     : /grass|shrub|scrub|garden|meadow|street_planting/i.test(kind) ? 0.019
+    : /water|wetland|aquaculture/i.test(kind) ? 0.015
     : 0.009;
   return priority + (stableHash(area.id) % 997) * 0.000006;
 }
@@ -554,12 +554,8 @@ export function createStreetscape(
   const busStopAtlas = createBusStopBoardAtlas(city.fixtures);
   ownedMaterials.add(busStopAtlas.material);
   const lampPoints: { position: THREE.Vector3; distance: number; color: number }[] = [];
-  // Keep the shader's light count constant as street chunks enter view.
-  const lampLights = Array.from({ length: 4 }, () => {
-    const light = new THREE.PointLight(0xffdfb0, 0, 16, 2);
-    scene.add(light);
-    return light;
-  });
+  // Warm glowing ground pools + emissive lamp heads illuminate street lamps without adding 4 dynamic PointLights to every PBR fragment shader!
+  const lampLights: THREE.PointLight[] = [];
   const riverTexture = surfaceCanvas("water");
   const assetLoader = createGLTFLoader();
   let disposed = false;
@@ -643,7 +639,7 @@ export function createStreetscape(
     const pitch = kind === "pitch";
     const surfaceKind = surface?.toLowerCase().replaceAll(" ", "_");
     const surfaceKey = surfaceKind && ({ asphalt: "asphalt", paved: "paved", concrete: "concrete", "concrete:plates": "concrete", paving_stones: "paving", sett: "paving", cobblestone: "paving", gravel: "gravel", fine_gravel: "gravel", compacted: "gravel", ground: "soil", dirt: "soil", earth: "soil", sand: "sand", wood: "wood", grass: "green" } as Record<string, string>)[surfaceKind];
-    const key = `${isWater ? "water" : pitch ? "pitch" : surfaceKey ?? (/sand|beach|bare_rock|scree|mud/i.test(kind) ? "sand" : /flowerbed|flower/i.test(kind) ? "flowerbed" : /scrub|shrub|heath/i.test(kind) ? "scrub" : /wood|forest|nature_reserve/i.test(kind) ? "forest" : /garden|park|grass|meadow|orchard|allotment|common|golf_course|cemetery|recreation_ground|village_green/i.test(kind) ? "green" : kind === "parking" || kind === "pedestrian_area" ? "concrete" : "land")}`;
+    const key = `${isWater ? "water" : pitch ? "pitch" : surfaceKey ?? (/sand|beach|bare_rock|scree|mud/i.test(kind) ? "sand" : /flowerbed|flower/i.test(kind) ? "flowerbed" : /scrub|shrub|heath|street_planting/i.test(kind) ? "scrub" : /wood|forest|nature_reserve/i.test(kind) ? "forest" : /garden|park|grass|meadow|orchard|allotment|common|golf_course|cemetery|recreation_ground|village_green/i.test(kind) ? "green" : kind === "parking" || kind === "pedestrian_area" ? "concrete" : "land")}`;
     let material = groundMaterials.get(key);
     if (!material) {
       const ck = isWater ? "water" : coverKind(key);
@@ -653,6 +649,9 @@ export function createStreetscape(
         metalness: isWater ? 0.14 : 0,
         map: surfaceCanvas(ck),
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       });
       if (!isWater && (ck === "grass" || ck === "forest")) {
         attachTidewaterGrassShader(material, ck === "forest" ? "forest" : key === "scrub" ? "scrub" : "meadow");
@@ -802,7 +801,7 @@ export function createStreetscape(
       template.name = "Polyfork bus shelter";
       template.traverse((object) => {
         const mesh = object as THREE.Mesh;
-        if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
+        if (mesh.isMesh) { mesh.castShadow = false; mesh.receiveShadow = false; }
       });
       const ready = () => {
         if (disposed) disposeLoadedObject(template);
@@ -867,9 +866,9 @@ export function createStreetscape(
 
   const addSignal = (x: number, z: number, yaw: number, axis: 0 | 1 = 0) => {
     const lights = {
-      red: new THREE.MeshStandardMaterial({ color: 0x7a2420, emissive: 0xff2119, emissiveIntensity: 1.6, roughness: 0.3 }),
-      amber: new THREE.MeshStandardMaterial({ color: 0x8a651b, emissive: 0xffb51d, emissiveIntensity: 0.05, roughness: 0.3 }),
-      green: new THREE.MeshStandardMaterial({ color: 0x195a36, emissive: 0x2aff79, emissiveIntensity: 0.05, roughness: 0.3 }),
+      red: new THREE.MeshStandardMaterial({ color: 0x7a2420, emissive: 0xff2119, emissiveIntensity: 1.85, roughness: 0.25 }),
+      amber: new THREE.MeshStandardMaterial({ color: 0x8a651b, emissive: 0xffb51d, emissiveIntensity: 0.05, roughness: 0.25 }),
+      green: new THREE.MeshStandardMaterial({ color: 0x195a36, emissive: 0x2aff79, emissiveIntensity: 0.05, roughness: 0.25 }),
     };
     Object.values(lights).forEach((material) => ownedMaterials.add(material));
     signalActors.push({ axis, ...lights });
@@ -880,18 +879,21 @@ export function createStreetscape(
     signalGroups.push(group);
     const shaft = new THREE.Mesh(slimPole, lampMat);
     shaft.name = "procedural-signal-fallback";
-    shaft.position.set(0, 1.7, 0);
-    shaft.scale.y = 3.4;
+    shaft.position.set(0, 2.1, 0);
+    shaft.scale.y = 4.2;
+    const arm = new THREE.Mesh(box, lampMat);
+    arm.name = "procedural-signal-fallback";
+    arm.position.set(0.65, 3.85, 0);
+    arm.scale.set(1.35, 0.1, 0.1);
     const head = new THREE.Mesh(box, lampMat);
     head.name = "procedural-signal-fallback";
-    head.position.set(0.28, 2.8, 0);
-    head.scale.set(0.34, 0.95, 0.3);
-    group.add(shaft, head);
+    head.position.set(0.28, 3.15, 0);
+    head.scale.set(0.36, 1.02, 0.32);
+    group.add(shaft, arm, head);
     [lights.red, lights.amber, lights.green].forEach((material, i) => {
-      const lens = new THREE.Mesh(sphere(0.065, 10, 8), material);
-      lens.position.set(0.02, 2.92 - i * 0.31, 0.2);
-      const light = lens;
-      group.add(light);
+      const lens = new THREE.Mesh(sphere(0.082, 10, 8), material);
+      lens.position.set(0.02, 3.22 - i * 0.31, 0.22);
+      group.add(lens);
     });
   };
 
@@ -978,15 +980,22 @@ export function createStreetscape(
       crossarm.scale.set(1.35, 0.09, 0.09);
       continue;
     }
-    addSignal(x, z, yaw);
+    // Legacy center-of-road `traffic-light-5e5ae6.glb` meshes are intentionally disabled;
+    // `streetMicroEcology.ts` renders clean sidewalk-mounted Shenzhen overhead L-cantilever
+    // gantries (with 3D LED countdowns) + ground-level pedestrian signals strictly OFF asphalt!
   }
 
-  // Add inferred signal pairs only at major-road junctions without a mapped
+  // Add inferred signal pairs at arterial and urban junctions without a mapped
   // OSM traffic-signal node nearby, so survey data always wins over estimates.
+  const isSignalKind = (road?: SliceRoad) => {
+    if (!road) return false;
+    if (road.kind === "trunk" || road.kind === "primary" || road.kind === "secondary" || road.kind === "tertiary") return true;
+    return (road.kind === "unclassified" || road.kind === "residential") && roadWidth(road.kind, road.widthM) >= 7.5;
+  };
   const signalCandidates = junctions.filter((intersection) => {
     const a = city.roads.find((road) => road.id === intersection.roadIds[0]);
     const b = city.roads.find((road) => road.id === intersection.roadIds[1]);
-    const major = [a?.kind, b?.kind].some((kind) => kind === "primary" || kind === "secondary");
+    const major = isSignalKind(a) || isSignalKind(b);
     const mappedNearby = (city.fixtures ?? []).some((fixture) => fixture.kind === "traffic_signal" &&
       Math.hypot(fixture.position[0] - intersection.x, fixture.position[1] - intersection.z) < 12);
     return major && !mappedNearby;
@@ -994,143 +1003,30 @@ export function createStreetscape(
   const signalJunctions: typeof signalCandidates = [];
   for (const candidate of signalCandidates) {
     // `findIntersections` keeps one record per crossing axis so it can draw
-    // both zebra walks. A signal pair belongs to the physical junction, so
-    // collapse those axis records and keep inferred signals at least 55 m
+    // both zebra walks. A signal group belongs to the physical junction, so
+    // collapse those axis records and keep inferred signals at least 38 m
     // apart along a shared mapped main-road way. OSM signal nodes still win.
     const duplicateJunction = signalJunctions.some((placed) =>
       Math.hypot(placed.x - candidate.x, placed.z - candidate.z) < 3,
     );
     const sameRoadTooClose = signalJunctions.some((placed) =>
       placed.roadIds.some((id) => candidate.roadIds.includes(id)) &&
-      Math.hypot(placed.x - candidate.x, placed.z - candidate.z) < 55,
+      Math.hypot(placed.x - candidate.x, placed.z - candidate.z) < 38,
     );
     if (!duplicateJunction && !sameRoadTooClose) signalJunctions.push(candidate);
   }
-  const planterShrubs: { x: number; z: number; yaw: number }[] = [];
-  for (const intersection of signalJunctions) {
-    const road = city.roads.find((candidate) => candidate.id === intersection.roadIds[0]);
-    if (!road || road.points.length < 2) continue;
-    const yaw = roadYawAt(road, intersection.x, intersection.z);
-    const offset = Math.max(roadWidth(road.kind, road.widthM), 9) * 0.52;
-    addSignal(intersection.x + Math.cos(yaw + Math.PI / 2) * offset, intersection.z - Math.sin(yaw + Math.PI / 2) * offset, yaw, 0);
-    addSignal(intersection.x - Math.cos(yaw + Math.PI / 2) * offset, intersection.z + Math.sin(yaw + Math.PI / 2) * offset, yaw + Math.PI / 2, 1);
-    // Low shrub planters soften the mapped high-traffic corners. Their
-    // location follows the real intersection; the landscaping is inferred.
-    const px = intersection.x - Math.cos(yaw + Math.PI / 2) * (offset + 1.8);
-    const pz = intersection.z + Math.sin(yaw + Math.PI / 2) * (offset + 1.8);
-    addMesh(box, concreteMat, new THREE.Vector3(px, 0.26, pz), yaw).scale.set(1.8, 0.52, 0.68);
-    addMesh(box, soilMat, new THREE.Vector3(px, 0.54, pz), yaw).scale.set(1.58, 0.06, 0.48);
-    for (let shrub = -1; shrub <= 1; shrub++) {
-      const shrubX = px + Math.cos(yaw) * shrub * 0.7;
-      const shrubZ = pz - Math.sin(yaw) * shrub * 0.7;
-      planterShrubs.push({ x: shrubX, z: shrubZ, yaw: yaw + shrub });
-    }
-  }
-  if (planterShrubs.length) {
-    // Rich multi-cluster botanical planter shrub with procedural subtropical foliage leaf texture
-    // (1 draw call, ~160 tris/instance vs 347k tris + 60 shadow casters, zero "green dome" look!)
-    const leafCanvas = document.createElement("canvas");
-    leafCanvas.width = 256;
-    leafCanvas.height = 256;
-    const lctx = leafCanvas.getContext("2d");
-    if (lctx) {
-      lctx.fillStyle = "#1f4724";
-      lctx.fillRect(0, 0, 256, 256);
-      const greens = ["#25572b", "#2f6e34", "#3d8540", "#4d9949", "#1b3d20", "#5aa852"];
-      for (let i = 0; i < 420; i++) {
-        const lx = ((i * 73) % 256);
-        const ly = ((i * 137 + Math.floor(i / 4) * 19) % 256);
-        const rx = 5 + (i % 6);
-        const ry = 2.6 + (i % 3);
-        const rot = ((i * 41) % 314) / 100;
-        lctx.save();
-        lctx.translate(lx, ly);
-        lctx.rotate(rot);
-        lctx.fillStyle = greens[i % greens.length]!;
-        lctx.beginPath();
-        lctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-        lctx.fill();
-        lctx.restore();
-      }
-      // Subtle Shenzhen bougainvillea / hibiscus blossoms scattered on top
-      for (let i = 0; i < 24; i++) {
-        const fx = ((i * 97 + 17) % 236) + 10;
-        const fy = ((i * 53 + 23) % 236) + 10;
-        lctx.fillStyle = i % 3 === 0 ? "#e84a7f" : "#f06595";
-        lctx.beginPath();
-        lctx.arc(fx, fy, 3.2, 0, Math.PI * 2);
-        lctx.fill();
-      }
-    }
-    const leafTex = new THREE.CanvasTexture(leafCanvas);
-    leafTex.colorSpace = THREE.SRGBColorSpace;
-    leafTex.wrapS = leafTex.wrapT = THREE.RepeatWrapping;
-    leafTex.repeat.set(2, 2);
-
-    const lobes: Array<[number, number, number, number, number, number]> = [
-      [0, 0.28, 0, 0.38, 0.30, 0.36],
-      [-0.24, 0.22, 0.10, 0.28, 0.24, 0.26],
-      [0.24, 0.23, -0.09, 0.29, 0.25, 0.27],
-      [0.02, 0.42, 0.02, 0.26, 0.20, 0.25],
-    ];
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const base = new THREE.IcosahedronGeometry(1, 1);
-    const nonIdx = base.index ? base.toNonIndexed() : base;
-    const pAttr = nonIdx.getAttribute("position");
-    const nAttr = nonIdx.getAttribute("normal");
-    const uAttr = nonIdx.getAttribute("uv");
-    const tmpN = new THREE.Vector3();
-    for (let li = 0; li < lobes.length; li++) {
-      const [ox, oy, oz, sx, sy, sz] = lobes[li]!;
-      for (let i = 0; i < pAttr.count; i++) {
-        const px = pAttr.getX(i), py = pAttr.getY(i), pz = pAttr.getZ(i);
-        const j = 1 + 0.12 * Math.sin(px * 6.3 + py * 4.7 + li) * Math.cos(pz * 5.1 + li);
-        positions.push(ox + px * sx * j, Math.max(0.01, oy + py * sy * j), oz + pz * sz * j);
-        tmpN.set(nAttr.getX(i) / sx, nAttr.getY(i) / sy, nAttr.getZ(i) / sz).normalize();
-        normals.push(tmpN.x, tmpN.y, tmpN.z);
-        uvs.push(uAttr ? uAttr.getX(i) : (px + 1) * 0.5, uAttr ? uAttr.getY(i) : (py + 1) * 0.5);
-      }
-    }
-    base.dispose();
-    if (nonIdx !== base) nonIdx.dispose();
-    const shrubGeo = new THREE.BufferGeometry();
-    shrubGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    shrubGeo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-    shrubGeo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    shrubGeo.computeBoundingSphere();
-
-    const shrubMat = new THREE.MeshStandardMaterial({
-      map: leafTex,
-      roughness: 0.88,
-      metalness: 0.02,
-    });
-    ownedGeometries.add(shrubGeo);
-    ownedMaterials.add(shrubMat);
-    const inst = new THREE.InstancedMesh(shrubGeo, shrubMat, planterShrubs.length);
-    inst.name = "planter-shrubs-instanced";
-    inst.castShadow = false;
-    inst.receiveShadow = true;
-    const dummy = new THREE.Object3D();
-    planterShrubs.forEach((shrub, idx) => {
-      dummy.position.set(shrub.x, 0.52, shrub.z);
-      dummy.rotation.set(0, shrub.yaw, 0);
-      const s = 0.92 + (idx % 3) * 0.12;
-      dummy.scale.set(s, s, s);
-      dummy.updateMatrix();
-      inst.setMatrixAt(idx, dummy.matrix);
-    });
-    inst.instanceMatrix.needsUpdate = true;
-    root.add(inst);
-  }
+  // Legacy base-slice corner `addSignal` (teal boxy `traffic-light-5e5ae6.glb`) and unguarded
+  // corner `planterShrubs` are intentionally skipped here because they lacked cross-road clearance
+  // checks and could land inside zebra crossings; `streetMicroEcology.ts` now handles 100% of
+  // intersection signals & sidewalk planters uniformly with strict `!isOnAnyMotorRoad` clearance!
+  void addSignal;
   if (signalGroups.length > 0) {
     void assetLoader.loadAsync("./models/world/streetscape/traffic-light-5e5ae6.glb").then(({ scene: template }) => {
       trafficSignalTemplate = template;
       template.name = "Polyfork traffic signal";
       template.traverse((object) => {
         const mesh = object as THREE.Mesh;
-        if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
+        if (mesh.isMesh) { mesh.castShadow = false; mesh.receiveShadow = false; }
       });
       if (disposed) { disposeLoadedObject(template); return; }
       const attach = () => {
@@ -1245,7 +1141,11 @@ export function createStreetscape(
     stats: { lamps: roadsideLamps.length, litNodes: lampLights.length, greenAreas: city.greenAreas?.length ?? 0, fixtures: city.fixtures?.length ?? 0, signalizedJunctions: signalJunctions.length },
     update(dt: number, hour: number, focus?: { x: number; z: number }, mapMode = false, exterior = true) {
       elapsed += Math.max(0, dt);
-      streetBarriers.setVisible(exterior && !mapMode);
+      // Base Nanshan streetscape only covers ~750m around (0, 0); cull entire 3,042-mesh root when far away!
+      const nearBase = !focus || (focus.x * focus.x + focus.z * focus.z) <= 950 * 950;
+      root.visible = exterior && nearBase;
+      streetBarriers.setVisible(exterior && !mapMode && nearBase);
+      if (!root.visible) return;
       if (focus) {
         const key = `${Math.floor(focus.x / 32)},${Math.floor(focus.z / 32)}`;
         if (key !== activeFocusKey || mapMode !== activeMapMode || exterior !== activeExterior) {

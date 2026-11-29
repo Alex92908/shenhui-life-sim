@@ -208,9 +208,10 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       positions[i] = x;
       positions[i + 1] = relativeHeight;
       positions[i + 2] = z;
-      const elevationColor = inner ? cityBase : relativeHeight < 35
-        ? colorLow.clone().lerp(colorMid, Math.max(0, relativeHeight / 35))
-        : colorMid.clone().lerp(colorHigh, Math.min(1, (relativeHeight - 35) / 130));
+      const elevationColor = inner || relativeHeight < 12 ? cityBase
+        : relativeHeight < 35
+          ? cityBase.clone().lerp(colorLow, Math.min(1, (relativeHeight - 12) / 14)).lerp(colorMid, Math.max(0, (relativeHeight - 18) / 22))
+          : colorMid.clone().lerp(colorHigh, Math.min(1, (relativeHeight - 35) / 130));
       colors[i] = elevationColor.r;
       colors[i + 1] = elevationColor.g;
       colors[i + 2] = elevationColor.b;
@@ -257,7 +258,10 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     nearColorAttr.setXYZ(vi, slopeScratch.r, slopeScratch.g, slopeScratch.b);
   }
   nearColorAttr.needsUpdate = true;
-  const material = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
+  const material = new THREE.MeshStandardMaterial({
+    map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: 3, polygonOffsetUnits: 6,
+  });
   const nearTerrain = new THREE.Mesh(geometry, material);
   nearTerrain.name = "SRTM near terrain";
   nearTerrain.receiveShadow = true;
@@ -315,9 +319,11 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       // so a tower placed at y = 0 is not left hanging over a bowl.
       const relativeHeight = Math.max(0, elevation - farReferenceElevation) * ramp;
       farPositions[i + 1] = relativeHeight;
-      const color = relativeHeight < 35
-        ? scratch.copy(colorLow).lerp(colorMid, Math.max(0, relativeHeight / 35))
-        : scratch.copy(colorMid).lerp(colorHigh, Math.min(1, (relativeHeight - 35) / 130));
+      const color = relativeHeight < 12
+        ? scratch.copy(cityBase)
+        : relativeHeight < 35
+          ? scratch.copy(cityBase).lerp(colorLow, Math.min(1, (relativeHeight - 12) / 14)).lerp(colorMid, Math.max(0, (relativeHeight - 18) / 22))
+          : scratch.copy(colorMid).lerp(colorHigh, Math.min(1, (relativeHeight - 35) / 130));
       farColors[i] = color.r;
       farColors[i + 1] = color.g;
       farColors[i + 2] = color.b;
