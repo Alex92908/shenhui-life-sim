@@ -183,13 +183,18 @@ export interface RealSrtmMountainResult {
   trailCurve: THREE.CatmullRomCurve3;
   summitLocalPos: THREE.Vector3;
   realPeakElevationM: number;
+  /** Full visual span in metres (config.spanM) — the collider blend
+   *  (`mountainGroundBlend.ts`) needs it for its span AABB checks. */
+  spanM: number;
   ready: boolean;
   /** Visual SRTM terrain height (metres, local space) at a local (x, z).
    *  Before the async DEM finishes, falls back to the smooth trail ramp so
    *  gameplay can already place trail markers / estimate altitude.
    *  NOTE: this is the VISUAL mountain height field (heightScale applied).
-   *  It deliberately differs from the street-relief collider height — see
-   *  hikingTrail.ts for the free-roam ground mismatch. */
+   *  The walkable collider now follows it inside each mountain span
+   *  (`mountainGroundBlend.ts`, applied in `streetRelief.rebuild`), so
+   *  hero and visual agree on- and off-trail; the raw street-relief
+   *  field still differs — see hikingTrail.ts for the measured numbers. */
   heightAtLocal: (lx: number, lz: number) => number;
   /** Length of the draped trail curve in metres. */
   trailLengthM: number;
@@ -671,6 +676,7 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
 
   return {
     group,
+    spanM: config.spanM,
     get trailCurve() {
       return trailCurve;
     },
