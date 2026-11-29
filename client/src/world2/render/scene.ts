@@ -150,6 +150,18 @@ export interface World2Scene {
   setBuildingRaycast(query: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number) => number | null) | null): void;
   /** Install the matching Rapier surface when the asynchronous near DEM arrives. */
   setTerrainColliderSink(sink: ((positions: Float32Array, indices: Uint32Array) => void) | null): void;
+  /**
+   * Register the visual SRTM mountains whose height field the walkable
+   * street-relief collider must follow (`mountainGroundBlend.ts`). Pass
+   * null to unregister. Registration forces a street-relief rebuild at
+   * the last focus so the new heights take effect immediately instead of
+   * waiting for the hero to walk 192 m into the next rebuild cell; call
+   * again with the same spans when a mountain's async DEM finishes, so
+   * the collider re-samples the real SRTM field instead of the fallback
+   * ramp. Safe to call before the street relief exists (the spans are
+   * picked up when it is created).
+   */
+  setMountainGround(spans: readonly import("./mountainGroundBlend").MountainGroundSpan[] | null): void;
   updateStreetGround(focus: { x: number; z: number }, city: SliceCity): void;
   groundHeightAt(x: number, z: number): number;
   /** Feed chunk numbers into stats() (harness-owned streamer). */
@@ -671,6 +683,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let terrainMesh: SrtmTerrain | null = null;
   let terrainColliderSink: ((positions: Float32Array, indices: Uint32Array) => void) | null = null;
   let streetRelief: ReturnType<typeof createStreetRelief> | null = null;
+  // Visual SRTM mountains the street-relief collider blends to (see
+  // setMountainGround). Held in a closure variable so the street relief —
+  // created asynchronously once the near DEM arrives — picks up spans
+  // registered before it exists.
+  let mountainSpans: readonly import("./mountainGroundBlend").MountainGroundSpan[] | null = null;
+  let lastStreetFocus: { x: number; z: number } | null = null;
+  let lastStreetSnapshot: SliceCity | null = null;
   let cachedBuildingHit: number | null = null;
   void buildSrtmTerrain(city, coastData).then((mesh) => {
     if (disposed) {
@@ -685,7 +704,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     }
     if (mesh) {
       terrainMesh = mesh;
-      streetRelief = createStreetRelief(mesh.elevationAt, (positions, indices) => terrainColliderSink?.(positions, indices), mesh.surveyHeight);
+      streetRelief = createStreetRelief(mesh.elevationAt, (positions, indices) => terrainColliderSink?.(positions, indices), mesh.surveyHeight, () => mountainSpans);
       scene.add(mesh);
       scene.add(streetRelief.mesh);
       applyMode();
@@ -1660,9 +1679,21 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     setTerrainColliderSink(sink): void {
       terrainColliderSink = sink;
     },
+    setMountainGround(spans): void {
+      mountainSpans = spans;
+      // Rebuild now: updateStreetGround's rebuild is a no-op while the
+      // hero stays in the same 192 m cell, so without a forced rebuild
+      // the new mountain heights would not take effect until the hero
+      // walked into the next cell.
+      if (streetRelief && lastStreetFocus && lastStreetSnapshot) {
+        streetRelief.rebuild(lastStreetFocus.x, lastStreetFocus.z, lastStreetSnapshot, true);
+      }
+    },
     updateStreetGround(focus, snapshot): void {
       if (mode !== "street") return;
       terrainMesh?.updateHorizon(focus.x, focus.z);
+      lastStreetFocus = focus;
+      lastStreetSnapshot = snapshot;
       streetRelief?.rebuild(focus.x, focus.z, snapshot);
     },
     groundHeightAt(x, z): number {

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { SliceCity } from "../cityData";
 import { footprintBBox } from "./buildings";
+import { blendMountainHeight, mountainVisualHeightAt, type MountainGroundSpan } from "./mountainGroundBlend";
 import { roadWidth, sidewalkWidth } from "./roads";
 import { surfaceCanvas } from "./surfaceKit";
 import { ringContains, ringDistance } from "./shoreGeometry";
@@ -15,11 +16,21 @@ const CUT = 80;
 const UPLAND = 48;
 
 /** Local SRTM ground with level building pads and road corridors. The
- * collider is built from exactly the triangles submitted to the renderer. */
+ * collider is built from exactly the triangles submitted to the renderer.
+ * `getMountainSpans` (when provided) supplies the visual SRTM mountains:
+ * inside a mountain span the sampled elevations are blended to the visual
+ * mountain height (`mountainGroundBlend.ts`) so the relief mesh, the
+ * `heightAt` query and the Rapier collider fed to `setCollider` all agree
+ * with the visual mesh — on- and off-trail. Outside all spans the
+ * elevations are untouched. The getter is read once per rebuild, so
+ * re-registering spans (e.g. when a mountain's async DEM finishes and its
+ * height field swaps from the fallback ramp to real SRTM) takes effect on
+ * the next forced rebuild. */
 export function createStreetRelief(
   sample: (x: number, z: number) => number,
   setCollider: (positions: Float32Array, indices: Uint32Array) => void,
   surveyHeight = (elevation: number) => elevation,
+  getMountainSpans?: () => readonly MountainGroundSpan[] | null,
 ) {
   const texture = surfaceCanvas("rock");
   const material = new THREE.MeshStandardMaterial({
@@ -43,19 +54,31 @@ export function createStreetRelief(
   let city: SliceCity | null = null;
   let elevations = new Float32Array(SIZE * SIZE);
 
-  function rebuild(x: number, z: number, snapshot: SliceCity) {
+  function rebuild(x: number, z: number, snapshot: SliceCity, force = false) {
     const nextWest = Math.round(x / CENTER_STEP) * CENTER_STEP - WIDTH / 2;
     const nextNorth = Math.round(z / CENTER_STEP) * CENTER_STEP - WIDTH / 2;
-    if (city === snapshot && nextWest === west && nextNorth === north) return;
+    if (!force && city === snapshot && nextWest === west && nextNorth === north) return;
     city = snapshot;
     west = nextWest;
     north = nextNorth;
     elevations = new Float32Array(SIZE * SIZE);
+    // Mountain spans for this rebuild (read once; the getter may change
+    // between rebuilds when spans are re-registered).
+    const mountainSpans = getMountainSpans?.() ?? null;
     let hasRelief = false;
     for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
-      const height = sample(west + col * STEP, north + row * STEP);
+      const px = west + col * STEP, pz = north + row * STEP;
+      const height = sample(px, pz);
       hasRelief ||= height > 0.25;
       elevations[row * SIZE + col] = height;
+      // A mountain raises ground even where the street field is flat 0
+      // (莲花山: street is 0 across the whole span) — without this the
+      // geometry/collider block below is skipped entirely and the blend
+      // never runs. Cheap AABB check; DEM sampled only inside a span.
+      if (mountainSpans) {
+        const mh = mountainVisualHeightAt(mountainSpans, px, pz);
+        if (mh !== null && mh > 0.25) hasRelief = true;
+      }
     }
     const sandHeight = new Float32Array(elevations.length);
     const surface = new Uint8Array(elevations.length);
@@ -186,9 +209,17 @@ export function createStreetRelief(
         const id = row * SIZE + col;
         // Smoothly carve ALL SRTM hills down to exact y = 0 on every paved road/building corridor
         // (regardless of elevation) so hillsides NEVER cover or block asphalt roads!
-        const height = surface[id] === 3
+        let height = surface[id] === 3
           ? sandHeight[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, 14)
           : raw[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, CUT);
+        // 🥾 Mountain blend: inside a mountain span the walkable ground is
+        // the VISUAL mountain height, not the street SRTM field — applied
+        // AFTER carving so the mountain wins over road/building flattening
+        // (roads inside a span are already buried under the visual mesh).
+        // The same blended `elevations` feed the relief mesh, `heightAt`
+        // and the Rapier collider via `setCollider`, so all three agree.
+        // Outside all spans this returns `height` unchanged.
+        if (mountainSpans) height = blendMountainHeight(mountainSpans, height, west + col * STEP, north + row * STEP);
         const px = west + col * STEP, pz = north + row * STEP;
         elevations[id] = height;
         positions.set([px, height, pz], id * 3);
