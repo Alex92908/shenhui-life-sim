@@ -163,6 +163,7 @@ import { resolvePhotoPlace } from "./gameplay/scenicPhotoSpots";
 import { ScenicRoam, arrivalToastText, SCENIC_ROAM_VIEWPOINTS, type ScenicRoamCity } from "./gameplay/scenicRoam";
 import { createHikingTracker, findNearestTrailHead, getHikingTrail, type HikingTrailDef, type HikingTracker } from "./gameplay/hikingTrail";
 import { createHikingTrailMarkers, type HikingTrailMarkers } from "./render/hikingTrailMarkers";
+import { spansFromMountains, type MountainGroundSpan } from "./render/mountainGroundBlend";
 import type { RealSrtmMountainResult } from "./render/realMountainTerrain";
 import { startCanvasRecorder, type CanvasRecorder } from "./gameplay/parkVideo";
 import { createGbaProBlocksLayer, loadProBlocksManifest, type ProBlocksManifest } from "./render/gbaProBlocks";
@@ -976,7 +977,6 @@ interface HikeTrailState {
   mountain: RealSrtmMountainResult;
   origin: { x: number; z: number };
   baseY: number;
-  wasOnTrail: boolean;
 }
 
 export function World2App() {
@@ -1378,6 +1378,14 @@ export function World2App() {
   const scenicRoamRef = useRef<ScenicRoam | null>(null);
   const getScenicRoam = () => (scenicRoamRef.current ??= new ScenicRoam());
   const hikeStateRef = useRef<HikeTrailState[] | null>(null);
+  /** Visual-mountain spans registered with the street-relief collider
+   *  (see setMountainGround below); kept so a mountain's async DEM
+   *  finishing can force a collider rebuild with the same spans. */
+  const mountainSpansRef = useRef<MountainGroundSpan[] | null>(null);
+  /** Per-mountain "DEM loaded" latch — rebuilds the collider once per
+   *  mountain when its visual height field swaps from the fallback ramp
+   *  to real SRTM. */
+  const mountainDemReadyRef = useRef({ lianhuashan: false, wutongshan: false });
   const [annualPassOwned, setAnnualPassOwned] = useState<boolean>(() => hasGbaAnnualPass());
   const [ticketQueueState, setTicketQueueState] = useState<{
     spec: ScenicTicketSpec;
@@ -3923,7 +3931,7 @@ export function World2App() {
               setHud((h) => ({ ...h, toast: `🏔️ 已登顶「${trail.peakName} ${trail.peakElevationM} 米」！累计爬升 ${Math.round(p.gainM)} 米` }));
             },
           });
-          return { trail, tracker, markers, mountain: m, origin, baseY, wasOnTrail: false };
+          return { trail, tracker, markers, mountain: m, origin, baseY };
         };
         const states: HikeTrailState[] = [];
         for (const id of ["lianhuashan", "wutongshan"] as const) {
@@ -3931,6 +3939,13 @@ export function World2App() {
           if (st) states.push(st);
         }
         hikeStateRef.current = states;
+        // 🥾 Collider blend: the walkable street-relief ground now follows
+        // the visual SRTM mountain heights inside each span (on- AND
+        // off-trail), so the per-frame Y-drive below is no longer needed.
+        // Registration forces a street-relief rebuild at the current focus.
+        const spans = spansFromMountains(mountains);
+        mountainSpansRef.current = spans;
+        scene2.setMountainGround(spans);
       } catch {
         hikeStateRef.current = null;
       }
@@ -5741,6 +5756,24 @@ export function World2App() {
           if (!interiors.inside && !passenger) {
             const p = frameBody.position();
             scene2.updateStreetGround(vehicle.driving ? vehicle.body.position() : p, renderCity);
+            // 🥾 Collider blend: a mountain's visual height field swaps
+            // from the fallback ramp to real SRTM once its async DEM
+            // finishes — force the street-relief grid (and its Rapier
+            // collider) to re-sample so the walkable ground tracks the
+            // new visual heights. Once per mountain; the spans are the
+            // same objects, so `heightAtLocal` is read fresh per sample.
+            const hikeStates = hikeStateRef.current;
+            if (hikeStates && mountainSpansRef.current) {
+              const readyFlags = mountainDemReadyRef.current;
+              let demFlipped = false;
+              for (const st of hikeStates) {
+                if (st.mountain.ready && !readyFlags[st.trail.id]) {
+                  readyFlags[st.trail.id] = true;
+                  demFlipped = true;
+                }
+              }
+              if (demFlipped) scene2.setMountainGround(mountainSpansRef.current);
+            }
             const streetFocus = vehicle.driving ? vehicle.body.position() : p;
             elevatedRoads.update(streetFocus.x, streetFocus.z, true);
             if (!vehicle.driving && !scenicMountState) frameBody.clearTerrain(scene2.groundHeightAt(p.x, p.z));
@@ -6164,10 +6197,12 @@ export function World2App() {
             if (scRes.toast) {
               setHud((h) => ({ ...h, toast: scRes.toast! }));
             }
-            // 🥾 自由漫游登山：沿可视步道把主角的 Y 贴到 SRTM 山体上。街景 relief 碰撞体
-            // 与可视山体高度差可达数百米（莲花山 0m vs 86m，梧桐山顶 586m vs 183m），
-            // 不贴 Y 就走穿山体 / 浮在空中。仅在步道上生效（运动学 Y，不动 X/Z），
-            // 离开步道即恢复重力；下山出步道时可能有一次落差回位，属已知 v1 行为。
+            // 🥾 自由漫游登山：追踪器 / 步道标记 / 体力消耗。主角的 Y 不再
+            // 在这里强制贴合——街景 relief 碰撞体（含 Rapier 地形）与
+            // groundHeightAt 如今在山体范围内就是可视 SRTM 高度（见
+            // mountainGroundBlend.ts），上下山、偏离步道都由物理 + 每帧
+            // clearTerrain 自然承托；贴 Y 的旧做法只会把身体禁用后
+            // 逐帧传送，离道即落回碰撞体高度（已知 v1 落差）。
             const hikeStates = hikeStateRef.current;
             if (hikeStates && actor && body && !driving && curScenicMode === "none" && curEntryPhase === "none") {
               const hx = actor.group.position.x;
@@ -6183,15 +6218,6 @@ export function World2App() {
                 active.markers.setNextWaypoint(prog.nextWaypointIndex);
                 const owed = active.tracker.drainEnergyOwed();
                 if (owed > 0.05 && gameRef.current) gameRef.current.needs.adjust(0, -owed, 0);
-                if (prog.onTrail) {
-                  body.setMounted?.(true);
-                  body.setPosition?.(hx, visualAlt, hz);
-                  actor.group.position.set(hx, visualAlt - 0.85, hz);
-                  active.wasOnTrail = true;
-                } else if (active.wasOnTrail) {
-                  body.setMounted?.(false);
-                  active.wasOnTrail = false;
-                }
               }
             }
             scenicUiSyncAcc += dt;

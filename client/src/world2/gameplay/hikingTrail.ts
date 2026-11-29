@@ -6,19 +6,31 @@
  * trail curve, steps and a summit terrace — but the hero's walkable ground
  * is the street-relief SRTM collider (`scene.ts groundHeightAt`), whose
  * height field disagrees with the visual mountain by tens to hundreds of
- * metres (measured from the real DEM, same bilinear sampling as the code):
+ * metres (measured from the real DEM, same bilinear sampling as the code;
+ * visual heights are WORLD heights, i.e. `baseY + heightAtLocal` — at
+ * runtime `baseY` is 0 for both mountains because the street relief is
+ * not ready yet when the mountains are created, so the visual mesh sits
+ * at local heights):
  *
- *   - 莲花山: walkable ground is flat 0 m across the whole span (peak SRTM
- *     sample 17.9 m − reference 20.6 m − 4 m < 0, clamped to 0) while the
- *     visual mesh rises to ~86 m — the hero walks *through* the mountain
- *     at street level.
- *   - 梧桐山: walkable ground at the summit is ~586 m vs the visual mesh
- *     ~183 m (heightScale 0.24) — the hero floats ~400 m above the visible
- *     summit terrace; at the trailhead ~266 m vs ~31 m visual.
+ *   - 莲花山: walkable ground is flat 0 m across the whole span (raw SRTM
+ *     at the terrace is only 17.9 m − reference 20.6 m − 4 m < 0, clamped
+ *     to 0) while the visual mesh rises to 15.7 m at the trailhead,
+ *     18.7 m at the summit terrace and 86.9 m span max — the hero walks
+ *     *through* the mountain at street level.
+ *   - 梧桐山: walkable ground is 266 m at the trailhead and 585.6 m at the
+ *     summit terrace vs the visual mesh 31.1 m / 107.9 m (span max
+ *     182.9 m) — the hero floats ~235 m above the visual trailhead and
+ *     ~478 m above the visible summit terrace.
  *
- * So today the hero CANNOT walk up either mountain. The only "hike" is the
- * scripted ~12 s kinematic ride (`scenicAttractions.ts` hikeT += dt*0.085,
- * hero position overridden along the trail curve).
+ * The collider blend (`render/mountainGroundBlend.ts`, applied in
+ * `streetRelief.rebuild`) now replaces the street field with the visual
+ * height inside each mountain span (crossfaded to the street height over
+ * the visual skirt band at the span edge, so there is no cliff), so the
+ * hero CAN walk up either mountain, on- and off-trail — the old
+ * scripted-ride-only limitation and the per-frame Y-drive are gone.
+ * `max(street, visual)` would NOT work here: inside the 梧桐山 span the
+ * street field exceeds the visual field almost everywhere, so max() would
+ * keep the hero floating on the street hill.
  *
  * This module is the gameplay half of the fix, kept deliberately pure (no
  * three.js, no DOM, no needs/save imports) so it can be wired from
