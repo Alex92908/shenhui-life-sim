@@ -156,7 +156,7 @@ import { ROUTE_ACCESS_METERS, routeProgress, type CongestionZone, type RouteMode
 import { formatGameClock, planGbaPublicTransit, type TransitOption } from "./data/gbaTransitPlanner";
 import { atlasKmToWorld, livePose, setLivePose, worldToAtlas } from "./gameplay/miniFrame";
 import { createPlaceSigns } from "./render/placeSigns";
-import { createGbaLandmarks, GBA_LANDMARK_SITES } from "./render/gbaLandmarks";
+import { createGbaLandmarks, GBA_LANDMARK_SITES, type GbaLandmarksLayer } from "./render/gbaLandmarks";
 import { classifyBuildingForKit, createGbaBuildingKitController, isBespokeLandmarkOccupied, isInsideWowReplicaPark, type GbaBuildingKitController } from "./render/gbaBuildingKit";
 import { composeParkPhoto, nearestWowPhotoPlace, PARK_CLIP_LIMIT, PARK_CLIP_MAX_MS, parkClipFilename, parkExportDirectory, parkPhotoFilename, releaseParkClip, saveParkFile, type ParkClip, type ParkPhoto } from "./gameplay/parkAlbum";
 import { startCanvasRecorder, type CanvasRecorder } from "./gameplay/parkVideo";
@@ -850,6 +850,8 @@ interface GameRef {
   teleportTo?: (x: number, z: number) => void;
   rigKind: string;
   startPassenger?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
+  /** Direct 3D cabin interior ride (metro/bus/taxi/ferry/plane) launched from the 🚆 乘车 Transit Planner. */
+  startTransitRide?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
   skipPassenger?(): void;
   nearbyBusStop?(): BusStop | null;
   busDestinations?(stop: BusStop): (BusStop & { route?: string })[];
@@ -1553,6 +1555,8 @@ export function World2App() {
     hikeProgressPct: 0,
     hikePeakName: "",
     hikeSummitReached: false,
+    hikeSlopeDeg: 0,
+    hikeFreeRoam: false,
     fishingPhase: "idle",
     activeLifeAction: null,
     tipsyLevel: 0,
@@ -3297,6 +3301,68 @@ export function World2App() {
       const baseAreaIds = new Set((city.greenAreas ?? []).map((area) => area.id));
       const baseWaterwayIds = new Set((city.waterways ?? []).map((waterway) => waterway.id));
       const baseFixtureIds = new Set((city.fixtures ?? []).map((fixture) => fixture.id));
+      // Landmark collision follows each landmark's real rendered mesh (trimesh), so scenic gates,
+      // paifang, arcades, temple courtyards, plazas and open frames (Ferris wheels, Eiffel) are
+      // walkable. The old coarse span×0.38 box turned ~60 scenic spots into 24–68 m invisible walls.
+      // Bound once createGbaLandmarks() runs further below (boot may refresh colliders earlier).
+      let landmarkMeshSource: GbaLandmarksLayer | null = null;
+      const landmarkColliders = new Map<string, ReturnType<typeof addBuildingColliders>>();
+      const pendingLandmarkColliders = new Set<string>();
+      const refreshLandmarkColliders = (focus: { x: number; z: number }) => {
+        pendingLandmarkColliders.clear();
+        for (let i = 0; i < GBA_LANDMARK_SITES.length; i++) {
+          const s = GBA_LANDMARK_SITES[i]!;
+          const inRange = Math.abs(s.x - focus.x) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M && Math.abs(s.z - focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M;
+          if (!inRange) {
+            const old = landmarkColliders.get(s.id);
+            if (old) {
+              for (const c of old) w.world.removeCollider(c, true);
+              landmarkColliders.delete(s.id);
+            }
+            continue;
+          }
+          if (landmarkColliders.has(s.id) || (s.height ?? 10) < 2.2) continue;
+          const baseY = scene2.groundHeightAt(s.x, s.z);
+          if (s.id === "gba-sz-baywheel") {
+            // Near the playable wheel the landmark mesh is hidden in favour of scenicAttractions'
+            // own wheel, whose ticket hall/queue/turnstile sit under the rim. Collide only with
+            // its 4 A-frame leg feet (legs at x=±7.4, z=±3.35, tilted 0.31 rad → feet at x≈±11.4).
+            const legs: ReturnType<typeof addBuildingColliders> = [];
+            for (const sx of [-1, 1]) for (const sz of [-3.35, 3.35]) {
+              legs.push(w.world.createCollider(
+                w.rapier.ColliderDesc.cylinder(2.5, 0.85).setTranslation(s.x + sx * 11.4, baseY + 2.5, s.z + sz),
+              ));
+            }
+            landmarkColliders.set(s.id, legs);
+            continue;
+          }
+          const mesh = landmarkMeshSource?.collisionMesh(s.id);
+          if (mesh === undefined) {
+            pendingLandmarkColliders.add(s.id);
+            continue;
+          }
+          if (mesh) {
+            try {
+              landmarkColliders.set(s.id, [w.world.createCollider(
+                w.rapier.ColliderDesc.trimesh(mesh.positions, mesh.indices).setFriction(0.7),
+              )]);
+              continue;
+            } catch (error) {
+              console.warn(`[world2] landmark trimesh collider failed (${s.id}), using box`, error);
+            }
+          }
+          // Fallback only for oversized/broken models: a modest core box, never over walk-through sites.
+          if (/-(uffington|tulip|stage|colonnade|glassarch|torii|ivory|arc|eiffel)$/.test(s.id) || s.archetype === "ancient-gate" || s.id.includes("-scenic-")) {
+            landmarkColliders.set(s.id, []);
+            continue;
+          }
+          const halfSpan = Math.max(2.2, Math.min(34, (s.span ?? 14) * 0.38));
+          const h = Math.max(8, Math.min(80, s.height ?? 24));
+          landmarkColliders.set(s.id, [w.world.createCollider(
+            w.rapier.ColliderDesc.cuboid(halfSpan, h * 0.5, halfSpan).setTranslation(s.x, baseY + h * 0.5, s.z),
+          )]);
+        }
+      };
       const refreshFullDetailColliders = (focus: { x: number; z: number }) => {
         const nearby = new Map<string, SliceBuilding>();
         const nearbyStreetLines = new Map<string, SliceStreetLine>();
@@ -3333,29 +3399,7 @@ export function World2App() {
           if (p0 && isInsideWowReplicaPark(p0[0], p0[1])) continue;
           if (!dynamicStreetLineColliders.has(id)) dynamicStreetLineColliders.set(id, addStreetLineColliders(w, [line]));
         }
-        // Solid Rapier colliders for nearby visible 3D GBA landmarks so manual/AI cars
-        // physically stop at landmark walls instead of clipping straight inside!
-        for (let i = 0; i < GBA_LANDMARK_SITES.length; i++) {
-          const s = GBA_LANDMARK_SITES[i]!;
-          const cid = `landmark:${s.id}`;
-          const inRange = Math.abs(s.x - focus.x) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M && Math.abs(s.z - focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M;
-          if (!inRange) {
-            const old = dynamicBuildingColliders.get(cid);
-            if (old) {
-              for (const c of old) w.world.removeCollider(c, true);
-              dynamicBuildingColliders.delete(cid);
-            }
-            continue;
-          }
-          if (dynamicBuildingColliders.has(cid)) continue;
-          if (/-(uffington|tulip|stage|colonnade|glassarch|torii|ivory|arc|eiffel)$/.test(s.id) || (s.height ?? 10) < 2.2) continue;
-          const halfSpan = Math.max(2.2, Math.min(34, (s.span ?? 14) * 0.38));
-          const h = Math.max(8, Math.min(80, s.height ?? 24));
-          const col = w.world.createCollider(
-            w.rapier.ColliderDesc.cuboid(halfSpan, h * 0.5, halfSpan).setTranslation(s.x, h * 0.5, s.z),
-          );
-          dynamicBuildingColliders.set(cid, [col]);
-        }
+        refreshLandmarkColliders(focus);
         lastDynamicColliderFocus = focus;
       };
       const undergroundLayer = createUndergroundLayer(scene, city);
@@ -3385,8 +3429,14 @@ export function World2App() {
       const streetscape = createStreetscape(scene, city, scene2.warmObject);
       const mappedSigns = createMappedStreetSigns(scene, w, city, materials.nameLabels);
       const elevatedRoads = createElevatedRoads(scene, w, city.roads);
-      const surfaceHeightAt = (x: number, z: number) => {
+      let mountainHeightFn: ((x: number, z: number) => number | null) | null = null;
+      const terrainHeightAt = (x: number, z: number) => {
         const gY = scene2.groundHeightAt(x, z);
+        const mY = mountainHeightFn?.(x, z);
+        return mY !== null && mY !== undefined && mY > gY ? mY : gY;
+      };
+      const surfaceHeightAt = (x: number, z: number) => {
+        const gY = terrainHeightAt(x, z);
         const deckY = elevatedRoads.deckHeightAt(x, z);
         return deckY !== null && deckY > gY ? deckY : gY;
       };
@@ -3851,6 +3901,7 @@ export function World2App() {
         x: anchors.playerSpawn.x,
         z: anchors.playerSpawn.z,
       });
+      mountainHeightFn = scenicAttractions.mountainHeightAt;
       // Seat 3 real rigged remy.glb companion NPCs inside the Ferris Wheel panoramic cabin!
       if (altRig.kind === "glb") {
         scenicAttractions.mountFerrisCompanions(altRig);
@@ -4306,6 +4357,8 @@ export function World2App() {
       const distant = createDistantCity(scene);
       distant.setTime(initialSave.timeOfDay ?? 16.5);
       const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt);
+      landmarkMeshSource = gbaLandmarks;
+      let landmarkColliderRetryAt = 0;
       const gbaProBlocks = createGbaProBlocksLayer(scene);
       removeCustomGlbRef.current = (id) => {
         gbaLandmarks.removeCustomGlb(id);
@@ -4400,7 +4453,7 @@ export function World2App() {
         spawn: anchors.carSpawn,
         getPlayerPos: () => body?.position() ?? { x: 0, y: 0, z: 0 },
         getTimeOfDay: () => scene2.getTimeOfDay(),
-        groundHeightAt: scene2.groundHeightAt,
+        groundHeightAt: terrainHeightAt,
         resolveSpawn: (position, spec) => {
           const parkingCity = initialParkingCity ?? renderCity;
           const entrances = (parkingCity.fixtures ?? []).filter((fixture) => fixture.kind === "barrier"
@@ -4744,26 +4797,29 @@ export function World2App() {
         setHud((h) => ({ ...h, toast: `${TRIP_LABELS[kind]}到达 · ${destination.name}` }));
         arrive?.();
       };
-      const departPassenger = async (kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void, busPath?: [number, number][]) => {
+      const departPassenger = async (kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void, busPath?: [number, number][], directPlanner = false) => {
         const fromAirportHall = kind === "plane" && interiors.airportBoardingStatus()?.stage === "aboard";
         const fromMetroHall = kind === "metro" && interiors.current?.transit === "metro";
-        if (booking || passenger || vehicle.driving || (kind === "plane" && !fromAirportHall) ||
-          (interiors.inside && !fromAirportHall && !fromMetroHall) || stops.length < 2) return false;
-        const needsPlatform = kind === "metro" && metroAccess !== null;
+        if (booking || passenger || vehicle.driving || (!directPlanner && kind === "plane" && !fromAirportHall) ||
+          (!directPlanner && interiors.inside && !fromAirportHall && !fromMetroHall) || stops.length < 2) return false;
+        const needsPlatform = !directPlanner && kind === "metro" && metroAccess !== null;
         const atFerryDock = () => {
           const p = body?.position();
           return hubs.ferry && p && Math.hypot(p.x - stops[0]!.x, p.z - stops[0]!.z) < 25;
         };
-        if (kind === "ferry" && !atFerryDock()) return false;
+        if (!directPlanner && kind === "ferry" && !atFerryDock()) return false;
         const onDeparturePlatform = () => body && interiors.current?.station === stationName(stops[0]!.name, metroAccess) &&
           interiors.metroGateOpen && interiors.metroZone(body.position()) === "platform";
         if (needsPlatform && !onDeparturePlatform()) return false;
-        const destination = kind === "plane" && flightHome ? flightHome : stops.at(-1)!;
-        const preferredLine = regionId !== "sz" && kind === "metro" ? interiors.current?.metroLine : undefined;
+        const destination = !directPlanner && kind === "plane" && flightHome ? flightHome : stops.at(-1)!;
+        const preferredLine = !directPlanner && regionId !== "sz" && kind === "metro" ? interiors.current?.metroLine : undefined;
         const railPlan = kind === "metro" && metroAccess ? metroTrackPlan(metroAccess, stops, preferredLine) : null;
         if (preferredLine && !railPlan?.matchedLine) return false;
-        const ferryPath = kind === "ferry" && hubs.ferry ? ferryPathFrom(hubs.ferry, nearestFerryDock(hubs.ferry, stops[0]!.x, stops[0]!.z)) : null;
-        const path = busPath ?? railPlan?.path ?? ferryPath ?? (kind === "taxi" ? taxiPath(renderCity.roads, stops[0]!, destination) : stops.map(({ x, z }): [number, number] => [x, z]));
+        const ferryPath = !directPlanner && kind === "ferry" && hubs.ferry ? ferryPathFrom(hubs.ferry, nearestFerryDock(hubs.ferry, stops[0]!.x, stops[0]!.z)) : null;
+        let path = busPath ?? railPlan?.path ?? ferryPath ?? (kind === "taxi" ? taxiPath(renderCity.roads, stops[0]!, destination) : stops.map(({ x, z }): [number, number] => [x, z]));
+        if (path.length < 2 && directPlanner) {
+          path = stops.map(({ x, z }): [number, number] => [x, z]);
+        }
         if (path.length < 2) {
           setHud((h) => ({ ...h, toast: "附近没有到该地点的连通车道" }));
           return false;
@@ -4779,7 +4835,7 @@ export function World2App() {
           const cellSize = fullCityTileIndex?.cellSizeM ?? 2000;
           const key = `${Math.floor(destination.x / cellSize)},${Math.floor(destination.z / cellSize)}`;
           const destinationCity = fullCityTileIndex?.cells.includes(key) ? await loadFullCityTile(key).catch(() => null) : null;
-          if (kind === "metro" && metroAccess) {
+          if (!directPlanner && kind === "metro" && metroAccess) {
             const name = stationName(destination.name, metroAccess);
             metroArrival = metroEntrances.forStation(name, destination.x, destination.z, railPlan?.toLine, destinationCity ?? undefined);
             if (!metroArrival) {
@@ -4787,7 +4843,7 @@ export function World2App() {
               return false;
             }
           } else {
-            landing = findPassengerLanding(destination, destinationCity ?? renderCity, false);
+            landing = findPassengerLanding(destination, destinationCity ?? renderCity, false) ?? (directPlanner ? { x: destination.x, z: destination.z } : undefined);
             if (!landing) {
               setHud((h) => ({ ...h, toast: `${destination.name}附近暂时找不到可步行的下客点` }));
               return false;
@@ -4796,10 +4852,10 @@ export function World2App() {
           const model = await preparePassengerModel(kind);
           const stillAtGate = interiors.airportBoardingStatus()?.stage === "aboard";
           const stillInMetro = interiors.current?.transit === "metro";
-          if (!model || cancelled || vehicle.driving || (kind === "plane" && !stillAtGate) ||
+          if (!model || cancelled || vehicle.driving || (!directPlanner && kind === "plane" && !stillAtGate) ||
             (needsPlatform && !onDeparturePlatform()) ||
-            (kind === "ferry" && !atFerryDock()) ||
-            (interiors.inside && !(kind === "plane" && stillAtGate) && !(kind === "metro" && stillInMetro)) ||
+            (!directPlanner && kind === "ferry" && !atFerryDock()) ||
+            (!directPlanner && interiors.inside && !(kind === "plane" && stillAtGate) && !(kind === "metro" && stillInMetro)) ||
             !ledger.debit(fare)) return false;
           if (interiors.inside) {
             const exit = interiors.exit();
@@ -4808,7 +4864,7 @@ export function World2App() {
           }
           const altitudes = railPlan?.altitudes ?? (kind === "plane" ? stops.map((stop) => stop.altitude ?? 0) : undefined);
           const stationNames = kind === "metro" ? [stops[0]!.name, destination.name] as const : undefined;
-          const ride = createPassengerTrip({ kind, scene, path, model, altitudes, stationNames, startAboard: needsPlatform, peopleRig: altRig });
+          const ride = createPassengerTrip({ kind, scene, path, model, altitudes, stationNames, startAboard: needsPlatform || directPlanner, peopleRig: altRig });
           passenger = { ride, destination, kind, metroArrival, landing, arrive };
           passengerProgress = -1;
           passengerActive.current = true;
@@ -4879,6 +4935,13 @@ export function World2App() {
         pendingMetro = { stops, fare, arrive };
         setMetroQueueDestination(stops.at(-1)!.name);
         return true;
+      };
+      g.startTransitRide = async (kind, stops, fare, arrive) => {
+        if (vehicle.driving) {
+          vehicle.setAutopilot(false);
+          vehicle.exit();
+        }
+        return departPassenger(kind, stops, fare, arrive, undefined, true);
       };
       g.skipPassenger = finishPassenger;
       let shorelineCheckAt = 0;
@@ -5667,7 +5730,7 @@ export function World2App() {
             scene2.updateStreetGround(vehicle.driving ? vehicle.body.position() : p, renderCity);
             const streetFocus = vehicle.driving ? vehicle.body.position() : p;
             elevatedRoads.update(streetFocus.x, streetFocus.z, true);
-            if (!vehicle.driving && !scenicMountState) frameBody.clearTerrain(scene2.groundHeightAt(p.x, p.z));
+            if (!vehicle.driving && !scenicMountState) frameBody.clearTerrain(terrainHeightAt(p.x, p.z));
           }
           groundTiles.update(interiors.inside ? fullDetailFocus : frameBody.position(), vehicle.body.position());
           w.step(dt);
@@ -5744,7 +5807,8 @@ export function World2App() {
             actor?.setBikePedaling(0);
             const snapK = scenicAttractions.snapshot();
             if (snapK.rideMode === "hiking") {
-              actor?.setState(snapK.hikeSummitReached ? "idle" : "walk");
+              const freeRoamIdle = snapK.hikeFreeRoam && Math.hypot(stickRef.current.x, stickRef.current.y) < 0.08;
+              actor?.setState(snapK.hikeSummitReached || freeRoamIdle ? "idle" : "walk");
             } else if (snapK.rideMode === "bungee") {
               actor?.setState("idle");
             }
@@ -5961,7 +6025,9 @@ export function World2App() {
               fullDetailFocus,
               actor?.group,
               !interiors.inside && !tunnelView && cameraMode === "street",
+              { moveX: stickRef.current.x, moveZ: stickRef.current.y, camYaw: scene2.getCameraYaw() },
             );
+            actor?.setSlopeGrade?.(scRes.slopeDeg ?? 0);
             const scSnapNow = scenicAttractions.snapshot();
             const curScenicMode = scSnapNow.rideMode;
             const curEntryPhase = scSnapNow.entryPhase;
@@ -6082,6 +6148,12 @@ export function World2App() {
               buildingDisplayRef.current.enabledRegions,
               nearPlayableFerris,
             );
+            // Landmark models stream in asynchronously; attach their mesh colliders once loaded.
+            const nowMs = performance.now();
+            if (pendingLandmarkColliders.size && !interiors.inside && nowMs >= landmarkColliderRetryAt) {
+              landmarkColliderRetryAt = nowMs + 500;
+              refreshLandmarkColliders(fullDetailFocus);
+            }
           });
           const rawNight = hour >= 19.75 || hour < 5.75 ? 1 : hour >= 18.25 ? (hour - 18.25) / 1.5 : hour < 7 ? (7 - hour) / 1.25 : 0;
           const nightFactor = rawNight * rawNight * (3 - 2 * rawNight);
@@ -6768,6 +6840,8 @@ export function World2App() {
             hikeProgressPct: 0,
             hikePeakName: "",
             hikeSummitReached: false,
+            hikeSlopeDeg: 0,
+            hikeFreeRoam: false,
             fishingPhase: "idle",
             activeLifeAction: null,
             tipsyLevel: 0,
@@ -7860,13 +7934,38 @@ export function World2App() {
               <span>
                 {scenicSnap.hikeSummitReached
                   ? `🌅 已登顶「${scenicSnap.hikePeakName}」 · 海拔 ${scenicSnap.rideAltitudeM}m`
-                  : `🏔️ 正在爬山登顶「${scenicSnap.hikePeakName}」 · 海拔 ${scenicSnap.rideAltitudeM}m (${scenicSnap.hikeProgressPct}%)`}
+                  : `🏔️ ${scenicSnap.hikeFreeRoam ? "WASD自由徒步" : "跟路登顶"}「${scenicSnap.hikePeakName}」 · 海拔 ${scenicSnap.rideAltitudeM}m (${scenicSnap.hikeProgressPct}%) · 坡度 ${scenicSnap.hikeSlopeDeg}°${scenicSnap.hikeSlopeDeg >= 32 ? " 🧗攀爬" : scenicSnap.hikeSlopeDeg >= 15 ? " ⛰️上坡" : ""}`}
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !scenicSnap.hikeFreeRoam;
+                  gameRef.current?.scenicAttractions?.setHikeFreeRoam?.(next);
+                  setScenicSnap((s) => ({ ...s, hikeFreeRoam: next }));
+                  setHud((h) => ({ ...h, toast: next ? "🥾 已切换自由徒步：WASD 随意走石阶或爬野坡！" : "🧭 已恢复自动沿登山步道登顶！" }));
+                }}
+                style={{ padding: "4px 9px", borderRadius: 999, border: "1px solid rgba(148,163,184,0.45)", background: "rgba(30,41,59,0.85)", color: "#e2e8f0", fontWeight: 700, cursor: "pointer" }}
+              >
+                {scenicSnap.hikeFreeRoam ? "🧭 自动登顶" : "🥾 自由走"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = gameRef.current?.playerActor;
+                  act?.setSelfiePose?.(true);
+                  window.setTimeout(() => act?.setSelfiePose?.(false), 2600);
+                  setHud((h) => ({ ...h, toast: `📸 举起手机拍下「${scenicSnap.hikePeakName} · ${scenicSnap.rideAltitudeM}m」绝美山海大片！` }));
+                }}
+                style={{ padding: "4px 9px", borderRadius: 999, border: "none", background: "#0ea5e9", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                📸 举机拍照
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   const ret = gameRef.current?.scenicAttractions?.stopRide();
                   if (ret) gameRef.current?.teleportTo?.(ret.x, ret.z);
+                  gameRef.current?.playerActor?.setSlopeGrade?.(0);
                   setScenicSnap((s) => ({ ...s, rideMode: "none" }));
                   setHud((h) => ({ ...h, toast: "🚶 已安全下山返回城区！" }));
                 }}
@@ -9144,6 +9243,8 @@ export function World2App() {
                     hikeProgressPct: 0,
                     hikePeakName: "",
                     hikeSummitReached: false,
+                    hikeSlopeDeg: 0,
+                    hikeFreeRoam: false,
                     fishingPhase: "idle",
                     activeLifeAction: null,
                     tipsyLevel: 0,
@@ -10255,13 +10356,21 @@ export function World2App() {
                 ["clap", "👏", "鼓掌"],
                 ["greet", "🤝", "问好"],
                 ["text", "📱", "看手机"],
+                ["photo", "📸", "举机拍照"],
                 ["look", "👀", "环顾"],
               ] as const).map(([id, icon, label]) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => {
-                    gameRef.current?.playerActor?.playGesture?.(id);
+                    if (id === "photo") {
+                      const act = gameRef.current?.playerActor;
+                      act?.setSelfiePose?.(true);
+                      window.setTimeout(() => act?.setSelfiePose?.(false), 3200);
+                      setHud((h) => ({ ...h, toast: "📸 举起手机拍照打卡中！" }));
+                    } else {
+                      gameRef.current?.playerActor?.playGesture?.(id);
+                    }
                     setEmoteMenuOpen(false);
                   }}
                   style={{
@@ -10565,7 +10674,7 @@ export function World2App() {
         </div>
       </World2Popup>}
 
-      {passengerStatus && <div className="world2-current-street" role="status" style={{ display: "flex", gap: 10, alignItems: "center" }}>
+      {passengerStatus && <div className="world2-current-street" role="status" style={{ position: "fixed", top: 62, left: "50%", transform: "translateX(-50%)", zIndex: 88, pointerEvents: "auto", display: "flex", gap: 10, alignItems: "center", padding: "7px 14px", borderRadius: 999, background: "rgba(12,18,30,0.88)", border: "1px solid rgba(56,189,248,0.45)", color: "#f8fafc", backdropFilter: "blur(8px)" }}>
         <span>{TRIP_LABELS[passengerStatus.kind]} · {passengerStatus.destination} · {passengerStatus.progress}%</span>
         <button type="button" className="pc-btn" onClick={() => gameRef.current?.skipPassenger?.()}>跳过行程</button>
       </div>}
@@ -11703,29 +11812,58 @@ export function World2App() {
           }
           const target = transitPlannerTarget;
           setTransitPlannerTarget(null);
-          if (opt.mode === "metro") {
-            takeMetroToPlace(target);
-            return;
-          }
           const game = gameRef.current;
           if (!game) return;
           if (game.ledger.money < opt.fareYuan) {
             setHud((h) => ({ ...h, toast: `余额不足 ¥${opt.fareYuan}，无法购买「${opt.label}」车票` }));
             return;
           }
-          game.ledger.debit(opt.fareYuan);
-          // Advance game clock realistically by trip duration
-          hourRef.current = (hourRef.current + opt.etaMin / 60) % 24;
-          const meta = loadMeta();
-          bump(meta, "rides", 1);
-          saveMeta(meta);
-          travelRef.current?.(target.x, target.z);
-          setWaypoint(null);
-          setHud((h) => ({
-            ...h,
-            money: game.ledger.money,
-            toast: `${opt.icon} 已乘坐「${opt.label} · ${opt.lineBadge}」抵达「${target.name}」（耗时 ${opt.etaMin} 分钟 · 票价 ¥${opt.fareYuan}）`,
-          }));
+          // Map every transit planner option to its authentic 3D cabin interior ride (metro/bus/taxi/ferry/plane)!
+          const tripKind: TripKind =
+            opt.mode === "taxi" ? "taxi"
+              : opt.mode === "bus" || opt.mode === "coach" ? "bus"
+              : opt.mode === "ferry" ? "ferry"
+              : opt.mode === "flight" ? "plane"
+              : "metro"; // metro, intercity, train, hsr -> 3D rail carriage interior!
+          const fromStop: TripStop = {
+            x: livePose.x,
+            z: livePose.z,
+            name: nearFrom ?? "当前上车点",
+            altitude: tripKind === "plane" ? 160 : undefined,
+          };
+          const toStop: TripStop = {
+            x: target.x,
+            z: target.z,
+            name: target.name,
+            altitude: tripKind === "plane" ? 160 : undefined,
+          };
+          const onArrived = () => {
+            hourRef.current = (hourRef.current + opt.etaMin / 60) % 24;
+            const meta = loadMeta();
+            bump(meta, "rides", 1);
+            saveMeta(meta);
+            setWaypoint(null);
+            setHud((h) => ({
+              ...h,
+              money: game.ledger.money,
+              toast: `${opt.icon} 已乘坐「${opt.label} · ${opt.lineBadge}」抵达「${target.name}」（耗时 ${opt.etaMin} 分钟 · 票价 ¥${opt.fareYuan}）`,
+            }));
+          };
+          void game.startTransitRide?.(tripKind, [fromStop, toStop], opt.fareYuan, onArrived).then((started) => {
+            if (started) {
+              setHud((h) => ({
+                ...h,
+                money: game.ledger.money,
+                toast: `${opt.icon} 已登乘「${opt.label} · ${opt.lineBadge}」3D 实景车厢，正在前往「${target.name}」…`,
+              }));
+            } else {
+              // Fallback only if 3D ride model cannot start
+              if (game.ledger.debit(opt.fareYuan)) {
+                travelRef.current?.(target.x, target.z);
+                onArrived();
+              }
+            }
+          });
         };
         return (
           <World2Popup

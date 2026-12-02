@@ -64,6 +64,8 @@ export interface ScenicSnapshot {
   hikeProgressPct: number;
   hikePeakName: string;
   hikeSummitReached: boolean;
+  hikeSlopeDeg: number;
+  hikeFreeRoam: boolean;
   fishingPhase: FishingPhase;
   activeLifeAction: FreeLifeActionId | null;
   tipsyLevel: number; // 0..1
@@ -75,6 +77,7 @@ export interface ScenicAttractionsSystem {
     playerPos: { x: number; z: number },
     actorGroup: THREE.Object3D | null | undefined,
     visible: boolean,
+    hikeInput?: { moveX: number; moveZ: number; camYaw: number },
   ): {
     overridePlayerPos?: { x: number; y: number; z: number; yaw: number };
     toast?: string;
@@ -84,7 +87,12 @@ export interface ScenicAttractionsSystem {
     turnstileVerified?: boolean;
     /** Set once, the frame the world-window theater gate opens. */
     enterInteriorName?: string;
+    slopeDeg?: number;
+    hikingMoving?: boolean;
   };
+  setHikeFreeRoam?(free: boolean): void;
+  /** Returns world-space Y of any loaded real SRTM mountain (Lianhua / Wutong) at (wx, wz), or null outside footprints. */
+  mountainHeightAt(wx: number, wz: number): number | null;
   startRide(
     mode: ScenicRideMode,
     playerPos: { x: number; z: number },
@@ -1293,6 +1301,11 @@ export function createScenicAttractionsSystem(
   let hikePeakElevationM = 943;
   let hikeIsNightView = false;
   let hikeSummitAnnounced = false;
+  let hikeFreeRoam = false;
+  let hikeFreeLocalX = 0;
+  let hikeFreeLocalZ = 0;
+  let hikeFreeYaw = Math.PI;
+  let hikeSlopeDeg = 0;
   let bungeeClock = 0;
   let bungeeSpeedKmh = 0;
   let bungeeDoneAnnounced = false;
@@ -1374,7 +1387,7 @@ export function createScenicAttractionsSystem(
   };
 
   return {
-    update(dt, playerPos, actorGroup, visible) {
+    update(dt, playerPos, actorGroup, visible, hikeInput) {
       root.visible = visible;
       elapsed += dt;
 
@@ -1557,6 +1570,7 @@ export function createScenicAttractionsSystem(
       let toast: string | undefined;
       let setSkyHour: number | undefined;
 
+      let hikingMoving = false;
       if (rideMode === "coaster") {
         const frontCar = coasterCars[0]!;
         const wp = new THREE.Vector3();
@@ -1572,34 +1586,83 @@ export function createScenicAttractionsSystem(
         // Seat the player cleanly on the front panoramic bench inside the 4-person glass gondola!
         overridePlayerPos = { x: wp.x, y: wp.y - 2.35, z: wp.z + 0.72, yaw: Math.PI };
       } else if (rideMode === "hiking") {
-        hikeT = Math.min(1, hikeT + dt * 0.085);
         const useLianhua = hikePeakName.includes("莲花山");
+        const activeMtn = useLianhua ? realLianhua : realWutong.ready ? realWutong : null;
         const activeCurve = useLianhua ? realLianhua.trailCurve : realWutong.ready ? realWutong.trailCurve : mountainTrail;
         const activeOrigin = useLianhua ? lianhuaOrigin : mountainOrigin;
         const activeBaseY = useLianhua ? lianhuaY : realWutong.ready ? wutongY : mY;
-        const pt = activeCurve.getPointAt(hikeT);
-        const tan = activeCurve.getTangentAt(Math.min(0.99, hikeT));
-        // Natural stair-climbing cadence bob while ascending, settling smoothly at the summit
-        const stepBob = hikeT < 1 ? Math.abs(Math.sin(elapsed * 6.4)) * 0.055 : 0;
-        const wx = activeOrigin.x + pt.x;
-        const wy = activeBaseY + pt.y + 0.86 + stepBob;
-        const wz = activeOrigin.z + pt.z;
-        const yaw = hikeT >= 1 ? Math.PI : Math.atan2(tan.x, tan.z);
-        overridePlayerPos = { x: wx, y: wy, z: wz, yaw };
-        // Smoothly transition sky into golden sunrise / twilight during the upper climb
-        if (!useLianhua && hikeT > 0.35 && hikeT < 1) {
-          const targetHour = hikeIsNightView ? 20.5 : 6.08;
-          const startHour = hikeIsNightView ? 18.8 : 5.45;
-          setSkyHour = THREE.MathUtils.lerp(startHour, targetHour, (hikeT - 0.35) / 0.65);
+
+        // Pressing WASD seamlessly switches into TRUE FREE-ROAM WASD hiking & rock scrambling!
+        const hasStick = hikeInput && Math.hypot(hikeInput.moveX, hikeInput.moveZ) > 0.12;
+        if (hasStick && activeMtn?.ready && !hikeFreeRoam) {
+          hikeFreeRoam = true;
+          const curP = activeCurve.getPointAt(hikeT);
+          hikeFreeLocalX = curP.x;
+          hikeFreeLocalZ = curP.z;
         }
-        if (hikeT >= 1 && !hikeSummitAnnounced) {
-          hikeSummitAnnounced = true;
-          if (!useLianhua) setSkyHour = hikeIsNightView ? 20.5 : 6.08;
-          toast = useLianhua
-            ? `🏔️ 已登顶「莲花山公园 · 山顶广场 ${realLianhua.realPeakElevationM}m」！真实 SRTM 群峰云海与福田 CBD 中轴线尽收眼底！`
-            : hikeIsNightView
-              ? `🌃 已登顶「${hikePeakName} ${hikePeakElevationM}m」！璀璨百万夜景尽收眼底 · 可点 📸 打卡留念`
-              : `🌅 已登顶「${hikePeakName} ${realWutong.realPeakElevationM}m」！金色日出丁达尔圣光与流动云海震撼呈现！`;
+
+        if (hikeFreeRoam && activeMtn?.ready) {
+          const halfSpan = (useLianhua ? 1200 : 2400) * 0.44;
+          hikeSlopeDeg = Math.round(activeMtn.slopeDegAtLocal(hikeFreeLocalX, hikeFreeLocalZ));
+          // Slope-driven speed: 0-15° walk/run, 15-32° uphill lean, 32-48° scrambling, >48° steep rock climb
+          const slopeSpeed =
+            hikeSlopeDeg < 15 ? 5.6 : hikeSlopeDeg < 32 ? 3.8 : hikeSlopeDeg < 48 ? 2.4 : 1.4;
+          if (hasStick && hikeInput) {
+            const camYaw = hikeInput.camYaw;
+            const dx = (-Math.sin(camYaw) * -hikeInput.moveZ + Math.cos(camYaw) * hikeInput.moveX) * slopeSpeed * dt;
+            const dz = (-Math.cos(camYaw) * -hikeInput.moveZ - Math.sin(camYaw) * hikeInput.moveX) * slopeSpeed * dt;
+            hikeFreeLocalX = THREE.MathUtils.clamp(hikeFreeLocalX + dx, -halfSpan, halfSpan);
+            hikeFreeLocalZ = THREE.MathUtils.clamp(hikeFreeLocalZ + dz, -halfSpan, halfSpan);
+            hikeFreeYaw = Math.atan2(dx, dz);
+            hikingMoving = true;
+          }
+          const ly = activeMtn.heightAtLocal(hikeFreeLocalX, hikeFreeLocalZ);
+          const distSummit = Math.hypot(hikeFreeLocalX - activeMtn.summitLocalPos.x, hikeFreeLocalZ - activeMtn.summitLocalPos.z);
+          const startP = activeCurve.getPointAt(0);
+          const totalSpan = Math.max(20, Math.hypot(startP.x - activeMtn.summitLocalPos.x, startP.z - activeMtn.summitLocalPos.z));
+          hikeT = THREE.MathUtils.clamp(1 - distSummit / totalSpan, 0, 1);
+          overridePlayerPos = {
+            x: activeOrigin.x + hikeFreeLocalX,
+            y: activeBaseY + ly + 0.86,
+            z: activeOrigin.z + hikeFreeLocalZ,
+            yaw: hikeFreeYaw,
+          };
+          if (distSummit < 14 && !hikeSummitAnnounced) {
+            hikeSummitAnnounced = true;
+            if (!useLianhua) setSkyHour = hikeIsNightView ? 20.5 : 6.08;
+            toast = useLianhua
+              ? `🏔️ 徒步登顶「莲花山公园 · 山顶广场 ${realLianhua.realPeakElevationM}m」！可按 📸 举机拍照打卡！`
+              : `🌅 徒步登顶「${hikePeakName} ${realWutong.realPeakElevationM}m」！真实 NASA 多峰山脉与金色云海尽收眼底！`;
+          }
+        } else {
+          hikeT = Math.min(1, hikeT + dt * 0.085);
+          const pt = activeCurve.getPointAt(hikeT);
+          const tan = activeCurve.getTangentAt(Math.min(0.99, hikeT));
+          hikeSlopeDeg = activeMtn?.ready ? Math.round(activeMtn.slopeDegAtLocal(pt.x, pt.z)) : 18;
+          hikingMoving = hikeT < 1;
+          const stepBob = hikeT < 1 ? Math.abs(Math.sin(elapsed * 6.4)) * 0.055 : 0;
+          const wx = activeOrigin.x + pt.x;
+          const wy = activeBaseY + pt.y + 0.86 + stepBob;
+          const wz = activeOrigin.z + pt.z;
+          const yaw = hikeT >= 1 ? Math.PI : Math.atan2(tan.x, tan.z);
+          hikeFreeLocalX = pt.x;
+          hikeFreeLocalZ = pt.z;
+          hikeFreeYaw = yaw;
+          overridePlayerPos = { x: wx, y: wy, z: wz, yaw };
+          if (!useLianhua && hikeT > 0.35 && hikeT < 1) {
+            const targetHour = hikeIsNightView ? 20.5 : 6.08;
+            const startHour = hikeIsNightView ? 18.8 : 5.45;
+            setSkyHour = THREE.MathUtils.lerp(startHour, targetHour, (hikeT - 0.35) / 0.65);
+          }
+          if (hikeT >= 1 && !hikeSummitAnnounced) {
+            hikeSummitAnnounced = true;
+            if (!useLianhua) setSkyHour = hikeIsNightView ? 20.5 : 6.08;
+            toast = useLianhua
+              ? `🏔️ 已登顶「莲花山公园 · 山顶广场 ${realLianhua.realPeakElevationM}m」！WASD 可在山顶自由漫步，或点 📸 举机拍照！`
+              : hikeIsNightView
+                ? `🌃 已登顶「${hikePeakName} ${hikePeakElevationM}m」！璀璨百万夜景尽收眼底 · 可点 📸 打卡留念`
+                : `🌅 已登顶「${hikePeakName} ${realWutong.realPeakElevationM}m」！WASD 可自由漫步山脊，或点 📸 打卡留念！`;
+          }
         }
       } else if (rideMode === "cable_car") {
         cableT = Math.min(1, cableT + dt * 0.16);
@@ -1848,7 +1911,13 @@ export function createScenicAttractionsSystem(
         completedRideMode,
         turnstileVerified,
         enterInteriorName,
+        slopeDeg: rideMode === "hiking" ? hikeSlopeDeg : 0,
+        hikingMoving,
       };
+    },
+
+    setHikeFreeRoam(free: boolean) {
+      hikeFreeRoam = free;
     },
 
     startTicketedEntry(mode, playerPos, actorGroup, ticket, hikeOpts) {
@@ -2284,10 +2353,36 @@ export function createScenicAttractionsSystem(
         hikeProgressPct: Math.round((rideMode === "cable_car" ? cableT : hikeT) * 100),
         hikePeakName,
         hikeSummitReached: rideMode === "cable_car" ? cableT >= 1 : rideMode === "bungee" ? bungeeDoneAnnounced : hikeT >= 1,
+        hikeSlopeDeg,
+        hikeFreeRoam,
         fishingPhase,
         activeLifeAction,
         tipsyLevel,
       };
+    },
+
+    mountainHeightAt(wx: number, wz: number): number | null {
+      let bestY: number | null = null;
+      if (realLianhua.ready && realLianhua.group.visible) {
+        const lx = wx - lianhuaOrigin.x;
+        const lz = wz - lianhuaOrigin.z;
+        if (Math.abs(lx) <= 600 && Math.abs(lz) <= 600) {
+          const h = realLianhua.heightAtLocal(lx, lz);
+          if (h > 0.05) bestY = lianhuaY + h;
+        }
+      }
+      if (realWutong.ready && realWutong.group.visible) {
+        const lx = wx - mountainOrigin.x;
+        const lz = wz - mountainOrigin.z;
+        if (Math.abs(lx) <= 1200 && Math.abs(lz) <= 1200) {
+          const h = realWutong.heightAtLocal(lx, lz);
+          if (h > 0.05) {
+            const wy = wutongY + h;
+            bestY = bestY === null ? wy : Math.max(bestY, wy);
+          }
+        }
+      }
+      return bestY;
     },
 
     dispose() {

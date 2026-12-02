@@ -43,6 +43,7 @@ export interface VehicleBodyLike {
   setParked?(parked: boolean): void;
   configure(spec: VehicleSpec): void;
   place(x: number, z: number, heading: number, floorY?: number): void;
+  liftToFloor?(floorY: number): void;
 }
 
 export const VEHICLE_TOP_SPEED_KMH = 40;
@@ -2392,11 +2393,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
             }
           }
           if (fsdReverseSec === 0) {
-            fsdRouteSegIdx = 0;
-            fsdRouteSig = "";
+            // NEVER reset fsdRouteSegIdx back to 0 (which puts the target BEHIND the car and causes infinite loops!).
+            // Instead advance past the trapped segment so the car immediately drives forward along the route.
+            if (route.length > 2) {
+              fsdRouteSegIdx = Math.min(route.length - 2, fsdRouteSegIdx + 1);
+            }
             fsdStuckSec = 0;
             fsdSpinSec = 0;
-            fsdBreakoutSec = 0.85;
+            fsdBreakoutSec = 1.15;
           }
         } else if (lookTarget) {
           // 1) True 3-Point K-Turn: if target is BEHIND the car (> 100° off heading),
@@ -2451,14 +2455,19 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           const maxSteerStep = 1.45 * dt;
           fsdSmoothedSteer += THREE.MathUtils.clamp(rawSteer - fsdSmoothedSteer, -maxSteerStep, maxSteerStep);
           steer = fsdSmoothedSteer;
-          // Fast Anti-Donut Watchdog: if sustained hard turning (> 0.62) lasts > 1.8s, skip trapped waypoint & straighten out!
-          if (Math.abs(steer) > 0.62 && speedKmh > 2.0 && fsdBreakoutSec <= 0) {
+          // Fast Anti-Donut Watchdog: if sustained hard turning (> 0.55) lasts > 1.35s (even at low speed!),
+          // skip trapped waypoint & recover cleanly onto open road so L4 NEVER spins in circles!
+          if (!waitingForRule && Math.abs(steer) > 0.55 && speedKmh > 0.5 && fsdBreakoutSec <= 0) {
             fsdSpinSec += dt;
-            if (fsdSpinSec >= 1.8) {
+            if (fsdSpinSec >= 1.35) {
               fsdSpinSec = 0;
-              fsdRouteSegIdx = Math.min(Math.max(0, fsdRoute.length - 1), fsdRouteSegIdx + 2);
+              fsdRepeatStuckCount++;
+              fsdRouteSegIdx = Math.min(Math.max(0, route.length - 1), fsdRouteSegIdx + 2);
               fsdLocalChain = [];
-              fsdBreakoutSec = 1.5;
+              fsdBreakoutSec = 1.6;
+              if (fsdRepeatStuckCount >= 2) {
+                recoverToNearestRoad();
+              }
             }
           } else {
             fsdSpinSec = Math.max(0, fsdSpinSec - dt * 2.5);
@@ -2546,7 +2555,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         // Strictly flush with exact deck height under the vehicle center (NEVER lift above the ramp
         // into mid-air, which caused 60Hz gravity-vs-lift bouncing!).
         if (postDeckY !== null && postDeckY > postFloorY + 0.015 && postDeckY - postFloorY < 1.55) {
-          body.liftToFloor(postDeckY);
+          body.liftToFloor?.(postDeckY);
           postPos = body.position();
           postFloorY = postPos.y - activeRide.spec.height * 0.5;
         }
@@ -2592,15 +2601,37 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         }
       }
       previousPosition.copy(group.position);
+      // Mountain & sloped terrain anti-sink guard: lift driving vehicles onto SRTM mountain/hill surfaces
+      // without killing horizontal speed, and compute natural slope pitch so bumpers never clip into slopes!
+      let terrainSlopePitch = 0;
+      if (opts.groundHeightAt && !RIDE_TYPES[selectedIndex]!.watercraft) {
+        const curPos = body.position();
+        const curHeading = body.heading();
+        const curSpec = RIDE_TYPES[selectedIndex]!.spec;
+        const cosH = Math.cos(curHeading);
+        const sinH = Math.sin(curHeading);
+        const halfL = curSpec.length * 0.45;
+        const halfW = curSpec.width * 0.45;
+        const centerH = opts.groundHeightAt(curPos.x, curPos.z);
+        const frontH = opts.groundHeightAt(curPos.x + halfL * cosH, curPos.z + halfL * sinH);
+        const rearH = opts.groundHeightAt(curPos.x - halfL * cosH, curPos.z - halfL * sinH);
+        const leftH = opts.groundHeightAt(curPos.x - halfW * sinH, curPos.z + halfW * cosH);
+        const rightH = opts.groundHeightAt(curPos.x + halfW * sinH, curPos.z - halfW * cosH);
+        const maxFloor = Math.max(centerH, frontH, rearH, leftH, rightH);
+        if (maxFloor > curPos.y - curSpec.height / 2 + 0.03) {
+          body.liftToFloor?.(maxFloor);
+        }
+        terrainSlopePitch = THREE.MathUtils.clamp(-Math.atan2(frontH - rearH, Math.max(1.2, halfL * 2)), -0.45, 0.45);
+      }
       syncMesh();
       // Dynamic spring-damper vehicle suspension: acceleration squat, braking nose-dive & cornering body roll!
       const curSpeedMs = body.speedKmh() / 3.6;
       const longAccel = THREE.MathUtils.clamp((curSpeedMs - prevSpeedMs) / Math.max(0.016, dt), -14, 14);
       prevSpeedMs = curSpeedMs;
       const isTwoWheel = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(RIDE_TYPES[selectedIndex]!.name);
-      const targetPitch = isTwoWheel
+      const targetPitch = (isTwoWheel
         ? THREE.MathUtils.clamp(-longAccel * 0.0045, -0.04, 0.04)
-        : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055);
+        : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055)) + terrainSlopePitch;
       // 2-wheelers lean INTO the turn; 4-wheel cars have subtle, silky luxury-sedan body roll (zero left-right wobble!)
       const speedFactor = Math.min(1, Math.abs(curSpeedMs) / 12);
       const targetRoll = isTwoWheel

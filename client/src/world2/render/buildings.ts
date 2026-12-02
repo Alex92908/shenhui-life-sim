@@ -1090,7 +1090,9 @@ function pushRoof(bucket: Bucket, footprint: [number, number][], y: number, colo
   if (footprint.length < 3) return;
   const ring = footprint[0]![0] === footprint[footprint.length - 1]![0] && footprint[0]![1] === footprint[footprint.length - 1]![1]
     ? footprint.slice(0, -1) : footprint;
-  if ((roofShape === "gabled" || roofShape === "hipped") && ring.length >= 4) {
+  // Only apply gabled/hipped pitched roofs to simple rectangular footprints (4-6 vertices);
+  // curved or L-shaped OSM commercial blocks create massive diagonal roof-wedge artifacts!
+  if ((roofShape === "gabled" || roofShape === "hipped") && ring.length >= 4 && ring.length <= 6) {
     let longest = 0, axisX = 1, axisZ = 0;
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i]!, b = ring[(i + 1) % ring.length]!;

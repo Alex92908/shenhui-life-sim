@@ -159,6 +159,8 @@ export interface CharacterActor {
   notifyLanded?(impactSpeed: number): void;
   /** Physical head-clearance duck/crouch posture (0 = upright, 0.5 = ducking head under low roof, 1 = deep crouch). */
   setDuckAmount?(amount: number): void;
+  /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
+  setSlopeGrade?(slopeDeg: number): void;
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
   update(dt: number, alignSeat?: () => void): void;
@@ -798,6 +800,9 @@ function createGlbActor(
   let selfieHold: ReturnType<typeof createSelfieHold> | null = null;
   let weaponPosture: WeaponPosture = "none";
   let targetDuckAmount = 0;
+  let targetSlopeDeg = 0;
+  let currentSlopeDeg = 0;
+  let climbCyclePhase = 0;
   let currentDuckAmount = 0;
   let weaponAiming = false;
   let weaponActionTimer = 0;
@@ -893,6 +898,9 @@ function createGlbActor(
     },
     setDuckAmount(amount: number) {
       targetDuckAmount = THREE.MathUtils.clamp(amount, 0, 1);
+    },
+    setSlopeGrade(slopeDeg: number) {
+      targetSlopeDeg = THREE.MathUtils.clamp(slopeDeg, 0, 75);
     },
     setWeaponPosture(posture: WeaponPosture, aiming = false) {
       weaponPosture = posture;
@@ -1133,6 +1141,33 @@ function createGlbActor(
       if (weaponActionTimer > 0) weaponActionTimer = Math.max(0, weaponActionTimer - dt);
       // Physical head-clearance ducking / crouch posture (0 = upright, 0.5 = low-ceiling duck, 1.0 = deep crouch)
       currentDuckAmount += (targetDuckAmount - currentDuckAmount) * Math.min(1, dt * 10);
+      currentSlopeDeg += (targetSlopeDeg - currentSlopeDeg) * Math.min(1, dt * 8);
+      if (currentSlopeDeg > 12 && current !== "sit" && !alignSeat && bikeCadence === 0) {
+        const slopeT = THREE.MathUtils.clamp((currentSlopeDeg - 12) / 36, 0, 1);
+        const scrambleT = THREE.MathUtils.clamp((currentSlopeDeg - 32) / 18, 0, 1);
+        const moving = current === "walk" || current === "run";
+        if (moving) climbCyclePhase += dt * (4.2 + scrambleT * 2.2);
+        const s1 = mixamoBone(group, "Spine1");
+        const s2 = mixamoBone(group, "Spine2");
+        const nk = mixamoBone(group, "Neck");
+        const hd = mixamoBone(group, "Head");
+        if (s1) s1.rotation.x += 0.24 * slopeT;
+        if (s2) s2.rotation.x += 0.22 * slopeT;
+        if (nk) nk.rotation.x -= 0.14 * slopeT;
+        if (hd) hd.rotation.x -= 0.14 * slopeT;
+        if (scrambleT > 0.05 && weaponPosture === "none") {
+          const lArm = mixamoBone(group, "LeftArm");
+          const rArm = mixamoBone(group, "RightArm");
+          const lFore = mixamoBone(group, "LeftForeArm");
+          const rFore = mixamoBone(group, "RightForeArm");
+          const reachL = moving ? Math.sin(climbCyclePhase) : 0.4;
+          const reachR = moving ? Math.sin(climbCyclePhase + Math.PI) : -0.2;
+          if (lArm) lArm.rotation.x -= (0.95 + reachL * 0.42) * scrambleT;
+          if (rArm) rArm.rotation.x -= (0.95 + reachR * 0.42) * scrambleT;
+          if (lFore) lFore.rotation.x -= (0.55 - reachL * 0.25) * scrambleT;
+          if (rFore) rFore.rotation.x -= (0.55 - reachR * 0.25) * scrambleT;
+        }
+      }
       if (currentDuckAmount > 0.01) {
         const d = currentDuckAmount;
         const hips = mixamoBone(group, "Hips");

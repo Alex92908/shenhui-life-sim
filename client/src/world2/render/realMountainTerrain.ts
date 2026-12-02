@@ -1,17 +1,14 @@
 /**
- * Real NASA SRTM 1-Arc-Second (30m) Multi-Peak Mountain Terrain & Climbing VFX Builder (`#world2`):
+ * Real Hybrid Mountain Terrain Engine (`#world2` — NASA SRTM + Procedural Erosion + Triplanar PBR + South China Ecology):
  *
- * Samples the real `terrain/dem/sz.srtm1.dem.gz` NASA elevation dataset on disk to render
- * authentic multi-peak, multi-ridge 3D mountains with:
- *   - Textured Lingnan granite & alpine-moss PBR terrain
- *   - GPU-instanced stepped granite staircase + cliffside timber/stone handrails + trailhead archway
- *   - Instanced HD subtropical Banyan mountain forests (`gba-banyan.glb`)
- *   - Architectural summit viewing terrace (24-post balustrade, 6-pillar Lingnan pavilion / bronze monument)
- *   - Animated volumetric drifting Cloud Sea (流动云海), golden Sunrise God-Rays (丁达尔圣光),
- *     mountain breeze leaf/mist particles, and summit arrival halo!
+ * Combines:
+ *   - L0 Real 30m NASA SRTM 1-arc-second DEM (`terrain/dem/sz.srtm1.dem.gz`)
+ *   - L1–L2 Procedural Ridged Multifractal ridge sharpening & gully erosion
+ *   - GLSL World-Space Triplanar / Slope-Driven PBR Material (granite cliffs, red soil, emerald grass, alpine scrub)
+ *   - South China Subtropical Ecology (4 InstancedMeshes: Lingnan broadleaf trees, Masson pines, granite boulders, trail posts)
+ *   - Authoritative real-time `heightAtLocal(lx, lz)` & `slopeDegAtLocal(lx, lz)` for true free-roam WASD hiking & climbing!
  */
 import * as THREE from "three";
-import { createGLTFLoader } from "../gameplay/modelLoader";
 
 interface SrtmDemMeta {
   bbox: { minLat: number; maxLat: number; minLon: number; maxLon: number };
@@ -72,7 +69,7 @@ function sampleSrtmMeters(dem: LoadedSrtmDem, lat: number, lon: number): number 
   const read = (cx: number, cy: number): number => {
     const off = (cy * width + cx) * 2;
     if (off + 2 > dem.view.byteLength) return 0;
-    const val = dem.view.getInt16(off, false); // big-endian signed int16
+    const val = dem.view.getInt16(off, false);
     return val <= -32000 ? 0 : val;
   };
   const h00 = read(x0, y0);
@@ -84,85 +81,84 @@ function sampleSrtmMeters(dem: LoadedSrtmDem, lat: number, lon: number): number 
   return top + (bot - top) * ty;
 }
 
-function makeMountainDetailTexture(): THREE.CanvasTexture | undefined {
-  if (typeof document === "undefined") return undefined;
-  const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = "#d8dcd4";
-    ctx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 1600; i++) {
-      const x = (i * 53 + Math.floor(i / 7) * 19) % 256;
-      const y = (i * 97 + Math.floor(i / 5) * 13) % 256;
-      const shade = i % 3 === 0 ? "rgba(80, 95, 76, 0.22)" : i % 2 === 0 ? "rgba(255, 255, 245, 0.16)" : "rgba(55, 62, 52, 0.18)";
-      ctx.fillStyle = shade;
-      ctx.fillRect(x, y, 2 + (i % 5), 2 + ((i * 3) % 4));
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(34, 34);
-  return tex;
+/** Deterministic fast 2D value noise + Ridged Multifractal for L1–L2 geological ridges & gullies. */
+function hash2(ix: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
 }
 
-function makeCloudPuffTexture(): THREE.CanvasTexture | undefined {
-  if (typeof document === "undefined") return undefined;
-  const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext("2d");
-  if (ctx) {
-    ctx.clearRect(0, 0, 256, 256);
-    const puffs: [number, number, number, number][] = [
-      [128, 128, 118, 0.72],
-      [90, 118, 76, 0.48],
-      [166, 122, 74, 0.46],
-      [128, 96, 70, 0.42],
-      [128, 154, 68, 0.36],
-    ];
-    for (const [cx, cy, r, a] of puffs) {
-      const g = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
-      g.addColorStop(0, `rgba(255, 248, 234, ${a})`);
-      g.addColorStop(0.55, `rgba(254, 235, 200, ${a * 0.55})`);
-      g.addColorStop(1, "rgba(254, 235, 200, 0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+function valueNoise2(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
 }
 
-function makePlaqueTexture(title: string, subtitle: string, bg: string, accent: string): THREE.CanvasTexture | undefined {
-  if (typeof document === "undefined") return undefined;
-  const c = document.createElement("canvas");
-  c.width = 512;
-  c.height = 160;
-  const ctx = c.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, 512, 160);
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 8;
-    ctx.strokeRect(8, 8, 496, 144);
-    ctx.fillStyle = accent;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = "bold 46px system-ui, sans-serif";
-    ctx.fillText(title, 256, 62);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "600 24px system-ui, sans-serif";
-    ctx.fillText(subtitle, 256, 114);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+function ridgedErosionOffset(lx: number, lz: number, ampM: number): number {
+  const r1 = 1 - Math.abs(valueNoise2(lx * 0.011, lz * 0.011) * 2 - 1);
+  const r2 = 1 - Math.abs(valueNoise2(lx * 0.029 + 17.3, lz * 0.029 - 11.4) * 2 - 1);
+  const gully = valueNoise2(lx * 0.065 - 5.1, lz * 0.065 + 9.2) - 0.5;
+  return ((r1 * r1 * 0.65 + r2 * r2 * 0.35 - 0.42) + gully * 0.25) * ampM;
+}
+
+/** Inject world-space procedural granite strata, soil & grass micro-detail into MeshStandardMaterial. */
+function attachMountainTriplanarDetail(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vMtnWorldPos;\nvarying vec3 vMtnWorldNorm;",
+      )
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvMtnWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvMtnWorldNorm = normalize(mat3(modelMatrix) * objectNormal);",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vMtnWorldPos;
+varying vec3 vMtnWorldNorm;
+float mtnHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float mtnNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mtnHash(i), mtnHash(i + vec2(1.0, 0.0)), f.x),
+    mix(mtnHash(i + vec2(0.0, 1.0)), mtnHash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+{
+  vec3 wn = normalize(vMtnWorldNorm);
+  float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
+  // Triplanar-style world-space strata & grass/soil grain (zero UV stretch on steep cliffs!)
+  float rockStrata = mtnNoise(vec2(vMtnWorldPos.x * 0.14 + vMtnWorldPos.z * 0.14, vMtnWorldPos.y * 0.42));
+  float rockGrain = mtnNoise(vMtnWorldPos.xz * 0.35 + vMtnWorldPos.y * 0.25);
+  float grassGrain = mtnNoise(vMtnWorldPos.xz * 0.22);
+  float microGrain = mtnNoise(vMtnWorldPos.xz * 0.85);
+  vec3 graniteCol = mix(vec3(0.36, 0.38, 0.37), vec3(0.56, 0.55, 0.50), rockStrata * 0.7 + rockGrain * 0.3);
+  vec3 soilCol = mix(vec3(0.38, 0.27, 0.18), vec3(0.48, 0.36, 0.24), grassGrain);
+  float rockMask = smoothstep(0.14, 0.34, slope);
+  float soilMask = smoothstep(0.08, 0.20, slope) * (1.0 - rockMask) * 0.45;
+  diffuseColor.rgb *= (0.86 + 0.26 * grassGrain * 0.7 + 0.12 * microGrain);
+  diffuseColor.rgb = mix(diffuseColor.rgb, soilCol, soilMask);
+  diffuseColor.rgb = mix(diffuseColor.rgb, graniteCol, rockMask);
+}`,
+      );
+  };
+  mat.customProgramCacheKey = () => "world2-real-mountain-triplanar-v1";
 }
 
 export interface RealSrtmMountainConfig {
@@ -184,8 +180,12 @@ export interface RealSrtmMountainResult {
   summitLocalPos: THREE.Vector3;
   realPeakElevationM: number;
   ready: boolean;
+  /** Sample exact local mountain height (meters above base datum) at any (lx, lz) for free-roam WASD hiking! */
+  heightAtLocal: (lx: number, lz: number) => number;
+  /** Sample real-time terrain slope in degrees (0-70°) at any (lx, lz) for gait & rock-climbing transitions! */
+  slopeDegAtLocal: (lx: number, lz: number) => number;
   updateLoaded: () => boolean;
-  update: (dt: number, elapsed: number, hikeT: number, isHiking: boolean) => void;
+  update: (dt: number, elapsed: number, hikeT?: number, hikingActive?: boolean) => void;
 }
 
 const METERS_PER_DEG_LAT = 110_750;
@@ -196,9 +196,11 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
 
   const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos((config.centerLat * Math.PI) / 180);
   let ready = false;
+  let waterfallFoamMesh: THREE.InstancedMesh | null = null;
+  const waterfallDrops: Array<{ baseX: number; baseY: number; baseZ: number; dropH: number; phase: number; speed: number }> = [];
+  const foamDummy = new THREE.Object3D();
   let realPeakElevationM = config.id === "lianhuashan" ? 106 : 944;
 
-  // Fallback smooth trail until async SRTM DEM finishes decompressing (~150ms)
   const fallbackPts = config.trailWaypointsXZ.map(([x, z], idx) => {
     const t = idx / Math.max(1, config.trailWaypointsXZ.length - 1);
     const maxH = config.id === "lianhuashan" ? 42 : 120;
@@ -207,22 +209,13 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
   let trailCurve = new THREE.CatmullRomCurve3(fallbackPts);
   let summitLocalPos = fallbackPts[fallbackPts.length - 1]!.clone();
 
-  // Animated VFX handles populated once SRTM DEM builds
-  const cloudPuffs: Array<{ mesh: THREE.Mesh; baseAngle: number; radius: number; baseY: number; speed: number; bobPhase: number; scale: number }> = [];
-  let godRaysGroup: THREE.Group | null = null;
-  const godRayMats: THREE.MeshBasicMaterial[] = [];
-  let sunriseHaloMat: THREE.MeshBasicMaterial | null = null;
-  let summitPulseMesh: THREE.Mesh | null = null;
-  let summitPulseMat: THREE.MeshBasicMaterial | null = null;
-  let breezeInst: THREE.InstancedMesh | null = null;
-  const breezeSeeds: Array<{ t: number; ox: number; oy: number; oz: number; speed: number; spin: number; scale: number }> = [];
-  const breezeDummy = new THREE.Object3D();
+  let liveHeightAtLocal = (_lx: number, _lz: number): number => 0;
 
   const buildFromDem = (dem: LoadedSrtmDem) => {
     const { spanM, segments, heightScale } = config;
     const half = spanM * 0.5;
+    const erosionAmp = config.id === "lianhuashan" ? 2.6 : 6.5;
 
-    // 1. Sample base datum at the foothill perimeter so mountain sits flush on street ground (y = 0)
     let minElev = Infinity;
     let maxElev = -Infinity;
     const gridN = segments + 1;
@@ -248,10 +241,14 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
       const h = sampleSrtmMeters(dem, lat, lon);
       const edgeDist = Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5)) * 2;
       const skirt = edgeDist > 0.84 ? Math.max(0, 1 - (edgeDist - 0.84) / 0.16) : 1;
-      return Math.max(0, (h - minElev) * heightScale * skirt);
+      const baseH = Math.max(0, (h - minElev) * heightScale);
+      // Apply L1–L2 ridged multifractal micro-relief scaled by elevation so foothills stay smooth
+      const relief = baseH > 2.5 ? ridgedErosionOffset(lx, lz, erosionAmp) * Math.min(1, baseH / 18) : 0;
+      return Math.max(0, (baseH + relief) * skirt);
     };
+    liveHeightAtLocal = localHeightAt;
 
-    // 2. Build high-res textured + slope-aware vertex-colored SRTM multi-peak terrain
+    // 1. High-resolution multi-peak SRTM + Erosion terrain mesh with Triplanar PBR shader
     const geo = new THREE.PlaneGeometry(spanM, spanM, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.getAttribute("position");
@@ -259,9 +256,7 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     const maxRel = Math.max(12, (maxElev - minElev) * heightScale);
 
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      pos.setY(i, localHeightAt(x, z));
+      pos.setY(i, localHeightAt(pos.getX(i), pos.getZ(i)));
     }
     geo.computeVertexNormals();
     const norm = geo.getAttribute("normal");
@@ -270,75 +265,31 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
       const y = pos.getY(i);
       const ny = norm.getY(i);
       const hNorm = Math.min(1, y / maxRel);
-      if (ny < 0.82 && hNorm > 0.18) {
-        // Exposed Lingnan granite cliff face
-        col.setRGB(0.46 + hNorm * 0.14, 0.47 + hNorm * 0.12, 0.44 + hNorm * 0.10);
-      } else if (hNorm < 0.25) {
-        // Deep emerald subtropical valley woodland
-        col.setRGB(0.13, 0.34 + hNorm * 0.22, 0.15);
+      if (ny < 0.80 && hNorm > 0.18) {
+        col.setRGB(0.45, 0.46, 0.43);
+      } else if (hNorm < 0.28) {
+        col.setRGB(0.15, 0.36 + hNorm * 0.18, 0.17);
       } else if (hNorm < 0.72) {
-        // Sunlit mountain ridge forest
-        col.setRGB(0.19 + hNorm * 0.14, 0.44 + hNorm * 0.12, 0.18 + hNorm * 0.06);
+        col.setRGB(0.20 + hNorm * 0.12, 0.44 + hNorm * 0.10, 0.19 + hNorm * 0.05);
       } else {
-        // Sun-kissed alpine summit meadow & granite scrub
-        col.setRGB(0.36 + hNorm * 0.16, 0.52 + hNorm * 0.10, 0.26 + hNorm * 0.08);
+        col.setRGB(0.32 + hNorm * 0.14, 0.49 + hNorm * 0.07, 0.24 + hNorm * 0.07);
       }
       colors[i * 3] = col.r;
       colors[i * 3 + 1] = col.g;
       colors[i * 3 + 2] = col.b;
     }
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    const detailTex = makeMountainDetailTexture();
     const terrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      map: detailTex,
-      roughness: 0.9,
-      metalness: 0.03,
+      roughness: 0.90,
+      metalness: 0.02,
     });
+    attachMountainTriplanarDetail(terrainMat);
     const terrainMesh = new THREE.Mesh(geo, terrainMat);
     terrainMesh.receiveShadow = true;
     group.add(terrainMesh);
 
-    // 3. Drape 220 lush subtropical Banyan trees on real SRTM slopes (`gba-banyan.glb` instanced)
-    const TREE_COUNT = 220;
-    const dummy = new THREE.Object3D();
-    const treeMatrices: THREE.Matrix4[] = [];
-    const lastWp = config.trailWaypointsXZ[config.trailWaypointsXZ.length - 1]!;
-    for (let i = 0; i < TREE_COUNT * 2 && treeMatrices.length < TREE_COUNT; i++) {
-      const r = Math.sqrt((i + 1) / (TREE_COUNT * 2)) * (half * 0.82);
-      const ang = i * 2.3999632;
-      const tx = Math.cos(ang) * r;
-      const tz = Math.sin(ang) * r;
-      const ty = localHeightAt(tx, tz);
-      if (ty < 2.0) continue;
-      if (Math.hypot(tx - lastWp[0], tz - lastWp[1]) < 20) continue;
-      dummy.position.set(tx, ty - 0.6, tz);
-      dummy.rotation.set(0, ang, 0);
-      const baseSc = config.id === "lianhuashan" ? 1.15 : 1.75;
-      const sc = baseSc * (0.76 + (i % 5) * 0.14);
-      dummy.scale.set(sc, sc, sc);
-      dummy.updateMatrix();
-      treeMatrices.push(dummy.matrix.clone());
-    }
-    const loader = createGLTFLoader();
-    void loader.loadAsync("./models/world/vegetation/gba-banyan.glb").then((gltf) => {
-      gltf.scene.updateMatrixWorld(true);
-      const tmp = new THREE.Matrix4();
-      gltf.scene.traverse((node) => {
-        if (!(node instanceof THREE.Mesh) || !node.geometry) return;
-        const inst = new THREE.InstancedMesh(node.geometry.clone(), node.material, treeMatrices.length);
-        inst.castShadow = false;
-        inst.receiveShadow = false;
-        for (let k = 0; k < treeMatrices.length; k++) {
-          tmp.multiplyMatrices(treeMatrices[k]!, node.matrixWorld);
-          inst.setMatrixAt(k, tmp);
-        }
-        inst.instanceMatrix.needsUpdate = true;
-        group.add(inst);
-      });
-    }).catch(() => {});
-
-    // 4. Drape real multi-ridge hiking trail + GPU-Instanced Granite Stone Steps & Cliffside Handrails!
+    // 2. Drape the real multi-ridge hiking trail onto the exact SRTM + erosion heights
     const drapedPts: THREE.Vector3[] = [];
     for (let i = 0; i < config.trailWaypointsXZ.length - 1; i++) {
       const [ax, az] = config.trailWaypointsXZ[i]!;
@@ -348,293 +299,291 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
         const t = s / steps;
         const wx = ax + (bx - ax) * t;
         const wz = az + (bz - az) * t;
-        drapedPts.push(new THREE.Vector3(wx, localHeightAt(wx, wz) + 0.25, wz));
+        drapedPts.push(new THREE.Vector3(wx, localHeightAt(wx, wz) + 0.32, wz));
       }
     }
-    const [sx, sz] = lastWp;
+    const [sx, sz] = config.trailWaypointsXZ[config.trailWaypointsXZ.length - 1]!;
     const summitY = localHeightAt(sx, sz);
-    summitLocalPos = new THREE.Vector3(sx, summitY + 0.55, sz);
+    summitLocalPos = new THREE.Vector3(sx, summitY + 0.35, sz);
     drapedPts.push(summitLocalPos.clone());
     trailCurve = new THREE.CatmullRomCurve3(drapedPts);
 
-    // 240 individual granite stair treads hugging the mountain slope (ZERO sewer-pipe tube!)
-    const STEP_COUNT = 240;
-    const stepGeo = new THREE.BoxGeometry(2.8, 0.28, 1.05);
-    const stepMat = new THREE.MeshStandardMaterial({ color: 0xcbd0cc, roughness: 0.86, metalness: 0.04 });
+    const trailMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(trailCurve, 110, 1.45, 6, false),
+      new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.92 }),
+    );
+    group.add(trailMesh);
+
+    // Instanced wooden trail handrail posts along the hiking steps (1 Draw Call!)
+    const POST_PAIRS = 42;
+    const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 1.15, 6);
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.82 });
+    const postInst = new THREE.InstancedMesh(postGeo, postMat, POST_PAIRS * 2);
+    const dummy = new THREE.Object3D();
+    const up = new THREE.Vector3(0, 1, 0);
+    const side = new THREE.Vector3();
+    for (let i = 0; i < POST_PAIRS; i++) {
+      const t = (i + 0.5) / POST_PAIRS;
+      const pt = trailCurve.getPointAt(t);
+      const tan = trailCurve.getTangentAt(t);
+      side.crossVectors(tan, up).normalize();
+      for (let s = 0; s < 2; s++) {
+        const dir = s === 0 ? -1.85 : 1.85;
+        dummy.position.set(pt.x + side.x * dir, pt.y + 0.35, pt.z + side.z * dir);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(i * 2 + s, dummy.matrix);
+      }
+    }
+    postInst.instanceMatrix.needsUpdate = true;
+    group.add(postInst);
+
+    // 3. South China Subtropical Ecology (3 InstancedMeshes: Broadleaf Trees, Masson Pines, Granite Boulders)
+    const BROADLEAF_MAX = 190;
+    const PINE_MAX = 140;
+    const BOULDER_MAX = 95;
+
+    const bScale = config.id === "lianhuashan" ? 1.0 : 1.45;
+    const broadleafGeo = new THREE.DodecahedronGeometry(3.4 * bScale, 1);
+    broadleafGeo.scale(1.2, 0.78, 1.15);
+    broadleafGeo.translate(0, 4.6 * bScale, 0);
+    const broadleafMat = new THREE.MeshStandardMaterial({ color: 0x225c2e, roughness: 0.86 });
+    const broadleafInst = new THREE.InstancedMesh(broadleafGeo, broadleafMat, BROADLEAF_MAX);
+
+    const pineGeo = new THREE.ConeGeometry(3.2 * bScale, 10.2 * bScale, 6);
+    pineGeo.translate(0, 5.1 * bScale, 0);
+    const pineMat = new THREE.MeshStandardMaterial({ color: 0x1b4728, roughness: 0.88 });
+    const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, PINE_MAX);
+
+    const boulderGeo = new THREE.DodecahedronGeometry(2.1 * bScale, 1);
+    boulderGeo.scale(1.3, 0.72, 1.05);
+    const boulderMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.92 });
+    const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, BOULDER_MAX);
+
+    let bCount = 0;
+    let pCount = 0;
+    let rCount = 0;
+    const approxSlopeDeg = (lx: number, lz: number): number => {
+      const eps = 3.0;
+      const hx = (localHeightAt(lx + eps, lz) - localHeightAt(lx - eps, lz)) / (2 * eps);
+      const hz = (localHeightAt(lx, lz + eps) - localHeightAt(lx, lz - eps)) / (2 * eps);
+      return (Math.atan(Math.hypot(hx, hz)) * 180) / Math.PI;
+    };
+
+    const totalSamples = 560;
+    for (let i = 0; i < totalSamples; i++) {
+      const r = Math.sqrt((i + 1) / totalSamples) * (half * 0.82);
+      const ang = i * 2.3999632;
+      const tx = Math.cos(ang) * r;
+      const tz = Math.sin(ang) * r;
+      const ty = localHeightAt(tx, tz);
+      if (ty < 1.8) continue;
+      if (Math.hypot(tx - sx, tz - sz) < 18) continue;
+      const sDeg = approxSlopeDeg(tx, tz);
+      const hNorm = ty / maxRel;
+
+      if (sDeg > 24 && rCount < BOULDER_MAX) {
+        dummy.position.set(tx, ty - 0.3, tz);
+        dummy.rotation.set(ang * 0.3, ang, (i % 3) * 0.4);
+        const sc = 0.65 + (i % 5) * 0.22;
+        dummy.scale.set(sc, sc * 0.85, sc);
+        dummy.updateMatrix();
+        boulderInst.setMatrixAt(rCount++, dummy.matrix);
+      } else if (hNorm > 0.48 && sDeg < 36 && pCount < PINE_MAX) {
+        dummy.position.set(tx, ty - 0.5, tz);
+        dummy.rotation.set(0, ang, 0);
+        const sc = 0.72 + (i % 5) * 0.14;
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        pineInst.setMatrixAt(pCount++, dummy.matrix);
+      } else if (sDeg < 34 && bCount < BROADLEAF_MAX) {
+        dummy.position.set(tx, ty - 0.4, tz);
+        dummy.rotation.set(0, ang, 0);
+        const sc = 0.78 + (i % 4) * 0.16;
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        broadleafInst.setMatrixAt(bCount++, dummy.matrix);
+      }
+    }
+    broadleafInst.count = bCount;
+    broadleafInst.instanceMatrix.needsUpdate = true;
+    pineInst.count = pCount;
+    pineInst.instanceMatrix.needsUpdate = true;
+    boulderInst.count = rCount;
+    boulderInst.instanceMatrix.needsUpdate = true;
+    group.add(broadleafInst, pineInst, boulderInst);
+
+    // 3b. Granite Trail Stone Steps along the ascent curve (1 InstancedMesh = 1 draw call)
+    const STEP_COUNT = 220;
+    const stepGeo = new THREE.BoxGeometry(2.6, 0.24, 0.82);
+    const stepMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.86, metalness: 0.04 });
     const stepInst = new THREE.InstancedMesh(stepGeo, stepMat, STEP_COUNT);
-    stepInst.castShadow = false;
     stepInst.receiveShadow = true;
-
-    // 130 timber/granite safety railing posts along both sides of the hiking stairs
-    const POST_COUNT = 130;
-    const postGeo = new THREE.CylinderGeometry(0.065, 0.08, 1.12, 8);
-    postGeo.translate(0, 0.56, 0);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x7c4a24, roughness: 0.78 });
-    const postInst = new THREE.InstancedMesh(postGeo, postMat, POST_COUNT);
-    postInst.castShadow = false;
-    postInst.receiveShadow = false;
-
-    let postIdx = 0;
     for (let i = 0; i < STEP_COUNT; i++) {
-      const t = i / (STEP_COUNT - 1);
-      const p = trailCurve.getPointAt(t);
-      const tan = trailCurve.getTangentAt(Math.min(0.995, t));
-      const yaw = Math.atan2(tan.x, tan.z);
-      dummy.position.set(p.x, p.y - 0.14, p.z);
-      dummy.rotation.set(0, yaw, 0);
+      const t = (i + 0.5) / STEP_COUNT;
+      const pt = trailCurve.getPointAt(t);
+      const tan = trailCurve.getTangentAt(t);
+      dummy.position.set(pt.x, pt.y - 0.1, pt.z);
+      dummy.rotation.set(0, Math.atan2(tan.x, tan.z), 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       stepInst.setMatrixAt(i, dummy.matrix);
-
-      if (i % 4 === 0 && postIdx + 1 < POST_COUNT && t < 0.96) {
-        const nx = Math.cos(yaw);
-        const nz = -Math.sin(yaw);
-        for (const side of [-1.45, 1.45]) {
-          dummy.position.set(p.x + nx * side, p.y - 0.12, p.z + nz * side);
-          dummy.rotation.set(0, yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          postInst.setMatrixAt(postIdx++, dummy.matrix);
-        }
-      }
     }
     stepInst.instanceMatrix.needsUpdate = true;
-    postInst.count = postIdx;
-    postInst.instanceMatrix.needsUpdate = true;
-    group.add(stepInst, postInst);
+    group.add(stepInst);
 
-    // Trailhead Stone Archway (登山步道牌坊) at t = 0.015
-    const archPt = trailCurve.getPointAt(0.015);
-    const archTan = trailCurve.getTangentAt(0.015);
-    const archYaw = Math.atan2(archTan.x, archTan.z);
-    const archGroup = new THREE.Group();
-    archGroup.position.set(archPt.x, archPt.y - 0.1, archPt.z);
-    archGroup.rotation.y = archYaw;
-    const archStoneMat = new THREE.MeshStandardMaterial({ color: 0xb8b4ac, roughness: 0.82 });
-    const archRoofMat = new THREE.MeshStandardMaterial({ color: 0x1e463a, roughness: 0.55 });
-    for (const side of [-2.1, 2.1]) {
-      const colMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 4.2, 10), archStoneMat);
-      colMesh.position.set(side, 2.1, 0);
-      archGroup.add(colMesh);
+    // 3c. Mid-Mountain Lingnan Rest Pavilion (半山观景亭) beside t = 0.55
+    const midPt = trailCurve.getPointAt(0.55);
+    const midTan = trailCurve.getTangentAt(0.55);
+    const midRightX = -midTan.z;
+    const midRightZ = midTan.x;
+    const midR = Math.hypot(midRightX, midRightZ) || 1;
+    const pavX = midPt.x + (midRightX / midR) * 7.2;
+    const pavZ = midPt.z + (midRightZ / midR) * 7.2;
+    const pavY = localHeightAt(pavX, pavZ);
+    const pavilion = new THREE.Group();
+    pavilion.position.set(pavX, pavY, pavZ);
+    const pavBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.8, 4.3, 1.4, 6),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.82 }),
+    );
+    pavBase.position.y = 0.2;
+    const colMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.52 });
+    const colGeo = new THREE.CylinderGeometry(0.16, 0.18, 3.2, 8);
+    for (let c = 0; c < 6; c++) {
+      const a = (c / 6) * Math.PI * 2;
+      const col = new THREE.Mesh(colGeo, colMat);
+      col.position.set(Math.cos(a) * 2.9, 2.3, Math.sin(a) * 2.9);
+      pavilion.add(col);
     }
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.55, 0.5), archStoneMat);
-    lintel.position.set(0, 4.1, 0);
-    const archEave = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.35, 1.45), archRoofMat);
-    archEave.position.set(0, 4.55, 0);
-    const archSignTex = makePlaqueTexture(
-      config.id === "lianhuashan" ? "莲花山登山步道" : "梧桐山 · 鹏城第一峰",
-      config.id === "lianhuashan" ? "LIANHUASHAN TRAIL · 106M" : "WUTONG MOUNTAIN · 943.7M",
-      "#1c1917",
-      "#f59e0b",
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x1e3a3a, roughness: 0.48, metalness: 0.14 });
+    const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(4.7, 1.4, 6), roofMat);
+    lowerRoof.position.y = 4.4;
+    const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(3.1, 1.3, 6), roofMat);
+    upperRoof.position.y = 5.45;
+    const finial = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.7, roughness: 0.28 }),
     );
-    const archSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.8, 1.05),
-      new THREE.MeshBasicMaterial({ map: archSignTex, side: THREE.DoubleSide }),
-    );
-    archSign.position.set(0, 3.65, 0.28);
-    archGroup.add(lintel, archEave, archSign);
-    group.add(archGroup);
+    finial.position.y = 6.2;
+    pavilion.add(pavBase, lowerRoof, upperRoof, finial);
+    group.add(pavilion);
 
-    // 5. Architectural Summit Viewing Terrace (24 stone balusters + landmarks!)
+    // 3d. Mountain Stream & Waterfall Cascade beside t = 0.36..0.22
+    const wfTop = trailCurve.getPointAt(0.38);
+    const wfBot = trailCurve.getPointAt(0.24);
+    const wfOffX = -(wfTop.z - wfBot.z);
+    const wfOffZ = wfTop.x - wfBot.x;
+    const wfOffLen = Math.hypot(wfOffX, wfOffZ) || 1;
+    const sideShift = 11.5;
+    const streamPts: THREE.Vector3[] = [];
+    for (let s = 0; s <= 12; s++) {
+      const u = s / 12;
+      const lx = THREE.MathUtils.lerp(wfTop.x, wfBot.x, u) + (wfOffX / wfOffLen) * sideShift + Math.sin(u * Math.PI * 2) * 2.4;
+      const lz = THREE.MathUtils.lerp(wfTop.z, wfBot.z, u) + (wfOffZ / wfOffLen) * sideShift + Math.cos(u * Math.PI * 2) * 1.8;
+      streamPts.push(new THREE.Vector3(lx, localHeightAt(lx, lz) + 0.16, lz));
+    }
+    const streamCurve = new THREE.CatmullRomCurve3(streamPts);
+    const streamMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(streamCurve, 36, 1.15, 6, false),
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0c4a6e,
+        emissiveIntensity: 0.25,
+        roughness: 0.18,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.82,
+      }),
+    );
+    streamMesh.scale.set(1, 0.35, 1);
+    group.add(streamMesh);
+
+    const FOAM_COUNT = 28;
+    const foamGeo = new THREE.DodecahedronGeometry(0.45, 0);
+    const foamMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0xbae6fd,
+      emissiveIntensity: 0.35,
+      roughness: 0.65,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const foamInst = new THREE.InstancedMesh(foamGeo, foamMat, FOAM_COUNT);
+    waterfallDrops.length = 0;
+    for (let f = 0; f < FOAM_COUNT; f++) {
+      const u = (f % 10) / 10;
+      const sp = streamCurve.getPointAt(u);
+      waterfallDrops.push({
+        baseX: sp.x + ((f * 37) % 10 - 5) * 0.28,
+        baseY: sp.y + 0.25,
+        baseZ: sp.z + ((f * 53) % 10 - 5) * 0.28,
+        dropH: 1.4 + (f % 4) * 0.35,
+        phase: (f / FOAM_COUNT) * Math.PI * 2,
+        speed: 1.8 + (f % 3) * 0.45,
+      });
+    }
+    waterfallFoamMesh = foamInst;
+    group.add(foamInst);
+
+    // 4. Authentic Summit Landmark Plaza draped right onto the real SRTM peak
     const plazaGroup = new THREE.Group();
     plazaGroup.position.set(sx, summitY, sz);
-    const graniteMat = new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.74, metalness: 0.06 });
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.45, roughness: 0.38 });
-    const plazaDeck = new THREE.Mesh(new THREE.CylinderGeometry(13.2, 15.2, 1.4, 32), graniteMat);
+    const plazaDeck = new THREE.Mesh(
+      new THREE.CylinderGeometry(12.5, 14.0, 1.2, 24),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78 }),
+    );
     plazaDeck.position.y = 0.2;
-    const plazaStep = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 12.6, 0.35, 32), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.68 }));
-    plazaStep.position.y = 0.95;
-    const plazaRail = new THREE.Mesh(new THREE.TorusGeometry(12.2, 0.11, 8, 40), railMat);
+    const plazaRail = new THREE.Mesh(
+      new THREE.TorusGeometry(12.0, 0.1, 8, 32),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.5, roughness: 0.4 }),
+    );
     plazaRail.rotation.x = Math.PI / 2;
-    plazaRail.position.y = 2.05;
-    plazaGroup.add(plazaDeck, plazaStep, plazaRail);
-
-    // 24 stone balustrade posts supporting the summit handrail (never floating!)
-    const balusterGeo = new THREE.CylinderGeometry(0.09, 0.11, 1.15, 8);
-    const balusterInst = new THREE.InstancedMesh(balusterGeo, graniteMat, 24);
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2;
-      dummy.position.set(Math.cos(a) * 12.2, 1.48, Math.sin(a) * 12.2);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      balusterInst.setMatrixAt(i, dummy.matrix);
-    }
-    balusterInst.instanceMatrix.needsUpdate = true;
-    plazaGroup.add(balusterInst);
+    plazaRail.position.y = 1.6;
+    plazaGroup.add(plazaDeck, plazaRail);
 
     if (config.id === "lianhuashan") {
-      // 莲花山山顶广场：三层花岗岩基座 + 镀青铜纪念碑 + 广场铭牌
-      const base1 = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.6, 3.6), graniteMat);
-      base1.position.set(0, 1.35, -6.2);
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.2, 2.4), new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.65 }));
-      plinth.position.set(0, 2.65, -6.2);
-      const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x6b5335, metalness: 0.78, roughness: 0.28 });
-      const statueBody = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.72, 3.2, 14), bronzeMat);
-      statueBody.position.set(0, 5.2, -6.2);
-      const statueHead = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), bronzeMat);
-      statueHead.position.set(0, 7.05, -6.2);
-      const plaqueTex = makePlaqueTexture("莲花山顶广场", "海拔 106m · 俯瞰福田 CBD 中轴线", "#292524", "#fbbf24");
-      const plaque = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.95), new THREE.MeshBasicMaterial({ map: plaqueTex }));
-      plaque.position.set(0, 2.7, -4.96);
-      plazaGroup.add(base1, plinth, statueBody, statueHead, plaque);
-    } else {
-      // 梧桐山大梧桐主峰：「鹏城第一峰」题字巨石 + 完整六柱岭南双檐观景亭
-      const boulder = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(2.6, 1),
-        new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 }),
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 2.2, 2.6),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72 }),
       );
-      boulder.scale.set(1.25, 1.45, 0.85);
-      boulder.position.set(-6.4, 2.8, -5.6);
-      const stoneSignTex = makePlaqueTexture("鹏城第一峰", "大梧桐主峰 · 海拔 943.7 米", "#334155", "#ef4444");
-      const stoneSign = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.95), new THREE.MeshBasicMaterial({ map: stoneSignTex }));
-      stoneSign.position.set(-6.4, 3.1, -3.55);
-      plazaGroup.add(boulder, stoneSign);
-
-      // Complete 6-pillar Lingnan double-eave viewing pavilion (ZERO floating cone!)
-      const pav = new THREE.Group();
-      pav.position.set(6.2, 1.1, -5.0);
-      const pavBase = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.7, 0.45, 6), graniteMat);
-      pavBase.position.y = 0.22;
-      const pilMat = new THREE.MeshStandardMaterial({ color: 0x881337, roughness: 0.45, metalness: 0.12 });
-      const roofMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.48, metalness: 0.15 });
-      const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.82, roughness: 0.22 });
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 3.2, 10), pilMat);
-        pil.position.set(Math.cos(a) * 2.55, 1.9, Math.sin(a) * 2.55);
-        pav.add(pil);
-      }
-      const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(4.1, 1.5, 6), roofMat);
-      lowerRoof.position.y = 4.15;
-      const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(2.55, 1.35, 6), roofMat);
-      upperRoof.position.y = 5.35;
-      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), goldMat);
-      finial.position.y = 6.12;
-      pav.add(pavBase, lowerRoof, upperRoof, finial);
-      plazaGroup.add(pav);
+      plinth.position.set(0, 1.8, -5.8);
+      const bronzeMon = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.65, 0.85, 4.4, 10),
+        new THREE.MeshStandardMaterial({ color: 0x5c4a32, metalness: 0.75, roughness: 0.35 }),
+      );
+      bronzeMon.position.set(0, 5.0, -5.8);
+      plazaGroup.add(plinth, bronzeMon);
+    } else {
+      const boulder = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(2.4, 1),
+        new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9 }),
+      );
+      boulder.scale.set(1.2, 1.4, 0.8);
+      boulder.position.set(-6.5, 2.5, -5.5);
+      const pavRoof = new THREE.Mesh(
+        new THREE.ConeGeometry(3.8, 2.0, 6),
+        new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 }),
+      );
+      pavRoof.position.set(6.2, 4.6, -4.8);
+      plazaGroup.add(boulder, pavRoof);
     }
-
-    // Summit Arrival Golden Halo Ring (pulses gently when player reaches the peak)
-    summitPulseMat = new THREE.MeshBasicMaterial({
-      color: 0xfde68a,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    summitPulseMesh = new THREE.Mesh(new THREE.RingGeometry(11.5, 16.5, 48), summitPulseMat);
-    summitPulseMesh.rotation.x = -Math.PI / 2;
-    summitPulseMesh.position.y = 1.18;
-    plazaGroup.add(summitPulseMesh);
     group.add(plazaGroup);
-
-    // 6. AAA Volumetric Drifting Cloud Sea (流动云海 — 36 feathered radial cloud billows!)
-    const cloudTex = makeCloudPuffTexture();
-    const cloudGeo = new THREE.PlaneGeometry(1, 1);
-    const cloudCount = 36;
-    const cloudBaseR = config.id === "lianhuashan" ? 65 : 110;
-    for (let i = 0; i < cloudCount; i++) {
-      const layer = i % 2;
-      const ang = (i / cloudCount) * Math.PI * 2 + layer * 0.18;
-      const rad = cloudBaseR + (i % 5) * (config.id === "lianhuashan" ? 26 : 52);
-      const yOff = summitY * (layer === 0 ? 0.56 : 0.74) + ((i % 3) - 1) * 3.5;
-      const sc = (config.id === "lianhuashan" ? 48 : 88) + (i % 4) * 18;
-      const mat = new THREE.MeshBasicMaterial({
-        map: cloudTex,
-        color: layer === 0 ? 0xfff7ed : 0xfde68a,
-        transparent: true,
-        opacity: layer === 0 ? 0.34 : 0.24,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const puff = new THREE.Mesh(cloudGeo, mat);
-      puff.rotation.x = -Math.PI / 2;
-      puff.position.set(sx + Math.cos(ang) * rad, Math.max(4, yOff), sz + Math.sin(ang) * rad);
-      puff.scale.set(sc, sc, 1);
-      group.add(puff);
-      cloudPuffs.push({
-        mesh: puff,
-        baseAngle: ang,
-        radius: rad,
-        baseY: Math.max(4, yOff),
-        speed: (layer === 0 ? 0.018 : -0.014) * (0.8 + (i % 3) * 0.2),
-        bobPhase: i * 0.7,
-        scale: sc,
-      });
-    }
-
-    // 7. Golden Sunrise Orb + Volumetric God-Rays (日出丁达尔圣光) over the Summit!
-    godRaysGroup = new THREE.Group();
-    const sunDist = config.id === "lianhuashan" ? 260 : 420;
-    godRaysGroup.position.set(sx, summitY + 26, sz - sunDist);
-    const sunCore = new THREE.Mesh(
-      new THREE.SphereGeometry(14, 20, 16),
-      new THREE.MeshBasicMaterial({ color: 0xfffbeb }),
-    );
-    sunriseHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.32,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const sunHalo = new THREE.Mesh(new THREE.SphereGeometry(28, 18, 14), sunriseHaloMat);
-    godRaysGroup.add(sunCore, sunHalo);
-
-    // 6 translucent golden sunbeam shafts fanning over the ridge
-    const rayGeo = new THREE.ConeGeometry(28, sunDist * 0.92, 12, 1, true);
-    rayGeo.translate(0, -sunDist * 0.46, 0);
-    for (let i = 0; i < 6; i++) {
-      const rayMat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xfde68a : 0xfdba74,
-        transparent: true,
-        opacity: 0.08,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      godRayMats.push(rayMat);
-      const ray = new THREE.Mesh(rayGeo, rayMat);
-      ray.rotation.x = Math.PI * 0.48 + (i - 2.5) * 0.04;
-      ray.rotation.z = (i - 2.5) * 0.16;
-      godRaysGroup.add(ray);
-    }
-    group.add(godRaysGroup);
-
-    // 8. Mountain Breeze Sunlit Mist & Leaf Motes (90 GPU-Instanced Particles drifting along the trail!)
-    const BREEZE_COUNT = 90;
-    const breezeGeo = new THREE.PlaneGeometry(0.32, 0.18);
-    const breezeMat = new THREE.MeshBasicMaterial({
-      color: 0xfef3c7,
-      transparent: true,
-      opacity: 0.72,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    breezeInst = new THREE.InstancedMesh(breezeGeo, breezeMat, BREEZE_COUNT);
-    breezeInst.frustumCulled = false;
-    for (let i = 0; i < BREEZE_COUNT; i++) {
-      breezeSeeds.push({
-        t: i / BREEZE_COUNT,
-        ox: ((i * 37) % 19) - 9.5,
-        oy: 0.8 + ((i * 23) % 7) * 0.75,
-        oz: ((i * 53) % 19) - 9.5,
-        speed: 0.008 + (i % 5) * 0.004,
-        spin: 0.8 + (i % 4) * 0.5,
-        scale: 0.7 + (i % 4) * 0.35,
-      });
-    }
-    group.add(breezeInst);
-
     ready = true;
   };
 
   void loadShenzhenSrtmDem().then((dem) => {
     if (dem) buildFromDem(dem);
   });
+
+  const slopeDegAtLocal = (lx: number, lz: number): number => {
+    if (!ready) return 12;
+    const eps = 2.0;
+    const hx = (liveHeightAtLocal(lx + eps, lz) - liveHeightAtLocal(lx - eps, lz)) / (2 * eps);
+    const hz = (liveHeightAtLocal(lx, lz + eps) - liveHeightAtLocal(lx, lz - eps)) / (2 * eps);
+    return (Math.atan(Math.hypot(hx, hz)) * 180) / Math.PI;
+  };
 
   return {
     group,
@@ -650,60 +599,22 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     get ready() {
       return ready;
     },
+    heightAtLocal: (lx, lz) => liveHeightAtLocal(lx, lz),
+    slopeDegAtLocal,
     updateLoaded: () => ready,
-    update(_dt: number, elapsed: number, hikeT: number, isHiking: boolean) {
-      if (!ready) return;
-      // 1. Drift & breathe the multi-layered volumetric cloud sea
-      const sx = summitLocalPos.x;
-      const sz = summitLocalPos.z;
-      for (let i = 0; i < cloudPuffs.length; i++) {
-        const c = cloudPuffs[i]!;
-        const ang = c.baseAngle + elapsed * c.speed;
-        c.mesh.position.set(
-          sx + Math.cos(ang) * c.radius,
-          c.baseY + Math.sin(elapsed * 0.55 + c.bobPhase) * 1.8,
-          sz + Math.sin(ang) * c.radius,
-        );
-        c.mesh.rotation.z = elapsed * c.speed * 1.4;
-      }
-
-      // 2. Intensify golden sunrise God-Rays as the player climbs toward the summit
-      if (godRaysGroup) {
-        const intensityBoost = isHiking ? 0.55 + THREE.MathUtils.smoothstep(hikeT, 0.25, 1.0) * 0.95 : 0.45;
-        for (let i = 0; i < godRayMats.length; i++) {
-          const pulse = 0.75 + 0.25 * Math.sin(elapsed * 0.9 + i * 1.1);
-          godRayMats[i]!.opacity = 0.075 * intensityBoost * pulse;
+    update: (_dt, elapsed, _hikeT, _hikingActive) => {
+      if (waterfallFoamMesh && waterfallDrops.length > 0) {
+        for (let i = 0; i < waterfallDrops.length; i++) {
+          const d = waterfallDrops[i]!;
+          const cyc = ((elapsed * d.speed + d.phase) % 1 + 1) % 1;
+          foamDummy.position.set(d.baseX, d.baseY + (1 - cyc) * d.dropH * 0.45, d.baseZ);
+          const sc = 0.55 + Math.sin(cyc * Math.PI) * 0.75;
+          foamDummy.scale.set(sc, sc * 0.65, sc);
+          foamDummy.rotation.set(0, elapsed + d.phase, 0);
+          foamDummy.updateMatrix();
+          waterfallFoamMesh.setMatrixAt(i, foamDummy.matrix);
         }
-        if (sunriseHaloMat) {
-          sunriseHaloMat.opacity = (0.26 + 0.14 * Math.sin(elapsed * 1.1)) * intensityBoost;
-        }
-      }
-
-      // 3. Animate golden summit arrival aura ring
-      if (summitPulseMesh && summitPulseMat) {
-        if (isHiking && hikeT >= 0.96) {
-          const p = (elapsed * 0.65) % 1;
-          summitPulseMesh.scale.setScalar(0.88 + p * 0.42);
-          summitPulseMat.opacity = (1 - p) * 0.55;
-        } else {
-          summitPulseMat.opacity = 0;
-        }
-      }
-
-      // 4. Drift golden mist & leaf motes along the mountain trail in the breeze
-      if (breezeInst) {
-        for (let i = 0; i < breezeSeeds.length; i++) {
-          const s = breezeSeeds[i]!;
-          const pt = trailCurve.getPointAt((s.t + elapsed * s.speed) % 1);
-          const swayX = Math.sin(elapsed * 1.2 + i) * 1.4;
-          const swayY = Math.cos(elapsed * 0.9 + i * 0.7) * 0.65;
-          breezeDummy.position.set(pt.x + s.ox + swayX, pt.y + s.oy + swayY, pt.z + s.oz);
-          breezeDummy.rotation.set(elapsed * s.spin, elapsed * s.spin * 0.7, elapsed * 0.5);
-          breezeDummy.scale.setScalar(s.scale);
-          breezeDummy.updateMatrix();
-          breezeInst.setMatrixAt(i, breezeDummy.matrix);
-        }
-        breezeInst.instanceMatrix.needsUpdate = true;
+        waterfallFoamMesh.instanceMatrix.needsUpdate = true;
       }
     },
   };

@@ -1475,7 +1475,10 @@ function loadSingleArchetypeTemplate(key: LandmarkArchetype): Promise<THREE.Grou
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
-    gltf.scene.position.set(-center.x, -box.min.y, -center.z);
+    // Keep landmark bases/plinths flush with street pavement instead of towering 2m concrete walls
+    // (especially Skyworth's wide podium slab which otherwise scales to ~2.2m tall at 1:1 height).
+    const sinkY = key === "skyworth" ? size.y * 0.022 : key === "cocoon" ? size.y * 0.015 : 0;
+    gltf.scene.position.set(-center.x, -box.min.y - sinkY, -center.z);
     root.add(gltf.scene);
     root.userData.templateSize = {
       x: Math.max(1, size.x),
@@ -1607,6 +1610,15 @@ export function upgradeGroupWithBlenderLandmark(
   }
 }
 
+export interface LandmarkCollisionMesh {
+  /** World-space vertex positions (xyz triplets). */
+  positions: Float32Array;
+  indices: Uint32Array;
+}
+
+/** Triangle budget for a landmark trimesh collider; larger models fall back to a coarse box. */
+const MAX_LANDMARK_COLLISION_TRIS = 180_000;
+
 export interface GbaLandmarksLayer {
   update(
     focus: { x: number; z: number },
@@ -1616,6 +1628,12 @@ export interface GbaLandmarksLayer {
     suppressFerris?: boolean,
   ): void;
   setNightFactor?(night: number): void;
+  /**
+   * Exact world-space collision geometry of a landmark's rendered model, so gates, arcades,
+   * plazas and open frames are walkable instead of a coarse invisible box.
+   * `undefined` = model not loaded yet (retry later), `null` = unusable (use a fallback box).
+   */
+  collisionMesh(siteId: string): LandmarkCollisionMesh | null | undefined;
   placeCustomGlb(url: string, label: string, x: number, z: number, heightM: number, id?: string): Promise<boolean>;
   removeCustomGlb(id: string): void;
   dispose(): void;
@@ -1716,6 +1734,54 @@ export function createGbaLandmarks(
 
   let disposed = false;
   const loadedTemplates: Map<LandmarkArchetype, THREE.Group> | null = cachedLandmarkTemplatesSync;
+  const nodeById = new Map(nodes.map((node) => [node.site.id, node] as const));
+  const collisionCache = new Map<string, LandmarkCollisionMesh | null>();
+
+  const buildCollisionMesh = (holder: THREE.Group): LandmarkCollisionMesh | null => {
+    holder.updateMatrixWorld(true);
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const v = new THREE.Vector3();
+    const world = new THREE.Matrix4();
+    const inst = new THREE.Matrix4();
+    let tris = 0;
+    let overBudget = false;
+    const shownInHolder = (obj: THREE.Object3D) => {
+      for (let o: THREE.Object3D | null = obj; o && o !== holder; o = o.parent) if (!o.visible) return false;
+      return true;
+    };
+    holder.traverse((obj) => {
+      if (overBudget || !(obj instanceof THREE.Mesh) || !obj.geometry || !shownInHolder(obj)) return;
+      const geo = obj.geometry as THREE.BufferGeometry;
+      const pos = geo.getAttribute("position");
+      if (!pos) return;
+      const idx = geo.getIndex();
+      const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+      const copies = obj instanceof THREE.InstancedMesh ? obj.count : 1;
+      tris += triCount * copies;
+      if (tris > MAX_LANDMARK_COLLISION_TRIS) {
+        overBudget = true;
+        return;
+      }
+      for (let c = 0; c < copies; c++) {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.getMatrixAt(c, inst);
+          world.multiplyMatrices(obj.matrixWorld, inst);
+        } else {
+          world.copy(obj.matrixWorld);
+        }
+        const base = positions.length / 3;
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(world);
+          positions.push(v.x, v.y, v.z);
+        }
+        if (idx) for (let i = 0; i + 2 < idx.count; i += 3) indices.push(base + idx.getX(i), base + idx.getX(i + 1), base + idx.getX(i + 2));
+        else for (let i = 0; i + 2 < pos.count; i += 3) indices.push(base + i, base + i + 1, base + i + 2);
+      }
+    });
+    if (overBudget || indices.length < 3 || positions.some((value) => !Number.isFinite(value))) return null;
+    return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
+  };
 
   const ensureNodeModel = (node: (typeof nodes)[number]) => {
     if (node.modelAttached || disposed) return;
@@ -2069,6 +2135,21 @@ export function createGbaLandmarks(
         }
       }
     },
+    collisionMesh(siteId: string) {
+      const node = nodeById.get(siteId);
+      if (!node) return null;
+      if (!node.modelAttached) {
+        // Out-of-range/unloaded models still need a collider once the player gets close.
+        if (!disposed) ensureNodeModel(node);
+        return undefined;
+      }
+      const key = `${siteId}@${node.holder.position.y.toFixed(2)}`;
+      if (!collisionCache.has(key)) {
+        for (const k of collisionCache.keys()) if (k.startsWith(`${siteId}@`)) collisionCache.delete(k);
+        collisionCache.set(key, buildCollisionMesh(node.holder));
+      }
+      return collisionCache.get(key) ?? null;
+    },
     async placeCustomGlb(url: string, label: string, x: number, z: number, heightM: number, id?: string): Promise<boolean> {
       const tpl = await loadCustomGlbTemplate(url);
       if (!tpl || disposed) return false;
@@ -2097,6 +2178,7 @@ export function createGbaLandmarks(
     },
     dispose() {
       disposed = true;
+      collisionCache.clear();
       sandTex.dispose();
       desertAlphaTex.dispose();
       desertMat.dispose();

@@ -203,8 +203,13 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
 
       let bestHit: { hit: THREE.Intersection; root: THREE.Object3D } | null = null;
       for (const root of validRoots) {
-        ensureObjectBvh(root);
-        const hits = raycaster.intersectObject(root, true);
+        let hits: THREE.Intersection[];
+        try {
+          ensureObjectBvh(root);
+          hits = raycaster.intersectObject(root, true);
+        } catch {
+          continue;
+        }
         for (const h of hits) {
           if (h.object.name === "vehicle-bullet-hole" || h.object.name === "car-contact-shadow") continue;
           if (!bestHit || h.distance < bestHit.hit.distance) {
