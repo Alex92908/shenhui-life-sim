@@ -345,9 +345,9 @@ function ensureBeds(): [Bed, Bed] | null {
   const c = ctx;
   if (!c || !musicBus) return null;
   if (beds) return beds;
-  const mk = (): Bed => {
+  const mk = (isStandby: boolean): Bed => {
     const el = new Audio();
-    el.preload = "auto";
+    el.preload = isStandby ? "none" : "auto";
     el.setAttribute("data-bgm", "1");
     el.style.display = "none";
     document.body.appendChild(el);
@@ -357,7 +357,7 @@ function ensureBeds(): [Bed, Bed] | null {
     src.connect(gain); gain.connect(musicBus!);
     return { el, gain };
   };
-  beds = [mk(), mk()];
+  beds = [mk(false), mk(true)];
   return beds;
 }
 function stopBed() {
@@ -385,8 +385,9 @@ function startBed(sc: Exclude<SoundScene, "off">) {
   bedFading = false;
   bedOn = true;
   if (bedWatch) { window.clearInterval(bedWatch); bedWatch = null; }
-  for (const b of pair) {
-    if (b.el.dataset.bed !== url) { b.el.dataset.bed = url; b.el.src = url; }
+  for (let i = 0; i < pair.length; i++) {
+    const b = pair[i]!;
+    if (i === 0 && b.el.dataset.bed !== url) { b.el.dataset.bed = url; b.el.src = url; }
     b.el.loop = fade === 0;
     b.el.pause();
     b.gain.gain.cancelScheduledValues(ctx.currentTime);
@@ -412,6 +413,7 @@ function startBed(sc: Exclude<SoundScene, "off">) {
       const left = dur - out.el.currentTime;
       if (out.el.currentTime < 1 || left > fade) return;
       bedFading = true;
+      if (inn.el.dataset.bed !== url) { inn.el.dataset.bed = url; inn.el.src = url; }
       inn.el.currentTime = 0;
       rampGain(inn.gain, 1, left);
       rampGain(out.gain, 0, left);

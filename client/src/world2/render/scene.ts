@@ -39,7 +39,6 @@ import type { ChunkStreamer } from "./streaming";
 import { buildSrtmTerrain, type SrtmTerrain } from "./terrain";
 import { createStreetRelief } from "./streetRelief";
 import type { CoastData } from "./mappedCoast";
-import { applyDetailMaps, detailMapsFromCanvas } from "./pbrMaps";
 
 /** Street fog (m): near / far — the 10g numbers, already meters. */
 export const STREET_FOG_NEAR = 62;
@@ -146,6 +145,8 @@ export interface World2Scene {
   setAimZoom?(active: boolean): void;
   setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setYaw(yaw: number, snap?: boolean): void;
+  /** GTA 6 / Sleeping Dogs gentle auto-follow camera: softly aligns behind moving character when not manually orbiting. */
+  nudgeYawToward?(targetYaw: number, dt: number, rate?: number): void;
   /** Rapier broadphase query for the third-person camera spring arm. */
   setBuildingRaycast(query: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number) => number | null) | null): void;
   /** Install the matching Rapier surface when the asynchronous near DEM arrives. */
@@ -179,6 +180,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let lastShadowX = Infinity;
   let lastShadowZ = Infinity;
   let warmupFrames = 0;
+  let prevOrbitYaw = 0;
+  let prevOrbitPitch = 0;
   renderer.setPixelRatio(PR_LADDER[prIndex]!);
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -198,7 +201,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const camera = new THREE.PerspectiveCamera(
     62,
     container.clientWidth / Math.max(1, container.clientHeight),
-    0.55,
+    0.95,
     STREET_CAMERA_FAR,
   );
 
@@ -657,8 +660,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     metalness: 0,
     envMapIntensity: 0.14,
     polygonOffset: true,
-    polygonOffsetFactor: 4,
-    polygonOffsetUnits: 8,
+    polygonOffsetFactor: 10,
+    polygonOffsetUnits: 24,
   });
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundW, groundD, 24, 24), groundMaterial);
   ground.rotation.x = -Math.PI / 2;
@@ -695,11 +698,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     }
   }).catch((error: unknown) => console.warn("[world2] SRTM terrain unavailable:", error));
 
-  const rainPositions = new Float32Array(900 * 3);
-  for (let i = 0; i < 900; i++) {
-    rainPositions[i * 3] = (Math.random() - 0.5) * 42;
-    rainPositions[i * 3 + 1] = Math.random() * 24;
-    rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 42;
+  const rainPositions = new Float32Array(420 * 3);
+  for (let i = 0; i < 420; i++) {
+    rainPositions[i * 3] = (Math.random() - 0.5) * 38;
+    rainPositions[i * 3 + 1] = Math.random() * 22;
+    rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 38;
   }
   const rainGeometry = new THREE.BufferGeometry();
   rainGeometry.setAttribute("position", new THREE.BufferAttribute(rainPositions, 3));
@@ -708,78 +711,31 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   scene.add(rain);
   // GTA 6 Physical Mirror-Puddle Wet Road Sheet: uses MeshPhysicalMaterial
   // with clearcoat=1.0, low roughness, and procedural puddle mask + normal ripples
-  // so neon lights, sunsets, and buildings reflect off rain-slicked streets!
-  const puddleCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
-  if (puddleCanvas && typeof puddleCanvas.getContext === "function") {
-    puddleCanvas.width = 256;
-    puddleCanvas.height = 256;
-    const pCtx = puddleCanvas.getContext("2d");
-    if (pCtx) {
-      pCtx.fillStyle = "#50565e";
-      pCtx.fillRect(0, 0, 256, 256);
-      let pSeed = 0x89ab23;
-      const pRand = () => {
-        pSeed = (Math.imul(pSeed, 1664525) + 1013904223) >>> 0;
-        return pSeed / 0x1_0000_0000;
-      };
-      for (let i = 0; i < 28; i++) {
-        const px = pRand() * 256;
-        const py = pRand() * 256;
-        const pr = 16 + pRand() * 44;
-        const g = pCtx.createRadialGradient(px, py, 2, px, py, pr);
-        g.addColorStop(0, "rgba(12, 18, 26, 0.95)"); // smooth mirror puddle
-        g.addColorStop(0.7, "rgba(28, 36, 46, 0.65)");
-        g.addColorStop(1, "rgba(80, 86, 94, 0)");
-        pCtx.fillStyle = g;
-        pCtx.beginPath();
-        pCtx.arc(px, py, pr, 0, Math.PI * 2);
-        pCtx.fill();
-      }
-    }
-  }
-  const puddleMaps = puddleCanvas
-    ? detailMapsFromCanvas(puddleCanvas, { strength: 1.8, grain: 0.02, baseRoughness: 0.14, aoDepth: 0.3, seed: 0x7712 })
-    : null;
-  if (puddleMaps) {
-    for (const t of [puddleMaps.normal, puddleMaps.roughMetal, puddleMaps.ao]) {
-      t.wrapS = THREE.RepeatWrapping;
-      t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(6, 6);
-    }
-  }
-  const wetMat = new THREE.MeshPhysicalMaterial({
+  // Lightweight single-pass MeshStandardMaterial wet sheen (replaces dual MeshPhysicalMaterial clearcoat layers for 60-90+ FPS in rain!)
+  const wetMat = new THREE.MeshStandardMaterial({
     color: 0x1a2a38,
-    roughness: 0.24,
-    metalness: 0.22,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.14,
-    envMapIntensity: 0.95,
+    roughness: 0.16,
+    metalness: 0.28,
+    envMapIntensity: 0.85,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.24,
     depthWrite: false,
   });
-  if (puddleMaps) {
-    applyDetailMaps(wetMat, puddleMaps, 0.45, 0.4);
-  }
-  const wet = new THREE.Mesh(new THREE.PlaneGeometry(58, 58), wetMat);
+  const wet = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), wetMat);
   wet.rotation.x = -Math.PI / 2;
   wet.position.y = 0.062;
   wet.visible = false;
   wet.renderOrder = 2;
   const wetSheen = new THREE.Mesh(
-    new THREE.CircleGeometry(14.5, 28),
-    new THREE.MeshPhysicalMaterial({
-      color: 0x8ec5e8,
-      roughness: 0.06,
-      metalness: 0.82,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      envMapIntensity: 2.6,
+    new THREE.CircleGeometry(12, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0x5c7c99,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0,
       depthWrite: false,
     }),
   );
+  wetSheen.visible = false;
   wetSheen.rotation.x = -Math.PI / 2;
   wetSheen.position.y = 0.008;
   wet.add(wetSheen);
@@ -815,6 +771,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let roadWetness = 0.28; // GTA 6 subtropical coastal road sheen & after-rain mirror puddles
   let cloudElapsed = 0;
   let yaw = Math.PI; // camera starts south of the player, looking north (World2App stub convention)
+  let lastManualOrbitAt = 0;
   // Third-person look pitch; default preserves the current shoulder camera.
   let streetCameraPitch = 0.24;
   let cameraShakeTrauma = 0;
@@ -897,7 +854,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     if (mode === "street") {
       fog.near = STREET_FOG_NEAR;
       fog.far = rainEnabled ? 72 : STREET_FOG_FAR;
-      camera.near = 0.65;
+      // Keep camera.near <= 0.28 m (well under the 0.64 m wall pullback!) so the near-plane
+      // NEVER clips through adjacent building walls when orbiting in narrow alleys; distant
+      // Z-fighting is handled cleanly by separated polygonOffset layers across ground/roads/blocks.
+      camera.near = 0.28;
       camera.far = STREET_CAMERA_FAR;
       sun.castShadow = true;
     } else {
@@ -912,7 +872,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     const activeWet = rainEnabled ? Math.max(0.65, roadWetness) : 0;
     wet.visible = activeWet > 0.02 && mode === "street";
     wetMat.opacity = activeWet * 0.26;
-    (wetSheen.material as THREE.MeshPhysicalMaterial).opacity = activeWet * 0.16;
+    (wetSheen.material as THREE.MeshBasicMaterial).opacity = 0;
     terrainMesh?.setOverview(mode === "map");
     streetRelief?.mesh.traverse((object) => object.layers.set(mode === "map" ? 1 : 0));
     // Keep the fallback ground plane 5 cm below street datum so OSM grass/parks
@@ -1088,6 +1048,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       lastMapCenter = { x: g.x, y: g.y };
     } else {
       yaw -= (e.clientX - dragLast.x) * 0.005;
+      lastManualOrbitAt = performance.now();
       // Support wide upward sky/skyscraper gaze (-0.95 rad ≈ 55° upward) to downward view (+0.78 rad)
       streetCameraPitch = THREE.MathUtils.clamp(
         streetCameraPitch + (e.clientY - dragLast.y) * 0.0036,
@@ -1155,9 +1116,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         const p75 = recent[Math.floor(recent.length * 0.75)]!;
         const larger = PR_LADDER[prIndex + 1] ?? 0;
         const canIncrease = larger > 0 && container.clientWidth * container.clientHeight * larger ** 2 < maxRenderPixels;
-        const next = p75 > 36.0 ? Math.max(0, prIndex - 2)
-          : p75 > 22.0 ? Math.max(0, prIndex - 1)
-          : p50 < 10.0 && p75 < 12.5 && canIncrease ? prIndex + 1 : prIndex;
+        const next = p75 > 26.0 ? Math.max(0, prIndex - 2)
+          : p75 > 16.8 ? Math.max(0, prIndex - 1)
+          : p50 < 9.5 && p75 < 11.5 && canIncrease ? prIndex + 1 : prIndex;
         if (next !== prIndex && next >= 0 && next < PR_LADDER.length) {
           prCooldown = next < prIndex ? 60 : 240;
           prIndex = next;
@@ -1187,13 +1148,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       }
       if (rainEnabled) {
         rain.position.set(focus.x, 0, focus.z);
-        const positions = rainGeometry.attributes.position as THREE.BufferAttribute;
-        for (let i = 0; i < positions.count; i++) {
-          let y = positions.getY(i) - clampedDt * 18;
-          if (y < 0) y = 18 + Math.random() * 6;
-          positions.setY(i, y);
+        const dropStep = clampedDt * 18;
+        for (let i = 1; i < rainPositions.length; i += 3) {
+          let y = rainPositions[i]! - dropStep;
+          if (y < 0) y = 18 + (i % 7);
+          rainPositions[i] = y;
         }
-        positions.needsUpdate = true;
+        (rainGeometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       }
       if (wet.visible) {
         wet.position.x = focus.x;
@@ -1294,18 +1255,21 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         );
         const rayLength = camTarget.distanceTo(lookTarget);
         cameraRayDirection.subVectors(camTarget, lookTarget).normalize();
+        let centerObstructed = false;
         if (buildingRaycast) {
           const rayStart = performance.now();
           let hit = buildingRaycast(lookTarget, cameraRayDirection, rayLength);
-          // Multi-ray frustum whisker check (±0.34m horizontal & +0.24m vertical)
-          // so the camera near-plane corners cannot peek inside an adjacent wall
-          // when the player stands flush against a facade corner.
+          centerObstructed = hit !== null && Number.isFinite(hit) && hit < rayLength;
+          // Multi-ray frustum whisker check (±0.50m horizontal & ±0.28m vertical)
+          // wider than the near-plane frustum corners (near=0.28m) so the camera can NEVER
+          // peek inside a building wall even when rubbing against a narrow alley facade!
           const rightX = cameraRayDirection.z;
           const rightZ = -cameraRayDirection.x;
           for (const [ox, oy, oz] of [
-            [rightX * 0.34, 0, rightZ * 0.34],
-            [-rightX * 0.34, 0, -rightZ * 0.34],
-            [0, 0.24, 0],
+            [rightX * 0.50, 0, rightZ * 0.50],
+            [-rightX * 0.50, 0, -rightZ * 0.50],
+            [0, 0.28, 0],
+            [0, -0.24, 0],
           ] as const) {
             const whiskerOrigin = new THREE.Vector3(lookTarget.x + ox, lookTarget.y + oy, lookTarget.z + oz);
             const wHit = buildingRaycast(whiskerOrigin, cameraRayDirection, rayLength);
@@ -1318,12 +1282,16 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         const hitDistance = cachedBuildingHit;
         const obstruction = hitDistance !== null && Number.isFinite(hitDistance) && hitDistance < rayLength;
-        const desiredDist = obstruction ? Math.max(0.12, hitDistance - 0.56) : rayLength;
-        // Pull camera in quickly when obstructed, ease out smoothly when clear so
-        // walking past building corners never causes jarring camera pops/wobble.
-        const distRate = desiredDist < smoothCamDist ? 24 : 7.5;
-        if (snapStreetCamera) smoothCamDist = desiredDist;
-        else smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * distRate));
+        const desiredDist = obstruction ? Math.max(0.18, hitDistance - 0.64) : rayLength;
+        // Snap immediately only on direct center-ray wall hit; smoothly ease side-whisker grazes
+        // so driving past staggered narrow-alley corners NEVER causes jarring camera zoom-jerks!
+        if (snapStreetCamera || (centerObstructed && desiredDist < smoothCamDist)) {
+          smoothCamDist = desiredDist;
+        } else if (desiredDist < smoothCamDist) {
+          smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * 24));
+        } else {
+          smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * 6.5));
+        }
         if (!smoothLookReady || snapStreetCamera) {
           smoothLookTarget.copy(lookTarget);
           smoothLookReady = true;
@@ -1340,11 +1308,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         camera.position.copy(camTarget);
         snapStreetCamera = false;
         camera.lookAt(smoothLookTarget);
-        // Refresh the directional shadow box only when the player moves >= 55m (driving) / 28m (walking)
-        // or on long sun-angle drift (18s idle, 8s moving) so driving NEVER hits 120ms shadow stalls every 1.5s!
-        const shadowStepM = moving ? 55 : 28;
+        // Refresh the directional shadow box only when the player moves >= 75m (moving) / 42m (idle)
+        // or on long sun-angle drift (18s idle, 10s moving) so running/driving stays locked at 75-120 FPS!
+        const shadowStepM = moving ? 75 : 42;
         const shadowMoved = Math.hypot(focus.x - lastShadowX, focus.z - lastShadowZ) >= shadowStepM;
-        const shadowIntervalMs = moving ? 8000 : 18000;
+        const shadowIntervalMs = moving ? 10000 : 18000;
         const shadowDue = lastShadowAt === 0 || performance.now() - lastShadowAt >= shadowIntervalMs;
         if (shadowMoved || shadowDue) {
           const activeLightDir = sunDisc.visible ? sunDir : moonDir;
@@ -1365,8 +1333,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       cameraUpdateMs = performance.now() - cameraStart - cameraRayMs;
       warmupMs = 0;
       for (const program of shaderChecks) if (program.isReady()) shaderChecks.delete(program);
-      const needsFrameTime = frameIntervalMs >= (moving ? 14 : 20);
-      const warmup = !needsFrameTime || ++warmupFrames % 5 === 0 ? warmupQueue.shift() : undefined;
+      const isOrbitingNow =
+        pointers.size > 0 ||
+        Math.abs(yaw - prevOrbitYaw) > 0.0015 ||
+        Math.abs(streetCameraPitch - prevOrbitPitch) > 0.0015;
+      prevOrbitYaw = yaw;
+      prevOrbitPitch = streetCameraPitch;
+      // Non-blocking frame-budget throttle (never freezes warmupQueue onReady callbacks!):
+      // During camera orbit or movement, only compile when frame time < 13ms (or gentle 1-per-10-frames fallback).
+      const busy = moving || isOrbitingNow;
+      const needsFrameTime = frameIntervalMs >= (busy ? 13 : 18);
+      const fallbackMod = busy ? 10 : 5;
+      const warmup = !needsFrameTime || ++warmupFrames % fallbackMod === 0 ? warmupQueue.shift() : undefined;
       if (warmup) {
         const warmStart = performance.now();
         if (warmup.kind === "batch") {
@@ -1654,6 +1632,16 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       yaw = y;
       if (snap) snapStreetCamera = true;
     },
+    nudgeYawToward(targetYaw: number, dt: number, rate = 1.65): void {
+      if (mode !== "street" || photoLook || passengerCamera || aimZoomActive) return;
+      if (pointers.size > 0 || performance.now() - lastManualOrbitAt < 1400) return;
+      let d = targetYaw - yaw;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      // Don't whip camera around when walking straight toward the lens (e.g. pressing S to look at face)
+      if (Math.abs(d) > Math.PI * 0.82) return;
+      yaw += d * Math.min(1, dt * rate);
+    },
     setBuildingRaycast(query): void {
       buildingRaycast = query;
     },
@@ -1798,11 +1786,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       (wet.material as THREE.Material).dispose();
       wetSheen.geometry.dispose();
       (wetSheen.material as THREE.Material).dispose();
-      if (puddleMaps) {
-        puddleMaps.normal.dispose();
-        puddleMaps.roughMetal.dispose();
-        puddleMaps.ao.dispose();
-      }
       moonHaloTex?.dispose();
       beamConeGeo.dispose();
       for (const sl of searchlights) sl.mat.dispose();

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { enuToLatLon, fetchGzipBytes, latLonToEnu, type SliceCity } from "../cityData";
-import { createMappedCoast, type CoastData } from "./mappedCoast";
+import { createMappedCoast, isCoastalWater, type CoastData } from "./mappedCoast";
 import { paintSurface, surfaceCanvas, whenSurfaceReady } from "./surfaceKit";
 import { makeWaterSurface } from "./waterSurface";
 
@@ -111,13 +111,18 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   });
   const selected = matching[0] ?? gba;
   if (!selected) return null;
-  const { tile, meta } = selected;
-  const raster = await loadRaster(tile, meta).catch((error: unknown) => {
-    if (tile === "gba") throw error;
-    console.warn(`[world2] SRTM ${tile} local terrain unavailable:`, error);
-    return null;
-  });
-  if (!raster) return null;
+  const available = await Promise.all([...candidates, gba].flatMap((source) => source ? [source] : [])
+    .map(async ({ tile, meta }) => {
+      try { return { tile, meta, raster: await loadRaster(tile, meta) }; }
+      catch (error) {
+        console.warn(`[world2] SRTM ${tile} unavailable:`, error);
+        return null;
+      }
+    }));
+  const loaded = available.filter((source) => source !== null);
+  const primary = loaded.find((source) => source.tile === selected.tile) ?? loaded.find((source) => source.tile === "gba") ?? loaded[0];
+  if (!primary) return null;
+  const { tile, meta } = primary;
   const bounds = {
     minLat: city.bbox.minLat - OUTER_MARGIN_M / METERS_PER_DEGREE,
     maxLat: city.bbox.maxLat + OUTER_MARGIN_M / METERS_PER_DEGREE,
@@ -133,7 +138,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   const cols = Math.ceil((maxX - minX) / SAMPLE_STEP_M) + 1;
   const rows = Math.ceil((maxZ - minZ) / SAMPLE_STEP_M) + 1;
 
-  const sample = (lat: number, lon: number): number => {
+  const makeSampler = (meta: DemMetadata, raster: DataView) => (lat: number, lon: number): number => {
     const row = (meta.bbox.maxLat - lat) * 3600 / meta.sampleSpacingArcsec;
     const col = (lon - meta.bbox.minLon) * 3600 / meta.sampleSpacingArcsec;
     const r0 = Math.max(0, Math.min(meta.height - 1, Math.floor(row)));
@@ -150,33 +155,39 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     return bottom === -32768 ? top : top * (1 - fr) + bottom * fr;
   };
 
-  // Keep the local high-resolution terrain around a city's playable data,
-  // but use the shared GBA raster for the regional coastline and mountain LOD.
-  const farRaster = tile === "gba" ? raster : gba ? await loadRaster("gba", gba.meta).catch((error: unknown) => {
-    console.warn("[world2] GBA SRTM backdrop unavailable; using local terrain extent:", error);
-    return null;
-  }) : null;
-  const useGbaForFar = Boolean(gba && farRaster);
-  const farMeta = useGbaForFar ? gba!.meta : meta;
-  const sampleFar = useGbaForFar && farRaster ? (lat: number, lon: number): number => {
-    const row = (farMeta.bbox.maxLat - lat) * 3600 / farMeta.sampleSpacingArcsec;
-    const col = (lon - farMeta.bbox.minLon) * 3600 / farMeta.sampleSpacingArcsec;
-    const r0 = Math.max(0, Math.min(farMeta.height - 1, Math.floor(row)));
-    const c0 = Math.max(0, Math.min(farMeta.width - 1, Math.floor(col)));
-    const r1 = Math.min(farMeta.height - 1, r0 + 1);
-    const c1 = Math.min(farMeta.width - 1, c0 + 1);
-    const fr = Math.max(0, Math.min(1, row - r0));
-    const fc = Math.max(0, Math.min(1, col - c0));
-    const at = (r: number, c: number) => farRaster.getInt16((r * farMeta.width + c) * 2, false);
-    const a = at(r0, c0), b = at(r0, c1), c = at(r1, c0), d = at(r1, c1);
-    const top = a === -32768 ? b : b === -32768 ? a : a * (1 - fc) + b * fc;
-    const bottom = c === -32768 ? d : d === -32768 ? c : c * (1 - fc) + d * fc;
-    if (top === -32768) return bottom === -32768 ? 0 : bottom;
-    return bottom === -32768 ? top : top * (1 - fr) + bottom * fr;
-  } : sample;
-  const farReferenceElevation = sampleFar(city.origin.lat, city.origin.lon);
-
+  // Use one datum and choose the most detailed raster at the current position.
+  // The regional grid remains the source for the coarse map overview.
+  const regional = loaded.find((source) => source.tile === "gba");
+  const farMeta = regional?.meta ?? meta;
+  const sampleFar = makeSampler(farMeta, regional?.raster ?? primary.raster);
+  const useGbaForFar = Boolean(regional);
+  const sources = loaded.map((source) => ({ ...source, sample: makeSampler(source.meta, source.raster) }))
+    .sort((a, b) => b.meta.sampleSpacingArcsec - a.meta.sampleSpacingArcsec);
+  const sample = (lat: number, lon: number) => {
+    let elevation: number | undefined;
+    let coarserElevation: number | undefined;
+    let spacing = Infinity;
+    let centerDistance = Infinity;
+    for (const source of sources) {
+      const { bbox: box, sampleSpacingArcsec } = source.meta;
+      const edge = Math.min(lat - box.minLat, box.maxLat - lat, lon - box.minLon, box.maxLon - lon);
+      if (edge < 0) continue;
+      if (sampleSpacingArcsec !== spacing) {
+        coarserElevation = elevation;
+        centerDistance = Infinity;
+        spacing = sampleSpacingArcsec;
+      }
+      const distance = (lat - (box.minLat + box.maxLat) / 2) ** 2 + (lon - (box.minLon + box.maxLon) / 2) ** 2;
+      if (distance >= centerDistance) continue;
+      centerDistance = distance;
+      const height = source.sample(lat, lon);
+      elevation = coarserElevation === undefined ? height : THREE.MathUtils.lerp(coarserElevation, height,
+        THREE.MathUtils.smoothstep(edge, 0, 0.003));
+    }
+    return elevation ?? 0;
+  };
   const referenceElevation = sample(city.origin.lat, city.origin.lon);
+  const farReferenceElevation = referenceElevation;
   const positions = new Float32Array(rows * cols * 3);
   const colors = new Float32Array(rows * cols * 3);
   // Lush subtropical Greater Bay Area mountain forest, highland granite ridges,
@@ -260,7 +271,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   nearColorAttr.needsUpdate = true;
   const material = new THREE.MeshStandardMaterial({
     map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide,
-    polygonOffset: true, polygonOffsetFactor: 3, polygonOffsetUnits: 6,
+    polygonOffset: true, polygonOffsetFactor: 5, polygonOffsetUnits: 12,
   });
   const nearTerrain = new THREE.Mesh(geometry, material);
   nearTerrain.name = "SRTM near terrain";
@@ -302,9 +313,13 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       const i = (row * farCols + col) * 3;
       farPositions[i] = x;
       farPositions[i + 2] = z;
-      // SRTM writes the bay as 0. Keep that surface as water instead of
-      // painting the whole rectangle the lowland green.
-      if (elevation <= 0) {
+      // Use the mapped GBA coastline when available so flat Pearl River Delta
+      // land with SRTM <= 0 m artefacts is not painted as ocean in map overview.
+      const inMappedCoast = Boolean(mappedData && coast?.covers(x, z));
+      const isSea = inMappedCoast
+        ? (elevation <= 3 && isCoastalWater(mappedData, x, z))
+        : elevation <= 0;
+      if (isSea) {
         farPositions[i + 1] = -0.7;
         farColors[i] = waterColor.r;
         farColors[i + 1] = waterColor.g;
@@ -469,9 +484,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   if (coast) terrain.add(coast.group);
   terrain.elevationAt = (x, z) => {
     const [lat, lon] = enuToLatLon(x, z, city.origin);
-    const inBounds = (raster: DemMetadata) => lat >= raster.bbox.minLat && lat <= raster.bbox.maxLat && lon >= raster.bbox.minLon && lon <= raster.bbox.maxLon;
-    if (inBounds(meta)) return Math.max(0, sample(lat, lon) - referenceElevation - 4);
-    return inBounds(farMeta) ? Math.max(0, sampleFar(lat, lon) - farReferenceElevation - 4) : 0;
+    return Math.max(0, sample(lat, lon) - referenceElevation - 4);
   };
   let overviewMesh: THREE.Mesh | null = null;
   let overviewRequested = false;
@@ -500,8 +513,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       const px = west + col * HORIZON_STEP;
       const pz = north + row * HORIZON_STEP;
       const [lat, lon] = enuToLatLon(px, pz, city.origin);
-      const local = lat >= meta.bbox.minLat && lat <= meta.bbox.maxLat && lon >= meta.bbox.minLon && lon <= meta.bbox.maxLon;
-      const raw = local ? sample(lat, lon) : sampleFar(lat, lon);
+      const raw = sample(lat, lon);
       const y = Math.max(0, raw - referenceElevation);
       const distance = Math.hypot(px - x, pz - z);
       const cellIdx = row * horizonSize + col;
@@ -565,8 +577,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     const ocean = (px: number, pz: number) => {
       const [lat, lon] = enuToLatLon(px, pz, city.origin);
       if (lat < farMeta.bbox.minLat || lat > farMeta.bbox.maxLat || lon < farMeta.bbox.minLon || lon > farMeta.bbox.maxLon) return false;
-      const local = lat >= meta.bbox.minLat && lat <= meta.bbox.maxLat && lon >= meta.bbox.minLon && lon <= meta.bbox.maxLon;
-      return Math.abs(local ? sample(lat, lon) : sampleFar(lat, lon)) < 0.1;
+      return Math.abs(sample(lat, lon)) < 0.1;
     };
     const originX = Math.floor(x / step) * step - 28 * step;
     const originZ = Math.floor(z / step) * step - 28 * step;

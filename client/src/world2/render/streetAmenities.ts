@@ -14,6 +14,15 @@ export type BusStop = NonNullable<ReturnType<ReturnType<typeof createCurbPlaceme
   id: string; name: string; alreadyRendered: boolean;
 };
 type Furniture = { x: number; z: number; yaw: number; kind: "bench" | "waste_basket" };
+export interface BenchSeat {
+  x: number;
+  z: number;
+  floorY: number;
+  seatY: number;
+  yaw: number;
+  exitX: number;
+  exitZ: number;
+}
 type StreetLabel = { x: number; z: number; yaw: number; name: string; gateWidth?: number };
 type LabelObject = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | THREE.Sprite;
 
@@ -289,6 +298,61 @@ export function createStreetAmenities(
         if (!stop.pullIn) continue;
         const d = (stop.x - x) ** 2 + (stop.z - z) ** 2;
         if (d < distance) { best = stop; distance = d; }
+      }
+      return best;
+    },
+    nearestBench(x: number, z: number, maxDist = 3.8): BenchSeat | null {
+      let best: BenchSeat | null = null;
+      let bestDistSq = maxDist * maxDist;
+      for (const item of nearby(furniture, x, z, 1)) {
+        if (item.kind !== "bench") continue;
+        const dSq = (item.x - x) ** 2 + (item.z - z) ** 2;
+        if (dSq >= bestDistSq) continue;
+        bestDistSq = dSq;
+        const floorY = groundHeight(item.x, item.z);
+        const nx = Math.sin(item.yaw), nz = Math.cos(item.yaw);
+        best = {
+          x: item.x + nx * 0.04,
+          z: item.z + nz * 0.04,
+          floorY,
+          seatY: floorY + 0.495,
+          yaw: Math.atan2(nx, nz),
+          exitX: item.x + nx * 0.72,
+          exitZ: item.z + nz * 0.72,
+        };
+      }
+      for (const fixture of baseCity.fixtures ?? []) {
+        if (fixture.kind !== "bench") continue;
+        const [bx, bz] = fixture.position;
+        const dSq = (bx - x) ** 2 + (bz - z) ** 2;
+        if (dSq >= bestDistSq) continue;
+        bestDistSq = dSq;
+        const floorY = groundHeight(bx, bz);
+        best = {
+          x: bx,
+          z: bz,
+          floorY,
+          seatY: floorY + 0.495,
+          yaw: Math.atan2(x - bx, z - bz),
+          exitX: bx + Math.sin(Math.atan2(x - bx, z - bz)) * 0.72,
+          exitZ: bz + Math.cos(Math.atan2(x - bx, z - bz)) * 0.72,
+        };
+      }
+      for (const stop of nearby(stops, x, z, 1)) {
+        const dSq = (stop.x - x) ** 2 + (stop.z - z) ** 2;
+        if (dSq >= bestDistSq) continue;
+        bestDistSq = dSq;
+        const floorY = groundHeight(stop.x, stop.z);
+        const nx = Math.sin(stop.yaw), nz = Math.cos(stop.yaw);
+        best = {
+          x: stop.x + nx * 0.04,
+          z: stop.z + nz * 0.04,
+          floorY,
+          seatY: floorY + 0.56,
+          yaw: Math.atan2(nx, nz),
+          exitX: stop.x + nx * 0.78,
+          exitZ: stop.z + nz * 0.78,
+        };
       }
       return best;
     },

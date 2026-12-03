@@ -10,8 +10,11 @@
  */
 import * as THREE from "three";
 import { latLonToEnu } from "../cityData";
+import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { CharacterActor, CharacterRig } from "../gameplay/character";
 import { attachPropToHandSocket, mountActorToSocket } from "../gameplay/motionBinding";
+import { addScenicWallCollider, addTerrainCollider, type PhysicsWorld } from "../physics";
+import { WOW_MAIN_GATE } from "./windowOfTheWorldPark";
 import { createRealSrtmMountain } from "./realMountainTerrain";
 
 const GBA_ORIGIN = { lat: 22.54875, lon: 113.9515 };
@@ -33,10 +36,13 @@ function scenicPlazaPoint(group: THREE.Object3D, lx: number, lz: number): { x: n
 
 export type ScenicRideMode = "none" | "coaster" | "ferris" | "cruise" | "disneyland" | "swimming" | "hiking" | "bungee" | "cable_car" | "fireworks" | "world_plaza" | "world_theater";
 
-export type ScenicEntryPhase = "none" | "booth" | "queue" | "turnstile";
+export type CruiseVoyagePhase = "boarding" | "weigh_anchor" | "sailing" | "anchored" | "docking";
+
+export type ScenicEntryPhase = "none" | "booth" | "queue" | "turnstile" | "boarding";
 
 export interface ScenicHeldTicket {
   attractionName: string;
+  attractionId?: string;
   price: number;
   methodLabel: string;
   verifyCode: string;
@@ -69,6 +75,18 @@ export interface ScenicSnapshot {
   fishingPhase: FishingPhase;
   activeLifeAction: FreeLifeActionId | null;
   tipsyLevel: number; // 0..1
+  rideElapsedSec?: number;
+  rideSpeedScale?: number;
+  cruiseProgressPct?: number;
+  cruisePhase?: CruiseVoyagePhase;
+  cruiseAnchorDown?: boolean;
+  cruiseDeckView?: "deck" | "cabin";
+  cruiseNightLights?: boolean;
+  bungeeState?: "ready" | "jumping" | "done";
+  swimDistanceM?: number;
+  swimActivity?: "swim" | "sunbathe";
+  swimStroke?: "freestyle" | "breaststroke" | "backstroke";
+  fishCaughtCount?: number;
 }
 
 export interface ScenicAttractionsSystem {
@@ -90,13 +108,24 @@ export interface ScenicAttractionsSystem {
     slopeDeg?: number;
     hikingMoving?: boolean;
   };
+  readonly ticketBoothBounds: readonly { bounds: THREE.Box3; blocksGround: boolean }[];
+  readonly stationDeckBounds?: readonly THREE.Box3[];
+  nearestTicketBooth?(x: number, z: number, maxDist?: number): { plazaId: string; spotId: string; dist: number } | null;
   setHikeFreeRoam?(free: boolean): void;
+  setRideSpeedScale?(scale: number): void;
+  toggleCruiseAnchor?(): { anchored: boolean; toast: string };
+  toggleCruiseDeckView?(): { view: "deck" | "cabin"; toast: string };
+  setCruiseNightLights?(enabled: boolean): void;
+  triggerBungeeJump?(): { ok: boolean; toast: string };
+  resetBungeeLedge?(): { toast: string };
+  setSwimActivity?(activity: "swim" | "sunbathe"): { toast: string; targetPos?: { x: number; z: number } };
+  setSwimStroke?(stroke: "freestyle" | "breaststroke" | "backstroke"): { toast: string };
   /** Returns world-space Y of any loaded real SRTM mountain (Lianhua / Wutong) at (wx, wz), or null outside footprints. */
   mountainHeightAt(wx: number, wz: number): number | null;
   startRide(
     mode: ScenicRideMode,
     playerPos: { x: number; z: number },
-    hikeOpts?: { peakName: string; peakElevationM: number; isNightView?: boolean },
+    hikeOpts?: { peakName: string; peakElevationM: number; isNightView?: boolean; targetOrigin?: { x: number; z: number } },
   ): { x: number; y: number; z: number } | null;
   /** Runs the authentic 3D Ticket Booth -> Handheld Ticket -> Queue Lane -> Turnstile Scan -> Board sequence! */
   startTicketedEntry(
@@ -104,7 +133,7 @@ export interface ScenicAttractionsSystem {
     playerPos: { x: number; z: number },
     actorGroup: THREE.Object3D | null | undefined,
     ticket: Omit<ScenicHeldTicket, "verified">,
-    hikeOpts?: { peakName: string; peakElevationM: number; isNightView?: boolean },
+    hikeOpts?: { peakName: string; peakElevationM: number; isNightView?: boolean; targetOrigin?: { x: number; z: number } },
   ): { x: number; y: number; z: number };
   /** Returns the scene-graph SeatSocket for unified `mountActorToSocket` binding (zero jitter!). */
   getRideSeatSocket(mode: ScenicRideMode): THREE.Object3D | null;
@@ -114,6 +143,7 @@ export interface ScenicAttractionsSystem {
   castFishingLine(playerPos: { x: number; z: number }, facingYaw: number): void;
   reelFishingLine(): { caught: boolean; fishName?: string; reward?: number; message: string };
   stopFishing(): void;
+  launchCustomFirework?(style?: "gold" | "rainbow"): { toast: string };
   triggerLifeAction(action: FreeLifeActionId, actorGroup: THREE.Object3D | null | undefined): {
     hungerDelta: number;
     energyDelta: number;
@@ -122,6 +152,7 @@ export interface ScenicAttractionsSystem {
   };
   getAttractionLocations(): {
     coaster: { x: number; z: number };
+    happyValleyTicketBooth: { x: number; z: number };
     ferris: { x: number; z: number };
     worldWindow: { x: number; z: number };
     pier: { x: number; z: number };
@@ -131,24 +162,26 @@ export interface ScenicAttractionsSystem {
 }
 
 const GBA_FISH_TABLE = [
-  { name: "珠江野生海鲈鱼", reward: 120, weight: 0.35 },
-  { name: "深圳湾黄金鲳", reward: 260, weight: 0.30 },
-  { name: "伶仃洋青衣石斑", reward: 580, weight: 0.22 },
-  { name: "大鹏湾龙虾王", reward: 920, weight: 0.09 },
-  { name: "传说·南海蓝鳍金枪鱼", reward: 1680, weight: 0.04 },
-];
+  { name: "珠江野生海鲈鱼 (2.4斤)", reward: 120, weight: 0.28, isKing: false },
+  { name: "松山湖野生翘嘴鲌 (3.1斤)", reward: 165, weight: 0.22, isKing: false },
+  { name: "深圳湾黄金鲳 (4.5斤)", reward: 260, weight: 0.20, isKing: false },
+  { name: "伶仃洋青衣石斑 (5.2斤)", reward: 580, weight: 0.17, isKing: false },
+  { name: "👑 大鹏湾金冠龙虾王 (8.6斤)", reward: 920, weight: 0.09, isKing: true },
+  { name: "👑 传说·南海蓝鳍金枪鱼王", reward: 1680, weight: 0.04, isKing: true },
+] as const;
 
 export function createScenicAttractionsSystem(
   scene: THREE.Scene,
   groundHeightAt: (x: number, z: number) => number,
   anchorCenter: { x: number; z: number },
+  physics?: PhysicsWorld,
 ): ScenicAttractionsSystem {
   const root = new THREE.Group();
   root.name = "world2-scenic-attractions";
   scene.add(root);
 
   // Place every attraction at its EXACT 1:1 real-world GBA GPS coordinate (never invented near spawn!)
-  const coasterOrigin = gbaEnu(22.54160, 113.98021);    // 深圳欢乐谷 (华侨城，空旷轨道区 minBldg=41m, minRoad=84m)
+  const coasterOrigin = gbaEnu(22.546871, 113.977943); // 雪域雄鹰，欢乐谷香格里拉片区
   // Exact 1:1 real-world OH Bay seaside park lawn coordinate (matching gbaLandmarks.ts:144, 67m clear of all buildings & 142m clear of roads!)
   const ferrisOrigin = gbaEnu(22.54632, 113.87868);     // 宝安欢乐港湾「湾区之光」摩天轮
   // Published Eiffel replica: 22.5370361°N, 113.9693083°E. The old pack point sat ~420 m too far east.
@@ -156,354 +189,567 @@ export function createScenicAttractionsSystem(
   const pierOrigin = gbaEnu(22.5210, 113.9510);         // 深圳湾公园观海栈道
   const mountainOrigin = gbaEnu(22.5762, 114.2138);     // 深圳梧桐山 (鹏城第一峰 943.7m)
   const lianhuaOrigin = gbaEnu(22.5535, 114.0585);      // 深圳莲花山公园 (福田 106m 多山头)
-  const disneyOrigin = gbaEnu(22.31336, 114.04153);     // 香港迪士尼乐园 (大屿山奇妙梦想城堡广场 minBldg=36m, minRoad=79m)
+  const disneyOrigin = gbaEnu(22.31253, 114.04052);     // 灰姑娘旋轉木馬，OSM way 492164531
   const bungeeOrigin = gbaEnu(22.1797, 113.5367);       // 澳门旅游塔 233m 蹦极塔
   void anchorCenter;
 
   // -------------------------------------------------------------------------
-  // 1. 🎢 Happy Valley Roller Coaster (Twin-Rail Steel Track + Station + Banked 3-Car Train + Wind FX)
+  // 1. 🎢 Happy Valley Bullet Coaster — 雪域雄鹰 (High-Res 18-Point Track + 52m Top-Hat + OTSR Harness!)
   // -------------------------------------------------------------------------
-  const coasterGroup = new THREE.Group();
-  const cY = groundHeightAt(coasterOrigin.x, coasterOrigin.z);
-  coasterGroup.position.set(coasterOrigin.x, cY, coasterOrigin.z);
-  root.add(coasterGroup);
-
   const coasterPoints = [
-    new THREE.Vector3(0, 2.2, 24),
-    new THREE.Vector3(0, 14.5, 6),
-    new THREE.Vector3(2, 34.0, -16),  // 34m high lift hill peak!
-    new THREE.Vector3(18, 30.5, -28),
-    new THREE.Vector3(32, 4.8, -10),  // Screaming 72-deg first drop!
-    new THREE.Vector3(26, 20.5, 14),  // Airtime camelback
-    new THREE.Vector3(12, 11.5, 29),  // Banked helix turn
-    new THREE.Vector3(-18, 18.5, 22),
-    new THREE.Vector3(-30, 7.2, 0),
-    new THREE.Vector3(-18, 3.0, -18),
-    new THREE.Vector3(-4, 2.2, 12),
+    new THREE.Vector3(0, 2.2, 24),      // Boarding station
+    new THREE.Vector3(0, 2.2, 6),       // Air-launch straightaway
+    new THREE.Vector3(0, 18.0, -14),    // Vertical launch climb
+    new THREE.Vector3(2, 52.0, -34),    // 52m Top-Hat peak!
+    new THREE.Vector3(18, 46.5, -48),   // Top-Hat crest turn
+    new THREE.Vector3(36, 7.5, -30),    // Screaming 78-deg first drop!
+    new THREE.Vector3(48, 28.0, -4),    // High-speed overbanked turnaround
+    new THREE.Vector3(38, 12.0, 22),    // Dive into valley
+    new THREE.Vector3(24, 29.5, 36),    // First airtime camelback hill
+    new THREE.Vector3(6, 9.0, 44),      // Valley speed surge
+    new THREE.Vector3(-16, 24.0, 38),   // Second airtime camelback hill
+    new THREE.Vector3(-36, 15.5, 22),   // Outer banked helix entry
+    new THREE.Vector3(-42, 7.5, 0),     // Low high-G helix apex
+    new THREE.Vector3(-30, 16.0, -22),  // Helix climb-out
+    new THREE.Vector3(-16, 6.5, -24),   // Sweeping S-curve dive
+    new THREE.Vector3(-8, 3.8, -4),     // Magnetic brake run
+    new THREE.Vector3(-2, 3.1, 14),     // Station approach
   ];
-  const coasterCurve = new THREE.CatmullRomCurve3(coasterPoints, true, "catmullrom", 0.45);
-  const trackGeo = new THREE.TubeGeometry(coasterCurve, 150, 0.34, 8, true);
-  const trackMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.62, roughness: 0.28 });
-  const trackMesh = new THREE.Mesh(trackGeo, trackMat);
-  coasterGroup.add(trackMesh);
+  const coasterStationDecks: THREE.Mesh[] = [];
+  const buildCoaster = (
+    coasterOrigin: { x: number; z: number }, coasterPoints: THREE.Vector3[], railColor: number,
+  ) => {
+    const coasterGroup = new THREE.Group();
+    const cY = groundHeightAt(coasterOrigin.x, coasterOrigin.z);
+    coasterGroup.position.set(coasterOrigin.x, cY, coasterOrigin.z);
+    root.add(coasterGroup);
 
-  // Twin parallel chrome running rails + 96 instanced steel crosstie ribs (only 3 Draw Calls total!)
-  const railChromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22 });
-  const railLeftPts: THREE.Vector3[] = [];
-  const railRightPts: THREE.Vector3[] = [];
-  const RIB_COUNT = 96;
-  const ribGeo = new THREE.BoxGeometry(1.42, 0.14, 0.16);
-  const ribInst = new THREE.InstancedMesh(ribGeo, trackMat, RIB_COUNT);
+    const coasterCurve = new THREE.CatmullRomCurve3(coasterPoints, true, "catmullrom", 0.45);
+    const trackGeo = new THREE.TubeGeometry(coasterCurve, 260, 0.34, 8, true);
+    const trackMat = new THREE.MeshStandardMaterial({ color: railColor, metalness: 0.62, roughness: 0.28 });
+    const trackMesh = new THREE.Mesh(trackGeo, trackMat);
+    trackMesh.castShadow = false;
+    trackMesh.receiveShadow = false;
+    coasterGroup.add(trackMesh);
+
+    // Twin parallel chrome running rails + 160 instanced steel crosstie ribs (only 3 Draw Calls total!)
+    const railChromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22 });
+    const railLeftPts: THREE.Vector3[] = [];
+    const railRightPts: THREE.Vector3[] = [];
+    const RIB_COUNT = 160;
+    const ribGeo = new THREE.BoxGeometry(1.42, 0.14, 0.16);
+    const ribInst = new THREE.InstancedMesh(ribGeo, trackMat, RIB_COUNT);
+    ribInst.castShadow = false;
+    ribInst.receiveShadow = false;
+    const cDummy = new THREE.Object3D();
+    const cUp = new THREE.Vector3(0, 1, 0);
+    const cSide = new THREE.Vector3();
+    for (let i = 0; i < RIB_COUNT; i++) {
+      const t = i / RIB_COUNT;
+      const pt = coasterCurve.getPointAt(t);
+      const tan = coasterCurve.getTangentAt(t);
+      cSide.crossVectors(tan, cUp).normalize();
+      if (cSide.lengthSq() < 0.01) cSide.set(1, 0, 0);
+      railLeftPts.push(pt.clone().addScaledVector(cSide, -0.64).add(new THREE.Vector3(0, 0.32, 0)));
+      railRightPts.push(pt.clone().addScaledVector(cSide, 0.64).add(new THREE.Vector3(0, 0.32, 0)));
+      cDummy.position.copy(pt).add(new THREE.Vector3(0, 0.22, 0));
+      cDummy.lookAt(pt.clone().add(tan).add(new THREE.Vector3(0, 0.22, 0)));
+      cDummy.scale.set(1, 1, 1);
+      cDummy.updateMatrix();
+      ribInst.setMatrixAt(i, cDummy.matrix);
+    }
+    ribInst.instanceMatrix.needsUpdate = true;
+    const railLeftMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railLeftPts, true), 220, 0.085, 6, true), railChromeMat);
+    const railRightMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railRightPts, true), 220, 0.085, 6, true), railChromeMat);
+    railLeftMesh.castShadow = false;
+    railRightMesh.castShadow = false;
+    coasterGroup.add(ribInst, railLeftMesh, railRightMesh);
+
+    // Instanced steel support columns under track (32 columns -> 1 Draw Call!)
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.55, roughness: 0.38 });
+    const colGeo = new THREE.CylinderGeometry(0.28, 0.42, 1, 8);
+    const colInst = new THREE.InstancedMesh(colGeo, pillarMat, 32);
+    colInst.castShadow = false;
+    colInst.receiveShadow = false;
+    let colCount = 0;
+    for (let i = 0; i < 32; i++) {
+      const pt = coasterCurve.getPointAt(i / 32);
+      if (pt.y < 1.5) continue;
+      cDummy.position.set(pt.x, pt.y * 0.5, pt.z);
+      cDummy.rotation.set(0, 0, 0);
+      cDummy.scale.set(1, pt.y, 1);
+      cDummy.updateMatrix();
+      colInst.setMatrixAt(colCount++, cDummy.matrix);
+    }
+    colInst.count = colCount;
+    colInst.instanceMatrix.needsUpdate = true;
+    coasterGroup.add(colInst);
+
+    // 3D Boarding Station Platform & Overhead Arch at (0, 0, 24)
+    const stationDeckMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.72,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const stationDeck = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.9, 10.5), stationDeckMat);
+    stationDeck.position.set(0, 0.98, 23.5);
+    const stationCanopy = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.32, 11.0), new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.45, roughness: 0.35 }));
+    stationCanopy.position.set(0, 5.4, 23.5);
+    const stationArchGlow = new THREE.Mesh(new THREE.BoxGeometry(8.24, 0.14, 11.04), new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xf59e0b, emissiveIntensity: 0.9 }));
+    stationArchGlow.position.set(0, 5.2, 23.5);
+    coasterGroup.add(stationDeck, stationCanopy, stationArchGlow);
+    coasterStationDecks.push(stationDeck);
+    const deckEdge = 28.75;
+    const rampEnd = 40;
+    const deckHeight = 1.9;
+    const rampWidth = 3.2;
+    const rampRun = rampEnd - deckEdge;
+    const rampStartY = groundHeightAt(coasterOrigin.x, coasterOrigin.z + rampEnd) - cY;
+    const rampRise = deckHeight - rampStartY;
+    const rampDepth = 0.24;
+    const rampAngle = Math.atan2(rampRise, rampRun);
+    const ramp = new THREE.Mesh(
+      new THREE.BoxGeometry(rampWidth, rampDepth, Math.hypot(rampRun, rampRise)), stationDeck.material,
+    );
+    ramp.rotation.x = rampAngle;
+    ramp.position.set(0, (deckHeight + rampStartY) / 2 - Math.cos(rampAngle) * rampDepth / 2,
+      (deckEdge + rampEnd) / 2 - Math.sin(rampAngle) * rampDepth / 2);
+    coasterGroup.add(ramp);
+    const stationPosts: THREE.Mesh[] = [];
+    for (const x of [-3.55, 3.55]) for (const z of [19, 28]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.25, 3.35, 0.25), stationCanopy.material);
+      post.position.set(x, 3.575, z);
+      coasterGroup.add(post);
+      stationPosts.push(post);
+    }
+    if (physics) {
+      coasterGroup.updateWorldMatrix(true, true);
+      for (const mesh of [stationDeck, stationCanopy, ...stationPosts]) {
+        const bounds = new THREE.Box3().setFromObject(mesh);
+        const half = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+        const center = bounds.getCenter(new THREE.Vector3());
+        const collider = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(half.x, half.y, half.z)
+          .setTranslation(center.x, center.y, center.z));
+        if (mesh === stationDeck) physics.markWalkableSlope(collider);
+        physics.markBuildingCollider(collider);
+      }
+      const halfWidth = rampWidth / 2;
+      const x = coasterOrigin.x;
+      const z = coasterOrigin.z;
+      addTerrainCollider(physics, new Float32Array([
+        x - halfWidth, cY + deckHeight, z + deckEdge,
+        x + halfWidth, cY + deckHeight, z + deckEdge,
+        x - halfWidth, cY + rampStartY, z + rampEnd,
+        x + halfWidth, cY + rampStartY, z + rampEnd,
+      ]), new Uint32Array([0, 2, 1, 1, 2, 3]));
+    }
+
+    // 3-Car Realistic 2x2 (4-Seater per Car, matching real S&S Bullet Coaster 雪域雄鹰!) Open-Cockpit Train
+    const carMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.52, roughness: 0.22 });
+    const accentRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.46, roughness: 0.25 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45, metalness: 0.4 });
+    const harnessPadMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.38, metalness: 0.18 });
+    const buckleMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.65, roughness: 0.25 });
+    const coasterCars: THREE.Group[] = [];
+    const coasterCoRiderSockets: THREE.Object3D[] = [];
+    const coasterCoRiderActors: CharacterActor[] = [];
+    for (let c = 0; c < 3; c++) {
+      const car = new THREE.Group();
+      const bogie = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.22, 2.05), trimMat);
+      bogie.position.y = 0.46;
+      // Wide-body lowered footwell floor (2.08m wide x 2.86m long, top at y=0.64) — zero foot clipping!
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.14, 2.86), trimMat);
+      floor.position.y = 0.57;
+      const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.64, 2.82), carMat);
+      leftWall.position.set(-1.0, 0.96, 0);
+      const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.64, 2.82), carMat);
+      rightWall.position.set(1.0, 0.96, 0);
+      const centerDivider = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.46, 2.65), trimMat);
+      centerDivider.position.set(0, 0.87, -0.05);
+      const nose = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.56, 0.64), c === 0 ? accentRedMat : carMat);
+      nose.position.set(0, 0.92, 1.44);
+      car.add(bogie, floor, leftWall, rightWall, centerDivider, nose);
+
+      // Build 2 rows x 2 side-by-side bucket seats (4 seats per car!) with individual OTSR safety harnesses!
+      for (const rowZ of [0.38, -0.78]) {
+        for (const seatX of [-0.46, 0.46]) {
+          const seatCushion = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.24, 0.56), trimMat);
+          seatCushion.position.set(seatX, 0.78, rowZ);
+          const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.02, 0.16), accentRedMat);
+          backrest.position.set(seatX, 1.38, rowZ - 0.34);
+          car.add(seatCushion, backrest);
+
+          // Individual Over-the-Shoulder U-shaped Safety Harness (双肩式 U 型安全压杠 + 安全带锁扣)
+          for (const sx of [-0.18, 0.18]) {
+            const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.46, 8), harnessPadMat);
+            topBar.rotation.x = Math.PI / 2;
+            topBar.position.set(seatX + sx, 1.82, rowZ - 0.08);
+            const frontStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.58, 8), harnessPadMat);
+            frontStrap.rotation.x = 0.22;
+            frontStrap.position.set(seatX + sx, 1.52, rowZ + 0.18);
+            car.add(topBar, frontStrap);
+          }
+          const chestBar = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.52, 8), buckleMat);
+          chestBar.rotation.z = Math.PI / 2;
+          chestBar.position.set(seatX, 1.24, rowZ + 0.26);
+          const beltStrap = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.32, 0.04), trimMat);
+          beltStrap.position.set(seatX, 1.07, rowZ + 0.24);
+          const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, 0.07), accentRedMat);
+          buckle.position.set(seatX, 1.24, rowZ + 0.29);
+          car.add(chestBar, beltStrap, buckle);
+        }
+      }
+
+      // Player sits in Car #0 Front-Left (-0.46, 0.58, 0.38); Co-rider sits right beside in Front-Right (+0.46, 0.58, 0.38)!
+      const seatSock = new THREE.Object3D();
+      seatSock.name = `coaster-seat-socket-${c}`;
+      seatSock.position.set(-0.46, 0.58, 0.38);
+      car.add(seatSock);
+      if (c === 0) {
+        const companionSock = new THREE.Object3D();
+        companionSock.name = "coaster-seat-socket-front-right";
+        companionSock.position.set(0.46, 0.58, 0.38);
+        car.add(companionSock);
+        coasterCoRiderSockets.push(companionSock);
+      }
+      coasterGroup.add(car);
+      coasterCars.push(car);
+    }
+    const coasterSeatSocket = coasterCars[0]!.getObjectByName("coaster-seat-socket-0")!;
+
+    // Wind-rush speed streaks attached to Front Car #0 (visible when speed > 65 km/h!)
+    const windStreaksGroup = new THREE.Group();
+    const streakGeo = new THREE.BoxGeometry(0.03, 0.03, 2.4);
+    const streakMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.48, depthWrite: false });
+    const windStreakMeshes: THREE.Mesh[] = [];
+    for (let i = 0; i < 12; i++) {
+      const sm = new THREE.Mesh(streakGeo, streakMat);
+      const ang = (i / 12) * Math.PI * 2;
+      sm.position.set(Math.cos(ang) * 1.45, 1.4 + Math.sin(ang) * 0.75, (i % 4) * 1.5 - 2.0);
+      windStreaksGroup.add(sm);
+      windStreakMeshes.push(sm);
+    }
+    windStreaksGroup.visible = false;
+    coasterCars[0]!.add(windStreaksGroup);
+
+    return {
+      origin: coasterOrigin, coasterGroup, coasterCurve, coasterCars, coasterSeatSocket,
+      coasterCoRiderSockets, coasterCoRiderActors, windStreaksGroup, windStreakMeshes,
+      cY, rampStartY, rampEnd, deckEdge, deckHeight, rampRun,
+      replaceStationCanopy(model: THREE.Object3D) {
+        coasterGroup.add(model);
+        stationCanopy.visible = false;
+        stationArchGlow.visible = false;
+        for (const post of stationPosts) post.visible = false;
+      },
+      dispose() {
+        const geometries = new Set<THREE.BufferGeometry>();
+        const materials = new Set<THREE.Material>();
+        const collect = (object: THREE.Object3D) => {
+          if (object.name.startsWith("coaster-seat")) return;
+          for (const child of object.children) collect(child);
+          if (!(object instanceof THREE.Mesh)) return;
+          geometries.add(object.geometry);
+          for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material);
+        };
+        collect(coasterGroup);
+        for (const geometry of geometries) geometry.dispose();
+        for (const material of materials) material.dispose();
+      },
+    };
+  };
+  const shenzhenCoaster = buildCoaster(coasterOrigin, coasterPoints, 0xdc2626);
+  let stationRequested = false;
+  let scenicDisposed = false;
+  const loadHappyValleyStation = () => {
+    if (stationRequested) return;
+    stationRequested = true;
+    void createGLTFLoader().loadAsync("./models/world/landmarks/sz-bullet-coaster-station.glb").then(({ scene: model }) => {
+      if (!scenicDisposed) {
+        shenzhenCoaster.replaceStationCanopy(model);
+      } else {
+        model.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          obj.geometry.dispose();
+          for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) mat.dispose();
+        });
+      }
+    }).catch((error: unknown) => console.warn("[world2] Happy Valley station canopy unavailable:", error));
+  };
+  const regionalTrack = (points: [number, number, number][]) =>
+    points.map(([x, y, z]) => new THREE.Vector3(x, y, z));
+  // Gameplay track profiles placed within the named park areas. Dimensions are estimates.
+  const hongKongCoaster = buildCoaster(gbaEnu(22.235692, 114.172475), regionalTrack([
+    [0, 2.2, 24], [0, 13, 6], [-7, 35, -28], [28, 13, -42],
+    [51, 5, -12], [28, 24, 6], [10, 15, -12], [-24, 6, -1],
+    [-36, 17, 25], [-17, 7, 43], [-6, 2.2, 30],
+  ]), 0xfacc15);
+  const guangzhouCoaster = buildCoaster(gbaEnu(23.004355, 113.326913), regionalTrack([
+    [0, 2.2, 24], [0, 15, 6], [2, 49, -26], [22, 54, -34],
+    [28, 51, -31], [33, 6, -24], [58, 9, 2], [44, 27, 29],
+    [19, 16, 44], [-18, 9, 36], [-10, 2.2, 27],
+  ]), 0xea580c);
+  // Zhuhai Chimelong Ocean Kingdom — Parrot Coaster (鹦鹉过山车, emerald green winged track!)
+  const zhuhaiCoaster = buildCoaster(gbaEnu(22.0996, 113.5368), regionalTrack([
+    [0, 2.2, 24], [0, 16, 4], [-4, 42, -24], [24, 38, -36],
+    [42, 7, -14], [30, 24, 14], [12, 14, 32], [-20, 20, 22],
+    [-32, 8, -4], [-16, 4, -18], [-6, 2.2, 16],
+  ]), 0x10b981);
   const cDummy = new THREE.Object3D();
-  const cUp = new THREE.Vector3(0, 1, 0);
-  const cSide = new THREE.Vector3();
-  for (let i = 0; i < RIB_COUNT; i++) {
-    const t = i / RIB_COUNT;
-    const pt = coasterCurve.getPointAt(t);
-    const tan = coasterCurve.getTangentAt(t);
-    cSide.crossVectors(tan, cUp).normalize();
-    if (cSide.lengthSq() < 0.01) cSide.set(1, 0, 0);
-    railLeftPts.push(pt.clone().addScaledVector(cSide, -0.64).add(new THREE.Vector3(0, 0.32, 0)));
-    railRightPts.push(pt.clone().addScaledVector(cSide, 0.64).add(new THREE.Vector3(0, 0.32, 0)));
-    cDummy.position.copy(pt).add(new THREE.Vector3(0, 0.22, 0));
-    cDummy.lookAt(pt.clone().add(tan).add(new THREE.Vector3(0, 0.22, 0)));
-    cDummy.scale.set(1, 1, 1);
-    cDummy.updateMatrix();
-    ribInst.setMatrixAt(i, cDummy.matrix);
-  }
-  ribInst.instanceMatrix.needsUpdate = true;
-  const railLeftMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railLeftPts, true), 120, 0.085, 6, true), railChromeMat);
-  const railRightMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railRightPts, true), 120, 0.085, 6, true), railChromeMat);
-  coasterGroup.add(ribInst, railLeftMesh, railRightMesh);
-
-  // Instanced steel support columns under track (18 columns -> 1 Draw Call!)
-  const pillarMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.55, roughness: 0.38 });
-  const colGeo = new THREE.CylinderGeometry(0.28, 0.38, 1, 8);
-  const colInst = new THREE.InstancedMesh(colGeo, pillarMat, 18);
-  let colCount = 0;
-  for (let i = 0; i < 18; i++) {
-    const pt = coasterCurve.getPointAt(i / 18);
-    if (pt.y < 1.5) continue;
-    cDummy.position.set(pt.x, pt.y * 0.5, pt.z);
-    cDummy.rotation.set(0, 0, 0);
-    cDummy.scale.set(1, pt.y, 1);
-    cDummy.updateMatrix();
-    colInst.setMatrixAt(colCount++, cDummy.matrix);
-  }
-  colInst.count = colCount;
-  colInst.instanceMatrix.needsUpdate = true;
-  coasterGroup.add(colInst);
-
-  // 3D Boarding Station Platform & Overhead Arch at (0, 0, 24)
-  const stationDeck = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.9, 10.5), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72 }));
-  stationDeck.position.set(0, 0.95, 23.5);
-  const stationCanopy = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.32, 11.0), new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.45, roughness: 0.35 }));
-  stationCanopy.position.set(0, 5.4, 23.5);
-  const stationArchGlow = new THREE.Mesh(new THREE.BoxGeometry(8.24, 0.14, 11.04), new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xf59e0b, emissiveIntensity: 0.9 }));
-  stationArchGlow.position.set(0, 5.2, 23.5);
-  coasterGroup.add(stationDeck, stationCanopy, stationArchGlow);
-
-  // 3-Car Sleek Open-Cockpit Coaster Train + Co-Rider SeatSockets + Wind Speed Streaks!
-  const carMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.52, roughness: 0.22 });
-  const accentRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.46, roughness: 0.25 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45, metalness: 0.4 });
-  const coasterCars: THREE.Group[] = [];
-  const coasterCoRiderSockets: THREE.Object3D[] = [];
-  const coasterCoRiderActors: CharacterActor[] = [];
-  for (let c = 0; c < 3; c++) {
-    const car = new THREE.Group();
-    const bogie = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.26, 1.55), trimMat);
-    bogie.position.y = 0.54;
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.16, 2.28), trimMat);
-    floor.position.y = 0.76;
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.58, 2.24), carMat);
-    leftWall.position.set(-0.7, 1.08, 0);
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.58, 2.24), carMat);
-    rightWall.position.set(0.7, 1.08, 0);
-    const backrest = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.92, 0.18), accentRedMat);
-    backrest.position.set(0, 1.28, -0.96);
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.48, 0.56), c === 0 ? accentRedMat : carMat);
-    nose.position.set(0, 1.04, 1.08);
-    // Over-the-shoulder U-shaped safety harness bar
-    const lapBar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.32, 10), trimMat);
-    lapBar.rotation.z = Math.PI / 2;
-    lapBar.position.set(0, 1.34, 0.28);
-    car.add(bogie, floor, leftWall, rightWall, backrest, nose, lapBar);
-    const seatSock = new THREE.Object3D();
-    seatSock.name = `coaster-seat-socket-${c}`;
-    seatSock.position.set(0, 0.84, 0.05);
-    car.add(seatSock);
-    if (c > 0) coasterCoRiderSockets.push(seatSock);
-    coasterGroup.add(car);
-    coasterCars.push(car);
-  }
-  const coasterSeatSocket = coasterCars[0]!.getObjectByName("coaster-seat-socket-0")!;
-
-  // Wind-rush speed streaks attached to Front Car #0 (visible when speed > 65 km/h!)
-  const windStreaksGroup = new THREE.Group();
-  const streakGeo = new THREE.BoxGeometry(0.03, 0.03, 2.4);
-  const streakMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.48, depthWrite: false });
-  const windStreakMeshes: THREE.Mesh[] = [];
-  for (let i = 0; i < 12; i++) {
-    const sm = new THREE.Mesh(streakGeo, streakMat);
-    const ang = (i / 12) * Math.PI * 2;
-    sm.position.set(Math.cos(ang) * 1.45, 1.4 + Math.sin(ang) * 0.75, (i % 4) * 1.5 - 2.0);
-    windStreaksGroup.add(sm);
-    windStreakMeshes.push(sm);
-  }
-  windStreaksGroup.visible = false;
-  coasterCars[0]!.add(windStreaksGroup);
+  const coasters = [shenzhenCoaster, hongKongCoaster, guangzhouCoaster, zhuhaiCoaster];
+  let activeCoaster = shenzhenCoaster;
 
   // -------------------------------------------------------------------------
   // 2. 🎡 Bay Glory Ferris Wheel (42m Tall + 16 Glass Panoramic Gondolas)
   // -------------------------------------------------------------------------
-  const ferrisGroup = new THREE.Group();
-  const fY = groundHeightAt(ferrisOrigin.x, ferrisOrigin.z);
-  ferrisGroup.position.set(ferrisOrigin.x, fY, ferrisOrigin.z);
-  root.add(ferrisGroup);
+  const bayGloryOrigin = ferrisOrigin;
+  const buildFerrisWheel = (ferrisOrigin: { x: number; z: number }, radius: number, platformHeight: number, accent: number) => {
+    const ferrisGroup = new THREE.Group();
+    const fY = groundHeightAt(ferrisOrigin.x, ferrisOrigin.z);
+    ferrisGroup.position.set(ferrisOrigin.x, fY + platformHeight, ferrisOrigin.z);
+    root.add(ferrisGroup);
 
-  const WHEEL_RADIUS = 19.5;
-  const HUB_Y = 23.0;
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.72, roughness: 0.25 });
-  const neonRingMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0ea5e9,
-    emissiveIntensity: 1.35,
-    roughness: 0.2,
-  });
+    const WHEEL_RADIUS = radius;
+    const HUB_Y = radius + 3.5;
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.72, roughness: 0.25 });
+    const neonRingMat = new THREE.MeshStandardMaterial({
+      color: accent,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.35,
+      roughness: 0.2,
+    });
 
-  // A-frame support legs placed OUTSIDE the twin rims (z = ±3.2) so legs NEVER touch cabins!
-  const RIM_Z = 2.55; // Twin rims at z = -2.55 and z = +2.55 -> 5.1m wide bay, 0.85m clearance on each side of cabin!
-  for (const sx of [-1, 1]) {
-    for (const sz of [-3.35, 3.35]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.72, HUB_Y + 3.5, 10), wheelMat);
-      leg.position.set(sx * 7.4, HUB_Y * 0.5, sz);
-      leg.rotation.z = sx * 0.31;
-      ferrisGroup.add(leg);
-    }
-  }
-
-  const wheelRotor = new THREE.Group();
-  wheelRotor.position.set(0, HUB_Y, 0);
-  ferrisGroup.add(wheelRotor);
-
-  // Bay Glory Night Light Show Materials (dynamic RGB/cyan/gold/magenta breathing glow!)
-  const innerNeonMat = new THREE.MeshStandardMaterial({
-    color: 0xf472b6,
-    emissive: 0xe879f9,
-    emissiveIntensity: 1.8,
-    roughness: 0.18,
-    toneMapped: false,
-  });
-  const hubGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xfef08a,
-    emissive: 0xfbbf24,
-    emissiveIntensity: 2.2,
-    roughness: 0.15,
-    toneMapped: false,
-  });
-  const ledBulbGeo = new THREE.SphereGeometry(0.24, 8, 6);
-  const ledBulbMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
-
-  // Twin parallel outer & inner illuminated rims at z = ±RIM_Z (mathematically IMPOSSIBLE for rims or spokes to slice cabins!)
-  for (const rz of [-RIM_Z, RIM_Z]) {
-    const outerRim = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RADIUS, 0.34, 12, 64), neonRingMat);
-    outerRim.position.z = rz;
-    const innerRim = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RADIUS * 0.62, 0.20, 10, 48), innerNeonMat);
-    innerRim.position.z = rz;
-    const hubRing = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.24, 10, 32), hubGlowMat);
-    hubRing.position.z = rz;
-    wheelRotor.add(outerRim, innerRim, hubRing);
-  }
-  // Central glowing hub axle + soft additive night aura
-  const hubCore = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, RIM_Z * 2 + 1.2, 16), hubGlowMat);
-  hubCore.rotation.x = Math.PI / 2;
-  wheelRotor.add(hubCore);
-
-  // 72 GPU-instanced RGB LED rim pixel bulbs (36 per rim face -> 1 draw call!)
-  const LED_PER_RIM = 36;
-  const ferrisLedInst = new THREE.InstancedMesh(ledBulbGeo, ledBulbMat, LED_PER_RIM * 2);
-  const ledDummy = new THREE.Object3D();
-  const ledTmpColor = new THREE.Color();
-  let ledIdx = 0;
-  for (const rz of [-RIM_Z - 0.34, RIM_Z + 0.34]) {
-    for (let li = 0; li < LED_PER_RIM; li++) {
-      const a = (li / LED_PER_RIM) * Math.PI * 2;
-      ledDummy.position.set(Math.cos(a) * WHEEL_RADIUS, Math.sin(a) * WHEEL_RADIUS, rz);
-      ledDummy.rotation.set(0, 0, 0);
-      ledDummy.scale.setScalar(1);
-      ledDummy.updateMatrix();
-      ferrisLedInst.setMatrixAt(ledIdx, ledDummy.matrix);
-      ledTmpColor.setHSL((li / LED_PER_RIM + 0.55) % 1, 0.92, 0.66);
-      ferrisLedInst.setColorAt(ledIdx, ledTmpColor);
-      ledIdx++;
-    }
-  }
-  ferrisLedInst.instanceMatrix.needsUpdate = true;
-  if (ferrisLedInst.instanceColor) ferrisLedInst.instanceColor.needsUpdate = true;
-  wheelRotor.add(ferrisLedInst);
-
-  // Lightweight PBR glass & cabin materials (avoid heavy MeshPhysicalMaterial clearcoat overdraw!)
-  const cabinMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    roughness: 0.14,
-    metalness: 0.25,
-    transparent: true,
-    opacity: 0.28,
-    depthWrite: false,
-  });
-  const cabinRoofMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, metalness: 0.55, roughness: 0.28 });
-  const benchMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 });
-  const tableGlowMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.2 });
-  const ferrisCabins: THREE.Group[] = [];
-  const ferrisSeatSockets: THREE.Object3D[] = [];
-  const ferrisCompanionActors: CharacterActor[] = [];
-  const CABIN_COUNT = 12;
-
-  // Batch all 12 spokes + 12 cross-axles into 2 InstancedMeshes (24 DC -> 2 DC)
-  const spokeGeo = new THREE.CylinderGeometry(0.1, 0.1, WHEEL_RADIUS * 2, 6);
-  const spokeInst = new THREE.InstancedMesh(spokeGeo, wheelMat, CABIN_COUNT);
-  const axleGeo = new THREE.CylinderGeometry(0.09, 0.09, RIM_Z * 2, 8);
-  axleGeo.rotateX(Math.PI / 2);
-  const axleInst = new THREE.InstancedMesh(axleGeo, wheelMat, CABIN_COUNT);
-  const instDummy = new THREE.Object3D();
-  let spokeIdx = 0;
-
-  // Share geometries across all 11 standard cabins
-  const stdPodGeo = new THREE.SphereGeometry(1.38, 12, 8);
-  const stdFloorGeo = new THREE.CylinderGeometry(1.38 * 0.78, 1.38 * 0.78, 0.14, 12);
-  const stdBenchGeo = new THREE.TorusGeometry(1.38 * 0.56, 0.17, 6, 14);
-  stdBenchGeo.rotateX(Math.PI / 2);
-  const stdCapGeo = new THREE.CylinderGeometry(1.08, 1.35, 0.3, 10);
-  const stdHangerGeo = new THREE.CylinderGeometry(0.07, 0.07, 0.36, 6);
-
-  for (let i = 0; i < CABIN_COUNT; i++) {
-    const ang = (i / CABIN_COUNT) * Math.PI * 2;
-    // Spokes sit strictly on the twin rim planes z = ±RIM_Z (never at z = 0!)
-    if (i < CABIN_COUNT / 2) {
-      for (const rz of [-RIM_Z, RIM_Z]) {
-        instDummy.position.set(0, 0, rz);
-        instDummy.rotation.set(0, 0, ang);
-        instDummy.scale.set(1, 1, 1);
-        instDummy.updateMatrix();
-        spokeInst.setMatrixAt(spokeIdx++, instDummy.matrix);
+    // A-frame support legs placed OUTSIDE the twin rims (z = ±3.2) so legs NEVER touch cabins!
+    const RIM_Z = 2.55; // Twin rims at z = -2.55 and z = +2.55 -> 5.1m wide bay, 0.85m clearance on each side of cabin!
+    for (const sx of [-1, 1]) {
+      for (const sz of [-3.35, 3.35]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.72, HUB_Y + 3.5, 10), wheelMat);
+        leg.position.set(sx * 7.4, HUB_Y * 0.5, sz);
+        leg.rotation.z = sx * 0.31;
+        ferrisGroup.add(leg);
+        if (physics && ferrisOrigin !== bayGloryOrigin) {
+          const footX = ferrisOrigin.x + sx * (7.4 + Math.sin(0.31) * HUB_Y * 0.5);
+          const footY = fY + platformHeight;
+          physics.markBuildingCollider(physics.world.createCollider(
+            physics.rapier.ColliderDesc.cylinder(2.5, 0.85)
+              .setTranslation(footX, footY + 2.5, ferrisOrigin.z + sz),
+          ));
+        }
       }
     }
 
-    const cx = Math.cos(ang) * WHEEL_RADIUS;
-    const cy = Math.sin(ang) * WHEEL_RADIUS;
-    // Horizontal cross-axle spanning between the twin rims (z = -RIM_Z .. +RIM_Z)
-    instDummy.position.set(cx, cy, 0);
-    instDummy.rotation.set(0, 0, 0);
-    instDummy.scale.set(1, 1, 1);
-    instDummy.updateMatrix();
-    axleInst.setMatrixAt(i, instDummy.matrix);
+    const wheelRotor = new THREE.Group();
+    wheelRotor.position.set(0, HUB_Y, 0);
+    ferrisGroup.add(wheelRotor);
 
-    // Cabin hangs cleanly at z = 0 between the twin rims with 0.85m clearance on BOTH sides!
-    const cabin = new THREE.Group();
-    cabin.position.set(cx, cy, 0);
-    const podRadius = i === 0 ? 1.65 : 1.38;
-    const pod = new THREE.Mesh(i === 0 ? new THREE.SphereGeometry(podRadius, 14, 10) : stdPodGeo, cabinMat);
-    pod.scale.set(1.0, 1.06, 0.94);
-    pod.position.y = -1.85;
-    const floor = new THREE.Mesh(i === 0 ? new THREE.CylinderGeometry(podRadius * 0.78, podRadius * 0.78, 0.14, 14) : stdFloorGeo, benchMat);
-    floor.position.y = -3.12;
-    const benchRing = new THREE.Mesh(i === 0 ? new THREE.TorusGeometry(podRadius * 0.56, 0.17, 8, 18) : stdBenchGeo, benchMat);
-    if (i === 0) benchRing.rotation.x = Math.PI / 2;
-    benchRing.position.y = -2.76;
-    const cap = new THREE.Mesh(stdCapGeo, cabinRoofMat);
-    cap.position.y = -0.32;
-    const hanger = new THREE.Mesh(stdHangerGeo, wheelMat);
-    hanger.position.y = -0.14;
-    // Sleek glowing LED accent ring under every gondola roof (iconic Shenzhen Bay Glory night silhouette!)
-    const cabinGlowRing = new THREE.Mesh(
-      new THREE.TorusGeometry(podRadius * 0.72, 0.055, 6, 18),
-      i % 2 === 0 ? neonRingMat : innerNeonMat,
-    );
-    cabinGlowRing.rotation.x = Math.PI / 2;
-    cabinGlowRing.position.y = -0.52;
-    cabin.add(hanger, pod, floor, benchRing, cap, cabinGlowRing);
+    // Bay Glory Night Light Show Materials (dynamic RGB/cyan/gold/magenta breathing glow!)
+    const innerNeonMat = new THREE.MeshStandardMaterial({
+      color: 0xf472b6,
+      emissive: 0xe879f9,
+      emissiveIntensity: 1.8,
+      roughness: 0.18,
+      toneMapped: false,
+    });
+    const hubGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+      toneMapped: false,
+    });
+    const ledBulbGeo = new THREE.SphereGeometry(0.24, 8, 6);
+    const ledBulbMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
 
-    if (i === 0) {
-      const centerTable = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.2, 0.5, 12), tableGlowMat);
-      centerTable.position.set(0, -2.82, 0);
-      // Lightweight emissive ceiling lamp disc (ZERO dynamic PointLight shader overhead -> keeps 80+ FPS!)
-      const ceilingLamp = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.42, 0.36, 0.08, 12),
-        new THREE.MeshBasicMaterial({ color: 0xfff3d1, toneMapped: false }),
+    // Twin parallel outer & inner illuminated rims at z = ±RIM_Z (mathematically IMPOSSIBLE for rims or spokes to slice cabins!)
+    for (const rz of [-RIM_Z, RIM_Z]) {
+      const outerRim = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RADIUS, 0.34, 12, 64), neonRingMat);
+      outerRim.position.z = rz;
+      const innerRim = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RADIUS * 0.62, 0.20, 10, 48), innerNeonMat);
+      innerRim.position.z = rz;
+      const hubRing = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.24, 10, 32), hubGlowMat);
+      hubRing.position.z = rz;
+      wheelRotor.add(outerRim, innerRim, hubRing);
+    }
+    // Central glowing hub axle + soft additive night aura
+    const hubCore = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, RIM_Z * 2 + 1.2, 16), hubGlowMat);
+    hubCore.rotation.x = Math.PI / 2;
+    wheelRotor.add(hubCore);
+
+    // 72 GPU-instanced RGB LED rim pixel bulbs (36 per rim face -> 1 draw call!)
+    const LED_PER_RIM = 36;
+    const ferrisLedInst = new THREE.InstancedMesh(ledBulbGeo, ledBulbMat, LED_PER_RIM * 2);
+    const ledDummy = new THREE.Object3D();
+    const ledTmpColor = new THREE.Color();
+    let ledIdx = 0;
+    for (const rz of [-RIM_Z - 0.34, RIM_Z + 0.34]) {
+      for (let li = 0; li < LED_PER_RIM; li++) {
+        const a = (li / LED_PER_RIM) * Math.PI * 2;
+        ledDummy.position.set(Math.cos(a) * WHEEL_RADIUS, Math.sin(a) * WHEEL_RADIUS, rz);
+        ledDummy.rotation.set(0, 0, 0);
+        ledDummy.scale.setScalar(1);
+        ledDummy.updateMatrix();
+        ferrisLedInst.setMatrixAt(ledIdx, ledDummy.matrix);
+        ledTmpColor.setHSL((li / LED_PER_RIM + 0.55) % 1, 0.92, 0.66);
+        ferrisLedInst.setColorAt(ledIdx, ledTmpColor);
+        ledIdx++;
+      }
+    }
+    ferrisLedInst.instanceMatrix.needsUpdate = true;
+    if (ferrisLedInst.instanceColor) ferrisLedInst.instanceColor.needsUpdate = true;
+    wheelRotor.add(ferrisLedInst);
+
+    // Lightweight PBR glass & cabin materials (avoid heavy MeshPhysicalMaterial clearcoat overdraw!)
+    const cabinMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      roughness: 0.14,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    const cabinRoofMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, metalness: 0.55, roughness: 0.28 });
+    const benchMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 });
+    const tableGlowMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.2 });
+    const ferrisCabins: THREE.Group[] = [];
+    const ferrisSeatSockets: THREE.Object3D[] = [];
+    const ferrisCompanionActors: CharacterActor[] = [];
+    const CABIN_COUNT = 12;
+
+    // Batch all 12 spokes + 12 cross-axles into 2 InstancedMeshes (24 DC -> 2 DC)
+    const spokeGeo = new THREE.CylinderGeometry(0.1, 0.1, WHEEL_RADIUS * 2, 6);
+    const spokeInst = new THREE.InstancedMesh(spokeGeo, wheelMat, CABIN_COUNT);
+    const axleGeo = new THREE.CylinderGeometry(0.09, 0.09, RIM_Z * 2, 8);
+    axleGeo.rotateX(Math.PI / 2);
+    const axleInst = new THREE.InstancedMesh(axleGeo, wheelMat, CABIN_COUNT);
+    const instDummy = new THREE.Object3D();
+    let spokeIdx = 0;
+
+    // Share geometries across all 11 standard cabins
+    const stdPodGeo = new THREE.SphereGeometry(1.38, 12, 8);
+    const stdFloorGeo = new THREE.CylinderGeometry(1.38 * 0.78, 1.38 * 0.78, 0.14, 12);
+    const stdBenchGeo = new THREE.TorusGeometry(1.38 * 0.56, 0.17, 6, 14);
+    stdBenchGeo.rotateX(Math.PI / 2);
+    const stdCapGeo = new THREE.CylinderGeometry(1.08, 1.35, 0.3, 10);
+    const stdHangerGeo = new THREE.CylinderGeometry(0.07, 0.07, 0.36, 6);
+
+    for (let i = 0; i < CABIN_COUNT; i++) {
+      const ang = (i / CABIN_COUNT) * Math.PI * 2;
+      // Spokes sit strictly on the twin rim planes z = ±RIM_Z (never at z = 0!)
+      if (i < CABIN_COUNT / 2) {
+        for (const rz of [-RIM_Z, RIM_Z]) {
+          instDummy.position.set(0, 0, rz);
+          instDummy.rotation.set(0, 0, ang);
+          instDummy.scale.set(1, 1, 1);
+          instDummy.updateMatrix();
+          spokeInst.setMatrixAt(spokeIdx++, instDummy.matrix);
+        }
+      }
+
+      const cx = Math.cos(ang) * WHEEL_RADIUS;
+      const cy = Math.sin(ang) * WHEEL_RADIUS;
+      // Horizontal cross-axle spanning between the twin rims (z = -RIM_Z .. +RIM_Z)
+      instDummy.position.set(cx, cy, 0);
+      instDummy.rotation.set(0, 0, 0);
+      instDummy.scale.set(1, 1, 1);
+      instDummy.updateMatrix();
+      axleInst.setMatrixAt(i, instDummy.matrix);
+
+      // Cabin hangs cleanly at z = 0 between the twin rims with 0.85m clearance on BOTH sides!
+      const cabin = new THREE.Group();
+      cabin.position.set(cx, cy, 0);
+      const podRadius = i === 0 ? 1.65 : 1.38;
+      const pod = new THREE.Mesh(i === 0 ? new THREE.SphereGeometry(podRadius, 14, 10) : stdPodGeo, cabinMat);
+      pod.scale.set(1.0, 1.06, 0.94);
+      pod.position.y = -1.85;
+      const floor = new THREE.Mesh(i === 0 ? new THREE.CylinderGeometry(podRadius * 0.78, podRadius * 0.78, 0.14, 14) : stdFloorGeo, benchMat);
+      floor.position.y = -3.12;
+      const benchRing = new THREE.Mesh(i === 0 ? new THREE.TorusGeometry(podRadius * 0.56, 0.17, 8, 18) : stdBenchGeo, benchMat);
+      if (i === 0) benchRing.rotation.x = Math.PI / 2;
+      benchRing.position.y = -2.76;
+      const cap = new THREE.Mesh(stdCapGeo, cabinRoofMat);
+      cap.position.y = -0.32;
+      const hanger = new THREE.Mesh(stdHangerGeo, wheelMat);
+      hanger.position.y = -0.14;
+      // Sleek glowing LED accent ring under every gondola roof (iconic Shenzhen Bay Glory night silhouette!)
+      const cabinGlowRing = new THREE.Mesh(
+        new THREE.TorusGeometry(podRadius * 0.72, 0.055, 6, 18),
+        i % 2 === 0 ? neonRingMat : innerNeonMat,
       );
-      ceilingLamp.position.set(0, -0.52, 0);
-      cabin.add(centerTable, ceilingLamp);
-      // 4 exact-calibrated SeatSockets right on the bench ring (r=0.92, bench top y=-2.59 -> socket y=-3.14 so hips rest flush on cushion & feet on floor!)
-      const seatDefs: [number, number, number, number][] = [
-        [0, -3.14, 0.92, Math.PI],
-        [-0.84, -3.14, -0.38, 1.15],
-        [0.84, -3.14, -0.38, -1.15],
-        [0, -3.14, -0.92, 0],
-      ];
-      for (let s = 0; s < seatDefs.length; s++) {
-        const [sx, sy, sz, syaw] = seatDefs[s]!;
-        const sock = new THREE.Object3D();
-        sock.name = `ferris-seat-socket-${s}`;
-        sock.position.set(sx, sy, sz);
-        sock.rotation.y = syaw;
-        cabin.add(sock);
-        ferrisSeatSockets.push(sock);
+      cabinGlowRing.rotation.x = Math.PI / 2;
+      cabinGlowRing.position.y = -0.52;
+      cabin.add(hanger, pod, floor, benchRing, cap, cabinGlowRing);
+
+      if (i === 0) {
+        const centerTable = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.2, 0.5, 12), tableGlowMat);
+        centerTable.position.set(0, -2.82, 0);
+        // Lightweight emissive ceiling lamp disc (ZERO dynamic PointLight shader overhead -> keeps 80+ FPS!)
+        const ceilingLamp = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.36, 0.08, 12),
+          new THREE.MeshBasicMaterial({ color: 0xfff3d1, toneMapped: false }),
+        );
+        ceilingLamp.position.set(0, -0.52, 0);
+        cabin.add(centerTable, ceilingLamp);
+        // 4 exact-calibrated SeatSockets right on the bench ring (r=0.92, bench top y=-2.59 -> socket y=-3.14 so hips rest flush on cushion & feet on floor!)
+        const seatDefs: [number, number, number, number][] = [
+          [0, -3.14, 0.92, Math.PI],
+          [-0.84, -3.14, -0.38, 1.15],
+          [0.84, -3.14, -0.38, -1.15],
+          [0, -3.14, -0.92, 0],
+        ];
+        for (let s = 0; s < seatDefs.length; s++) {
+          const [sx, sy, sz, syaw] = seatDefs[s]!;
+          const sock = new THREE.Object3D();
+          sock.name = `ferris-seat-socket-${s}`;
+          sock.position.set(sx, sy, sz);
+          sock.rotation.y = syaw;
+          cabin.add(sock);
+          ferrisSeatSockets.push(sock);
+        }
       }
+      wheelRotor.add(cabin);
+      ferrisCabins.push(cabin);
     }
-    wheelRotor.add(cabin);
-    ferrisCabins.push(cabin);
-  }
-  spokeInst.instanceMatrix.needsUpdate = true;
-  axleInst.instanceMatrix.needsUpdate = true;
-  wheelRotor.add(spokeInst, axleInst);
+    spokeInst.instanceMatrix.needsUpdate = true;
+    axleInst.instanceMatrix.needsUpdate = true;
+    wheelRotor.add(spokeInst, axleInst);
+
+    return {
+      origin: ferrisOrigin, fY, platformHeight, ferrisGroup, ferrisCabins, ferrisSeatSockets,
+      ferrisCompanionActors, wheelRotor, neonRingMat, innerNeonMat, hubGlowMat,
+      dispose() {
+        const geometries = new Set<THREE.BufferGeometry>();
+        const materials = new Set<THREE.Material>();
+        const collect = (object: THREE.Object3D) => {
+          if (object.name.startsWith("ferris-seat")) return;
+          for (const child of object.children) collect(child);
+          if (!(object instanceof THREE.Mesh)) return;
+          geometries.add(object.geometry);
+          for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material);
+        };
+        collect(ferrisGroup);
+        for (const geometry of geometries) geometry.dispose();
+        for (const material of materials) material.dispose();
+      },
+    };
+  };
+  const bayGlory = buildFerrisWheel(ferrisOrigin, 19.5, 0, 0x38bdf8);
+  // OSM way 1255668347 and node 6322783386. The Xingzhong roof level is estimated.
+  const shundeEye = buildFerrisWheel(gbaEnu(22.81894, 113.29795), 47.5, 0, 0xf43f5e);
+  const xingzhongWheel = buildFerrisWheel(gbaEnu(22.52885, 113.36135), 42.5, 18, 0xec4899);
+  // Guangzhou Canton Tower 460m Bubble Sky-Wheel & Macau Tower 338m Sky-Wheel at real city GPS!
+  const cantonBubbleWheel = buildFerrisWheel(gbaEnu(23.1064, 113.3251), 24.0, 6, 0xec4899);
+  const macauSkyWheel = buildFerrisWheel(gbaEnu(22.1797, 113.5374), 22.0, 4, 0xf59e0b);
+  const ferrisWheels = [bayGlory, shundeEye, xingzhongWheel, cantonBubbleWheel, macauSkyWheel];
+  let activeFerris = bayGlory;
 
   // -------------------------------------------------------------------------
   // 2b. 🎫 3D 景区售票厅 + 美团/微信/支付宝扫码立牌 + 蛇形排队通道 + 自动验票闸机
   //     同一套闸机可以落在欢乐港湾，也可以落在世界之窗塔前广场。
   // -------------------------------------------------------------------------
   interface ScenicTicketPlaza {
-    id: "ferris" | "wow";
+    id: "ferris" | "wow" | "coaster" | "disney" | "hengqin" | "ocean-park" | "chimelong-paradise" | "zhuhai-parrot" | "shunde" | "xingzhong" | "canton" | "macau-sky";
     group: THREE.Group;
     scanBeam: THREE.Mesh;
     flapL: THREE.Group;
@@ -582,7 +828,14 @@ export function createScenicAttractionsSystem(
     return t;
   };
 
-  const boothBodyMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.35 });
+  const boothBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.45,
+    metalness: 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
   const boothGlassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, roughness: 0.12, metalness: 0.2, transparent: true, opacity: 0.34, depthWrite: false });
   const counterMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32, metalness: 0.1 });
   const steelGateMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.78, roughness: 0.26 });
@@ -597,8 +850,10 @@ export function createScenicAttractionsSystem(
     [-0.1, 12.0],
   ];
 
+  const queueBarriers: { group: THREE.Group; x: number; z: number; yaw: number; length: number }[] = [];
+  const ticketBooths: { floor: THREE.Mesh; counter: THREE.Mesh; roof: THREE.Mesh }[] = [];
   const buildTicketPlaza = (
-    id: "ferris" | "wow",
+    id: ScenicTicketPlaza["id"],
     origin: { x: number; y: number; z: number },
     title: string,
     accentCss: string,
@@ -615,8 +870,8 @@ export function createScenicAttractionsSystem(
     group.add(boothGroup);
     const boothTrimMat = new THREE.MeshStandardMaterial({ color: trimHex, emissive: trimEmissive, emissiveIntensity: 0.6, roughness: 0.25 });
     // True hollow ticket kiosk room (floor + front wainscot + left/right walls + back wall -> clerk stands naturally inside, ZERO solid-block clipping!)
-    const boothFloor = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.08, 2.8), boothBodyMat);
-    boothFloor.position.y = 0.04;
+    const boothFloor = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.14, 2.8), boothBodyMat);
+    boothFloor.position.y = 0.08;
     const boothFrontWall = new THREE.Mesh(new THREE.BoxGeometry(5.0, 1.05, 0.22), boothBodyMat);
     boothFrontWall.position.set(0, 0.525, 1.29);
     const boothLeftWall = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.15, 2.8), boothBodyMat);
@@ -648,13 +903,14 @@ export function createScenicAttractionsSystem(
       boothFloor, boothFrontWall, boothLeftWall, boothRightWall,
       boothCounter, boothBack, boothRoof, boothNeon, boothWindow, boothSign, qrStand,
     );
+    ticketBooths.push({ floor: boothFloor, counter: boothCounter, roof: boothRoof });
     const clerkSocket = new THREE.Object3D();
-    clerkSocket.position.set(0, 0.08, 0.45);
+    clerkSocket.position.set(-0.35, 0.16, 0.15);
     boothGroup.add(clerkSocket);
 
     const stanchionPts: [number, number][] = [
-      [-1.4, 15.4], [0.2, 15.4], [1.8, 15.4],
-      [-1.4, 12.8], [0.2, 12.8], [1.8, 12.8],
+      [-1.4, 15.4], [1.4, 15.4],
+      [-1.4, 12.8], [1.4, 12.8],
       [-1.4, 10.2], [1.4, 10.2],
       [-1.4, 8.2], [1.4, 8.2],
     ];
@@ -670,7 +926,7 @@ export function createScenicAttractionsSystem(
     postInst.instanceMatrix.needsUpdate = true;
     group.add(postInst);
     const beltPairs: [number, number][] = [
-      [0, 1], [1, 2], [3, 4], [4, 5], [0, 3], [2, 5], [3, 6], [5, 7], [6, 8], [7, 9],
+      [0, 2], [1, 3], [2, 4], [3, 5], [4, 6], [5, 7],
     ];
     const beltInst = new THREE.InstancedMesh(beltGeo, beltMat, beltPairs.length);
     beltPairs.forEach(([aIdx, bIdx], idx) => {
@@ -682,6 +938,7 @@ export function createScenicAttractionsSystem(
       qDummy.scale.set(len, 1, 1);
       qDummy.updateMatrix();
       beltInst.setMatrixAt(idx, qDummy.matrix);
+      queueBarriers.push({ group, x: qDummy.position.x, z: qDummy.position.z, yaw: qDummy.rotation.y, length: len });
     });
     beltInst.instanceMatrix.needsUpdate = true;
     group.add(beltInst);
@@ -762,13 +1019,13 @@ export function createScenicAttractionsSystem(
 
   const ferrisPlaza = buildTicketPlaza(
     "ferris",
-    { x: ferrisOrigin.x, y: fY, z: ferrisOrigin.z },
+    { x: ferrisOrigin.x, y: bayGlory.fY, z: ferrisOrigin.z },
     "湾区之光 · 售票厅",
     "#38bdf8",
     0x38bdf8,
     0x0284c7,
   );
-  const wowGate = { x: worldWindowOrigin.x + 70, z: worldWindowOrigin.z - 210 };
+  const wowGate = { x: WOW_MAIN_GATE.x, z: WOW_MAIN_GATE.z + 7.2 };
   const wowPlaza = buildTicketPlaza(
     "wow",
     { x: wowGate.x, y: groundHeightAt(wowGate.x, wowGate.z), z: wowGate.z },
@@ -779,6 +1036,68 @@ export function createScenicAttractionsSystem(
   );
   // North gate on Shennan: the queue is toward the road, and the turnstile opens south into the park.
   wowPlaza.group.rotation.y = Math.PI;
+  const buildCoasterPlaza = (id: ScenicTicketPlaza["id"], coaster: typeof shenzhenCoaster, label: string, color: number) => {
+    const { x, z } = coaster.origin;
+    return buildTicketPlaza(id, { x, y: groundHeightAt(x, z + 37), z: z + 37 }, label, "#facc15", color, 0x854d0e);
+  };
+  const coasterPlaza = buildCoasterPlaza("coaster", shenzhenCoaster, "欢乐谷 · 雪域雄鹰售票厅", 0xca8a04);
+  const oceanParkPlaza = buildCoasterPlaza("ocean-park", hongKongCoaster, "海洋公園 · 動感快車", 0x0e7490);
+  const chimelongPlaza = buildCoasterPlaza("chimelong-paradise", guangzhouCoaster, "长隆欢乐世界 · 过山车", 0xc2410c);
+  const zhuhaiParrotPlaza = buildCoasterPlaza("zhuhai-parrot", zhuhaiCoaster, "珠海长隆 · 鹦鹉过山车", 0x059669);
+  // This is the ride entrance inside Fantasyland, separate from the resort's main gate.
+  const disneyPlazaZ = disneyOrigin.z + 14;
+  const disneyPlaza = buildTicketPlaza(
+    "disney",
+    { x: disneyOrigin.x, y: groundHeightAt(disneyOrigin.x, disneyPlazaZ), z: disneyPlazaZ },
+    "幻想世界 · 灰姑娘旋转木马",
+    "#f9a8d4",
+    0x9d174d,
+    0x831843,
+  );
+  // OSM way 320028435 anchors the show. The in-game viewing area is on the north bank.
+  const hengqinLake = gbaEnu(22.10023, 113.52924);
+  const hengqinViewZ = hengqinLake.z - 110;
+  const hengqinPlazaZ = hengqinViewZ - 13;
+  const hengqinPlaza = buildTicketPlaza(
+    "hengqin",
+    { x: hengqinLake.x, y: groundHeightAt(hengqinLake.x, hengqinPlazaZ), z: hengqinPlazaZ },
+    "長隆海洋王國 · 橫琴海",
+    "#67e8f9",
+    0x0e7490,
+    0x155e75,
+  );
+  hengqinPlaza.group.rotation.y = Math.PI;
+  const buildRegionalFerrisPlaza = (id: "shunde" | "xingzhong" | "canton" | "macau-sky", wheel: typeof bayGlory, label: string, color: number) => {
+    const { x, z } = wheel.origin;
+    return buildTicketPlaza(id, { x, y: groundHeightAt(x, z + 14), z: z + 14 }, label, "#f9a8d4", color, 0x9d174d);
+  };
+  const shundePlaza = buildRegionalFerrisPlaza("shunde", shundeEye, "顺德欢乐海岸 · 顺德眼", 0xe11d48);
+  const xingzhongPlaza = buildRegionalFerrisPlaza("xingzhong", xingzhongWheel, "兴中广场 · 缤纷幻彩摩天轮", 0xdb2777);
+  const cantonPlaza = buildRegionalFerrisPlaza("canton", cantonBubbleWheel, "广州塔 · 460m 泡泡舱", 0xec4899);
+  const macauSkyPlaza = buildRegionalFerrisPlaza("macau-sky", macauSkyWheel, "澳门旅游塔 · 高空观光舱", 0xd97706);
+  const ticketPlazas = [ferrisPlaza, shundePlaza, xingzhongPlaza, cantonPlaza, macauSkyPlaza, wowPlaza, coasterPlaza, oceanParkPlaza, chimelongPlaza, zhuhaiParrotPlaza, disneyPlaza, hengqinPlaza];
+  root.updateMatrixWorld(true);
+  if (physics) {
+    const transform = new THREE.Object3D();
+    for (const barrier of queueBarriers) {
+      const point = scenicPlazaPoint(barrier.group, barrier.x, barrier.z);
+      transform.position.set(point.x, barrier.group.position.y, point.z);
+      transform.rotation.y = barrier.group.rotation.y + barrier.yaw;
+      transform.scale.x = barrier.length;
+      addScenicWallCollider(physics, transform, 0.87, 0.09);
+    }
+  }
+  const ticketBoothBounds = ticketBooths.flatMap(({ floor, counter, roof }) => {
+    const bodyBounds = new THREE.Box3().setFromObject(floor);
+    const roofBounds = new THREE.Box3().setFromObject(roof);
+    bodyBounds.max.y = roofBounds.min.y;
+    return [
+      { bounds: bodyBounds, blocksGround: true },
+      { bounds: new THREE.Box3().setFromObject(counter), blocksGround: true },
+      { bounds: roofBounds, blocksGround: false },
+    ];
+  });
+  const stationDeckBounds = coasterStationDecks.map((deck) => new THREE.Box3().setFromObject(deck));
   let activePlaza: ScenicTicketPlaza = ferrisPlaza;
 
   // -------------------------------------------------------------------------
@@ -942,161 +1261,221 @@ export function createScenicAttractionsSystem(
   }
   mountainGroup.add(pavGroup);
 
+  // Tian Tan Big Buddha 1:1 Sculpted Monument on Summit Deck (shown for Ngong Ping 360)
+  const buddhaSummitGroup = new THREE.Group();
+  buddhaSummitGroup.name = "ngong-ping-big-buddha-summit";
+  buddhaSummitGroup.position.set(-1.5, 34.4, -7.5);
+  buddhaSummitGroup.visible = false;
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/landmarks/pack100/hk-big-buddha.glb?v=1",
+      (gltf) => {
+        gltf.scene.scale.setScalar(0.55);
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+        buddhaSummitGroup.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load hk-big-buddha.glb on summit:", err),
+    );
+  }
+  mountainGroup.add(buddhaSummitGroup);
+
   const cableCabin = new THREE.Group();
-  const tramBody = new THREE.Mesh(
-    new THREE.BoxGeometry(2.1, 1.9, 3.2),
-    new THREE.MeshStandardMaterial({ color: 0xb91c1c, metalness: 0.35, roughness: 0.25 }),
-  );
-  const tramGlass = new THREE.Mesh(
-    new THREE.BoxGeometry(2.16, 0.85, 2.6),
-    new THREE.MeshStandardMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.52, roughness: 0.12 }),
-  );
-  tramGlass.position.y = 0.2;
-  // Steel suspension hanger arm + twin pulley carriage gripping the overhead cable
-  const pulleyMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.78, roughness: 0.28 });
-  const hangerArm = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.65, 8), pulleyMat);
-  hangerArm.position.y = 1.68;
-  const pulleyBar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 1.35), pulleyMat);
-  pulleyBar.position.y = 2.48;
   const cableSeatSocket = new THREE.Object3D();
   cableSeatSocket.name = "cable-seat-socket";
-  cableSeatSocket.position.set(0, -0.82, 0.2);
-  cableCabin.add(tramBody, tramGlass, hangerArm, pulleyBar, cableSeatSocket);
+  cableSeatSocket.position.set(0, -0.94, 0.2);
+  cableCabin.add(cableSeatSocket);
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/vehicles/gba-panoramic-cable-car.glb?v=1",
+      (gltf) => {
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+        cableCabin.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-panoramic-cable-car.glb:", err),
+    );
+  }
   cableCabin.position.copy(cableStart);
   mountainGroup.add(cableLine, cableCabin);
 
-  // 3d. 🪂 62m High-Altitude Bungee & Drop Tower at Macau Tower + Real Elastic Bungee Cord!
+  // 3d. 🪂 62m Sculpted High-Altitude Bungee & Drop Tower (Blender Draco GLB + Real Elastic Bungee Cord!)
   const bungeeTowerGroup = new THREE.Group();
   const bY = groundHeightAt(bungeeOrigin.x, bungeeOrigin.z);
   bungeeTowerGroup.position.set(bungeeOrigin.x, bY, bungeeOrigin.z);
-  const towerShaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.1, 1.8, 62, 14),
-    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.75, roughness: 0.25 }),
-  );
-  towerShaft.position.y = 31;
-  const skyDeck = new THREE.Mesh(
-    new THREE.CylinderGeometry(5.6, 4.8, 1.2, 20),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x0284c7, emissiveIntensity: 0.6, metalness: 0.7 }),
-  );
-  skyDeck.position.y = 61.5;
-  const skyGlassRing = new THREE.Mesh(
-    new THREE.CylinderGeometry(5.7, 5.7, 2.2, 24, 1, true),
-    new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.35, side: THREE.DoubleSide, roughness: 0.12 }),
-  );
-  skyGlassRing.position.y = 63.0;
-  const jumpArm = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.25, 6.0), new THREE.MeshStandardMaterial({ color: 0xfacc15 }));
-  jumpArm.position.set(0, 62.2, 5.2);
-  // Real dynamic stretching elastic bungee cord (anchored at jump ledge tip z=7.2, y=62.2)
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/vehicles/gba-skyjump-tower-deck.glb?v=1",
+      (gltf) => {
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+        bungeeTowerGroup.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-skyjump-tower-deck.glb:", err),
+    );
+  }
+  // Real dynamic stretching elastic bungee cord (anchored at gantry tip z=7.2, y=64.5)
   const bungeeCordMesh = new THREE.Mesh(
     new THREE.CylinderGeometry(0.055, 0.055, 1, 8),
-    new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.6 }),
+    new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.52 }),
   );
   bungeeCordMesh.position.set(0, 62.0, 7.2);
   bungeeCordMesh.visible = false;
-  bungeeTowerGroup.add(towerShaft, skyDeck, skyGlassRing, jumpArm, bungeeCordMesh);
+  bungeeTowerGroup.add(bungeeCordMesh);
   root.add(bungeeTowerGroup);
 
-  // 3e. 🚢 Real 24m Multi-Deck Luxury Cruise Ship (湾区之星号双层豪华游轮 + 实景海湾航线 + 同船游客)
+  // 3e. 🚢 Real 32m Sculpted Multi-Deck Luxury Cruise Ship (Blender Draco PBR GLB + 实景海湾航线 + 同船游客)
   const cruiseGroup = new THREE.Group();
   cruiseGroup.name = "gba-luxury-cruise-ship";
   root.add(cruiseGroup);
 
-  const cruiseHullMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.22 });
-  const cruiseNavyMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.45 });
-  const cruiseGoldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.28, metalness: 0.75 });
-  const cruiseTeakMat = new THREE.MeshStandardMaterial({ color: 0x9a6332, roughness: 0.72 });
-  const cruiseGlassMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x0369a1, emissiveIntensity: 0.35, roughness: 0.12, metalness: 0.3, transparent: true, opacity: 0.62 });
-  const cruiseWarmMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfbbf24, emissiveIntensity: 1.4, roughness: 0.2 });
-
-  // Sculpted 24m white hull + pointed bow + navy waterline stripe + gold trim
-  const hullMain = new THREE.Mesh(new THREE.BoxGeometry(6.8, 2.4, 18.0), cruiseHullMat);
-  hullMain.position.set(0, 1.1, 0);
-  const hullBow = new THREE.Mesh(new THREE.ConeGeometry(4.8, 7.5, 4), cruiseHullMat);
-  hullBow.rotation.x = Math.PI / 2;
-  hullBow.rotation.y = Math.PI / 4;
-  hullBow.scale.set(1.0, 1.0, 0.36);
-  hullBow.position.set(0, 1.15, 12.6);
-  const waterline = new THREE.Mesh(new THREE.BoxGeometry(6.95, 0.55, 18.2), cruiseNavyMat);
-  waterline.position.set(0, 0.22, 0);
-  const goldStripe = new THREE.Mesh(new THREE.BoxGeometry(6.92, 0.16, 18.1), cruiseGoldMat);
-  goldStripe.position.set(0, 2.15, 0);
-
-  // Main Deck Teak Promenade + Panoramic Glass Lounge Cabin
-  const lowerDeck = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.18, 17.6), cruiseTeakMat);
-  lowerDeck.position.set(0, 2.35, 0);
-  const loungeCabin = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.5, 11.8), cruiseHullMat);
-  loungeCabin.position.set(0, 3.65, -1.2);
-  const loungeGlass = new THREE.Mesh(new THREE.BoxGeometry(5.32, 1.55, 10.6), cruiseGlassMat);
-  loungeGlass.position.set(0, 3.85, -1.0);
-
-  // Upper Panoramic Observation Sky Deck + Bridge + Twin Smokestacks + Warm Deck Lights
-  const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.2, 13.8), cruiseTeakMat);
-  upperDeck.position.set(0, 4.95, -0.4);
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.8, 3.6), cruiseHullMat);
-  bridge.position.set(0, 5.9, 3.6);
-  const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(4.32, 0.85, 2.2), cruiseNavyMat);
-  bridgeGlass.position.set(0, 6.1, 4.4);
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 4.2, 8), cruiseHullMat);
-  mast.position.set(0, 8.6, 3.2);
-  const radarBar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.2), cruiseGoldMat);
-  radarBar.position.set(0, 10.2, 3.2);
-  for (const sx of [-1.1, 1.1]) {
-    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.58, 2.4, 10), cruiseNavyMat);
-    stack.position.set(sx, 6.2, -4.6);
-    const stackBand = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.5, 0.35, 10), cruiseGoldMat);
-    stackBand.position.set(sx, 6.9, -4.6);
-    cruiseGroup.add(stack, stackBand);
+  let radarBar: THREE.Object3D = new THREE.Object3D();
+  let pennantFlag: THREE.Object3D | null = null;
+  if (typeof window !== "undefined") {
+    const cruiseLoader = createGLTFLoader();
+    cruiseLoader.load(
+      "./models/world/vehicles/gba-luxury-cruise-ship.glb?v=2",
+      (gltf) => {
+        const shipRoot = gltf.scene;
+        shipRoot.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            m.castShadow = true;
+            m.receiveShadow = true;
+          }
+        });
+        const foundRadar = shipRoot.getObjectByName("RadarScanner");
+        if (foundRadar) radarBar = foundRadar;
+        pennantFlag = shipRoot.getObjectByName("NauticalPennant") ?? null;
+        cruiseGroup.add(shipRoot);
+      },
+      undefined,
+      (err) => {
+        console.warn("[world2] Failed to load gba-luxury-cruise-ship.glb:", err);
+      },
+    );
   }
-  // Upper deck safety railings (glass + chrome top rail)
-  for (const sx of [-2.72, 2.72]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.95, 13.4), cruiseGlassMat);
-    rail.position.set(sx, 5.48, -0.4);
-    cruiseGroup.add(rail);
-  }
-  const bowRail = new THREE.Mesh(new THREE.BoxGeometry(5.45, 0.95, 0.08), cruiseGlassMat);
-  bowRail.position.set(0, 5.48, 6.35);
-  // Warm festoon deck string lights
-  const deckLightGeo = new THREE.SphereGeometry(0.11, 6, 6);
-  const deckLightInst = new THREE.InstancedMesh(deckLightGeo, cruiseWarmMat, 14);
-  for (let i = 0; i < 14; i++) {
-    const side = i < 7 ? -2.6 : 2.6;
-    const zi = (i % 7) * 2.0 - 6.2;
-    cDummy.position.set(side, 6.1, zi);
-    cDummy.rotation.set(0, 0, 0);
-    cDummy.scale.set(1, 1, 1);
-    cDummy.updateMatrix();
-    deckLightInst.setMatrixAt(i, cDummy.matrix);
-  }
-  deckLightInst.instanceMatrix.needsUpdate = true;
+
+  // Animated 3D Heavy Steel Bow Anchor + Chain + Water Splash Ring (starboard bow hawsepipe)
+  const anchorSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.82, roughness: 0.32 });
+  const anchorChain = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.0, 8), anchorSteelMat);
+  anchorChain.position.set(1.52, 1.8, 14.2);
+  const anchorHead = new THREE.Group();
+  anchorHead.position.set(1.52, 1.65, 14.2);
+  const anchorShank = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 1.1, 10), anchorSteelMat);
+  const anchorFluke = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.10, 8, 16, Math.PI), anchorSteelMat);
+  anchorFluke.rotation.z = Math.PI;
+  anchorFluke.position.y = -0.35;
+  anchorHead.add(anchorShank, anchorFluke);
+  const anchorSplash = new THREE.Mesh(
+    new THREE.RingGeometry(0.45, 1.35, 24),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  anchorSplash.rotation.x = -Math.PI / 2;
+  anchorSplash.position.set(1.52, 0.16, 14.2);
+  cruiseGroup.add(anchorChain, anchorHead, anchorSplash);
 
   // Illuminated Cruise Ship Nameboards on Port & Starboard Sides
-  const cruiseSignTex = makeTicketSignTex("湾区之星 · 深圳湾豪华游轮", "BAY STAR LUXURY CRUISE · 双层全景甲板", "#0f172a", "#facc15");
+  const cruiseSignTex = makeTicketSignTex("湾区之星 · 豪华观光游轮", "BAY STAR LUXURY CRUISE · 双层全景甲板", "#0f172a", "#facc15");
   for (const side of [-1, 1]) {
-    const board = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 1.1), new THREE.MeshBasicMaterial({ map: cruiseSignTex }));
-    board.position.set(side * 3.45, 1.45, 0.5);
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 0.95), new THREE.MeshBasicMaterial({ map: cruiseSignTex }));
+    board.position.set(side * 3.92, 1.65, 0.5);
     board.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
     cruiseGroup.add(board);
   }
 
   // Animated twin white foam wake trails behind the stern
-  const wakeMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
-  const wakeL = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 18), wakeMat);
+  const wakeMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.52, side: THREE.DoubleSide, depthWrite: false });
+  const wakeL = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 24), wakeMat);
   wakeL.rotation.x = -Math.PI / 2;
-  wakeL.rotation.z = 0.18;
-  wakeL.position.set(-2.4, 0.14, -17.5);
-  const wakeR = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 18), wakeMat);
+  wakeL.rotation.z = 0.20;
+  wakeL.position.set(-2.8, 0.14, -20.5);
+  const wakeR = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 24), wakeMat);
   wakeR.rotation.x = -Math.PI / 2;
-  wakeR.rotation.z = -0.18;
-  wakeR.position.set(2.4, 0.14, -17.5);
+  wakeR.rotation.z = -0.20;
+  wakeR.position.set(2.8, 0.14, -20.5);
 
-  // Player Panoramic Deck Socket (standing on the upper observation deck facing the open bay bow!)
+  // Player Panoramic Deck Socket (standing on the wide open upper teak sun deck!)
   const cruiseSeatSocket = new THREE.Object3D();
   cruiseSeatSocket.name = "cruise-deck-socket";
-  cruiseSeatSocket.position.set(0, 5.05, 1.2);
-  cruiseGroup.add(
-    hullMain, hullBow, waterline, goldStripe, lowerDeck, loungeCabin, loungeGlass,
-    upperDeck, bridge, bridgeGlass, mast, radarBar, bowRail, deckLightInst, wakeL, wakeR, cruiseSeatSocket,
+  cruiseSeatSocket.position.set(0, 5.05, 1.4);
+
+  // Player Illuminated Interior Lounge Cabin Socket (seated on plush velvet sofa booth facing panoramic window!)
+  const cruiseCabinSocket = new THREE.Object3D();
+  cruiseCabinSocket.name = "cruise-cabin-socket";
+  cruiseCabinSocket.position.set(-1.55, 2.84, 0.2);
+  cruiseCabinSocket.rotation.y = Math.PI / 2;
+
+  // Illuminated Interior Lounge Cabin Furnishings (visible inside cabin & through panoramic windows at night)
+  const cruiseCabinGroup = new THREE.Group();
+  cruiseCabinGroup.name = "cruise-interior-lounge";
+  const cabinFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(5.2, 0.12, 12.2),
+    new THREE.MeshStandardMaterial({ color: 0xf1ece1, roughness: 0.35, metalness: 0.1 }),
   );
+  cabinFloor.position.set(0, 2.66, -0.8);
+  const cabinCeilingLED = new THREE.Mesh(
+    new THREE.BoxGeometry(3.8, 0.08, 10.6),
+    new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
+  );
+  cabinCeilingLED.position.set(0, 4.68, -0.8);
+  const boothMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.65 });
+  const tableMat = new THREE.MeshStandardMaterial({ color: 0xd4a346, metalness: 0.65, roughness: 0.25 });
+  const candleMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+  for (const side of [-1.75, 1.75]) {
+    for (const tz of [-3.4, -0.4, 2.6]) {
+      const sofa = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.72, 1.75), boothMat);
+      sofa.position.set(side, 3.08, tz);
+      const tbl = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.36, 0.68, 14), tableMat);
+      tbl.position.set(side * 0.58, 3.06, tz);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), candleMat);
+      lamp.position.set(side * 0.58, 3.50, tz);
+      cruiseCabinGroup.add(sofa, tbl, lamp);
+    }
+  }
+  const cabinPointLight = new THREE.PointLight(0xffd27d, 0, 16);
+  cabinPointLight.position.set(0, 4.35, -0.4);
+  cruiseCabinGroup.add(cabinFloor, cabinCeilingLED, cabinPointLight);
+
+  // Nighttime Deck & Hull Lighting Package (cyan-gold waterline LED ribbons, warm deck lights & bridge searchlight)
+  const cruiseNightGroup = new THREE.Group();
+  cruiseNightGroup.name = "cruise-night-lighting";
+  cruiseNightGroup.visible = false;
+  const hullRibbonMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  const goldRibbonMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+  for (const side of [-1, 1]) {
+    const cyanRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 21.8), hullRibbonMat);
+    cyanRibbon.position.set(side * 3.90, 1.05, -0.8);
+    const goldRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 18.2), goldRibbonMat);
+    goldRibbon.position.set(side * 3.04, 4.92, -1.0);
+    cruiseNightGroup.add(cyanRibbon, goldRibbon);
+  }
+  const deckWarmLight = new THREE.PointLight(0xfde68a, 2.8, 22);
+  deckWarmLight.position.set(0, 7.6, -1.5);
+  const searchlightBeam = new THREE.Mesh(
+    new THREE.ConeGeometry(3.2, 26, 16, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  searchlightBeam.rotation.x = -Math.PI / 2 + 0.08;
+  searchlightBeam.position.set(0, 6.2, 19.5);
+  cruiseNightGroup.add(deckWarmLight, searchlightBeam);
+
+  cruiseGroup.add(wakeL, wakeR, cruiseSeatSocket, cruiseCabinSocket, cruiseCabinGroup, cruiseNightGroup);
   cruiseGroup.position.set(pierOrigin.x, 0.08, pierOrigin.z - 26);
 
   // Fellow cruise passengers (3 real rigged remy.glb tourists on upper observation deck!)
@@ -1114,27 +1493,41 @@ export function createScenicAttractionsSystem(
     cruiseGroup.add(s);
     cruisePassengerSockets.push(s);
   }
-  const cruiseRoute = new THREE.CatmullRomCurve3(
-    [
-      new THREE.Vector3(pierOrigin.x, 0.08, pierOrigin.z - 28),
-      new THREE.Vector3(pierOrigin.x + 120, 0.08, pierOrigin.z - 85),
-      new THREE.Vector3(pierOrigin.x + 210, 0.08, pierOrigin.z - 190),
-      new THREE.Vector3(pierOrigin.x + 90, 0.08, pierOrigin.z - 270),
-      new THREE.Vector3(pierOrigin.x - 90, 0.08, pierOrigin.z - 230),
-      new THREE.Vector3(pierOrigin.x - 130, 0.08, pierOrigin.z - 110),
-    ],
-    true,
-  );
+  const buildCruiseRoute = (origin: { x: number; z: number }, waterY: number) =>
+    new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(origin.x, waterY, origin.z - 28),
+        new THREE.Vector3(origin.x + 120, waterY, origin.z - 85),
+        new THREE.Vector3(origin.x + 210, waterY, origin.z - 190),
+        new THREE.Vector3(origin.x + 90, waterY, origin.z - 270),
+        new THREE.Vector3(origin.x - 90, waterY, origin.z - 230),
+        new THREE.Vector3(origin.x - 130, waterY, origin.z - 110),
+      ],
+      true,
+    );
+  let cruiseRoute = buildCruiseRoute(pierOrigin, 0.08);
+  let activeCruiseWaterY = 0.08;
+  let activeBungeeOrigin = { x: bungeeOrigin.x, z: bungeeOrigin.z };
+  let activeBungeeBaseY = bY;
+  let activeCableOrigin = { x: mountainOrigin.x, z: mountainOrigin.z };
+  let activeCableBaseY = mY;
 
   // 3f. 🎆 Real Expanding Radial Particle-Burst Fireworks (320 Instanced Glowing Sparks -> 1 Draw Call!)
   const fireworksGroup = new THREE.Group();
+  fireworksGroup.name = "scenic-fireworks";
   fireworksGroup.position.set(worldWindowOrigin.x, wY, worldWindowOrigin.z);
   fireworksGroup.visible = false;
   root.add(fireworksGroup);
+  const hengqinViewSocket = new THREE.Object3D();
+  const hengqinLakeY = groundHeightAt(hengqinLake.x, hengqinLake.z);
+  const hengqinViewY = groundHeightAt(hengqinLake.x, hengqinViewZ);
+  hengqinViewSocket.position.set(hengqinLake.x, hengqinViewY + 0.08, hengqinViewZ);
+  root.add(hengqinViewSocket);
+  let hengqinFireworks = false;
   const fwColors = [0xff2e63, 0xfacc15, 0x00f5ff, 0xc084fc, 0x4ade80, 0xfb923c];
   const FW_SHELLS = 10;
   const SPARKS_PER_SHELL = 32;
-  const sparkGeo = new THREE.SphereGeometry(0.24, 6, 4);
+  const sparkGeo = new THREE.SphereGeometry(0.56, 8, 6);
   const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const fwSparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, FW_SHELLS * SPARKS_PER_SHELL);
   const fwShells: { phase: number; bx: number; by: number; bz: number; color: THREE.Color; dirs: THREE.Vector3[] }[] = [];
@@ -1151,9 +1544,9 @@ export function createScenicAttractionsSystem(
     }
     fwShells.push({
       phase: i * 0.21,
-      bx: (i - 4.5) * 6.8,
-      by: 16 + (i % 3) * 6.0,
-      bz: -8 + (i % 2) * 8,
+      bx: (i - 4.5) * 9.5,
+      by: 36 + (i % 3) * 9.0,
+      bz: -16 + (i % 2) * 10,
       color: col,
       dirs,
     });
@@ -1173,77 +1566,89 @@ export function createScenicAttractionsSystem(
   const castleBlueMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.28, metalness: 0.45 });
   const castleGoldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xd97706, emissiveIntensity: 0.4, roughness: 0.22, metalness: 0.85 });
 
-  // Grand Castle Base & Multi-Spire Fairytale Turrets (28m tall)
-  const castleBase = new THREE.Mesh(new THREE.BoxGeometry(16, 8.5, 10), castleStoneMat);
-  castleBase.position.set(0, 4.25, -18);
-  const castleMid = new THREE.Mesh(new THREE.BoxGeometry(10.5, 9.5, 7.5), castleStoneMat);
-  castleMid.position.set(0, 12.2, -18);
-  disneyGroup.add(castleBase, castleMid);
-
-  const spireSpecs: [number, number, number, number, number, boolean][] = [
-    [0, 17, -18, 2.2, 11.5, true],
-    [-4.8, 12, -16, 1.5, 8.5, false],
-    [4.8, 12, -16, 1.5, 8.5, false],
-    [-7.6, 8.5, -14.5, 1.3, 6.8, true],
-    [7.6, 8.5, -14.5, 1.3, 6.8, true],
-    [-3.0, 16, -20.5, 1.2, 7.5, false],
-    [3.0, 16, -20.5, 1.2, 7.5, false],
-  ];
-  for (const [tx, ty, tz, rad, h, isBlue] of spireSpecs) {
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.82, rad, h, 10), castleStoneMat);
-    shaft.position.set(tx, ty, tz);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(rad * 1.15, h * 0.65, 10), isBlue ? castleBlueMat : castlePinkMat);
-    roof.position.set(tx, ty + h * 0.5 + h * 0.32, tz);
-    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), castleGoldMat);
-    finial.position.set(tx, ty + h * 0.5 + h * 0.68, tz);
-    disneyGroup.add(shaft, roof, finial);
-  }
-  const castleSignTex = makeTicketSignTex("香港迪士尼乐园 · 奇妙梦想城堡", "HONG KONG DISNEYLAND · 旋转木马 & 烟花大秀", "#1e1b4b", "#f472b6");
-  const castleBanner = new THREE.Mesh(new THREE.PlaneGeometry(9.5, 1.6), new THREE.MeshBasicMaterial({ map: castleSignTex }));
-  castleBanner.position.set(0, 8.8, -12.9);
-  disneyGroup.add(castleBanner);
-
-  // Spinning 3D Cinderella Carousel right in front of the Castle Plaza (at z = +4)
+  // The castle is rendered by the georeferenced landmark layer.
+  // Spinning 3D Cinderella Carousel at its mapped Fantasyland position
   const carouselRotor = new THREE.Group();
-  carouselRotor.position.set(0, 0, 4);
+  carouselRotor.position.set(0, 0, 0);
   disneyGroup.add(carouselRotor);
   const carPlatform = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.5, 0.45, 24), castleStoneMat);
   carPlatform.position.y = 0.22;
-  const carCenter = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 4.2, 14), castlePinkMat);
-  carCenter.position.y = 2.3;
+  const carCenter = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 5.4, 14), castlePinkMat);
+  carCenter.position.y = 2.95;
   const carCanopy = new THREE.Mesh(new THREE.ConeGeometry(5.6, 2.2, 16), castleBlueMat);
-  carCanopy.position.y = 5.4;
+  carCanopy.position.y = 6.75;
   const carTrim = new THREE.Mesh(new THREE.TorusGeometry(5.55, 0.14, 8, 28), castleGoldMat);
   carTrim.rotation.x = Math.PI / 2;
-  carTrim.position.y = 4.35;
+  carTrim.position.y = 5.65;
   carouselRotor.add(carPlatform, carCenter, carCanopy, carTrim);
+  if (physics) {
+    const collider = physics.world.createCollider(
+      physics.rapier.ColliderDesc.cylinder(2.1, 5.5)
+        .setTranslation(disneyOrigin.x, dY + 2.1, disneyOrigin.z + carouselRotor.position.z),
+    );
+    physics.markBuildingCollider(collider);
+  }
 
   const carouselHorses: THREE.Group[] = [];
-  const horseMat = new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.3, metalness: 0.12 });
-  const saddleMat = new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.4 });
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 4.1, 8), castleGoldMat);
-    pole.position.set(Math.cos(a) * 3.6, 2.35, Math.sin(a) * 3.6);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 5.4, 8), castleGoldMat);
+    pole.position.set(Math.cos(a) * 3.6, 2.95, Math.sin(a) * 3.6);
     carouselRotor.add(pole);
 
     const horse = new THREE.Group();
     horse.position.set(Math.cos(a) * 3.6, 1.45, Math.sin(a) * 3.6);
     horse.rotation.y = -a;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.5, 1.25), horseMat);
-    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.6, 0.35), horseMat);
-    neck.position.set(0, 0.4, 0.45);
-    neck.rotation.x = 0.35;
-    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.55), saddleMat);
-    saddle.position.y = 0.28;
-    horse.add(body, neck, saddle);
     carouselRotor.add(horse);
     carouselHorses.push(horse);
+  }
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/vehicles/gba-royal-carousel-horse.glb?v=1",
+      (gltf) => {
+        for (const hGroup of carouselHorses) {
+          const clone = gltf.scene.clone(true);
+          clone.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              child.castShadow = true;
+              child.receiveShadow = true;
+            }
+          });
+          hGroup.add(clone);
+        }
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-royal-carousel-horse.glb:", err),
+    );
   }
   // Rigid SeatSocket on Carousel Horse #0 -> ZERO stutter when riding the Disneyland Carousel!
   const disneySeatSocket = new THREE.Object3D();
   disneySeatSocket.name = "disney-carousel-socket";
-  disneySeatSocket.position.set(0, 0.25, 0);
+  disneySeatSocket.position.set(0, 0.34, 0);
+
+  // Animated 3D Sculpted Golden Castle Parade Float gliding along Main Street USA promenade!
+  const paradeFloat = new THREE.Group();
+  let floatCrown: THREE.Object3D = new THREE.Object3D();
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/vehicles/gba-parade-float.glb?v=1",
+      (gltf) => {
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+        const crown = gltf.scene.getObjectByName("BowCrownStar");
+        if (crown) floatCrown = crown;
+        paradeFloat.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-parade-float.glb:", err),
+    );
+  }
+  paradeFloat.position.set(-9.5, 0, 22);
+  disneyGroup.add(paradeFloat);
   carouselHorses[0]!.add(disneySeatSocket);
 
   // -------------------------------------------------------------------------
@@ -1252,6 +1657,18 @@ export function createScenicAttractionsSystem(
   const fishingGroup = new THREE.Group();
   fishingGroup.visible = false;
   scene.add(fishingGroup);
+  // Timber waterfront fishing dock deck & pilings so the angler stands cleanly on a boardwalk pier!
+  const dockWoodMat = new THREE.MeshStandardMaterial({ color: 0x8d5b34, roughness: 0.72 });
+  const fishingDock = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 2.6), dockWoodMat);
+  fishingDock.position.set(0, 0.02, 0.1);
+  fishingGroup.add(fishingDock);
+  for (const dx of [-1.1, 1.1]) {
+    for (const dz of [-1.0, 1.2]) {
+      const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.10, 1.2, 8), dockWoodMat);
+      piling.position.set(dx, -0.55, dz);
+      fishingGroup.add(piling);
+    }
+  }
   const rodMesh = new THREE.Mesh(
     new THREE.CylinderGeometry(0.012, 0.028, 2.8, 8),
     new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.6, roughness: 0.3 }),
@@ -1263,7 +1680,24 @@ export function createScenicAttractionsSystem(
     new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.6, roughness: 0.25 }),
   );
   bobberMesh.position.set(0.32, 0.15, 4.4);
-  fishingGroup.add(rodMesh, bobberMesh);
+  // 3D Sculpted Leaping Fish + Expanding Water Splash Ring on successful catch!
+  const leapingFish = new THREE.Group();
+  leapingFish.visible = false;
+  const fishBodyMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.65, roughness: 0.22 });
+  const fishBody = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), fishBodyMat);
+  fishBody.scale.set(0.55, 0.72, 1.85);
+  const fishTail = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.32, 4), fishBodyMat);
+  fishTail.rotation.x = Math.PI / 2;
+  fishTail.position.z = -0.45;
+  leapingFish.add(fishBody, fishTail);
+  const fishSplashRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.25, 0.75, 20),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  fishSplashRing.rotation.x = -Math.PI / 2;
+  fishSplashRing.position.set(0.32, 0.12, 4.4);
+  fishingGroup.add(rodMesh, bobberMesh, leapingFish, fishSplashRing);
+  let fishLeapT = -1;
 
   const swimRippleGroup = new THREE.Group();
   swimRippleGroup.visible = false;
@@ -1292,9 +1726,19 @@ export function createScenicAttractionsSystem(
   let pendingInteriorName: string | null = null;
   let lastActorWithTicket: THREE.Object3D | null = null;
   let coasterT = 0;
+  let coasterVelMps = 6.0;
   let coasterSpeedKmh = 0;
+  const _tmpUp = new THREE.Vector3(0, 1, 0);
+  const _tmpWp = new THREE.Vector3();
   let cruiseT = 0;
-  let cruiseSpeedKnots = 18;
+  let cruiseSpeedKnots = 0;
+  let cruisePhase: CruiseVoyagePhase = "boarding";
+  let cruisePhaseTimer = 0;
+  let cruiseAnchorDepth = 1.0; // 1 = anchor down in water, 0 = stowed in bow hawsepipe
+  let cruiseMidAnchorDone = false;
+  let cruiseDeckView: "deck" | "cabin" = "deck";
+  let cruiseNightLights = false;
+  let cruisePendingSkyHour: number | null = null;
   let ferrisAngle = 0;
   let hikeT = 0;
   let hikePeakName = "梧桐山 · 鹏城第一峰";
@@ -1309,10 +1753,20 @@ export function createScenicAttractionsSystem(
   let bungeeClock = 0;
   let bungeeSpeedKmh = 0;
   let bungeeDoneAnnounced = false;
+  let bungeeState: "ready" | "jumping" | "done" = "ready";
   let cableT = 0;
   let preRideReturnPos: { x: number; z: number } | null = null;
   let fishingPhase: FishingPhase = "idle";
   let fishingTimer = 0;
+  let fishCaughtCount = 0;
+  let rideElapsedSec = 0;
+  let rideSpeedScale = 1.0;
+  let swimDistanceM = 0;
+  let lastSwimPos: { x: number; z: number } | null = null;
+  let swimActivity: "swim" | "sunbathe" = "swim";
+  let swimStroke: "freestyle" | "breaststroke" | "backstroke" = "freestyle";
+  let activeSwimOrigin: { x: number; z: number } = { x: pierOrigin.x, z: pierOrigin.z };
+  let activeSwimIsPool = false;
   let activeLifeAction: FreeLifeActionId | null = null;
   let lifeActionTimer = 0;
   let tipsyLevel = 0;
@@ -1386,28 +1840,73 @@ export function createScenicAttractionsSystem(
     lastActorWithTicket = actorGroup;
   };
 
+  const PLAZA_SPOT_ID: Record<ScenicTicketPlaza["id"], string> = {
+    ferris: "sz_bay_glory",
+    coaster: "sz_happy_valley",
+    wow: "sz_world_outdoor",
+    disney: "hk_disneyland",
+    hengqin: "zh_chimelong_fireworks",
+    "ocean-park": "hk_ocean_park",
+    "chimelong-paradise": "gz_chimelong_coaster",
+    "zhuhai-parrot": "zh_chimelong",
+    shunde: "fs_shunde_eye",
+    xingzhong: "zs_qijiang_ferris",
+    canton: "gz_canton_tower",
+    "macau-sky": "mo_tower",
+  };
+
   return {
+    ticketBoothBounds,
+    stationDeckBounds,
+    nearestTicketBooth(x, z, maxDist = 5.4) {
+      let best: { plazaId: string; spotId: string; dist: number } | null = null;
+      for (const plaza of ticketPlazas) {
+        const win = scenicPlazaPoint(plaza.group, -4.8, 16.5);
+        const dist = Math.hypot(win.x - x, win.z - z);
+        if (dist <= maxDist && (!best || dist < best.dist)) {
+          best = { plazaId: plaza.id, spotId: PLAZA_SPOT_ID[plaza.id], dist };
+        }
+      }
+      return best;
+    },
     update(dt, playerPos, actorGroup, visible, hikeInput) {
       root.visible = visible;
       elapsed += dt;
 
       // Every attraction sits permanently at its real-world GPS location and renders naturally
       // whenever the player approaches that real location (never hidden, never fabricated elsewhere!):
-      coasterGroup.visible =
-        rideMode === "coaster" || Math.hypot(coasterOrigin.x - playerPos.x, coasterOrigin.z - playerPos.z) < 480;
-      ferrisGroup.visible =
-        rideMode === "ferris" ||
-        (entryPhase !== "none" && activePlaza.id === "ferris") ||
-        Math.hypot(ferrisOrigin.x - playerPos.x, ferrisOrigin.z - playerPos.z) < 480;
-      for (const plaza of [ferrisPlaza, wowPlaza]) {
-        const near = Math.hypot(plaza.group.position.x - playerPos.x, plaza.group.position.z - playerPos.z) < 240;
+      for (const coaster of coasters) {
+        const distC = Math.hypot(coaster.origin.x - playerPos.x, coaster.origin.z - playerPos.z);
+        coaster.coasterGroup.visible =
+          (coaster === activeCoaster && (rideMode === "coaster" || (entryPhase !== "none" && entryTargetMode === "coaster"))) ||
+          distC < 380;
+        if (coaster === shenzhenCoaster && coaster.coasterGroup.visible && typeof document !== "undefined" &&
+            typeof document.baseURI === "string") loadHappyValleyStation();
+        // Cull coaster co-rider SkinnedMesh when browsing from afar (keeps Happy Valley ticket plaza 60+ FPS!)
+        for (const cr of coaster.coasterCoRiderActors) {
+          cr.group.visible = (coaster === activeCoaster && rideMode === "coaster") || distC < 55;
+        }
+      }
+      for (const wheel of ferrisWheels) {
+        wheel.ferrisGroup.visible =
+          (wheel === activeFerris && (rideMode === "ferris" || (entryPhase !== "none" && entryTargetMode === "ferris"))) ||
+          Math.hypot(wheel.origin.x - playerPos.x, wheel.origin.z - playerPos.z) < 480;
+      }
+      for (const plaza of ticketPlazas) {
+        const distP = Math.hypot(plaza.group.position.x - playerPos.x, plaza.group.position.z - playerPos.z);
+        const near = distP < 180;
         const liveEntry = entryPhase !== "none" && plaza === activePlaza;
-        const wowLive = plaza.id === "wow" && (rideMode === "fireworks" || rideMode === "world_plaza" || rideMode === "world_theater");
-        // Hide ground ticket plaza + clerk/tourist while already riding high up in the Ferris Wheel gondola (saves ~40 DC!)
-        plaza.group.visible = (near || liveEntry || wowLive) && !(plaza.id === "ferris" && rideMode === "ferris");
+        const wowLive = plaza.id === "wow" && ((rideMode === "fireworks" && !hengqinFireworks) || rideMode === "world_plaza" || rideMode === "world_theater");
+        // Hide ground ticket plaza + clerk/tourist while riding Ferris Wheel or Roller Coaster (saves ~40 DC!)
+        plaza.group.visible = (near || liveEntry || wowLive) && !(plaza === activePlaza && (rideMode === "ferris" || rideMode === "coaster"));
         if (!plaza.group.visible) continue;
-        plaza.clerk?.setState("idle");
-        plaza.clerk?.update(dt);
+        if (plaza.clerk) {
+          plaza.clerk.group.visible = liveEntry || distP < 42;
+          if (plaza.clerk.group.visible) {
+            plaza.clerk.setState("idle");
+            plaza.clerk.update(dt);
+          }
+        }
         const qShift = liveEntry
           ? entryPhase === "queue"
             ? Math.min(1, entryTimer / 2.2)
@@ -1416,6 +1915,9 @@ export function createScenicAttractionsSystem(
               : 0
           : 0;
         for (const qt of plaza.tourists) {
+          // Only render queue tourist during active queue/entry (saves 15 SkinnedMesh draw calls at idle plazas!)
+          qt.actor.group.visible = liveEntry && entryPhase !== "none";
+          if (!qt.actor.group.visible) continue;
           qt.actor.group.position.set(qt.baseX, 0, qt.baseZ - qShift * 2.4);
           qt.actor.group.rotation.y = Math.PI;
           qt.actor.setState(liveEntry && entryPhase === "queue" ? "walk" : "idle");
@@ -1423,12 +1925,13 @@ export function createScenicAttractionsSystem(
         }
       }
       worldWindowGroup.visible =
-        rideMode === "fireworks" ||
+        (rideMode === "fireworks" && !hengqinFireworks) ||
         rideMode === "world_plaza" ||
         (entryPhase !== "none" && activePlaza.id === "wow") ||
         Math.hypot(worldWindowOrigin.x - playerPos.x, worldWindowOrigin.z - playerPos.z) < 480;
       const isLianhuaHike = rideMode === "hiking" && hikePeakName.includes("莲花山");
-      const isWutongRealHike = rideMode === "hiking" && !isLianhuaHike && realWutong.ready;
+      const isWutongRealHike = rideMode === "hiking" && hikePeakName.includes("梧桐山") && realWutong.ready;
+      const isRegionalHike = rideMode === "hiking" && !isLianhuaHike && !isWutongRealHike;
       realLianhua.group.visible =
         isLianhuaHike || Math.hypot(lianhuaOrigin.x - playerPos.x, lianhuaOrigin.z - playerPos.z) < 900;
       if (realLianhua.group.visible) {
@@ -1439,23 +1942,36 @@ export function createScenicAttractionsSystem(
       if (realWutong.group.visible) {
         realWutong.update(dt, elapsed, isWutongRealHike ? hikeT : 0, isWutongRealHike);
       }
-      mountainGroup.visible =
-        rideMode === "cable_car" ||
-        (rideMode === "hiking" && !isLianhuaHike && !realWutong.ready);
+      mountainGroup.visible = rideMode === "cable_car" || isRegionalHike;
+      buddhaSummitGroup.visible =
+        mountainGroup.visible && (hikePeakName.includes("大佛") || hikePeakName.includes("昂坪"));
       bungeeTowerGroup.visible =
-        rideMode === "bungee" || Math.hypot(bungeeOrigin.x - playerPos.x, bungeeOrigin.z - playerPos.z) < 480;
+        rideMode === "bungee" || Math.hypot(activeBungeeOrigin.x - playerPos.x, activeBungeeOrigin.z - playerPos.z) < 480;
       cruiseGroup.visible =
         rideMode === "cruise" || Math.hypot(cruiseGroup.position.x - playerPos.x, cruiseGroup.position.z - playerPos.z) < 520;
       disneyGroup.visible =
-        rideMode === "disneyland" || Math.hypot(disneyOrigin.x - playerPos.x, disneyOrigin.z - playerPos.z) < 520;
+        rideMode === "disneyland" || (entryPhase !== "none" && activePlaza === disneyPlaza) || Math.hypot(disneyOrigin.x - playerPos.x, disneyOrigin.z - playerPos.z) < 520;
       if (disneyGroup.visible) {
-        carouselRotor.rotation.y += dt * 0.55;
+        carouselRotor.rotation.y += dt * 0.55 * (rideMode === "disneyland" ? rideSpeedScale : 1);
         for (let hi = 0; hi < carouselHorses.length; hi++) {
           carouselHorses[hi]!.position.y = 1.45 + Math.sin(elapsed * 2.6 + hi * 0.85) * 0.24;
         }
+        // Glide the Golden Parade Float smoothly along Main Street USA promenade
+        const pPhase = (elapsed * 0.045) % 1;
+        const pZ = 48 - pPhase * 52;
+        paradeFloat.position.set(-8.8 + Math.sin(elapsed * 0.6) * 0.4, 0, pZ);
+        paradeFloat.rotation.y = Math.PI;
+        floatCrown.rotation.z = elapsed * 1.4;
       }
-      fireworksGroup.visible = rideMode === "fireworks";
+      fireworksGroup.visible = rideMode === "fireworks" || rideMode === "disneyland";
       if (fireworksGroup.visible) {
+        if (rideMode === "disneyland") {
+          fireworksGroup.position.set(disneyOrigin.x, dY + 14, disneyOrigin.z - 22);
+        } else if (hengqinFireworks) {
+          fireworksGroup.position.set(hengqinLake.x, hengqinLakeY, hengqinLake.z);
+        } else {
+          fireworksGroup.position.set(worldWindowOrigin.x, wY, worldWindowOrigin.z);
+        }
         let idx = 0;
         for (let si = 0; si < fwShells.length; si++) {
           const sh = fwShells[si]!;
@@ -1489,16 +2005,45 @@ export function createScenicAttractionsSystem(
         fwSparkInst.instanceMatrix.needsUpdate = true;
       }
 
-      // Animate Roller Coaster continuously (true gravity physics + Frenet-frame banked turns + wind speed streaks!)
-      const curPt = coasterCurve.getPointAt(coasterT % 1);
-      const gravitySpeed = THREE.MathUtils.clamp(0.032 + (35.0 - curPt.y) * 0.0032, 0.028, 0.145);
-      coasterT = (coasterT + dt * gravitySpeed) % 1;
-      coasterSpeedKmh = Math.round(gravitySpeed * 820);
+      // Animate Roller Coaster continuously (TRUE kinetic-energy gravity physics: chain-lift -> crest hang-time -> 132km/h plunge -> brake run!)
+      const { coasterCurve, coasterCars } = activeCoaster;
+      const awaitingCoasterBoarding = entryPhase !== "none" && entryTargetMode === "coaster";
+      if (awaitingCoasterBoarding) {
+        coasterT = 0;
+        coasterVelMps = 5.4;
+        coasterSpeedKmh = 0;
+      } else {
+        const curT = coasterT % 1;
+        const curPt = coasterCurve.getPointAt(curT);
+        const curTan = coasterCurve.getTangentAt(curT);
+        const trackLenM = Math.max(260, coasterCurve.getLength());
+        const effDt = Math.min(0.05, dt) * (rideMode === "coaster" ? rideSpeedScale : 1);
+        if (curT < 0.24 && curTan.y > 0.10) {
+          // Mechanical chain-lift ascent (~19 km/h)
+          coasterVelMps += (5.4 - coasterVelMps) * Math.min(1, effDt * 4.0);
+        } else if (curT > 0.90) {
+          // Station magnetic brake run (~20 km/h)
+          coasterVelMps += (5.6 - coasterVelMps) * Math.min(1, effDt * 3.2);
+        } else {
+          // True slope gravity acceleration + aerodynamic drag + dramatic crest hang-time
+          const gAccel = -9.81 * 2.45 * curTan.y;
+          const aeroDrag = 0.0014 * coasterVelMps * coasterVelMps;
+          coasterVelMps = THREE.MathUtils.clamp(coasterVelMps + (gAccel - aeroDrag) * effDt, 4.6, 36.8);
+          if (curPt.y > 38 && Math.abs(curTan.y) < 0.14 && coasterVelMps > 6.5) {
+            coasterVelMps *= Math.max(0.82, 1 - effDt * 1.4);
+          }
+        }
+        coasterT = (coasterT + (coasterVelMps * effDt) / trackLenM) % 1;
+        coasterSpeedKmh = Math.round(coasterVelMps * 3.6);
+      }
 
-      if (coasterGroup.visible) {
-        const upVec = new THREE.Vector3(0, 1, 0);
+      for (const coaster of coasters) {
+        const { coasterGroup, coasterCurve, coasterCars, coasterCoRiderActors, windStreaksGroup, windStreakMeshes } = coaster;
+        if (!coasterGroup.visible) continue;
+        const phase = coaster === activeCoaster ? coasterT : 0;
+        const upVec = _tmpUp;
         for (let c = 0; c < coasterCars.length; c++) {
-          const ct = (coasterT - c * 0.0145 + 1) % 1;
+          const ct = (phase - c * 0.0145 + 1) % 1;
           const p = coasterCurve.getPointAt(ct);
           const tan = coasterCurve.getTangentAt(ct);
           const tanNext = coasterCurve.getTangentAt((ct + 0.012) % 1);
@@ -1508,14 +2053,14 @@ export function createScenicAttractionsSystem(
           const bankAngle = THREE.MathUtils.clamp(latTurn.dot(right) * 5.2, -0.52, 0.52);
           const car = coasterCars[c]!;
           car.position.copy(p);
-          car.lookAt(p.clone().add(tan));
+          car.lookAt(p.clone().add(tan).add(coasterGroup.position));
           car.rotateZ(-bankAngle);
         }
         for (const cr of coasterCoRiderActors) {
           cr.setState("sit");
           cr.update(dt);
         }
-        windStreaksGroup.visible = rideMode === "coaster" && coasterSpeedKmh > 62;
+        windStreaksGroup.visible = coaster === activeCoaster && rideMode === "coaster" && coasterSpeedKmh > 62;
         if (windStreaksGroup.visible) {
           for (const sm of windStreakMeshes) {
             sm.position.z -= dt * (18 + coasterSpeedKmh * 0.18);
@@ -1524,29 +2069,96 @@ export function createScenicAttractionsSystem(
         }
       }
 
-      // Animate 24m Luxury Cruise Ship along the Shenzhen Bay scenic loop + wave bobbing + radar + wake!
+      // Animate 32m Luxury Cruise Ship: Full Maritime Lifecycle (Boarding -> Weigh Anchor -> Sailing <-> Anchored -> Docking) + Night Lighting!
+      let cruisePhaseToast: string | undefined;
       if (cruiseGroup.visible) {
-        cruiseT = (cruiseT + dt * (rideMode === "cruise" ? 0.011 : 0.004)) % 1;
+        if (rideMode === "cruise") {
+          cruisePhaseTimer += dt;
+          if (cruisePhase === "boarding" && cruisePhaseTimer >= 2.2) {
+            cruisePhase = "weigh_anchor";
+            cruisePhaseTimer = 0;
+            cruisePhaseToast = "⚓ 汽笛长鸣！正在收起船首铁锚，豪华游轮离港起航！";
+          } else if (cruisePhase === "weigh_anchor" && cruisePhaseTimer >= 2.4) {
+            cruisePhase = "sailing";
+            cruisePhaseTimer = 0;
+            cruisePhaseToast = "🚢 已完全起锚！游轮加速至 18 节进入海湾全景航线！";
+          } else if (cruisePhase === "sailing" && !cruiseMidAnchorDone && cruiseT >= 0.45) {
+            cruiseMidAnchorDone = true;
+            cruisePhase = "anchored";
+            cruisePhaseTimer = 0;
+            cruisePhaseToast = "⚓ 已抵达海湾最佳观景位并抛锚停泊！可 360° 拍照或进舱内小憩，点「起锚航行」继续续航！";
+          }
+          const targetSpeed = cruisePhase === "sailing" ? 18 * rideSpeedScale : cruisePhase === "weigh_anchor" ? 7 * rideSpeedScale : 0;
+          cruiseSpeedKnots += (targetSpeed - cruiseSpeedKnots) * Math.min(1, dt * 2.2);
+          const speedRatio = Math.max(0, Math.min(1.5, cruiseSpeedKnots / 18));
+          cruiseT = (cruiseT + dt * 0.011 * speedRatio) % 1;
+
+          // Smoothly lower (1) or winch up (0) the 3D heavy steel bow anchor & chain
+          const targetAnchor = cruisePhase === "boarding" || cruisePhase === "anchored" || cruisePhase === "docking" ? 1.0 : 0.0;
+          cruiseAnchorDepth += (targetAnchor - cruiseAnchorDepth) * Math.min(1, dt * 1.8);
+          const chainLen = 0.25 + cruiseAnchorDepth * 2.4;
+          anchorChain.scale.set(1, chainLen, 1);
+          anchorChain.position.y = 1.95 - chainLen * 0.5;
+          anchorHead.position.y = 1.95 - chainLen;
+          const splashMat = anchorSplash.material as THREE.MeshBasicMaterial;
+          if (cruiseAnchorDepth > 0.35 && cruiseAnchorDepth < 0.98) {
+            splashMat.opacity = 0.65 * Math.sin(cruiseAnchorDepth * Math.PI);
+            anchorSplash.scale.setScalar(0.8 + cruiseAnchorDepth * 1.6);
+          } else {
+            splashMat.opacity = cruiseAnchorDepth >= 0.98 ? 0.22 + Math.sin(elapsed * 2.2) * 0.08 : 0;
+            anchorSplash.scale.setScalar(1.3 + Math.sin(elapsed * 2.2) * 0.15);
+          }
+          wakeL.visible = speedRatio > 0.12;
+          wakeR.visible = speedRatio > 0.12;
+          (wakeL.material as THREE.MeshBasicMaterial).opacity = Math.min(0.55, speedRatio * 0.45);
+        } else {
+          cruiseT = (cruiseT + dt * 0.004) % 1;
+          cruiseSpeedKnots = 12;
+          wakeL.visible = true;
+          wakeR.visible = true;
+        }
+
         const cp = cruiseRoute.getPointAt(cruiseT);
         const cTan = cruiseRoute.getTangentAt(cruiseT);
         const heave = Math.sin(elapsed * 1.45) * 0.16;
         const roll = Math.sin(elapsed * 1.1) * 0.028;
         const pitch = Math.cos(elapsed * 0.9) * 0.016;
-        cruiseGroup.position.set(cp.x, 0.08 + heave, cp.z);
+        cruiseGroup.position.set(cp.x, activeCruiseWaterY + heave, cp.z);
         cruiseGroup.rotation.set(pitch, Math.atan2(cTan.x, cTan.z), roll);
         radarBar.rotation.y += dt * 2.4;
         wakeL.scale.y = 0.92 + Math.sin(elapsed * 4.5) * 0.1;
         wakeR.scale.y = 0.92 + Math.cos(elapsed * 4.5) * 0.1;
-        for (const pax of cruisePassengerActors) {
-          pax.setState("idle");
-          pax.update(dt);
+
+        // Night lighting package & interior cabin warm glow + fluttering nautical pennant
+        cruiseNightGroup.visible = cruiseNightLights;
+        cabinPointLight.intensity = cruiseNightLights ? 3.4 : 1.0;
+        deckWarmLight.intensity = cruiseNightLights ? 2.8 : 0;
+        if (cruiseNightLights) {
+          searchlightBeam.rotation.y = Math.sin(elapsed * 0.65) * 0.32;
         }
+        if (pennantFlag) {
+          pennantFlag.rotation.y = Math.sin(elapsed * (3.5 + cruiseSpeedKnots * 0.25)) * 0.18;
+        }
+
+        // Dynamic FPS optimization: only update passenger skeletal bones when actively riding or within 110m
+        if (rideMode === "cruise" || Math.hypot(cruiseGroup.position.x - playerPos.x, cruiseGroup.position.z - playerPos.z) < 110) {
+          for (const pax of cruisePassengerActors) {
+            pax.setState("idle");
+            pax.update(dt);
+          }
+        }
+      } else {
+        cabinPointLight.intensity = 0;
+        deckWarmLight.intensity = 0;
       }
 
       // Animate Ferris Wheel continuously + self-leveling glass gondolas + Bay Glory RGB night light show
-      ferrisAngle = (ferrisAngle + dt * 0.14) % (Math.PI * 2);
-      wheelRotor.rotation.z = ferrisAngle;
-      if (ferrisGroup.visible) {
+      const ferrisBoarding = entryPhase !== "none" && entryTargetMode === "ferris";
+      ferrisAngle = ferrisBoarding ? -Math.PI / 2 : (ferrisAngle + dt * 0.14 * (rideMode === "ferris" ? rideSpeedScale : 1)) % (Math.PI * 2);
+      for (const wheel of ferrisWheels) {
+        const { ferrisGroup, wheelRotor, ferrisCabins, ferrisCompanionActors, neonRingMat, innerNeonMat, hubGlowMat } = wheel;
+        if (!ferrisGroup.visible) continue;
+        wheelRotor.rotation.z = wheel === activeFerris ? ferrisAngle : -Math.PI / 2;
         // Smooth Shenzhen Bay Glory color-wave light show (cyan -> royal blue -> magenta -> sunset gold)
         const hueA = (0.54 + Math.sin(elapsed * 0.28) * 0.14 + 1) % 1;
         const hueB = (0.86 + Math.cos(elapsed * 0.24) * 0.12 + 1) % 1;
@@ -1558,39 +2170,51 @@ export function createScenicAttractionsSystem(
         innerNeonMat.emissiveIntensity = 1.65 + Math.cos(elapsed * 2.0) * 0.32;
         hubGlowMat.emissiveIntensity = 2.0 + Math.sin(elapsed * 3.0) * 0.45;
         for (const cabin of ferrisCabins) {
-          cabin.rotation.z = -ferrisAngle;
+          cabin.rotation.z = -wheelRotor.rotation.z;
         }
-        for (const comp of ferrisCompanionActors) {
-          comp.setState("sit");
-          comp.update(dt);
+        // Dynamic FPS optimization: skip Ferris companion skeletal bone updates when not actively riding and > 110m away
+        const animateFerrisComp = rideMode === "ferris" && wheel === activeFerris;
+        if (animateFerrisComp) {
+          for (const comp of ferrisCompanionActors) {
+            comp.setState("sit");
+            comp.update(dt);
+          }
         }
       }
 
       let overridePlayerPos: { x: number; y: number; z: number; yaw: number } | undefined;
-      let toast: string | undefined;
+      let toast: string | undefined = cruisePhaseToast;
       let setSkyHour: number | undefined;
+      if (rideMode === "cruise" && cruisePendingSkyHour !== null) {
+        setSkyHour = cruisePendingSkyHour;
+        cruisePendingSkyHour = null;
+      }
 
       let hikingMoving = false;
+      if (rideMode !== "none") {
+        rideElapsedSec += dt;
+      } else {
+        rideElapsedSec = 0;
+      }
       if (rideMode === "coaster") {
         const frontCar = coasterCars[0]!;
-        const wp = new THREE.Vector3();
-        frontCar.getWorldPosition(wp);
+        frontCar.getWorldPosition(_tmpWp);
         const tan = coasterCurve.getTangentAt(coasterT % 1);
         const yaw = Math.atan2(tan.x, tan.z);
         // Seat rider cleanly inside the elevated open cockpit (never clipping through floor/track)
-        overridePlayerPos = { x: wp.x, y: wp.y + 1.42, z: wp.z, yaw };
+        overridePlayerPos = { x: _tmpWp.x, y: _tmpWp.y + 1.42, z: _tmpWp.z, yaw };
       } else if (rideMode === "ferris") {
-        const cabin = ferrisCabins[0]!;
-        const wp = new THREE.Vector3();
-        cabin.getWorldPosition(wp);
+        const cabin = activeFerris.ferrisCabins[0]!;
+        cabin.getWorldPosition(_tmpWp);
         // Seat the player cleanly on the front panoramic bench inside the 4-person glass gondola!
-        overridePlayerPos = { x: wp.x, y: wp.y - 2.35, z: wp.z + 0.72, yaw: Math.PI };
+        overridePlayerPos = { x: _tmpWp.x, y: _tmpWp.y - 2.35, z: _tmpWp.z + 0.72, yaw: Math.PI };
       } else if (rideMode === "hiking") {
         const useLianhua = hikePeakName.includes("莲花山");
-        const activeMtn = useLianhua ? realLianhua : realWutong.ready ? realWutong : null;
-        const activeCurve = useLianhua ? realLianhua.trailCurve : realWutong.ready ? realWutong.trailCurve : mountainTrail;
-        const activeOrigin = useLianhua ? lianhuaOrigin : mountainOrigin;
-        const activeBaseY = useLianhua ? lianhuaY : realWutong.ready ? wutongY : mY;
+        const useRealWutong = hikePeakName.includes("梧桐山") && realWutong.ready;
+        const activeMtn = useLianhua ? realLianhua : useRealWutong ? realWutong : null;
+        const activeCurve = useLianhua ? realLianhua.trailCurve : useRealWutong ? realWutong.trailCurve : mountainTrail;
+        const activeOrigin = useLianhua ? lianhuaOrigin : useRealWutong ? mountainOrigin : activeCableOrigin;
+        const activeBaseY = useLianhua ? lianhuaY : useRealWutong ? wutongY : activeCableBaseY;
 
         // Pressing WASD seamlessly switches into TRUE FREE-ROAM WASD hiking & rock scrambling!
         const hasStick = hikeInput && Math.hypot(hikeInput.moveX, hikeInput.moveZ) > 0.12;
@@ -1665,12 +2289,16 @@ export function createScenicAttractionsSystem(
           }
         }
       } else if (rideMode === "cable_car") {
-        cableT = Math.min(1, cableT + dt * 0.16);
+        // Realistic cableway smooth station departure/arrival ramp + mountain breeze pendulum sway
+        const stationEase = 0.42 + 0.58 * Math.sin(Math.min(1, Math.max(0.04, cableT)) * Math.PI);
+        cableT = Math.min(1, cableT + dt * 0.16 * stationEase * rideSpeedScale);
         const cp = cableCurve.getPointAt(cableT);
         cableCabin.position.copy(cp);
-        const wx = mountainOrigin.x + cp.x;
-        const wy = mY + cp.y + 0.4;
-        const wz = mountainOrigin.z + cp.z;
+        cableCabin.rotation.z = Math.sin(elapsed * 1.35) * 0.045 * (0.4 + stationEase * 0.6);
+        cableCabin.rotation.x = Math.cos(elapsed * 0.95) * 0.028 * stationEase;
+        const wx = activeCableOrigin.x + cp.x;
+        const wy = activeCableBaseY + cp.y + 0.4;
+        const wz = activeCableOrigin.z + cp.z;
         overridePlayerPos = { x: wx, y: wy, z: wz, yaw: Math.PI };
         if (cableT >= 1 && !hikeSummitAnnounced) {
           hikeSummitAnnounced = true;
@@ -1680,36 +2308,37 @@ export function createScenicAttractionsSystem(
             : `🚠 高山索道已抵达「${hikePeakName}」鹰嘴岩观景台！金色晨曦尽收眼底！`;
         }
       } else if (rideMode === "bungee") {
-        bungeeClock += dt;
-        const bx = bungeeOrigin.x;
-        const bz = bungeeOrigin.z + 7.2;
-        let by = 62.5;
-        if (bungeeClock < 2.2) {
-          // Suspense pause on 62m sky ledge
-          by = 62.5;
+        const bx = activeBungeeOrigin.x;
+        const bz = activeBungeeOrigin.z + 7.2;
+        let by = 63.15;
+        if (bungeeState === "ready") {
+          // Player stands on top of the 62m jump ledge until they click「纵身一跃」or press Space!
+          by = 63.15;
           bungeeSpeedKmh = 0;
         } else {
-          // Thrilling damped elastic bungee freefall & rebound!
-          const t = bungeeClock - 2.2;
-          const prevY = 14 + 48.5 * Math.exp(-0.48 * Math.max(0, t - dt)) * Math.cos(2.6 * Math.max(0, t - dt));
-          by = Math.max(6, 14 + 48.5 * Math.exp(-0.48 * t) * Math.cos(2.6 * t));
-          bungeeSpeedKmh = Math.min(132, Math.round(Math.abs((by - prevY) / Math.max(0.001, dt)) * 3.6));
-          if (t > 4.2 && !bungeeDoneAnnounced) {
+          // Thrilling damped elastic bungee freefall & 3 skyward rebounds!
+          bungeeClock += dt;
+          const t = bungeeClock;
+          const prevY = 14 + 49.15 * Math.exp(-0.46 * Math.max(0, t - dt)) * Math.cos(2.65 * Math.max(0, t - dt));
+          by = Math.max(6, 14 + 49.15 * Math.exp(-0.46 * t) * Math.cos(2.65 * t));
+          bungeeSpeedKmh = Math.min(138, Math.round(Math.abs((by - prevY) / Math.max(0.001, dt)) * 3.6));
+          if (t > 4.4 && !bungeeDoneAnnounced) {
             bungeeDoneAnnounced = true;
-            toast = `🏅 挑战成功！已解锁「${hikePeakName}」极限高空勇敢者电子证书！`;
+            bungeeState = "done";
+            toast = `🏅 挑战成功！最高时速突破 130+ km/h，已解锁「${hikePeakName}」勇敢者证书！可点「再跳一次」或「结束挑战」`;
           }
         }
-        // Physically stretch the orange elastic bungee cord from ledge anchor (62.2m) down to player's harness (by)
-        const cordLen = Math.max(0.2, 62.2 - by);
+        // Physically stretch & thin the orange elastic bungee cord from gantry anchor (64.5m) down to player's harness (by)
+        const cordLen = Math.max(0.2, 64.5 - by);
+        const cordThin = Math.max(0.65, 1.0 - (cordLen / 65) * 0.32);
         bungeeCordMesh.visible = true;
         bungeeCordMesh.position.set(0, by + cordLen * 0.5, 7.2);
-        bungeeCordMesh.scale.set(1, cordLen, 1);
-        overridePlayerPos = { x: bx, y: bY + by, z: bz, yaw: 0 };
+        bungeeCordMesh.scale.set(cordThin, cordLen, cordThin);
+        overridePlayerPos = { x: bx, y: activeBungeeBaseY + by, z: bz, yaw: 0 };
       } else if (rideMode === "cruise") {
         bungeeCordMesh.visible = false;
-        const wp = new THREE.Vector3();
-        cruiseSeatSocket.getWorldPosition(wp);
-        overridePlayerPos = { x: wp.x, y: wp.y, z: wp.z, yaw: cruiseGroup.rotation.y };
+        (cruiseDeckView === "cabin" ? cruiseCabinSocket : cruiseSeatSocket).getWorldPosition(_tmpWp);
+        overridePlayerPos = { x: _tmpWp.x, y: _tmpWp.y, z: _tmpWp.z, yaw: cruiseGroup.rotation.y };
       } else if (rideMode === "fireworks") {
         bungeeCordMesh.visible = false;
         // Standing in front of Window of the World watching 3D fireworks show
@@ -1720,15 +2349,70 @@ export function createScenicAttractionsSystem(
       } else if (rideMode === "swimming") {
         swimRippleGroup.visible = true;
         const gy = groundHeightAt(playerPos.x, playerPos.z);
-        swimRippleGroup.position.set(playerPos.x, gy + 0.15, playerPos.z);
-        for (let i = 0; i < rippleRings.length; i++) {
-          const ph = (elapsed * 0.9 + i * 0.5) % 1;
-          const ring = rippleRings[i]!;
-          ring.scale.setScalar(0.7 + ph * 2.2);
-          (ring.material as THREE.MeshBasicMaterial).opacity = (1 - ph) * 0.65;
+        swimRippleGroup.position.set(playerPos.x, gy + (swimActivity === "sunbathe" ? 0.25 : 0.15), playerPos.z);
+        if (swimActivity === "swim") {
+          if (lastSwimPos) {
+            const stepD = Math.hypot(playerPos.x - lastSwimPos.x, playerPos.z - lastSwimPos.z);
+            if (stepD < 12) swimDistanceM += stepD;
+          }
+          lastSwimPos = { x: playerPos.x, z: playerPos.z };
+          const strokeRate = swimStroke === "freestyle" ? 1.25 : swimStroke === "breaststroke" ? 0.85 : 0.65;
+          for (let i = 0; i < rippleRings.length; i++) {
+            const ph = (elapsed * strokeRate + i * 0.5) % 1;
+            const ring = rippleRings[i]!;
+            ring.scale.setScalar(0.7 + ph * 2.2);
+            const mat = ring.material as THREE.MeshBasicMaterial;
+            mat.color.setHex(0x7dd3fc);
+            mat.opacity = (1 - ph) * 0.72;
+          }
+          if (actorGroup) {
+            const targetPitch = swimStroke === "backstroke" ? -0.62 : 0.68;
+            actorGroup.rotation.x = targetPitch + Math.sin(elapsed * strokeRate * 4.2) * 0.08;
+          }
+        } else {
+          lastSwimPos = null;
+          // Warm golden sunbathing sunlight halo on the resort lounger
+          for (let i = 0; i < rippleRings.length; i++) {
+            const ph = (elapsed * 0.45 + i * 0.5) % 1;
+            const ring = rippleRings[i]!;
+            ring.scale.setScalar(0.9 + ph * 1.4);
+            const mat = ring.material as THREE.MeshBasicMaterial;
+            mat.color.setHex(0xfde047);
+            mat.opacity = (1 - ph) * 0.48;
+          }
+          if (actorGroup) {
+            actorGroup.rotation.x = -0.82;
+          }
         }
       } else {
+        if (swimRippleGroup.visible && actorGroup) {
+          actorGroup.rotation.x = 0;
+        }
         swimRippleGroup.visible = false;
+        lastSwimPos = null;
+      }
+
+      // Animate 3D leaping fish arc & expanding splash ring when a catch is reeled in!
+      if (fishLeapT >= 0) {
+        fishLeapT += dt * 1.45;
+        if (fishLeapT >= 1) {
+          fishLeapT = -1;
+          leapingFish.visible = false;
+          (fishSplashRing.material as THREE.MeshBasicMaterial).opacity = 0;
+        } else {
+          leapingFish.visible = true;
+          const arcY = 0.2 + Math.sin(fishLeapT * Math.PI) * 2.4;
+          const arcZ = 4.4 - fishLeapT * 3.1;
+          leapingFish.position.set(0.32, arcY, arcZ);
+          leapingFish.rotation.set(-Math.cos(fishLeapT * Math.PI) * 0.85, Math.sin(elapsed * 22) * 0.25, 0);
+          fishSplashRing.scale.setScalar(0.8 + fishLeapT * 2.6);
+          (fishSplashRing.material as THREE.MeshBasicMaterial).opacity = (1 - fishLeapT) * 0.75;
+        }
+      }
+      // Bend fishing rod dynamically when biting or reeling!
+      if (fishingGroup.visible) {
+        const targetRodPitch = fishingPhase === "bite" ? Math.PI * 0.44 + Math.sin(elapsed * 26) * 0.05 : fishLeapT >= 0 ? Math.PI * 0.18 : Math.PI * 0.34;
+        rodMesh.rotation.x += (targetRodPitch - rodMesh.rotation.x) * Math.min(1, dt * 12);
       }
 
       // Fishing bite timer
@@ -1798,7 +2482,7 @@ export function createScenicAttractionsSystem(
             queueAheadCount = heldTicket?.useVip ? 0 : 3;
             toast = heldTicket?.useVip
               ? "⚡ VIP 优速通道免排队！请手持实体门票前往自动验票闸机…"
-              : "🚶 正在蛇形护栏排队通道跟队前进（前方 3 位游客）…";
+              : "🚶 正在沿护栏排队通道前进（前方 3 位游客）…";
           }
         } else if (entryPhase === "queue") {
           const queueDur = heldTicket?.useVip ? 0.9 : 2.5;
@@ -1821,6 +2505,41 @@ export function createScenicAttractionsSystem(
             turnstileVerifyAnnounced = false;
             toast = "📡 抵达自动验票闸机 · 正在扫描手中门票二维码…";
           }
+        } else if (entryPhase === "boarding") {
+          const p = Math.min(1, entryTimer / (entryTargetMode === "disneyland" ? 2.5 : 4.5));
+          if (entryTargetMode === "ferris") {
+            const { x, z: wheelZ } = activeFerris.origin;
+            const exit = at(0, 5.8);
+            const z = THREE.MathUtils.lerp(exit.z, wheelZ + 2.5, p);
+            overridePlayerPos = { x, y: groundHeightAt(x, z) + 0.85, z, yaw: Math.PI };
+            if (p >= 1) {
+              entryPhase = "none";
+              rideMode = "ferris";
+              completedRideMode = "ferris";
+            }
+          } else if (entryTargetMode === "disneyland") {
+            const z = THREE.MathUtils.lerp(disneyPlazaZ + 5.8, disneyOrigin.z + 6.2, p);
+            overridePlayerPos = { x: disneyOrigin.x, y: groundHeightAt(disneyOrigin.x, z) + 0.85, z, yaw: Math.PI };
+            if (p >= 1) {
+              entryPhase = "none";
+              rideMode = "disneyland";
+              completedRideMode = "disneyland";
+            }
+          } else {
+            const { origin: coasterOrigin, cY, rampStartY, rampEnd, deckEdge, deckHeight, rampRun } = activeCoaster;
+            const gateExitZ = activePlaza.group.position.z + 5.8;
+            const stationZ = coasterOrigin.z + 24;
+            const z = THREE.MathUtils.lerp(gateExitZ, stationZ, p);
+            const localZ = z - coasterOrigin.z;
+            const y = localZ >= rampEnd ? groundHeightAt(coasterOrigin.x, z)
+              : cY + THREE.MathUtils.lerp(deckHeight, rampStartY, THREE.MathUtils.clamp((localZ - deckEdge) / rampRun, 0, 1));
+            overridePlayerPos = { x: coasterOrigin.x, y: y + 0.85, z, yaw: Math.PI };
+            if (p >= 1) {
+              entryPhase = "none";
+              rideMode = "coaster";
+              completedRideMode = "coaster";
+            }
+          }
         } else if (entryPhase === "turnstile") {
           const t = Math.min(1, entryTimer / 1.35);
           // 0..0.45s: pause at QR scanner lens while green laser scans; 0.45..1.0s: gate swings open & player steps through!
@@ -1842,7 +2561,7 @@ export function createScenicAttractionsSystem(
               toast = `✅ 滴！验票通过！【${heldTicket?.methodLabel ?? "门票"}】核销成功（${heldTicket?.verifyCode ?? ""}），闸机绿灯放行！`;
             }
             const walkT = (t - 0.45) / 0.55;
-            const inside = at(0, activePlaza.id === "wow" ? -32 : 5.8);
+            const inside = at(0, activePlaza.id === "wow" ? -32 : activePlaza.id === "hengqin" ? -13 : 5.8);
             overridePlayerPos = {
               x: THREE.MathUtils.lerp(gate.x, inside.x, walkT),
               y: entryY + 0.85,
@@ -1855,7 +2574,15 @@ export function createScenicAttractionsSystem(
             entryPhase = "none";
             entryTimer = 0;
             activePlaza.scanBeam.visible = false;
-            if (target === "world_theater") {
+            if (target === "coaster" || target === "disneyland") {
+              entryPhase = "boarding";
+              toast = target === "coaster" ? "🎢 已通过验票，沿坡道前往过山车站台。" : "🎠 已通过验票，请前往旋转木马登乘区。";
+            } else if (target === "ferris") {
+              entryPhase = "boarding";
+              toast = activeFerris === xingzhongWheel
+                ? "🎡 已通过验票，前往屋顶摩天轮登乘入口。"
+                : "🎡 已通过验票，前往摩天轮登乘点。";
+            } else if (target === "world_theater") {
               rideMode = "none";
               pendingInteriorName = heldTicket?.attractionName ?? "世界之窗 · 环球演艺室内大剧场";
               completedRideMode = "world_theater";
@@ -1877,11 +2604,13 @@ export function createScenicAttractionsSystem(
               bungeeClock = 0;
               bungeeSpeedKmh = 0;
               bungeeDoneAnnounced = false;
+              bungeeState = "ready";
               hikePeakName = entryHikeOpts?.peakName ?? "澳门旅游塔 · 233m 笨猪跳";
               hikePeakElevationM = entryHikeOpts?.peakElevationM ?? 233;
             } else if (target === "fireworks") {
+              hengqinFireworks = activePlaza === hengqinPlaza;
               hikeSummitAnnounced = false;
-              hikePeakName = entryHikeOpts?.peakName ?? "世界之窗 · 夜场烟花秀";
+              hikePeakName = heldTicket?.attractionName ?? "世界之窗 · 夜场烟花秀";
             }
             completedRideMode = target;
             }
@@ -1895,7 +2624,7 @@ export function createScenicAttractionsSystem(
           activePlaza.ledMat.emissive.setHex(0xf59e0b);
         }
       }
-      for (const plaza of [ferrisPlaza, wowPlaza]) {
+      for (const plaza of ticketPlazas) {
         const open = plaza === activePlaza ? turnstileOpenAmt : 0;
         plaza.flapL.rotation.y = open * 1.32;
         plaza.flapR.rotation.y = -open * 1.32;
@@ -1920,12 +2649,102 @@ export function createScenicAttractionsSystem(
       hikeFreeRoam = free;
     },
 
+    setRideSpeedScale(scale: number) {
+      rideSpeedScale = THREE.MathUtils.clamp(scale, 0.25, 2.5);
+    },
+
+    toggleCruiseAnchor() {
+      if (cruisePhase === "anchored" || cruisePhase === "boarding") {
+        cruisePhase = "weigh_anchor";
+        cruisePhaseTimer = 0;
+        return { anchored: false, toast: "⛵ 汽笛鸣响！正在起锚收链，游轮重新加速航行！" };
+      }
+      cruisePhase = "anchored";
+      cruisePhaseTimer = 0;
+      return { anchored: true, toast: "⚓ 哗啦——铁锚入海！游轮已抛锚停泊，可 360° 赏景拍照或进舱小憩！" };
+    },
+
+    toggleCruiseDeckView() {
+      cruiseDeckView = cruiseDeckView === "deck" ? "cabin" : "deck";
+      return {
+        view: cruiseDeckView,
+        toast: cruiseDeckView === "cabin"
+          ? "🛋️ 已步入下层全景灯光客舱！暖光卡座与全景落地窗尽享海景！"
+          : "🌅 已登上顶层露天柚木观景甲板！海风拂面视野开阔！",
+      };
+    },
+
+    setCruiseNightLights(enabled: boolean) {
+      cruiseNightLights = enabled;
+      cruisePendingSkyHour = enabled ? 20.5 : 10.5;
+    },
+
+    triggerBungeeJump() {
+      if (rideMode !== "bungee" || bungeeState === "jumping") {
+        return { ok: false, toast: "🪂 正在自由落体弹跳中！" };
+      }
+      bungeeState = "jumping";
+      bungeeClock = 0;
+      bungeeDoneAnnounced = false;
+      return { ok: true, toast: "🪂 3、2、1——纵身一跃！！感受 135 km/h 极速失重！" };
+    },
+
+    resetBungeeLedge() {
+      bungeeState = "ready";
+      bungeeClock = 0;
+      bungeeSpeedKmh = 0;
+      bungeeDoneAnnounced = false;
+      return { toast: "🪂 已重新升回高空跳台！准备好就点「纵身一跃」或按空格键起跳！" };
+    },
+
     startTicketedEntry(mode, playerPos, actorGroup, ticket, hikeOpts) {
+      let localCoasterPlaza = coasterPlaza;
+      if (mode === "coaster") {
+        activeCoaster = shenzhenCoaster;
+        if (ticket.attractionId === "hk_ocean_park") {
+          activeCoaster = hongKongCoaster;
+          localCoasterPlaza = oceanParkPlaza;
+        } else if (ticket.attractionId === "gz_chimelong_coaster") {
+          activeCoaster = guangzhouCoaster;
+          localCoasterPlaza = chimelongPlaza;
+        } else if (ticket.attractionId === "zh_chimelong_parrot") {
+          activeCoaster = zhuhaiCoaster;
+          localCoasterPlaza = zhuhaiParrotPlaza;
+        }
+      }
+      let localFerrisPlaza = ferrisPlaza;
+      if (mode === "ferris") {
+        activeFerris = bayGlory;
+        if (ticket.attractionId === "fs_shunde_eye") {
+          activeFerris = shundeEye;
+          localFerrisPlaza = shundePlaza;
+        } else if (ticket.attractionId === "zs_qijiang_ferris") {
+          activeFerris = xingzhongWheel;
+          localFerrisPlaza = xingzhongPlaza;
+        } else if (ticket.attractionId === "gz_canton_tower") {
+          activeFerris = cantonBubbleWheel;
+          localFerrisPlaza = cantonPlaza;
+        } else if (ticket.attractionId === "mo_tower") {
+          activeFerris = macauSkyWheel;
+          localFerrisPlaza = macauSkyPlaza;
+        }
+      }
+      const plazaByMode: Partial<Record<ScenicRideMode, ScenicTicketPlaza>> = {
+        ferris: localFerrisPlaza, coaster: localCoasterPlaza, disneyland: disneyPlaza,
+        fireworks: wowPlaza, world_plaza: wowPlaza, world_theater: wowPlaza,
+      };
+      const plaza = mode === "fireworks" && ticket.attractionId === "zh_chimelong_fireworks"
+        ? hengqinPlaza
+        : plazaByMode[mode];
       if (rideMode === "none" && entryPhase === "none") {
-        // When exiting Ferris Wheel, step out cleanly onto the Happy Harbor plaza outside the exit gate
-        preRideReturnPos = mode === "ferris"
-          ? { x: ferrisOrigin.x + 4.5, z: ferrisOrigin.z + 17.5 }
-          : { x: playerPos.x, z: playerPos.z };
+        preRideReturnPos = plaza
+          ? scenicPlazaPoint(plaza.group, 4.5, 17.35)
+          : hikeOpts?.targetOrigin
+            ? {
+                x: hikeOpts.targetOrigin.x,
+                z: hikeOpts.targetOrigin.z + (mode === "cable_car" || mode === "hiking" ? 42 : 12),
+              }
+            : { x: playerPos.x, z: playerPos.z };
       }
       fishingPhase = "idle";
       heldTicket = { ...ticket, verified: false };
@@ -1933,8 +2752,8 @@ export function createScenicAttractionsSystem(
 
       // Full 3D Ticket Booth -> Queue Lane -> Turnstile Scan. Ferris stays at Happy Harbor;
       // Window of the World day/night/plaza tickets use the tower-front gate.
-      if (mode === "ferris" || mode === "fireworks" || mode === "world_plaza" || mode === "world_theater") {
-        activePlaza = mode === "ferris" ? ferrisPlaza : wowPlaza;
+      if (plaza) {
+        activePlaza = plaza;
         rideMode = "none";
         entryTargetMode = mode;
         entryHikeOpts = hikeOpts;
@@ -1948,44 +2767,70 @@ export function createScenicAttractionsSystem(
         return { x: stand.x, y: p.y, z: stand.z };
       }
 
-      // Other real-world GPS attractions (Coaster / Mountain / Cable Car / Bungee / Fireworks):
+      // Other real-world GPS attractions (Coaster / Mountain / Cable Car / Bungee / Cruise / Fireworks):
       // Issue the 3D handheld ticket + mark verified on arrival at that attraction's own real-world location!
       entryPhase = "none";
       heldTicket = { ...ticket, verified: true };
       rideMode = mode;
-      if (mode === "coaster") {
-        return { x: coasterOrigin.x, y: cY + 3, z: coasterOrigin.z + 24 };
-      }
+      rideElapsedSec = 0;
+      const targetOrigin = hikeOpts?.targetOrigin;
       if (mode === "hiking" || mode === "cable_car") {
+        const targetOrigin = hikeOpts?.targetOrigin;
         hikeT = 0;
         cableT = 0;
         hikeSummitAnnounced = false;
         hikePeakName = hikeOpts?.peakName ?? "梧桐山 · 鹏城第一峰";
         hikePeakElevationM = hikeOpts?.peakElevationM ?? 943;
         hikeIsNightView = Boolean(hikeOpts?.isNightView);
+        if (mode === "cable_car") {
+          activeCableOrigin = targetOrigin ?? { x: mountainOrigin.x, z: mountainOrigin.z };
+          activeCableBaseY = groundHeightAt(activeCableOrigin.x, activeCableOrigin.z);
+          mountainGroup.position.set(activeCableOrigin.x, activeCableBaseY, activeCableOrigin.z);
+          return { x: activeCableOrigin.x, y: activeCableBaseY + 2, z: activeCableOrigin.z + 40 };
+        }
         if (mode === "hiking" && hikePeakName.includes("莲花山")) {
           const sp = realLianhua.trailCurve.getPointAt(0);
           return { x: lianhuaOrigin.x + sp.x, y: lianhuaY + sp.y + 1, z: lianhuaOrigin.z + sp.z };
         }
-        if (mode === "hiking" && realWutong.ready) {
+        if (mode === "hiking" && hikePeakName.includes("梧桐山") && realWutong.ready) {
           const sp = realWutong.trailCurve.getPointAt(0);
           return { x: mountainOrigin.x + sp.x, y: wutongY + sp.y + 1, z: mountainOrigin.z + sp.z };
         }
-        return { x: mountainOrigin.x, y: mY + 2, z: mountainOrigin.z + 40 };
+        activeCableOrigin = targetOrigin ?? { x: mountainOrigin.x, z: mountainOrigin.z };
+        activeCableBaseY = groundHeightAt(activeCableOrigin.x, activeCableOrigin.z);
+        mountainGroup.position.set(activeCableOrigin.x, activeCableBaseY, activeCableOrigin.z);
+        return { x: activeCableOrigin.x, y: activeCableBaseY + 2, z: activeCableOrigin.z + 40 };
       }
       if (mode === "bungee") {
         bungeeClock = 0;
         bungeeSpeedKmh = 0;
         bungeeDoneAnnounced = false;
+        bungeeState = "ready";
         hikePeakName = hikeOpts?.peakName ?? "澳门旅游塔 · 233m 笨猪跳";
         hikePeakElevationM = hikeOpts?.peakElevationM ?? 233;
-        return { x: bungeeOrigin.x, y: bY + 62, z: bungeeOrigin.z + 7 };
+        activeBungeeOrigin = targetOrigin ?? { x: bungeeOrigin.x, z: bungeeOrigin.z };
+        activeBungeeBaseY = groundHeightAt(activeBungeeOrigin.x, activeBungeeOrigin.z);
+        bungeeTowerGroup.position.set(activeBungeeOrigin.x, activeBungeeBaseY, activeBungeeOrigin.z);
+        return { x: activeBungeeOrigin.x, y: activeBungeeBaseY + 62, z: activeBungeeOrigin.z + 7 };
       }
       if (mode === "cruise") {
-        return { x: cruiseGroup.position.x, y: 5.5, z: cruiseGroup.position.z };
-      }
-      if (mode === "disneyland") {
-        return { x: disneyOrigin.x, y: dY + 2, z: disneyOrigin.z + 4 };
+        cruiseT = 0;
+        cruisePhase = "boarding";
+        cruisePhaseTimer = 0;
+        cruiseAnchorDepth = 1.0;
+        cruiseMidAnchorDone = false;
+        cruiseDeckView = "deck";
+        cruiseSpeedKnots = 0;
+        hikePeakName = hikeOpts?.peakName ?? "深圳湾全景航线";
+        const isNightCruise = /夜游|星光|维多利亚港/.test(hikePeakName);
+        cruiseNightLights = isNightCruise;
+        cruisePendingSkyHour = isNightCruise ? 20.5 : null;
+        const cOrigin = targetOrigin ?? pierOrigin;
+        activeCruiseWaterY = Math.max(0.08, groundHeightAt(cOrigin.x, cOrigin.z));
+        cruiseRoute = buildCruiseRoute(cOrigin, activeCruiseWaterY);
+        const startPt = cruiseRoute.getPointAt(0);
+        cruiseGroup.position.set(startPt.x, activeCruiseWaterY, startPt.z);
+        return { x: startPt.x, y: activeCruiseWaterY + 5.5, z: startPt.z };
       }
       return { x: playerPos.x, y: groundHeightAt(playerPos.x, playerPos.z), z: playerPos.z };
     },
@@ -1997,12 +2842,15 @@ export function createScenicAttractionsSystem(
       rideMode = mode;
       fishingPhase = "idle";
       if (mode === "coaster") {
-        return { x: coasterOrigin.x, y: cY + 3, z: coasterOrigin.z + 24 };
+        activeCoaster = shenzhenCoaster;
+        return { x: coasterOrigin.x, y: shenzhenCoaster.cY + 3, z: coasterOrigin.z + 24 };
       }
       if (mode === "ferris") {
-        return { x: ferrisOrigin.x, y: fY + 4, z: ferrisOrigin.z };
+        activeFerris = bayGlory;
+        return { x: ferrisOrigin.x, y: bayGlory.fY + 4, z: ferrisOrigin.z };
       }
       if (mode === "hiking" || mode === "cable_car") {
+        const targetOrigin = hikeOpts?.targetOrigin;
         hikeT = 0;
         cableT = 0;
         hikeSummitAnnounced = false;
@@ -2013,16 +2861,20 @@ export function createScenicAttractionsSystem(
           const sp = realLianhua.trailCurve.getPointAt(0);
           return { x: lianhuaOrigin.x + sp.x, y: lianhuaY + sp.y + 1, z: lianhuaOrigin.z + sp.z };
         }
-        if (mode === "hiking" && realWutong.ready) {
+        if (mode === "hiking" && hikePeakName.includes("梧桐山") && realWutong.ready) {
           const sp = realWutong.trailCurve.getPointAt(0);
           return { x: mountainOrigin.x + sp.x, y: wutongY + sp.y + 1, z: mountainOrigin.z + sp.z };
         }
-        return { x: mountainOrigin.x, y: mY + 2, z: mountainOrigin.z + 40 };
+        activeCableOrigin = targetOrigin ?? { x: mountainOrigin.x, z: mountainOrigin.z };
+        activeCableBaseY = groundHeightAt(activeCableOrigin.x, activeCableOrigin.z);
+        mountainGroup.position.set(activeCableOrigin.x, activeCableBaseY, activeCableOrigin.z);
+        return { x: activeCableOrigin.x, y: activeCableBaseY + 2, z: activeCableOrigin.z + 40 };
       }
       if (mode === "bungee") {
         bungeeClock = 0;
         bungeeSpeedKmh = 0;
         bungeeDoneAnnounced = false;
+        bungeeState = "ready";
         hikePeakName = hikeOpts?.peakName ?? "澳门旅游塔 · 233m 笨猪跳";
         hikePeakElevationM = hikeOpts?.peakElevationM ?? 233;
         return { x: bungeeOrigin.x, y: bY + 62, z: bungeeOrigin.z + 7 };
@@ -2031,57 +2883,69 @@ export function createScenicAttractionsSystem(
         return { x: cruiseGroup.position.x, y: 5.5, z: cruiseGroup.position.z };
       }
       if (mode === "disneyland") {
-        return { x: disneyOrigin.x, y: dY + 2, z: disneyOrigin.z + 4 };
+        return { x: disneyOrigin.x, y: dY + 2, z: disneyOrigin.z };
       }
       if (mode === "fireworks") {
+        hengqinFireworks = false;
         hikeSummitAnnounced = false;
         hikePeakName = hikeOpts?.peakName ?? "世界之窗 · 夜场烟花秀";
         return { x: worldWindowOrigin.x + 40, y: wY + 1, z: worldWindowOrigin.z - 120 };
       }
       if (mode === "swimming") {
-        return { x: pierOrigin.x, y: groundHeightAt(pierOrigin.x, pierOrigin.z), z: pierOrigin.z };
+        swimDistanceM = 0;
+        lastSwimPos = null;
+        swimActivity = "swim";
+        swimStroke = "freestyle";
+        const sOrigin = hikeOpts?.targetOrigin ?? pierOrigin;
+        activeSwimOrigin = { x: sOrigin.x, z: sOrigin.z };
+        activeSwimIsPool = Boolean(hikeOpts?.peakName.includes("泳池"));
+        preRideReturnPos = { x: sOrigin.x, z: sOrigin.z + (activeSwimIsPool ? 6.5 : 4.2) };
+        const waterZ = activeSwimIsPool ? sOrigin.z - 2.2 : sOrigin.z - 9.5;
+        return { x: sOrigin.x, y: groundHeightAt(sOrigin.x, waterZ), z: waterZ };
       }
       return null;
     },
 
     getRideSeatSocket(mode) {
-      if (mode === "ferris") return ferrisSeatSockets[0] ?? null;
-      if (mode === "coaster") return coasterSeatSocket;
+      if (mode === "ferris") return activeFerris.ferrisSeatSockets[0] ?? null;
+      if (mode === "coaster") return activeCoaster.coasterSeatSocket;
       if (mode === "cable_car") return cableSeatSocket;
-      if (mode === "cruise") return cruiseSeatSocket;
+      if (mode === "cruise") return cruiseDeckView === "cabin" ? cruiseCabinSocket : cruiseSeatSocket;
       if (mode === "disneyland") return disneySeatSocket;
-      if (mode === "fireworks") return wowViewSocket;
+      if (mode === "fireworks") return hengqinFireworks ? hengqinViewSocket : wowViewSocket;
       return null;
     },
 
     mountFerrisCompanions(rig) {
-      if (ferrisCompanionActors.length > 0) return;
-      // Keep 1 co-rider in Cabin #0 (instead of 3 x 20k-tri remy.glb -> saves 30 DC & 40k tris!)
-      const outfits: { shirt: number; pants: number; hairColor: number; seed: string }[] = [
-        { shirt: 0xe11d48, pants: 0x1e293b, hairColor: 0x2b1d14, seed: "ferris-rider-1" },
-      ];
-      for (let i = 0; i < outfits.length; i++) {
-        const sock = ferrisSeatSockets[i + 1];
-        if (!sock) continue;
-        const o = outfits[i]!;
-        const npc = rig.createActor({
-          faceSeed: o.seed,
-          shirt: o.shirt,
-          pants: o.pants,
-          hairColor: o.hairColor,
-          height: 0.92,
-        });
-        npc.group.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = false;
-            c.receiveShadow = false;
-          }
-        });
-        mountActorToSocket(npc, sock, { pose: "sit" });
-        ferrisCompanionActors.push(npc);
+      for (const { ferrisCompanionActors, ferrisSeatSockets } of ferrisWheels) {
+        if (ferrisCompanionActors.length) continue;
+        // Keep 1 co-rider in Cabin #0 (instead of 3 x 20k-tri remy.glb -> saves 30 DC & 40k tris!)
+        const outfits: { shirt: number; pants: number; hairColor: number; seed: string }[] = [
+          { shirt: 0xe11d48, pants: 0x1e293b, hairColor: 0x2b1d14, seed: "ferris-rider-1" },
+        ];
+        for (let i = 0; i < outfits.length; i++) {
+          const sock = ferrisSeatSockets[i + 1];
+          if (!sock) continue;
+          const o = outfits[i]!;
+          const npc = rig.createActor({
+            faceSeed: o.seed,
+            shirt: o.shirt,
+            pants: o.pants,
+            hairColor: o.hairColor,
+            height: 0.92,
+          });
+          npc.group.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) {
+              c.castShadow = false;
+              c.receiveShadow = false;
+            }
+          });
+          mountActorToSocket(npc, sock, { pose: "sit" });
+          ferrisCompanionActors.push(npc);
+        }
       }
       // Ticket clerks + queue tourists at Happy Harbor and at Window of the World.
-      for (const plaza of [ferrisPlaza, wowPlaza]) {
+      for (const plaza of ticketPlazas) {
         if (!plaza.clerk) {
           const clerk = rig.createActor({
             faceSeed: `${plaza.id}-ticket-clerk`,
@@ -2128,7 +2992,8 @@ export function createScenicAttractionsSystem(
         }
       }
       // Spawn 2 real rigged remy.glb Co-Riders in Roller Coaster Cars #2 & #3
-      if (coasterCoRiderActors.length === 0) {
+      for (const { coasterCoRiderActors, coasterCoRiderSockets } of coasters) {
+        if (coasterCoRiderActors.length) continue;
         const cOutfits = [
           { shirt: 0x3b82f6, pants: 0x0f172a, hairColor: 0x18181b, seed: "coaster-rider-2" },
           { shirt: 0xa855f7, pants: 0x1e293b, hairColor: 0x4a3222, seed: "coaster-rider-3" },
@@ -2212,7 +3077,7 @@ export function createScenicAttractionsSystem(
       // Weighted GBA fish roll
       const roll = Math.random();
       let acc = 0;
-      let picked = GBA_FISH_TABLE[0]!;
+      let picked: (typeof GBA_FISH_TABLE)[number] = GBA_FISH_TABLE[0];
       for (const f of GBA_FISH_TABLE) {
         acc += f.weight;
         if (roll <= acc) {
@@ -2222,11 +3087,36 @@ export function createScenicAttractionsSystem(
       }
       fishingPhase = "waiting";
       fishingTimer = 3.0 + Math.random() * 2.6;
+      fishCaughtCount += 1;
+      fishLeapT = 0;
+      fishBodyMat.color.setHex(picked.isKing ? 0xfacc15 : 0x94a3b8);
       return {
         caught: true,
         fishName: picked.name,
         reward: picked.reward,
-        message: `🐟 漂亮！钓上一条【${picked.name}】，海鲜市场现卖 +¥${picked.reward}！`,
+        message: picked.isKing
+          ? `👑 爆护鱼王！！水花四溅钓起【${picked.name}】，海鲜市场现卖 +¥${picked.reward}！`
+          : `🐟 漂亮！钓上一条【${picked.name}】，海鲜市场现卖 +¥${picked.reward}！`,
+      };
+    },
+
+    launchCustomFirework(style = "gold") {
+      const palette = style === "gold" ? [0xfacc15, 0xfef08a, 0xf59e0b] : [0xff2e63, 0x00f5ff, 0xc084fc];
+      for (let i = 0; i < 3; i++) {
+        const idx = Math.floor(Math.random() * FW_SHELLS);
+        const sh = fwShells[idx]!;
+        sh.phase = 0;
+        const col = new THREE.Color(palette[i % palette.length]!);
+        sh.color.copy(col);
+        for (let k = 0; k < SPARKS_PER_SHELL; k++) {
+          fwSparkInst.setColorAt(idx * SPARKS_PER_SHELL + k, col);
+        }
+      }
+      if (fwSparkInst.instanceColor) fwSparkInst.instanceColor.needsUpdate = true;
+      return {
+        toast: style === "gold"
+          ? "🎆 轰——亲手点燃「金色牡丹」三连定制礼花，点亮大湾区夜空！"
+          : "🌈 咻——「七彩流光瀑布」定制烟花凌空绽放！",
       };
     },
 
@@ -2322,6 +3212,7 @@ export function createScenicAttractionsSystem(
     getAttractionLocations() {
       return {
         coaster: coasterOrigin,
+        happyValleyTicketBooth: scenicPlazaPoint(coasterPlaza.group, -4.4, 17.35),
         ferris: ferrisOrigin,
         worldWindow: worldWindowOrigin,
         pier: pierOrigin,
@@ -2331,24 +3222,25 @@ export function createScenicAttractionsSystem(
     snapshot() {
       let alt = 0;
       if (rideMode === "coaster") {
-        alt = Math.round(coasterCurve.getPointAt(coasterT % 1).y);
+        alt = Math.round(activeCoaster.coasterCurve.getPointAt(coasterT % 1).y);
       } else if (rideMode === "ferris") {
-        const wp = new THREE.Vector3();
-        ferrisCabins[0]!.getWorldPosition(wp);
-        alt = Math.max(0, Math.round(wp.y - fY));
+        activeFerris.ferrisCabins[0]!.getWorldPosition(_tmpWp);
+        alt = Math.max(0, Math.round(_tmpWp.y - activeFerris.fY));
       } else if (rideMode === "hiking") {
         alt = Math.round(hikeT * hikePeakElevationM);
       } else if (rideMode === "cable_car") {
         alt = Math.round(cableT * hikePeakElevationM);
       } else if (rideMode === "bungee") {
-        alt = Math.round(hikePeakElevationM * Math.max(0.08, Math.min(1, 0.25 + 0.75 * Math.exp(-0.48 * Math.max(0, bungeeClock - 2.2)))));
+        alt = bungeeState === "ready"
+          ? hikePeakElevationM
+          : Math.round(hikePeakElevationM * Math.max(0.08, Math.min(1, 0.25 + 0.75 * Math.exp(-0.46 * Math.max(0, bungeeClock)))));
       }
       return {
         rideMode,
         entryPhase,
         heldTicket,
         queueAheadCount,
-        rideSpeedKmh: rideMode === "coaster" ? coasterSpeedKmh : rideMode === "bungee" ? bungeeSpeedKmh : rideMode === "cruise" ? cruiseSpeedKnots : 0,
+        rideSpeedKmh: rideMode === "coaster" ? coasterSpeedKmh : rideMode === "bungee" ? bungeeSpeedKmh : rideMode === "cruise" ? Math.round(cruiseSpeedKnots) : 0,
         rideAltitudeM: alt,
         hikeProgressPct: Math.round((rideMode === "cable_car" ? cableT : hikeT) * 100),
         hikePeakName,
@@ -2358,7 +3250,50 @@ export function createScenicAttractionsSystem(
         fishingPhase,
         activeLifeAction,
         tipsyLevel,
+        rideElapsedSec,
+        rideSpeedScale,
+        cruiseProgressPct: Math.round((cruiseT % 1) * 100),
+        cruisePhase,
+        cruiseAnchorDown: cruiseAnchorDepth > 0.5,
+        cruiseDeckView,
+        cruiseNightLights,
+        bungeeState,
+        swimDistanceM: Math.round(swimDistanceM),
+        swimActivity,
+        swimStroke,
+        fishCaughtCount,
       };
+    },
+
+    setSwimActivity(activity) {
+      swimActivity = activity;
+      lastSwimPos = null;
+      if (activity === "sunbathe") {
+        const targetPos = activeSwimIsPool
+          ? { x: activeSwimOrigin.x - 2.5, z: activeSwimOrigin.z + 5.4 }
+          : { x: activeSwimOrigin.x + 1.35, z: activeSwimOrigin.z - 1.5 };
+        return {
+          toast: activeSwimIsPool
+            ? "☀️ 已上池畔白色度假躺椅晒太阳！暖阳日光浴中，心情与体力持续恢复！"
+            : "☀️ 已躺上沙滩遮阳伞躺椅晒太阳！听着海浪吹着海风，心情与体力持续恢复！",
+          targetPos,
+        };
+      }
+      const waterPos = activeSwimIsPool
+        ? { x: activeSwimOrigin.x, z: activeSwimOrigin.z - 2.2 }
+        : { x: activeSwimOrigin.x, z: activeSwimOrigin.z - 9.5 };
+      return {
+        toast: activeSwimIsPool
+          ? "🏊 扑通！已重新跃入 28°C 蓝光恒温泳道自由畅游！"
+          : "🏊 扑通！已重新跃入碧蓝海浪自由畅游！",
+        targetPos: waterPos,
+      };
+    },
+
+    setSwimStroke(stroke) {
+      swimStroke = stroke;
+      const label = stroke === "freestyle" ? "自由泳（高速划水）" : stroke === "breaststroke" ? "蛙泳（标准节奏）" : "仰泳（悠闲漂浮）";
+      return { toast: `🏊 已切换泳姿：${label}！` };
     },
 
     mountainHeightAt(wx: number, wz: number): number | null {
@@ -2386,19 +3321,13 @@ export function createScenicAttractionsSystem(
     },
 
     dispose() {
+      scenicDisposed = true;
       clearLifeProp();
       scene.remove(root);
       scene.remove(fishingGroup);
       scene.remove(swimRippleGroup);
-      trackGeo.dispose();
-      trackMat.dispose();
-      pillarMat.dispose();
-      carMat.dispose();
-      trimMat.dispose();
-      wheelMat.dispose();
-      neonRingMat.dispose();
-      cabinMat.dispose();
-      cabinRoofMat.dispose();
+      for (const coaster of coasters) coaster.dispose();
+      for (const wheel of ferrisWheels) wheel.dispose();
       wowViewSocket.removeFromParent();
     },
   };

@@ -49,6 +49,31 @@ try {
   for (const count of resources) assert.deepEqual(count, { geometry: 1, material: 1, texture: 1 });
   assert.equal(scene.children.length, 0);
   console.log("PASS vehicle cache reuse, LRU eviction, stale load and teardown disposal");
+  // First driving update can run before any parked-frame update at the new location.
+  // A shoreline classifier may still report this coastal parking spot as water.
+  for (const boardDirectly of [false, true]) {
+    const coast = { x: -7490, y: 0.6, z: 285 };
+    let position = { ...coast };
+    const vehicle = createVehicleController({
+      scene, spawn: { ...coast, heading: 0 }, getPlayerPos: () => coast,
+      isWater: (x) => x < -7400,
+      createVehicle: () => ({
+        position: () => position, heading: () => 0, speedKmh: () => 0,
+        drive() {}, configure() {},
+        place(x, z) { position = { x, y: coast.y, z }; },
+      }),
+    });
+    await settle();
+    try {
+      assert.ok(boardDirectly ? vehicle.boardAtPose(coast.x, coast.z, 0) : vehicle.tryEnter());
+      vehicle.update(1 / 60);
+      assert.ok(Math.hypot(position.x - coast.x, position.z - coast.z) < 3,
+        "boarding a coastal vehicle must keep the driver near the vehicle");
+    } finally {
+      vehicle.dispose();
+    }
+  }
+  console.log("PASS first coastal driving frame cannot roll back to city origin");
 } finally {
   GLTFLoader.prototype.loadAsync = originalLoad;
   if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { createGLTFLoader } from "./modelLoader";
+import { groundCoverElevation } from "../render/streetscape";
 import type { SliceGreenArea, SliceRoad, SliceWaterway } from "../cityData";
 
 interface AquaticActor {
@@ -15,6 +16,8 @@ interface AquaticActor {
   phase: number;
   speed: number;
   baseY: number;
+  waterAreaId?: string;
+  allowsPosition?: (x: number, z: number) => boolean;
 }
 
 const loader = createGLTFLoader();
@@ -28,6 +31,7 @@ export function createWaterfowl(
   areas: SliceGreenArea[],
   waterways: SliceWaterway[] = [],
   roads: SliceRoad[] = [],
+  surface?: { hasWaterArea(id: string): boolean; groundHeightAt(x: number, z: number): number },
 ) {
   const actors: AquaticActor[] = [];
   let disposed = false;
@@ -147,16 +151,36 @@ export function createWaterfowl(
       return safe;
     };
 
+    const bounds = (ring: [number, number][]) => ({
+      minX: Math.min(...ring.map(([x]) => x)), maxX: Math.max(...ring.map(([x]) => x)),
+      minZ: Math.min(...ring.map(([, z]) => z)), maxZ: Math.max(...ring.map(([, z]) => z)),
+    });
+    const dryAreas = nextAreas.filter((area) => area.footprint.length >= 4 && !/^(water|aquaculture)$/.test(area.kind))
+      .map((area) => ({ area, elevation: groundCoverElevation(area), ...bounds(area.footprint) }));
+    const isCovered = (ring: [number, number][], elevation: number) => {
+      const extent = bounds(ring);
+      const overlapping = dryAreas.filter((dry) => dry.elevation > elevation &&
+        dry.maxX >= extent.minX && dry.minX <= extent.maxX && dry.maxZ >= extent.minZ && dry.minZ <= extent.maxZ);
+      return (x: number, z: number) =>
+        (surface?.groundHeightAt(x, z) ?? 0) > Math.max(0.02, elevation) ||
+        overlapping.some((dry) => x >= dry.minX && x <= dry.maxX && z >= dry.minZ && z <= dry.maxZ &&
+          pointInRing(x, z, dry.area.footprint) && !dry.area.holes?.some((hole) => pointInRing(x, z, hole)));
+    };
+
     // Only spawn aquatic fish & ducks in true open-water ponds/lakes (never in grass/mangrove `wetland` parks!)
     const ponds = nextAreas.filter((area) => area.kind === "water" && area.footprint.length >= 4);
     for (const pond of ponds) {
       const ring = pond.footprint.slice(0, -1);
       if (ring.length < 3) continue;
+      const elevation = groundCoverElevation(pond);
+      const covered = isCovered(ring, elevation);
+      const allowsPosition = (x: number, z: number) => !isOnRoad(x, z) &&
+        pointInRing(x, z, ring) && !pond.holes?.some((hole) => pointInRing(x, z, hole)) && !covered(x, z);
       const areaSize = polygonArea(ring);
       const duckCount = pond.kind === "water" ? Math.max(1, Math.min(3, Math.ceil(areaSize / 90))) : 0;
       for (let i = 0; i < duckCount && actors.length < 72; i++) {
         const p = pointInRingRandom(ring);
-        if (!p || isOnRoad(p[0], p[1])) continue;
+        if (!p || !allowsPosition(p[0], p[1])) continue;
         const home = new THREE.Vector3(p[0], 0.055, p[1]);
         const group = new THREE.Group();
         group.name = "pond-duck";
@@ -164,7 +188,7 @@ export function createWaterfowl(
         group.visible = false;
         scene.add(group);
         const actor: AquaticActor = {
-          kind: "duck", group, mixer: null, home, target: null, ring,
+          kind: "duck", group, mixer: null, home, target: null, ring, waterAreaId: pond.id, allowsPosition,
           wait: 0.5 + Math.random() * 3, phase: Math.random() * Math.PI * 2, speed: 0.42, baseY: 0.055,
         };
         attachModel(actor);
@@ -174,7 +198,7 @@ export function createWaterfowl(
       const fishCount = Math.max(5, Math.min(12, Math.ceil(areaSize / 35)));
       for (let i = 0; i < fishCount && actors.length < 180; i++) {
         const p = pointInRingRandom(ring);
-        if (!p || isOnRoad(p[0], p[1])) continue;
+        if (!p || !allowsPosition(p[0], p[1])) continue;
         const home = new THREE.Vector3(p[0], 0.022, p[1]);
         const group = new THREE.Group();
         group.name = "water-koi-fish";
@@ -182,7 +206,7 @@ export function createWaterfowl(
         group.visible = false;
         scene.add(group);
         const actor: AquaticActor = {
-          kind: "fish", group, mixer: null, home, target: null, ring,
+          kind: "fish", group, mixer: null, home, target: null, ring, waterAreaId: pond.id, allowsPosition,
           wait: Math.random() * 0.9, phase: Math.random() * Math.PI * 2, speed: 0.95 + Math.random() * 0.45, baseY: 0.022,
         };
         attachModel(actor);
@@ -203,7 +227,7 @@ export function createWaterfowl(
         group.visible = false;
         scene.add(group);
         const actor: AquaticActor = {
-          kind: "crab", group, mixer: null, home, target: null, line: [vertex, next],
+          kind: "crab", group, mixer: null, home, target: null, line: [vertex, next], waterAreaId: pond.id,
           wait: 0.8 + Math.random() * 2.5, phase: Math.random() * Math.PI * 2, speed: 0.28, baseY: 0.045,
         };
         attachModel(actor);
@@ -218,10 +242,13 @@ export function createWaterfowl(
       const stride = Math.max(1, Math.floor(safeSubSegs.length / 10));
       for (let i = 0; i < safeSubSegs.length && actors.length < 260; i += stride) {
         const [a, b] = safeSubSegs[i]!;
-        for (let k = 0; k < 3; k++) {
+        const covered = isCovered([a, b], 0.014);
+        const allowsPosition = (x: number, z: number) => !isOnRoad(x, z) && !covered(x, z);
+        for (let k = 0; k < 3 && actors.length < 260; k++) {
           const t = 0.2 + k * 0.3;
           const x = a[0] + (b[0] - a[0]) * t;
           const z = a[1] + (b[1] - a[1]) * t;
+          if (!allowsPosition(x, z)) continue;
           const home = new THREE.Vector3(x, 0.022, z);
           const group = new THREE.Group();
           group.name = "river-koi-fish";
@@ -229,7 +256,7 @@ export function createWaterfowl(
           group.visible = false;
           scene.add(group);
           const actor: AquaticActor = {
-            kind: "fish", group, mixer: null, home, target: null, line: [a, b],
+            kind: "fish", group, mixer: null, home, target: null, line: [a, b], allowsPosition,
             wait: Math.random() * 0.8, phase: Math.random() * Math.PI * 2, speed: 1.05, baseY: 0.022,
           };
           attachModel(actor);
@@ -279,23 +306,25 @@ export function createWaterfowl(
       for (const actor of actors) {
         actor.phase += dt;
         const distance = Math.hypot(actor.home.x - focus.x, actor.home.z - focus.z);
-        actor.group.visible = distance < 95 && actor.group.children.length > 0;
+        actor.group.visible = distance < 95 && actor.group.children.length > 0 &&
+          (!actor.waterAreaId || !surface || surface.hasWaterArea(actor.waterAreaId)) &&
+          (!actor.allowsPosition || actor.allowsPosition(actor.group.position.x, actor.group.position.z));
         if (!actor.group.visible) continue;
         if (!actor.target) {
           actor.wait -= dt;
           if (actor.wait <= 0) {
             if (actor.ring) {
               const p = pointInRingRandom(actor.ring, actor.home.x, actor.home.z, actor.kind === "fish" ? 5.5 : 3.5);
-              if (p && !checkOnRoad(p[0], p[1])) actor.target = new THREE.Vector3(p[0], 0, p[1]);
+              if (p && actor.allowsPosition?.(p[0], p[1])) actor.target = new THREE.Vector3(p[0], 0, p[1]);
               else actor.wait = 1.2;
             } else if (actor.line && actor.line.length >= 2) {
               const a = actor.line[0]!;
               const b = actor.line[1]!;
               const t = 0.1 + Math.random() * 0.8;
-              const jitter = (Math.random() - 0.5) * 1.0;
+              const jitter = actor.kind === "crab" ? Math.random() - 0.5 : 0;
               const tx = a[0] + (b[0] - a[0]) * t + jitter;
               const tz = a[1] + (b[1] - a[1]) * t - jitter;
-              if (!checkOnRoad(tx, tz)) actor.target = new THREE.Vector3(tx, 0, tz);
+              if (actor.allowsPosition ? actor.allowsPosition(tx, tz) : !checkOnRoad(tx, tz)) actor.target = new THREE.Vector3(tx, 0, tz);
               else actor.wait = 0.6;
             }
           }
@@ -305,8 +334,15 @@ export function createWaterfowl(
           const dz = actor.target.z - actor.group.position.z;
           const distanceToTarget = Math.hypot(dx, dz);
           const step = Math.min(distanceToTarget, dt * actor.speed);
-          actor.group.position.x += (dx / Math.max(distanceToTarget, 0.001)) * step;
-          actor.group.position.z += (dz / Math.max(distanceToTarget, 0.001)) * step;
+          const x = actor.group.position.x + (dx / Math.max(distanceToTarget, 0.001)) * step;
+          const z = actor.group.position.z + (dz / Math.max(distanceToTarget, 0.001)) * step;
+          if (actor.allowsPosition && !actor.allowsPosition(x, z)) {
+            actor.target = null;
+            actor.wait = 0.6;
+            continue;
+          }
+          actor.group.position.x = x;
+          actor.group.position.z = z;
           actor.group.rotation.y = Math.atan2(dx, dz) + (actor.kind === "crab" ? Math.PI / 2 : 0);
           if (distanceToTarget < 0.12) {
             actor.target = null;

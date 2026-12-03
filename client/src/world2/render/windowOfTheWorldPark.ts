@@ -14,6 +14,7 @@
  * Lazy-loaded strictly when the player is within 650 m of Window of the World so there is
  * zero memory or FPS overhead anywhere else in the 11-city GBA!
  */
+import { addScenicTreeCollider, addScenicWallCollider, type PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { GbaLandmarkSite } from "./gbaLandmarks";
@@ -21,8 +22,8 @@ import type { GbaLandmarkSite } from "./gbaLandmarks";
 const WOW_CENTER_X = 1870;
 const WOW_CENTER_Z = 1320;
 const WOW_ACTIVE_RADIUS_M = 480;
-const GATE_X = 1876;
-const GATE_Z = 1114;
+export const WOW_MAIN_GATE = { x: 1876, z: 1114 };
+const { x: GATE_X, z: GATE_Z } = WOW_MAIN_GATE;
 
 interface TreePlacement {
   x: number;
@@ -240,14 +241,17 @@ function buildMainEntranceGate(): { group: THREE.Group; dispose: () => void } {
  * Ornamental theme-park perimeter wall enclosing Window of the World (stone plinth + wrought-iron
  * upper grille + lantern piers every 16m), with a clean 38m opening at the North Main Entrance Gate.
  */
-function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number): { group: THREE.Group; dispose: () => void } {
+function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number, sites: readonly GbaLandmarkSite[], physics?: PhysicsWorld): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   group.name = "sz-wow-perimeter-wall";
 
-  const minX = 1588;
-  const maxX = 2088;
+  // Front-plaza landmarks north of the gate remain accessible from the street.
+  const interior = sites.filter((site) => site.z >= GATE_Z);
+  const margin = (site: GbaLandmarkSite) => (site.span ?? 0) / 2 + 8;
+  const minX = Math.min(1588, ...interior.map((site) => site.x - margin(site)));
+  const maxX = Math.max(2088, ...interior.map((site) => site.x + margin(site)));
   const minZ = GATE_Z;
-  const maxZ = 1656;
+  const maxZ = Math.max(1656, ...interior.map((site) => site.z + margin(site)));
   const gateOpenMinX = GATE_X - 19;
   const gateOpenMaxX = GATE_X + 19;
   const BAY_LEN = 16;
@@ -287,6 +291,7 @@ function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number): {
       dummy.scale.set(stepLen, 1, 1);
       dummy.updateMatrix();
       bayMatrices.push(dummy.matrix.clone());
+      if (physics) addScenicWallCollider(physics, dummy, 2.97, 0.48);
 
       const px = seg.ax + dx * t0;
       const pz = seg.az + dz * t0;
@@ -364,7 +369,7 @@ function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number): {
  * Zero-PointLight GPU-instanced park promenade lamps & ground architectural uplight spotlights
  * (warm bronze garden lamp posts + ground recessed floodlight housings + soft additive uplight beams).
  */
-function buildParkLighting(groundHeightAt: (x: number, z: number) => number): { group: THREE.Group; dispose: () => void } {
+function buildParkLighting(groundHeightAt: (x: number, z: number) => number): { group: THREE.Group; setNightFactor: (night: number) => void; dispose: () => void } {
   const group = new THREE.Group();
   group.name = "sz-wow-park-lighting";
   const dummy = new THREE.Object3D();
@@ -623,6 +628,7 @@ export function createWindowOfTheWorldPark(
   parent: THREE.Group,
   allSites: readonly GbaLandmarkSite[],
   groundHeightAt: (x: number, z: number) => number,
+  physics?: PhysicsWorld,
 ) {
   const parkGroup = new THREE.Group();
   parkGroup.name = "sz-window-of-the-world-park";
@@ -635,7 +641,8 @@ export function createWindowOfTheWorldPark(
   gate.group.traverse((o) => { o.matrixAutoUpdate = false; });
   parkGroup.add(gate.group);
 
-  const perimeterWall = buildPerimeterWall(groundHeightAt);
+  const wowSites = allSites.filter((s) => s.id.startsWith("gba-pack-sz-wow-"));
+  const perimeterWall = buildPerimeterWall(groundHeightAt, wowSites, physics);
   perimeterWall.group.updateMatrixWorld(true);
   perimeterWall.group.traverse((o) => { o.matrixAutoUpdate = false; });
   parkGroup.add(perimeterWall.group);
@@ -711,7 +718,6 @@ export function createWindowOfTheWorldPark(
   };
   updateFountains(0);
 
-  const wowSites = allSites.filter((s) => s.id.startsWith("gba-pack-sz-wow-"));
   const placements = buildParkTreePlacements(wowSites);
   const instancedMeshes: THREE.InstancedMesh[] = [];
   const loadedGeos: THREE.BufferGeometry[] = [];
@@ -738,8 +744,10 @@ export function createWindowOfTheWorldPark(
         const normScale = sp.targetH / rawH;
         const baseYOffset = -box.min.y * normScale;
 
+        let hasTreeMesh = false;
         tpl.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+          hasTreeMesh = true;
           const geo = obj.geometry.clone();
           const mat = Array.isArray(obj.material) ? obj.material[0]!.clone() : obj.material.clone();
           loadedGeos.push(geo);
@@ -767,6 +775,9 @@ export function createWindowOfTheWorldPark(
           parkGroup.add(inst);
           instancedMeshes.push(inst);
         });
+        if (physics && hasTreeMesh) for (const p of list) {
+          addScenicTreeCollider(physics, p.x, groundHeightAt(p.x, p.z) || 0, p.z, p.scale, sp.key === "palm");
+        }
       }).catch(() => {});
     }
   };

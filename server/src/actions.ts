@@ -12,7 +12,7 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { WORLD2_SCENIC } from "./world2Scenic";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
@@ -1954,7 +1954,19 @@ export const Actions = {
               gte(schema.world2Presence.updatedAt, activeCutoff),
             ))
             .limit(240);
-          return { ok: true, players: peers };
+          return {
+            ok: true,
+            players: peers.map((p) => ({
+              id: p.playerId,
+              name: p.name,
+              emoji: p.emoji,
+              color: p.color,
+              x: p.x,
+              z: p.z,
+              yaw: p.yaw,
+              vehicle: p.vehicle,
+            })),
+          };
         }
       }
       const pose = { region: args.region, x: args.x, z: args.z, yaw: args.yaw, vehicle: vehicleKey ?? args.vehicle ?? null, updatedAt: now };

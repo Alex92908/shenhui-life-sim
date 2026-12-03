@@ -77,10 +77,48 @@ To re-bake the 70 `pack100` iconic buildings (~4 seconds):
   --python scripts/blender/build_70_iconic_gba.py
 ```
 
+To re-bake a single Pro Block tile (note the `=` syntax so negative tile IDs like `-5_-2` parse cleanly):
+
+```bash
+/Applications/Blender.app/Contents/MacOS/Blender --background \
+  --python scripts/blender/bake_gba_pro_blocks.py -- --tile="-5_-2"
+```
+
 ---
 
-## 5. Verification Checklist
+## 5. High-FPS (60–120 FPS) Blender Neighborhood Template & Side-Effect Guardrails
+
+Reference implementation: `scripts/blender/build_huaqiao_xincun_xidi2.py` (96 buildings + 44 merged 3D signs across 3 chunks = **12 draw calls total**, `84–93 FPS` live verified). Follow these rules whenever modeling multi-building residential/commercial districts across the GBA map:
+
+### Geometry & Draw-Call Budget (4 Draw Calls per ~200m × 200m Chunk)
+1. **Strict 4-Material Vertex-Color (`COLOR_0`) Batching**:
+   - `Mat_Opaque_VC`: All matte exterior tiles, concrete trims, roofs, perimeter walls, lawns, AND saturated red/green/amber shopfront signboards (1 draw call).
+   - `Mat_Reflective_VC`: All dark window glass, balcony railings, AC units, shop awnings, and rooftop stainless water tanks (1 draw call).
+   - `Mat_ShopGlow`: Warm emissive ground-floor shopfront windows (1 draw call).
+   - `Mat_SignGold`: All 3D Chinese rooftop/gate building nameplates merged into the chunk mesh (1 draw call).
+2. **Lightweight Merged 3D Chinese Signage**:
+   - Generate text with `resolution_u = 1` + `bmesh.ops.dissolve_limit(angle_limit=0.09)` and merge directly into the chunk `bmesh` (`Mat_SignGold`). Never export 10–40 unmerged `Text.*` objects (causes 20–40 wasted draw calls and ~8x triangle bloat).
+3. **Watertight Solid Geometry & Draco Level 6 (ZERO Paper-Thin Walls)**:
+   - **NEVER** omit bottom faces (`z0 = 0`) on grounded boxes before calling `bmesh.ops.recalc_face_normals`: open non-manifold boxes cause Blender to flip wall normals inward, turning buildings into inside-out see-through paper shells! Every building and perimeter wall must be a closed 6-face solid volume (minimum wall thickness `>= 0.45m`) with outward normals, Draco Level 6 compressed (~300–400 KB per 200m chunk).
+
+### Mandatory Side-Effect Guardrails
+1. **glTF 2.0 Vertex-Color vs. Emissive Pitfall**:
+   - glTF 2.0 multiplies `COLOR_0` into `baseColorFactor`, **never** into `emissiveFactor`. Linking `ShaderNodeVertexColor` to `Emission Color` in Blender exports pure-white `[1, 1, 1]` emission and washes out colorful signs. Keep saturated colored signboards in `Mat_Opaque_VC`, and use dedicated constant-color emissive buckets (`Mat_ShopGlow`, `Mat_SignGold`) for glowing elements.
+2. **Static Matrix Freezing (`matrixAutoUpdate = false`)**:
+   - `gbaLandmarks.ts` and `gbaProBlocks.ts` freeze `matrixAutoUpdate = false` on static child meshes while keeping the outer `holder` at `matrixAutoUpdate = true` (so DEM terrain `holder.position.y` updates and `punchRoadCorridors` keep working). **Never** freeze `matrixAutoUpdate` on animated/rotating sub-parts (e.g., Ferris wheels, spinning beacons, fountains).
+3. **Three-Way Exclusion & Collider Sync (Zero Clipping / Zero Wall-Walk)**:
+   - Every bespoke Blender district must update all 3 places together:
+     1. `isBespokeLandmarkOccupied` in `client/src/world2/render/gbaBuildingKit.ts`
+     2. `BESPOKE_EXCLUSIONS` / `is_excluded_building` in `scripts/blender/bake_gba_pro_blocks.py` + single-tile `--tile="<tx>_<tz>"` re-bake
+     3. Sync exact 1:1 named footprints & road alleys into `client/public/world2/cities/full/tiles/<tx>_<tz>.json.gz` so player, traffic, and NPC collisions match the Blender geometry 1:1.
+4. **VRAM & Quality Balance at Map Scale**:
+   - Rely on distance lazy-loading + LRU `dispose()` eviction when expanding to dozens of districts so VRAM stays bounded.
+   - Reserve tiled curtain-wall PBR textures (Skyworth standard) for hero skyscrapers/malls; use the 4-draw-call vertex-color template for dense residential/village blocks.
+
+---
+
+## 6. Verification Checklist
 
 After any code or asset-registry edit:
 1. `npm run typecheck --prefix standalone` → must pass with 0 errors.
-2. `node client/src/world2/tests/run-tests.mjs` → must pass 26/26 test files.
+2. `node client/src/world2/tests/run-tests.mjs` → must pass 31/31 test files (including `landmarkClearance.test.ts` enforcing 0 duplicate IDs, 0 ride overlaps, and 0 landmark-to-landmark overlaps).

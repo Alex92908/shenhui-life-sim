@@ -230,6 +230,26 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
       }
     }
   }
+  // Exclude Happy Valley Snow Eagle Coaster track + station + ticket plaza so generic buildings never clip the track
+  if (b.footprint.length > 0) {
+    let cx = 0, cz = 0;
+    for (const [fx, fz] of b.footprint) {
+      cx += fx;
+      cz += fz;
+    }
+    cx /= b.footprint.length;
+    cz /= b.footprint.length;
+    if (Math.abs(cx - 2722.4) < 74 && Math.abs(cz - 208.3) < 74) return true;
+    // Exclude generic modular buildings across ALL 4 rows of 华侨新村 (西堤一~四巷 + 1栋~13栋 up to 码头路, replaced by 96 bespoke Blender 3D buildings!)
+    const ds = (cx - -8313.83) * -0.58034 + (cz - -2750.73) * 0.81437;
+    const dt = (cx - -8313.83) * -0.81437 + (cz - -2750.73) * -0.58034;
+    if (ds >= -118 && ds <= 440 && dt >= 3 && dt <= 118.0) return true;
+    // Exclude generic boxes on 宝安区福永人民医院, 福永柏林公寓小区, 宝安大仟里 & 财富港 parcels
+    if (Math.abs(cx - -14185.0) < 52 && Math.abs(cz - -13965.0) < 42) return true;
+    if (Math.abs(cx - -13945.0) < 54 && Math.abs(cz - -14255.0) < 46) return true;
+    if (Math.abs(cx - -8845.0) < 82 && Math.abs(cz - -2425.0) < 58) return true;
+    if (Math.abs(cx - -9155.1) < 54 && Math.abs(cz - -2378.8) < 38) return true;
+  }
   return false;
 }
 

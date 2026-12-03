@@ -719,8 +719,15 @@ export function createConstructionZonesSystem(
     if (machineryLoaded) attachMachineryToSites();
   };
 
+  const CONSTRUCTION_ZONES_ENABLED = false;
+
   return {
     update(dt, playerPos, roads, cityId, visible) {
+      // Road construction hoardings disabled per user request so all streets & alleys stay unobstructed.
+      if (!CONSTRUCTION_ZONES_ENABLED) {
+        root.visible = false;
+        return {};
+      }
       root.visible = visible;
       if (!visible) return {};
       if (cityId !== initializedCity || sites.length === 0) {

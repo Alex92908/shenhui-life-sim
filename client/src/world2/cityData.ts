@@ -77,6 +77,7 @@ export interface SliceRoad {
   /** OSM oneway direction: 1 follows points, -1 opposes them, 0 is two-way. */
   oneway?: -1 | 0 | 1;
   bridge?: string | null;
+  tunnel?: string | boolean | null;
   layer?: number;
   surface?: string | null;
   /** OSM measured carriageway width (metres), when mapped. */

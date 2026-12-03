@@ -23,8 +23,10 @@ export function makeWaterSurface(kind: WaterSurface): THREE.MeshPhysicalMaterial
     reflectivity: 0.95,
     side: THREE.DoubleSide,
     polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 2,
+    // Match the mapped land-cover bias for inland surfaces. The geometry's
+    // elevation decides whether the pond or the surrounding park is on top.
+    polygonOffsetFactor: kind === "lake" || kind === "river" || kind === "bank" ? -1 : 1,
+    polygonOffsetUnits: kind === "lake" || kind === "river" || kind === "bank" ? -1 : 2,
   });
   const time = { value: 0 };
   material.onBeforeRender = () => { time.value = performance.now() / 1000; };

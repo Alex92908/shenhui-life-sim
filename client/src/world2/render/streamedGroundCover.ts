@@ -11,6 +11,7 @@ import { attachTidewaterGrassShader } from "./tidewaterGrass";
 /** OSM land cover for the currently resident full-detail city cell. */
 export interface StreamedGroundCover {
   readonly buildMaxBatchMs: number;
+  hasWaterArea(id: string): boolean;
   update(exterior: boolean, mapMode: boolean, focus?: { x: number; z: number }): void;
   dispose(): void;
 }
@@ -31,6 +32,7 @@ export function createStreamedGroundCover(
   const localScenery = new Map<string, SceneryCell>();
   let localCell = "";
   let sceneryReady = false;
+  const waterAreaIds = new Set<string>();
   let sceneryRaf = 0;
   let sceneryQueue: SceneryCell[] = [];
   const materialFor = (kind: string, surface?: string | null) => {
@@ -220,6 +222,7 @@ export function createStreamedGroundCover(
         if (geometry) {
           const mat = materialFor(area.kind, area.surface);
           const water = area.kind === "water" || area.kind === "aquaculture";
+          if (water) waterAreaIds.add(area.id);
           let bucket = landBuckets.get(mat);
           if (!bucket) {
             bucket = { water, geos: [] };
@@ -289,6 +292,7 @@ export function createStreamedGroundCover(
   }
   return {
     get buildMaxBatchMs() { return buildMaxBatchMs; },
+    hasWaterArea(id) { return root.visible && sceneryReady && waterAreaIds.has(id); },
     update(exterior, mapMode, focus) {
       root.visible = exterior && !mapMode;
       if (!root.visible || !focus || !sceneryReady) return;

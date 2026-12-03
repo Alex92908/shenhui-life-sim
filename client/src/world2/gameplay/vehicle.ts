@@ -184,7 +184,7 @@ export interface VehicleControllerOpts {
   /** Nearby roads for free-cruise L4 lane keeping when no destination waypoint is set. */
   getElevatedDeckCenter?: (x: number, z: number, floorY?: number) => { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number } | null;
   getDeckHeightAt?: (x: number, z: number, floorY?: number) => number | null;
-  getNearbyRoads?: () => ReadonlyArray<{ kind: string; points: [number, number][] }>;
+  getNearbyRoads?: () => ReadonlyArray<{ kind: string; points: [number, number][]; layer?: number; bridge?: string | null }>;
   /** Shoreline / coastal water geofence so L4 Autopilot NEVER drives into water. */
   isWater?: (x: number, z: number) => boolean;
   /** Building footprint check so L4 Autopilot steers around walls instead of colliding. */
@@ -1442,6 +1442,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     tryEnter() {
       if (driving || meshKind === "loading") return false;
       if (controller.nearestDistance(opts.getPlayerPos()) > 4.5) return false;
+      previousPosition.copy(body.position());
       driving = true;
       doorOpen = true;
       doorAutoCloseTimer = 0.85;
@@ -1474,6 +1475,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const floorY = opts.groundHeightAt?.(x, z) ?? 0;
       body.place(x, z, heading, floorY);
       syncMesh();
+      previousPosition.copy(body.position());
       driving = true;
       body.setParked?.(false);
       wakeSound();
@@ -2567,8 +2569,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const onBridgeNow = postFloorY >= 0.18 || (postDeckY !== null && postDeckY >= 0.06 && Math.abs(postDeckY - postFloorY) < 1.55);
       const hitWater = !onBridgeNow && movingForward && !activeRide.watercraft && opts.isWater?.(postPos.x, postPos.z);
       const hitBarrier = !onBridgeNow && movingForward && opts.isBlocked?.(postPos.x, postPos.z, Math.max(0.75, activeRide.spec.width * 0.44));
-      if ((hitWater && !opts.isWater?.(previousPosition.x, previousPosition.z)) ||
-          (hitBarrier && !opts.isBlocked?.(previousPosition.x, previousPosition.z, 0.55))) {
+      // Recovery uses the previous local pose. A streamed move or vehicle relocation
+      // must never make the prior driving location a rollback destination.
+      const previousPoseNearby = Math.hypot(previousPosition.x - postPos.x, previousPosition.z - postPos.z) <= 12;
+      if (previousPoseNearby && ((hitWater && !opts.isWater?.(previousPosition.x, previousPosition.z)) ||
+          (hitBarrier && !opts.isBlocked?.(previousPosition.x, previousPosition.z, 0.55)))) {
         const bdx = previousPosition.x - postPos.x;
         const bdz = previousPosition.z - postPos.z;
         const bd = Math.hypot(bdx, bdz);

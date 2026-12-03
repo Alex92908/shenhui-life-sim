@@ -71,6 +71,8 @@ export interface EnterableDef {
   /** Outward normal of the door wall (unit xz) — exit steps out along it. */
   normal?: { x: number; z: number };
   /** Interior room size in meters. */
+  /** Optional override trigger radius around `door` (used for large 1:1 pack100 landmarks). */
+  doorRadius?: number;
   size: { w: number; d: number; h: number };
 }
 
@@ -1350,12 +1352,13 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     nearDoor(playerPos) {
       if (active) return null;
       let nearest: EnterableDef | null = null;
-      let radius = DOOR_TRIGGER_RADIUS;
+      let bestDist = Infinity;
       for (const def of definitions.values()) {
+        const maxR = def.doorRadius ?? DOOR_TRIGGER_RADIUS;
         const distance = Math.hypot(playerPos.x - def.door.x, playerPos.z - def.door.z);
-        if (distance > radius) continue;
+        if (distance > maxR || distance >= bestDist) continue;
         nearest = def;
-        radius = distance;
+        bestDist = distance;
       }
       return nearest;
     },

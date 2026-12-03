@@ -34,6 +34,23 @@ export interface HeroIdentityLook {
 export function heroLookForLifePath(lifePathId: string): HeroIdentityLook {
   const id = (lifePathId || "tech_coder").toLowerCase();
 
+  if (id.includes("drone_pilot") || id.includes("pilot")) {
+    return {
+      variant: "hero_exec",
+      gender: "male",
+      shirt: 0x1e3a5f,
+      pants: 0x0f172a,
+      hairColor: 0x141416,
+      skinTone: 0xeac09f,
+      height: 1.05,
+      build: "broad",
+      hairStyle: "cropped",
+      headgear: "headphones",
+      eyewear: "aviator",
+      gear: "backpack",
+      faceSeed: "hero-drone-pilot",
+    };
+  }
   if (id.includes("police") || id.includes("patrol")) {
     return {
       variant: "hero_exec",

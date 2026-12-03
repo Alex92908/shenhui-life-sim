@@ -628,7 +628,7 @@ export function StreetDetailMap({
       const roads: SliceRoad[] = [];
       const drawnRoads = new Set<string>();
       for (const road of detail.flatMap((tile) => tile.roads)) {
-        if ((scale < 0.32 && SKIP_KIND.has(road.kind)) || (road.layer ?? 0) < 0) continue;
+        if ((scale < 0.32 && FOOT_KIND.has(road.kind)) || (road.layer ?? 0) < 0) continue;
         if (drawnRoads.has(road.id)) continue;
         const b = roadBounds.get(road) ?? bounds(road.points);
         roadBounds.set(road, b);

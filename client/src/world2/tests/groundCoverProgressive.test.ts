@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { createWaterfowl } from "../gameplay/waterfowl";
 import { createEmptySliceCity } from "../cityData";
 import { createStreamedGroundCover } from "../render/streamedGroundCover";
 
@@ -48,3 +50,34 @@ try {
   globalThis.requestAnimationFrame = oldRequestAnimationFrame;
   globalThis.cancelAnimationFrame = oldCancelAnimationFrame;
 }
+
+const originalLoad = GLTFLoader.prototype.loadAsync;
+GLTFLoader.prototype.loadAsync = async () => ({ scene: new THREE.Group(), animations: [] }) as unknown as Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+try {
+  const square = (x: number): [number, number][] => [[x, 0], [x + 8, 0], [x + 8, 8], [x, 8], [x, 0]];
+  const wildlifeCity = createEmptySliceCity();
+  wildlifeCity.greenAreas = [
+    { id: "pond-under-grass", osmId: 1, kind: "water", name: null, footprint: square(0) },
+    { id: "grass", osmId: 2, kind: "grass", name: null, footprint: square(0) },
+    { id: "open-pond", osmId: 3, kind: "water", name: null, footprint: square(12) },
+    { id: "unrendered-pond", osmId: 4, kind: "water", name: null, footprint: square(24) },
+  ];
+  const scene = new THREE.Scene();
+  const wildlife = createWaterfowl(scene, wildlifeCity.greenAreas, [], [], {
+    hasWaterArea: (id) => id !== "unrendered-pond",
+    groundHeightAt: () => 0,
+  });
+  try {
+    await Promise.resolve();
+    wildlife.update(1 / 60, { x: 15, z: 4 });
+    const visibleFish = scene.children.filter((child) => child.name === "water-koi-fish" && child.visible);
+    assert.ok(visibleFish.length > 0, "the exposed pond keeps its fish");
+    assert.ok(visibleFish.every((fish) => fish.position.x >= 12 && fish.position.x <= 20),
+      "fish in grass-covered and unrendered ponds must be hidden");
+  } finally {
+    wildlife.dispose();
+  }
+} finally {
+  GLTFLoader.prototype.loadAsync = originalLoad;
+}
+console.log("PASS koi only appear on exposed, rendered ponds");

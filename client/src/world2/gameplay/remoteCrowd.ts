@@ -12,6 +12,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { CharacterActor, CharacterRig } from "./character";
+import { applyHeroIdentityProps, type HeroIdentityLook } from "./heroIdentityLooks";
 import { createGLTFLoader } from "./modelLoader";
 
 export interface RemotePeerInput {
@@ -197,11 +198,42 @@ function disableShadowsOnObject(obj: THREE.Object3D): void {
   });
 }
 
+const CROWD_SKINS = [0xf7d8c0, 0xeac09f, 0xdca984, 0xc89268, 0xb57d55, 0xf2ccb0] as const;
+const CROWD_HAIRS = [0x141416, 0x241a14, 0x3b281c, 0x5c3a21, 0x8a5a2e, 0x2b2b33, 0x6b6b70, 0x4a2c20] as const;
+const CROWD_SHIRTS = [
+  0xf8fafc, 0x1e293b, 0x0284c7, 0x0f766e, 0xe11d48, 0xb45309, 0x4f46e5, 0x334155,
+  0x15803d, 0xd97706, 0x7c3aed, 0xbe123c, 0x0369a1, 0x475569, 0xf472b6, 0x0d9488,
+] as const;
+const CROWD_PANTS = [0x1e293b, 0x111827, 0x334155, 0x1e3a5f, 0x57534e, 0x3f3f46, 0x78716c, 0x292524] as const;
+const CROWD_HAIRSTYLES = ["cropped", "long", "ponytail", "bun", "curls"] as const;
+const CROWD_BUILDS = ["slim", "average", "average", "broad", "heavy"] as const;
+const CROWD_HEADGEAR: HeroIdentityLook["headgear"][] = ["none", "none", "none", "baseball_cap", "bucket_hat", "headphones"];
+const CROWD_EYEWEAR: HeroIdentityLook["eyewear"][] = ["none", "none", "smart_glasses", "aviator"];
+const CROWD_GEAR: HeroIdentityLook["gear"][] = ["none", "none", "backpack", "tote"];
+
+function hashStr(s: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
 export function createRemoteCrowdManager(
   scene: THREE.Scene,
   rig: CharacterRig,
   renderer?: THREE.WebGLRenderer,
+  extraRigs?: readonly CharacterRig[],
 ): RemoteCrowdManager {
+  const availableRigs: CharacterRig[] = [rig];
+  if (extraRigs) {
+    for (const r of extraRigs) {
+      if (r.kind === "glb" && !availableRigs.some((x) => x.variant === r.variant)) {
+        availableRigs.push(r);
+      }
+    }
+  }
   const root = new THREE.Group();
   root.name = "world2-remote-crowd-lod";
   scene.add(root);
@@ -843,11 +875,48 @@ export function createRemoteCrowdManager(
             // Find free slot or lazily allocate (capped at MAX_SPAWNS_PER_FRAME)
             let freeIdx = riggedPool.findIndex((s) => s.assignedPeerId === null);
             if (freeIdx < 0 && riggedPool.length < MAX_RIGGED_POOL && spawnsThisFrame < MAX_SPAWNS_PER_FRAME) {
-              const actor = rig.createActor({ faceSeed: peer.id, shirt: peer.color, pants: 0x3a3f4a });
+              const h = hashStr(peer.id);
+              const chosenRig = availableRigs[h % availableRigs.length] ?? rig;
+              const isFem = chosenRig.variant === "athletic_man" || chosenRig.variant === "michelle";
+              const shirt = CROWD_SHIRTS[(h >>> 3) % CROWD_SHIRTS.length]!;
+              const pants = CROWD_PANTS[(h >>> 7) % CROWD_PANTS.length]!;
+              const skinTone = CROWD_SKINS[(h >>> 11) % CROWD_SKINS.length]!;
+              const hairColor = CROWD_HAIRS[(h >>> 14) % CROWD_HAIRS.length]!;
+              const hairStyle = isFem
+                ? (CROWD_HAIRSTYLES[1 + ((h >>> 17) % 4)] ?? "long")
+                : (CROWD_HAIRSTYLES[(h >>> 17) % 2 === 0 ? 0 : 4] ?? "cropped");
+              const build = CROWD_BUILDS[(h >>> 20) % CROWD_BUILDS.length]!;
+              const height = Number((0.92 + ((h >>> 23) % 17) * 0.01).toFixed(2));
+              const actor = chosenRig.createActor({
+                faceSeed: peer.id,
+                gender: isFem ? "female" : "male",
+                shirt,
+                pants,
+                skinTone,
+                hairColor,
+                hairStyle,
+                build,
+                height,
+              });
+              applyHeroIdentityProps(actor.group, {
+                variant: chosenRig.variant === "athletic_man" ? "athletic_man" : chosenRig.variant === "npc_boss" ? "npc_boss" : "hero_exec",
+                gender: isFem ? "female" : "male",
+                shirt,
+                pants,
+                hairColor,
+                skinTone,
+                height,
+                build,
+                hairStyle,
+                headgear: CROWD_HEADGEAR[(h >>> 26) % CROWD_HEADGEAR.length]!,
+                eyewear: CROWD_EYEWEAR[(h >>> 28) % CROWD_EYEWEAR.length]!,
+                gear: CROWD_GEAR[(h >>> 30) % CROWD_GEAR.length]!,
+                faceSeed: peer.id,
+              });
               disableShadowsOnObject(actor.group);
               root.add(actor.group);
               freeIdx = riggedPool.length;
-              riggedPool.push({ actor, assignedPeerId: null, color: peer.color });
+              riggedPool.push({ actor, assignedPeerId: null, color: shirt });
               spawnsThisFrame++;
             }
             if (freeIdx >= 0) {

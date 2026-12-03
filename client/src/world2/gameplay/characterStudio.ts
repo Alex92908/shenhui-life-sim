@@ -12,7 +12,60 @@
  *   - 6 one-click GBA Costume Presets + localStorage persistence
  */
 import * as THREE from "three";
-import { applyHeroIdentityProps, type HeroIdentityLook } from "./heroIdentityLooks";
+import { applyHeroIdentityProps, heroLookForLifePath, type HeroIdentityLook } from "./heroIdentityLooks";
+
+export const GBA_HOMETOWNS = [
+  "深圳", "广州", "香港", "澳门", "珠海", "佛山", "东莞", "中山", "惠州", "江门", "肇庆",
+] as const;
+
+export interface PlayerProfile {
+  /** Whether the user has completed or skipped first-time character creation. */
+  created: boolean;
+  name: string;
+  age: number;
+  hometown: string;
+  bio: string;
+  /** When true, switching career overlays that career's uniform & props onto your custom face/body. */
+  wearCareerUniform: boolean;
+}
+
+const PROFILE_STORAGE_KEY = "world2_player_profile_v1";
+
+export const DEFAULT_PLAYER_PROFILE: PlayerProfile = {
+  created: false,
+  name: "小文",
+  age: 24,
+  hometown: "深圳",
+  bio: "在粤港澳大湾区开启属于自己的精彩人生。",
+  wearCareerUniform: true,
+};
+
+export function loadPlayerProfile(): PlayerProfile {
+  try {
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PLAYER_PROFILE };
+    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
+    return {
+      ...DEFAULT_PLAYER_PROFILE,
+      ...parsed,
+      name: (parsed.name ?? DEFAULT_PLAYER_PROFILE.name).trim().slice(0, 12) || DEFAULT_PLAYER_PROFILE.name,
+      age: Math.max(18, Math.min(65, Number(parsed.age) || DEFAULT_PLAYER_PROFILE.age)),
+      hometown: parsed.hometown || DEFAULT_PLAYER_PROFILE.hometown,
+      bio: (parsed.bio ?? DEFAULT_PLAYER_PROFILE.bio).slice(0, 60),
+      wearCareerUniform: parsed.wearCareerUniform ?? true,
+    };
+  } catch {
+    return { ...DEFAULT_PLAYER_PROFILE };
+  }
+}
+
+export function savePlayerProfile(profile: PlayerProfile): void {
+  try {
+    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface CharacterCustomization {
   gender: "male" | "female";
@@ -49,13 +102,13 @@ export interface CostumePreset {
   patch: Partial<CharacterCustomization>;
 }
 
-const STORAGE_KEY = "world2_character_studio_v1";
+const STORAGE_KEY = "world2_character_studio_v3";
 
 export const DEFAULT_CHARACTER_CUSTOMIZATION: CharacterCustomization = {
   gender: "male",
   variant: "hero_exec",
-  height: 1.0,
-  shoulderWidth: 1.0,
+  height: 1.02,
+  shoulderWidth: 1.03,
   bodyBuild: 1.0,
   skinTone: 0xeac09f,
   hairStyle: "cropped",
@@ -72,8 +125,8 @@ export const DEFAULT_CHARACTER_CUSTOMIZATION: CharacterCustomization = {
   shirtColor: 0x1e293b,
   pantsColor: 0x111827,
   headgear: "none",
-  eyewear: "smart_glasses",
-  gear: "backpack",
+  eyewear: "none",
+  gear: "none",
 };
 
 export const GBA_COSTUME_PRESETS: CostumePreset[] = [
@@ -189,6 +242,84 @@ export const GBA_COSTUME_PRESETS: CostumePreset[] = [
       hairColor: 0x5c3a21,
       shirtColor: 0xb45309,
       pantsColor: 0x292524,
+      headgear: "bucket_hat",
+      eyewear: "smart_glasses",
+      gear: "tote",
+    },
+  },
+  {
+    id: "qianhai_director",
+    name: "前海职场女总监",
+    emoji: "👩‍💼",
+    desc: "气质长发 · 象牙白西装 · 轻奢手提包",
+    patch: {
+      gender: "female",
+      variant: "athletic_man",
+      height: 1.0,
+      shoulderWidth: 0.95,
+      bodyBuild: 0.92,
+      hairStyle: "long",
+      hairColor: 0x241c18,
+      shirtColor: 0xf8fafc,
+      pantsColor: 0x1e293b,
+      headgear: "none",
+      eyewear: "smart_glasses",
+      gear: "tote",
+    },
+  },
+  {
+    id: "bay_pilot",
+    name: "湾区低空飞行员",
+    emoji: "🚁",
+    desc: "飞行员墨镜 · 机长藏青夹克 · 降噪耳麦",
+    patch: {
+      gender: "male",
+      variant: "npc_boss",
+      height: 1.05,
+      shoulderWidth: 1.06,
+      bodyBuild: 1.03,
+      hairStyle: "cropped",
+      hairColor: 0x141416,
+      shirtColor: 0x1e3a5f,
+      pantsColor: 0x0f172a,
+      headgear: "headphones",
+      eyewear: "aviator",
+      gear: "backpack",
+    },
+  },
+  {
+    id: "livehouse_singer",
+    name: "滨海乐队主唱",
+    emoji: "🎸",
+    desc: "绯红舞台夹克 · 潮酷卷发 · 墨镜气场",
+    patch: {
+      gender: "male",
+      variant: "hero_exec",
+      height: 1.03,
+      bodyBuild: 0.96,
+      hairStyle: "curls",
+      hairColor: 0x991b1b,
+      shirtColor: 0xe11d48,
+      pantsColor: 0x111827,
+      headgear: "none",
+      eyewear: "aviator",
+      gear: "none",
+    },
+  },
+  {
+    id: "oct_curator",
+    name: "华侨城艺术策展人",
+    emoji: "🎨",
+    desc: "翡翠绿极简衬衫 · 渔夫帽 · 文艺托特包",
+    patch: {
+      gender: "female",
+      variant: "athletic_man",
+      height: 0.98,
+      bodyBuild: 0.93,
+      hairStyle: "long",
+      hairColor: 0x5c3a21,
+      shirtColor: 0x0f766e,
+      pantsColor: 0xf8fafc,
       headgear: "bucket_hat",
       eyewear: "smart_glasses",
       gear: "tote",
@@ -347,4 +478,35 @@ export function applyCharacterCustomization(actorGroup: THREE.Group, cfg: Charac
       head.add(detailGrp);
     }
   }
+}
+
+/**
+ * Merges the player's saved custom face/hair/body/gender (`cfg`) with their active career's
+ * uniform & props (`lifePathId`). The player's own sculpted face, skin, hair, height & build
+ * are ALWAYS preserved — switching careers never overwrites your character's identity!
+ */
+export function customizationWithCareerOverlay(
+  cfg: CharacterCustomization,
+  lifePathId: string,
+  wearCareerUniform: boolean,
+): CharacterCustomization {
+  if (!wearCareerUniform) return cfg;
+  const career = heroLookForLifePath(lifePathId);
+  return {
+    ...cfg,
+    shirtColor: career.shirt,
+    pantsColor: career.pants,
+    headgear: career.headgear === "police_cap" ? "none" : career.headgear,
+    eyewear: career.eyewear !== "none" ? career.eyewear : cfg.eyewear,
+    // Keep native PBR back silhouette clean (only attach career vest/tote, not blocky procedural cube backpacks)
+    gear: career.gear === "hi_vis_vest" || career.gear === "tote" ? career.gear : cfg.gear,
+  };
+}
+
+export function mergeIdentityWithCustomization(
+  cfg: CharacterCustomization,
+  lifePathId: string,
+  wearCareerUniform: boolean,
+): HeroIdentityLook {
+  return customizationToHeroLook(customizationWithCareerOverlay(cfg, lifePathId, wearCareerUniform));
 }

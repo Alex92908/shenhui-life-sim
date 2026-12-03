@@ -35,7 +35,11 @@ export type CommercialLayout =
   | "esportsLounge"
   | "worldTheater"
   | "bankHall"
-  | "undergroundParking";
+  | "undergroundParking"
+  | "szNorthHsr"
+  | "baoanAirportT3"
+  | "busTerminal"
+  | "metroHubHall";
 
 /** Published Elements directory: GF–L3 and the five zones. This is not a traced floor plan. */
 export const ELEMENTS_FLOORS = ["GF", "L1", "L2", "L3"] as const;
@@ -511,6 +515,125 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     // Dining Nook (SE zone)
     add(width * 0.24, 0.4, 1.45, 1.45, 0.76, 0.95, 0x8d6844);
     occupy(width * 0.24, 1.45, 1.5, 1.0, 0.8);
+  } else if (layout === "szNorthHsr") {
+    // 🚄 深圳北站宏伟高铁枢纽出发大厅（钢桁架拱顶 + 巨幅LED时刻表 + 8组检票闸机 + 候车座椅阵 + 复兴号站台景观）
+    const halfW = width * 0.5;
+    // 5 Monumental vaulted steel-truss roof arches + blue glass skylight strips
+    for (let i = 0; i < 5; i++) {
+      const az = rear + 2.4 + i * ((depth - 4.8) / 4);
+      add(0, 8.6, az, width - 0.6, 0.42, 0.48, 0xe2e8f0);
+      add(-halfW + 0.55, 4.4, az, 0.65, 8.6, 0.65, 0xcbd5e1);
+      add(halfW - 0.55, 4.4, az, 0.65, 8.6, 0.65, 0xcbd5e1);
+      add(0, 8.85, az + 1.4, width - 4.0, 0.14, 1.2, 0x38bdf8);
+    }
+    // Giant High-Speed Rail Departure LED Board on rear concourse wall
+    add(0, 5.4, rear + 0.28, Math.min(14.0, width * 0.55), 2.6, 0.18, 0x0f172a);
+    add(0, 5.4, rear + 0.40, Math.min(13.2, width * 0.52), 0.22, 0.06, 0x38bdf8);
+    add(0, 4.6, rear + 0.40, Math.min(12.4, width * 0.48), 0.18, 0.06, 0xfacc15);
+    // Mezzanine commercial balcony gallery along both sides
+    for (const sx of [-halfW + 2.2, halfW - 2.2]) {
+      add(sx, 4.2, 0, 3.6, 0.28, depth - 3.0, 0xdbeafe);
+      add(sx + (sx < 0 ? 1.75 : -1.75), 4.85, 0, 0.08, 1.1, depth - 3.0, 0x38bdf8);
+    }
+    // 8 Automatic HSR Ticket Turnstile Gates (A1-A8 检票口)
+    for (let i = 0; i < 8; i++) {
+      const gx = -8.4 + i * 2.4;
+      add(gx, 0.58, rear + 3.2, 0.36, 1.15, 1.35, 0x1e3a8a);
+      add(gx, 1.22, rear + 3.2, 0.4, 0.14, 0.4, 0x22c55e);
+      occupy(gx, rear + 3.2, 0.45, 1.4, 1.25);
+    }
+    // Central waiting bench islands
+    for (const bx of [-5.2, 5.2]) {
+      for (const bz of [-1.2, 2.2, 5.4]) {
+        add(bx, 0.34, bz, 4.2, 0.46, 0.95, 0x64748b);
+        add(bx, 0.68, bz - 0.32, 4.2, 0.48, 0.14, 0x475569);
+        occupy(bx, bz, 4.3, 1.05, 0.95);
+      }
+    }
+    // Central HSR Customer Service Island + Fuxinghao model display
+    add(0, 0.52, 1.8, 3.4, 1.04, 2.2, 0x1e40af);
+    add(0, 1.10, 1.8, 3.55, 0.12, 2.35, 0xf8fafc);
+    occupy(0, 1.8, 3.6, 2.4, 1.18);
+  } else if (layout === "baoanAirportT3") {
+    // ✈️ 深圳宝安国际机场 T3「大飞鱼」航站楼（标志性六边形蜂窝穹顶 + 树形空调柱 + A/B/C 值机岛 + 免税岛 + 航班大屏）
+    const halfW = width * 0.5;
+    // Iconic White Honeycomb Double-Skin Skylight Ceiling Grid (大飞鱼蜂窝穹顶)
+    for (let ix = -3; ix <= 3; ix++) {
+      for (let iz = -2; iz <= 2; iz++) {
+        add(ix * 3.8, 9.2, iz * 3.8, 3.2, 0.24, 0.38, 0xf8fafc);
+        add(ix * 3.8, 9.2, iz * 3.8, 0.38, 0.24, 3.2, 0xf8fafc);
+        add(ix * 3.8 + 1.8, 9.35, iz * 3.8 + 1.8, 1.5, 0.12, 1.5, 0x7dd3fc);
+      }
+    }
+    // Sculptural White Tree-Like Air-Conditioning Cones (T3 标志性白色树形空调柱)
+    for (const [tx, tz] of [[-9.5, -4.5], [9.5, -4.5], [-9.5, 4.5], [9.5, 4.5]] as const) {
+      add(tx, 2.4, tz, 1.15, 4.8, 1.15, 0xf1f5f9);
+      add(tx, 5.2, tz, 2.35, 1.4, 2.35, 0xe2e8f0);
+      add(tx, 6.1, tz, 2.8, 0.28, 2.8, 0x38bdf8);
+      occupy(tx, tz, 1.35, 1.35, 5.0);
+    }
+    // Giant International Flight Information Board
+    add(0, 5.8, rear + 0.3, Math.min(15.0, width * 0.54), 2.5, 0.2, 0x0f172a);
+    add(0, 6.2, rear + 0.42, Math.min(14.0, width * 0.50), 0.22, 0.06, 0x22d3ee);
+    add(0, 5.3, rear + 0.42, Math.min(13.0, width * 0.46), 0.18, 0.06, 0xfacc15);
+    // 3 Check-in Islands (A / B / C 值机岛 + 行李传送带)
+    for (const ix of [-7.2, 0, 7.2]) {
+      add(ix, 0.52, -2.5, 3.8, 1.04, 1.6, 0xf8fafc);
+      add(ix, 1.08, -2.5, 3.95, 0.1, 1.75, 0x0284c7);
+      add(ix, 0.28, -4.1, 3.4, 0.52, 0.85, 0x334155);
+      add(ix, 2.9, -2.5, 2.8, 0.45, 0.22, 0x0ea5e9);
+      occupy(ix, -2.5, 4.0, 2.4, 1.2);
+    }
+    // Luxury Duty-Free Boutique & Boarding Lounge Seating
+    for (const dx of [-5.8, 5.8]) {
+      add(dx, 0.56, 4.6, 4.4, 1.12, 1.4, 0x1e293b);
+      add(dx, 1.25, 4.6, 4.2, 0.22, 1.2, 0xf59e0b);
+      occupy(dx, 4.6, 4.5, 1.5, 1.3);
+    }
+    // Security Screening Archways leading to Gates
+    for (const sx of [-3.2, 0, 3.2]) {
+      add(sx - 0.7, 1.3, rear + 2.4, 0.18, 2.6, 0.55, 0x94a3b8);
+      add(sx + 0.7, 1.3, rear + 2.4, 0.18, 2.6, 0.55, 0x94a3b8);
+      add(sx, 2.55, rear + 2.4, 1.6, 0.22, 0.55, 0x0ea5e9);
+    }
+    add(-halfW + 0.2, 4.5, 0, 0.25, 9.0, depth - 2.0, 0xe0f2fe);
+  } else if (layout === "busTerminal") {
+    // 🚌 湾区客运汽车总站（售票窗 + 4个发车检票口 + 候车区 + 班车时刻屏）
+    add(0, 3.6, rear + 0.25, Math.min(10.0, width * 0.6), 1.6, 0.15, 0x0f172a);
+    add(0, 3.6, rear + 0.34, Math.min(9.2, width * 0.55), 0.18, 0.05, 0xfacc15);
+    counter(-4.2, rear + 2.2);
+    counter(4.2, rear + 2.2);
+    for (let i = 0; i < 4; i++) {
+      const gx = -5.4 + i * 3.6;
+      add(gx, 1.25, 3.6, 0.25, 2.5, 0.25, 0x0284c7);
+      add(gx + 1.2, 2.45, 3.6, 2.4, 0.35, 0.2, 0x0ea5e9);
+    }
+    for (const bz of [-0.5, 1.6]) {
+      add(0, 0.35, bz, 6.8, 0.45, 0.85, 0x475569);
+      occupy(0, bz, 6.9, 0.95, 0.8);
+    }
+  } else if (layout === "metroHubHall") {
+    // 🚇 深圳地铁大型换乘站厅（1/4/11号线发光导向梁 + 客服中心 + 自动售票机 + 8组进站闸机）
+    add(-width * 0.28, 4.6, 0, 0.45, 0.45, depth - 2.0, 0x16a34a);
+    add(0, 4.6, 0, 0.45, 0.45, depth - 2.0, 0xdc2626);
+    add(width * 0.28, 4.6, 0, 0.45, 0.45, depth - 2.0, 0x7c3aed);
+    // Central glass customer service kiosk
+    add(0, 0.55, 1.2, 3.2, 1.1, 2.4, 0x0f766e);
+    add(0, 1.75, 1.2, 3.1, 1.2, 2.3, 0x99f6e4);
+    occupy(0, 1.2, 3.3, 2.5, 2.4);
+    // 6 Ticket Vending Machines along west wall
+    for (let i = 0; i < 6; i++) {
+      const mz = -4.5 + i * 1.8;
+      add(-width * 0.44, 1.05, mz, 0.65, 2.1, 0.95, 0x0284c7);
+      occupy(-width * 0.44, mz, 0.75, 1.0, 2.1);
+    }
+    // 8 Metro Fare Gates
+    for (let i = 0; i < 8; i++) {
+      const gx = -7.0 + i * 2.0;
+      add(gx, 0.52, rear + 3.0, 0.32, 1.04, 1.25, 0x334155);
+      add(gx, 1.08, rear + 3.0, 0.34, 0.1, 0.35, 0x22c55e);
+      occupy(gx, rear + 3.0, 0.4, 1.3, 1.15);
+    }
   } else {
     for (const x of [-width * 0.35, width * 0.35]) {
       for (const z of [rear + 2.6, rear + 6.5, rear + 10.4]) {
@@ -563,6 +686,10 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     worldTheater: "世界之窗 · 环球演艺室内大剧场",
     bankHall: "湾区银行网点 & 政务服务中心",
     undergroundParking: "地下超充停车场 & 车库",
+    szNorthHsr: "深圳北站 · 宏伟高铁出发大厅",
+    baoanAirportT3: "深圳宝安国际机场 · T3 大飞鱼航站楼",
+    busTerminal: "湾区长途客运汽车总站大厅",
+    metroHubHall: "深圳地铁 · 超级枢纽换乘站厅",
   }[layout];
   mesh.receiveShadow = true;
   const transform = new THREE.Object3D();

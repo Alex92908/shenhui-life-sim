@@ -766,6 +766,7 @@ export function createTraffic(
         // Yield to pedestrians occupying the vehicle's path. This covers
         // the player (or mounted player) plus the nearby simulated crowd;
         // stop before the crosswalk instead of clipping through the actor.
+        let yieldingToPerson = false;
         for (let pedestrianIndex = -1; pedestrianIndex < pedestrians.length; pedestrianIndex++) {
           const pedestrian = pedestrianIndex < 0 ? focus : pedestrians[pedestrianIndex]!;
           if (!pedestrian) continue;
@@ -773,11 +774,16 @@ export function createTraffic(
           const dz = pedestrian.z - pose.z;
           const forward = dx * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw);
           const lateral = Math.abs(dx * Math.cos(pose.yaw) - dz * Math.sin(pose.yaw));
-          if (forward >= 0 && forward < 8 && lateral < 2.1) {
-            targetSpeed = Math.min(targetSpeed, Math.max(0, (forward - 2.2) * 1.4));
+          const safeStop = pedestrianIndex < 0 ? 4.4 : 2.8;
+          const safeLat = pedestrianIndex < 0 ? 2.7 : 2.1;
+          if (forward >= -0.8 && forward < 12.5 && lateral < safeLat) {
+            yieldingToPerson = true;
+            const desired = forward <= safeStop ? 0 : Math.max(0, (forward - safeStop) * 1.15);
+            targetSpeed = Math.min(targetSpeed, desired);
           }
         }
-        actor.currentSpeed += THREE.MathUtils.clamp(targetSpeed - actor.currentSpeed, -actor.speed * dt * 1.8, actor.speed * dt * 0.8);
+        const maxDecel = yieldingToPerson ? actor.speed * dt * 4.8 : actor.speed * dt * 2.2;
+        actor.currentSpeed += THREE.MathUtils.clamp(targetSpeed - actor.currentSpeed, -maxDecel, actor.speed * dt * 0.8);
         let advance = actor.currentSpeed * dt;
         while (advance > 0 && actor.route) {
           const remaining = actor.route.length - actor.distance;
@@ -836,9 +842,21 @@ export function createTraffic(
           if (blocked) {
             actor.currentSpeed = 0;
             if (actor.collisionEnabled) {
+              const nearFocus = Boolean(focus && Math.hypot(actor.group.position.x - focus.x, actor.group.position.z - focus.z) < 7.5);
+              if (nearFocus) {
+                // Politely yield & hold position when the player or player's car is right ahead — never bulldoze or teleport through!
+                actor.stoppedAtEnd = 0;
+                actor.route = previousRoute;
+                actor.distance = previousDistance;
+                actor.turnFromYaw = previousTurn;
+                actor.connector.set(cx, cz);
+                const prevRoadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
+                actor.group.position.set(previousX, prevRoadY, previousZ);
+                actor.group.rotation.y = previousYaw;
+              } else {
               actor.stoppedAtEnd += dt;
               if (actor.stoppedAtEnd > 2.2) {
-                // Smoothly overtake/clear parked car or obstacle instead of freezing forever
+                // Smoothly overtake/clear distant stalled AI obstacle instead of freezing forever
                 actor.stoppedAtEnd = 0;
                 const jumpDist = actor.distance + 7.5;
                 if (jumpDist < actor.route.length) {
@@ -860,6 +878,7 @@ export function createTraffic(
                 const prevRoadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
                 actor.group.position.set(previousX, prevRoadY, previousZ);
                 actor.group.rotation.y = previousYaw;
+              }
               }
             } else {
               // A new actor must never appear inside the parked player car.

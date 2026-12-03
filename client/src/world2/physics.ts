@@ -372,6 +372,8 @@ export function addStreetLineColliders(w: PhysicsWorld, lines: SliceStreetLine[]
   return colliders;
 }
 
+export type PlayerStance = "stand" | "crouch" | "prone";
+
 export interface PlayerBody {
   position(): { x: number; y: number; z: number };
   /** Render-only fixed-step interpolation. Gameplay and networking use position(). */
@@ -383,6 +385,8 @@ export interface PlayerBody {
   clearTerrain(floorY: number): void;
   setMounted?(mounted: boolean): void;
   setPosition?(x: number, y: number, z: number): void;
+  setStance?(stance: PlayerStance): void;
+  centerOffset?(): number;
   dispose?(): void;
 }
 
@@ -514,19 +518,52 @@ export function createPlayerCapsule(
     body.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
   }
 
+  let currentStance: PlayerStance = "stand";
+  let activeHalfHeight = PLAYER_HALF_HEIGHT;
+  let activeRadius = PLAYER_RADIUS;
+
   return {
     position, renderPosition, velocity, move, jump, grounded,
     clearTerrain(floorY) {
+      if (!Number.isFinite(floorY)) return;
+      const v = body.linvel();
+      if (v.y > 0.15) return; // never interrupt an active upward jump
       const p = body.translation();
-      const y = floorY + PLAYER_HALF_HEIGHT + PLAYER_RADIUS;
-      if (floorY <= 0 || p.y + 0.28 >= y) return;
+      const y = floorY + activeHalfHeight + activeRadius;
+      if (p.y + 0.02 >= y) return;
       body.setTranslation({ x: p.x, y, z: p.z }, true);
+      if (v.y < 0) body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
       previousRenderPosition = currentRenderPosition = { x: p.x, y, z: p.z };
     },
     setMounted(mounted) { body.setEnabled(!mounted); },
     setPosition(x: number, y: number, z: number) {
       body.setTranslation({ x, y, z }, true);
       previousRenderPosition = currentRenderPosition = { x, y, z };
+    },
+    setStance(stance: PlayerStance) {
+      if (stance === currentStance) return;
+      const oldOffset = activeHalfHeight + activeRadius;
+      currentStance = stance;
+      if (stance === "crouch") {
+        activeHalfHeight = 0.24;
+        activeRadius = 0.32;
+      } else if (stance === "prone") {
+        activeHalfHeight = 0.08;
+        activeRadius = 0.24;
+      } else {
+        activeHalfHeight = PLAYER_HALF_HEIGHT;
+        activeRadius = PLAYER_RADIUS;
+      }
+      const newOffset = activeHalfHeight + activeRadius;
+      collider.setHalfHeight(activeHalfHeight);
+      collider.setRadius(activeRadius);
+      const p = body.translation();
+      const ny = p.y - oldOffset + newOffset;
+      body.setTranslation({ x: p.x, y: ny, z: p.z }, true);
+      previousRenderPosition = currentRenderPosition = { x: p.x, y: ny, z: p.z };
+    },
+    centerOffset() {
+      return activeHalfHeight + activeRadius;
     },
     dispose() {
       const index = controllers?.indexOf(controller) ?? -1;
@@ -795,4 +832,31 @@ export function createVehicle(
     },
     consumeImpact() { const pending = impact; impact = 0; return pending; },
   };
+}
+
+/** Register a wall bay using the same position, yaw and length as its render instance. */
+export function addScenicWallCollider(
+  physics: PhysicsWorld,
+  transform: { position: { x: number; y: number; z: number }; quaternion: { x: number; y: number; z: number; w: number }; scale: { x: number } },
+  height: number,
+  depth: number,
+): void {
+  const { position, quaternion, scale } = transform;
+  const collider = physics.world.createCollider(
+    physics.rapier.ColliderDesc.cuboid(scale.x / 2, height / 2, depth / 2)
+      .setRotation(quaternion)
+      .setTranslation(position.x, position.y + height / 2, position.z),
+  );
+  physics.markBuildingCollider(collider);
+}
+
+export function addScenicTreeCollider(
+  physics: PhysicsWorld, x: number, y: number, z: number, scale: number, palm: boolean,
+): void {
+  const halfHeight = 1.35 * scale;
+  const collider = physics.world.createCollider(
+    physics.rapier.ColliderDesc.cylinder(halfHeight, (palm ? 0.23 : 0.34) * scale)
+      .setTranslation(x, y + halfHeight, z),
+  );
+  physics.markBuildingCollider(collider);
 }

@@ -6,6 +6,7 @@ import {
   ANNUAL_PASS_PRICE,
   type ScenicTicketSpec,
 } from "../data/gba11ScenicCatalog";
+import { SCENIC_UNIQUE_EXPERIENCES } from "../data/scenicUniquePlay";
 import type { FreeLifeActionId, ScenicSnapshot } from "../render/scenicAttractions";
 
 export type ScenicPaymentMethod = "wechat" | "alipay" | "meituan" | "annual_pass";
@@ -22,6 +23,7 @@ export interface ScenicPlayModalProps {
   regionName: string;
   money: number;
   hasAnnualPass: boolean;
+  completedStamps?: readonly string[];
   snap: ScenicSnapshot;
   /** When opened directly from a specific landmark card (e.g. OH Bay Ferris Wheel), jump straight to that attraction's ticket checkout! */
   initialSpot?: ScenicTicketSpec | null;
@@ -45,6 +47,7 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
   regionName,
   money,
   hasAnnualPass,
+  completedStamps = [],
   snap,
   initialSpot,
   onClose,
@@ -130,6 +133,16 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
           </span>
         </div>
         <div style={{ fontWeight: 800, fontSize: 13 }}>{spec.name}</div>
+        {SCENIC_UNIQUE_EXPERIENCES[spec.id] && (
+          <div style={{ fontSize: 11, color: "#fde68a", fontWeight: 700, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span>🎯 {SCENIC_UNIQUE_EXPERIENCES[spec.id]!.gameplayTitle}</span>
+            {completedStamps.includes(spec.id) && (
+              <span style={{ fontSize: 10, padding: "1px 6px", borderRadius: 99, background: "rgba(34,197,94,0.28)", color: "#86efac" }}>
+                ✅ {SCENIC_UNIQUE_EXPERIENCES[spec.id]!.stampTitle}
+              </span>
+            )}
+          </div>
+        )}
         <div style={{ fontSize: 11, opacity: 0.82 }}>{spec.desc}</div>
         <div style={{ fontSize: 10.5, color: skipQueue ? "#7dd3fc" : "#fca5a5", marginTop: 2 }}>
           {spec.queueSec === 0
@@ -174,9 +187,9 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 12 }}>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 800 }}>🎡 {regionName} · 11城景区售票大厅 & 自由生活动作</div>
+            <div style={{ fontSize: 18, fontWeight: 800 }}>🎡 {regionName} · 11城景区售票大厅 & {ALL_GBA_SCENIC_SPOTS.length}处独立玩法</div>
             <div style={{ fontSize: 12, color: "rgba(203,213,225,0.78)", marginTop: 3 }}>
-              先在售票处排队买票过闸机再入园游玩 · 可买 VIP 优速通免排队，或办「大湾区11城文旅年卡」全年免费畅玩
+              每个景区均配专属 3 步独立互动挑战与纪念印章 · 已收集 <strong style={{ color: "#fde047" }}>{completedStamps.length} / {ALL_GBA_SCENIC_SPOTS.length}</strong> 枚大湾区景区印章
             </div>
           </div>
           <button

@@ -676,6 +676,7 @@ export function createWorldProps(
               physics.rapier.ColliderDesc.cylinder(0.83, actor.asset === 0 ? 0.42 : 0.22)
                 .setTranslation(actor.x, actor.group.position.y + 0.83, actor.z),
             );
+            if (actor.asset < SHRUB) physics.markBuildingCollider(actor.collider);
           } else if (!close && actor.collider) {
             physics.world.removeCollider(actor.collider, true);
             actor.collider = undefined;

@@ -194,6 +194,8 @@ export interface NpcGroupOpts {
   nav: NavMeshLike | null;
   /** Uses the shared streamed building index to discard paths through walls. */
   isRoadBlocked?: (a: [number, number], b: [number, number]) => boolean;
+  /** Runtime point obstacle check (e.g. 3D scenic ticket booths) so NPCs never step inside walls. */
+  isObstaclePoint?: (x: number, z: number, pad?: number) => boolean;
   /** Reuses the live traffic signal phase when an NPC approaches a crossing. */
   isPedestrianCrossingOpen?: (point: { x: number; z: number }, heading: number) => boolean;
   cast: NpcCastEntry[];
@@ -247,6 +249,8 @@ export interface NpcGroup {
   memories(): MemMap;
   /** Send a courier to a point (delivery task: pickup, then dropoff). */
   sendCourierTo(point: Vec3Like): string | null;
+  /** Update the player's display name live so all street NPCs address the player by their chosen name. */
+  setPlayerName(name: string): void;
   /** Rebase ambient pedestrians onto the currently streamed city's local roads. */
   setLocalRoads(roads: readonly SliceRoad[], focus: Vec3Like, crossings?: readonly SliceFixture[]): boolean;
   dispose(): void;
@@ -1110,6 +1114,76 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         } else {
           n.lastSpeed = 0;
         }
+        // Polite yielding to the player (on-foot or driving): never bulldoze or push the player!
+        if (focus && (n.pos.x !== beforeX || n.pos.z !== beforeZ)) {
+          const toPlayerX = focus.x - beforeX;
+          const toPlayerZ = focus.z - beforeZ;
+          const distP = Math.hypot(toPlayerX, toPlayerZ);
+          const moveX = n.pos.x - beforeX;
+          const moveZ = n.pos.z - beforeZ;
+          const moveLen = Math.hypot(moveX, moveZ) || 1;
+          const forwardDot = distP > 1e-4 ? (toPlayerX * moveX + toPlayerZ * moveZ) / (distP * moveLen) : 1;
+          const yieldRadius = n.courierScooter ? 3.0 : 2.1;
+          if (distP < yieldRadius && forwardDot > 0.25) {
+            // Pause and gently step aside laterally so the player has right of way
+            const sideSign = (n.entry.npc.name.charCodeAt(0) % 2 === 0 ? 1 : -1);
+            const sideX = beforeX + (-moveZ / moveLen) * sideSign * Math.min(0.45, dt * 1.1);
+            const sideZ = beforeZ + (moveX / moveLen) * sideSign * Math.min(0.45, dt * 1.1);
+            if (!opts.isObstaclePoint || !opts.isObstaclePoint(sideX, sideZ, 0.55)) {
+              n.pos.x = sideX;
+              n.pos.z = sideZ;
+            } else {
+              n.pos.x = beforeX;
+              n.pos.z = beforeZ;
+            }
+            n.lastSpeed = 0;
+          }
+        }
+        if (opts.isObstaclePoint && (n.pos.x !== beforeX || n.pos.z !== beforeZ) && opts.isObstaclePoint(n.pos.x, n.pos.z, 0.6)) {
+          n.pos.x = beforeX;
+          n.pos.z = beforeZ;
+          n.target = null;
+          n.previousRoadNode = null;
+          if (n.fleeDir) n.fleeDir = { x: -n.fleeDir.x, z: -n.fleeDir.z };
+          n.lastSpeed = 0;
+        }
+        // Self-recovery: if an NPC ever spawned or got nudged inside a building wall, relocate cleanly onto the nearest clear sidewalk node
+        if (opts.isObstaclePoint && opts.isObstaclePoint(n.pos.x, n.pos.z, 0.45) && localNodes.size > 0) {
+          let bestPt: Vec3Like | null = null;
+          let bestD2 = Infinity;
+          for (const node of localNodes.values()) {
+            const dx = node.point.x - n.pos.x;
+            const dz = node.point.z - n.pos.z;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < bestD2 && !opts.isObstaclePoint(node.point.x, node.point.z, 0.65)) {
+              bestD2 = d2;
+              bestPt = node.point;
+            }
+          }
+          if (bestPt) {
+            n.pos.x = bestPt.x;
+            n.pos.z = bestPt.z;
+            n.target = null;
+            n.previousRoadNode = null;
+          }
+        }
+        // Soft NPC-to-NPC personal-space separation so pedestrians never overlap/clip through each other
+        for (const other of live) {
+          if (other === n) continue;
+          const sdx = n.pos.x - other.pos.x;
+          const sdz = n.pos.z - other.pos.z;
+          const sd2 = sdx * sdx + sdz * sdz;
+          if (sd2 > 1e-4 && sd2 < 0.62 * 0.62) {
+            const sd = Math.sqrt(sd2);
+            const push = (0.62 - sd) * 0.35;
+            const nx = n.pos.x + (sdx / sd) * push;
+            const nz = n.pos.z + (sdz / sd) * push;
+            if (!opts.isObstaclePoint || !opts.isObstaclePoint(nx, nz, 0.55)) {
+              n.pos.x = nx;
+              n.pos.z = nz;
+            }
+          }
+        }
         if (opts.physics && pedestrianClearance && (n.pos.x !== beforeX || n.pos.z !== beforeZ)) {
           const moveX = n.pos.x - beforeX, moveZ = n.pos.z - beforeZ;
           const floor = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
@@ -1243,6 +1317,10 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       const n = live.find((x) => x.entry.npc.name === id);
       if (n) n.speakingUntil = performance.now() + Math.max(0, durationSec) * 1000;
     },
+    setPlayerName(name: string) {
+      const cleaned = name.trim().slice(0, 12);
+      if (cleaned) dayCtx.playerName = cleaned;
+    },
     sendCourierTo(point: Vec3Like) {
       const courier = live.find((x) => x.entry.role === "courier");
       if (!courier) return null;
@@ -1283,6 +1361,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             const bp: [number, number] = [p[0] + dx * t1 + ox, p[1] + dz * t1 + oz];
             const mx = (ap[0] + bp[0]) / 2, mz = (ap[1] + bp[1]) / 2;
             if (Math.hypot(mx - focus.x, mz - focus.z) > 680 || opts.isRoadBlocked?.(ap, bp)) continue;
+            if (opts.isObstaclePoint && (opts.isObstaclePoint(ap[0], ap[1], 0.72) || opts.isObstaclePoint(bp[0], bp[1], 0.72))) continue;
             const a = ensureNode({ x: ap[0], y: 0, z: ap[1] });
             const b = ensureNode({ x: bp[0], y: 0, z: bp[1] });
             if (a !== b) { nodes.get(a)!.neighbors.add(b); nodes.get(b)!.neighbors.add(a); }

@@ -24,7 +24,7 @@ export function createStreetRelief(
   const texture = surfaceCanvas("rock");
   const material = new THREE.MeshStandardMaterial({
     map: texture, vertexColors: true, roughness: 0.98,
-    polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
   });
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
   mesh.name = "SRTM walkable street relief";
@@ -158,7 +158,7 @@ export function createStreetRelief(
         if (footprint.length < 3) return;
         const { minX, minZ, maxX, maxZ } = footprintBBox(footprint);
         limit(minX - roadMargin, minZ - roadMargin, maxX + roadMargin, maxZ + roadMargin, (x, z) =>
-          Math.hypot(Math.max(minX - x, x - maxX, 0), Math.max(minZ - z, z - maxZ, 0)) - SHOULDER);
+          Math.hypot(Math.max(minX - x, x - maxX, 0), Math.max(minZ - z, z - maxZ, 0)) - SHOULDER, true);
       };
       for (const building of snapshot.buildings) flattenFootprint(building.footprint);
       for (const area of snapshot.greenAreas ?? []) {
@@ -170,7 +170,7 @@ export function createStreetRelief(
             const island = holes.find((hole) => ringContains(hole, x, z));
             if (island) return ringDistance(island, x, z) * CUT / margin;
             return ringContains(ring, x, z) ? 0 : ringDistance(ring, x, z) * CUT / margin;
-          });
+          }, true);
         } else if (/parking|pedestrian_area|pitch|marina/i.test(area.kind)) flattenFootprint(area.footprint);
       }
       const colors = new Float32Array(positions.length);

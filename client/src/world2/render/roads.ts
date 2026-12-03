@@ -577,7 +577,7 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
     map: held.texture,
     polygonOffset: true,
     polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetUnits: -4,
   });
   applyDetailMaps(material, held.detail, kind === "asphalt" ? 1.15 : 0.9, 0.92);
   material.roughness = roughness / 0.92; // keep each road type's overall roughness

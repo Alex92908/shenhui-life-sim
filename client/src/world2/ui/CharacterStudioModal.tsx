@@ -2,11 +2,22 @@ import React, { useState } from "react";
 import {
   DEFAULT_CHARACTER_CUSTOMIZATION,
   GBA_COSTUME_PRESETS,
+  GBA_HOMETOWNS,
   type CharacterCustomization,
+  type PlayerProfile,
 } from "../gameplay/characterStudio";
+import { GBA_LIFE_PATHS } from "../gameplay/gbaUrbanLife";
 import type { HeroIdentityLook } from "../gameplay/heroIdentityLooks";
 
-type StudioTab = "presets" | "face" | "body" | "wardrobe";
+type StudioTab = "profile" | "presets" | "face" | "body" | "wardrobe";
+
+const RANDOM_NAMES = ["林逸飞", "陈嘉琪", "周子轩", "梁婉清", "陆明宇", "苏知微", "何俊豪", "沈星遥", "许泽楷", "叶舒桐"];
+const RANDOM_BIOS = [
+  "从前海到维港，把大湾区每一座城都走成风景。",
+  "白天写代码/搞事业，晚上去海边吹风喝糖水。",
+  "热爱低空飞行、户外露营与湾区美食探店。",
+  "在十一城之间寻找属于自己的高光人生。",
+];
 
 const SKIN_SWATCHES = [0xf7d8c0, 0xeac09f, 0xdca984, 0xc68e66, 0x9c6b49, 0x6f472f];
 const HAIR_SWATCHES = [0x141416, 0x2b1d14, 0x5c3a21, 0xa16207, 0xd1d5db, 0x38bdf8, 0xf472b6, 0x991b1b];
@@ -25,12 +36,12 @@ const HAIR_STYLES: { id: CharacterCustomization["hairStyle"]; label: string }[] 
 
 const HEADGEAR_OPTS: { id: HeroIdentityLook["headgear"]; label: string }[] = [
   { id: "none", label: "无帽饰" },
-  { id: "baseball_cap", label: "棒球帽" },
-  { id: "bucket_hat", label: "渔夫帽" },
-  { id: "headphones", label: "降噪耳机" },
+  { id: "baseball_cap", label: "🧢 棒球帽" },
+  { id: "bucket_hat", label: "👒 渔夫帽" },
+  { id: "headphones", label: "🎧 降噪耳机" },
   { id: "hard_hat", label: "👷 工地安全帽" },
-  { id: "police_cap", label: "👮 警帽" },
   { id: "helmet_yellow", label: "🛵 黄色头盔" },
+  { id: "helmet_blue", label: "🛵 疾风蓝头盔" },
   { id: "helmet_black", label: "🏍️ 暗黑头盔" },
 ];
 
@@ -54,13 +65,30 @@ function hexCss(n: number): string {
 export interface CharacterStudioModalProps {
   value: CharacterCustomization;
   onChange: (next: CharacterCustomization) => void;
+  profile: PlayerProfile;
+  onProfileChange: (next: PlayerProfile) => void;
+  activeLifePathId: string;
+  onSelectLifePath: (id: string) => void;
+  mode?: "create" | "profile";
+  onCompleteCreate?: () => void;
   onClose: () => void;
 }
 
-export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({ value, onChange, onClose }) => {
-  const [tab, setTab] = useState<StudioTab>("presets");
+export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
+  value,
+  onChange,
+  profile,
+  onProfileChange,
+  activeLifePathId,
+  onSelectLifePath,
+  mode = "profile",
+  onCompleteCreate,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<StudioTab>("profile");
 
   const patch = (p: Partial<CharacterCustomization>) => onChange({ ...value, ...p });
+  const patchProfile = (p: Partial<PlayerProfile>) => onProfileChange({ ...profile, ...p });
 
   const renderSlider = (label: string, val: number, min: number, max: number, step: number, onVal: (v: number) => void, display?: string) => (
     <label style={{ display: "block", marginBottom: 10 }}>
@@ -158,25 +186,30 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({ valu
       {/* Header */}
       <div style={{ padding: "14px 16px 10px", borderBottom: "1px solid rgba(148,163,184,0.18)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontSize: 16, fontWeight: 800 }}>🎨 人物造型工坊（实时 3D 捏脸换装）</div>
+          <div style={{ fontSize: 15.5, fontWeight: 800 }}>
+            {mode === "create" ? "✨ 创建你的湾区角色（3D 实时捏脸）" : "🪪 个人档案与 3D 造型工坊"}
+          </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={mode === "create" ? (onCompleteCreate ?? onClose) : onClose}
             style={{ background: "rgba(255,255,255,0.1)", color: "#fff", border: "none", borderRadius: 8, padding: "4px 10px", cursor: "pointer", fontWeight: 700, fontSize: 12 }}
           >
-            ✕ 完成
+            {mode === "create" ? "跳过" : "✕ 完成"}
           </button>
         </div>
         <div style={{ fontSize: 11.5, color: "rgba(203,213,225,0.75)", marginTop: 3 }}>
-          右侧实时微调，左侧 3D 主角即时生效 · 自动保存至本地档案
+          {mode === "create"
+            ? "填写档案、实时捏脸并选择初始身份 · 捏好的脸型与身材在切换职业时永久保留"
+            : "修改个人信息实时同步 NPC 称呼 · 捏脸身材永久保留，支持工装/便装一键切换"}
         </div>
 
         {/* Tabs */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginTop: 10 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 5, marginTop: 10 }}>
           {([
-            ["presets", "✨ 套件"],
+            ["profile", "🪪 档案"],
+            ["presets", "✨ 套装"],
             ["face", "😊 捏脸"],
-            ["body", "🧍 身材发型"],
+            ["body", "🧍 身材"],
             ["wardrobe", "👔 换装"],
           ] as const).map(([id, label]) => (
             <button
@@ -184,12 +217,12 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({ valu
               type="button"
               onClick={() => setTab(id)}
               style={{
-                padding: "6px 4px",
+                padding: "6px 3px",
                 borderRadius: 9,
                 border: tab === id ? "1px solid #38bdf8" : "1px solid rgba(148,163,184,0.22)",
                 background: tab === id ? "rgba(14,165,233,0.26)" : "rgba(30,41,59,0.55)",
                 color: tab === id ? "#e0f2fe" : "#cbd5e1",
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: 700,
                 cursor: "pointer",
               }}
@@ -202,6 +235,162 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({ valu
 
       {/* Body */}
       <div style={{ flex: 1, overflowY: "auto", padding: "14px 16px" }}>
+        {tab === "profile" && (
+          <div style={{ display: "grid", gap: 11 }}>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
+                <span style={{ fontSize: 12, color: "#cbd5e1", fontWeight: 700 }}>姓名 / 湾区昵称（NPC 实时称呼）</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchProfile({
+                      name: RANDOM_NAMES[Math.floor(Math.random() * RANDOM_NAMES.length)]!,
+                      bio: RANDOM_BIOS[Math.floor(Math.random() * RANDOM_BIOS.length)]!,
+                    })
+                  }
+                  style={{ fontSize: 11, padding: "2px 8px", borderRadius: 999, border: "1px solid rgba(56,189,248,0.4)", background: "rgba(14,165,233,0.18)", color: "#7dd3fc", cursor: "pointer" }}
+                >
+                  🎲 随机昵称
+                </button>
+              </div>
+              <input
+                type="text"
+                maxLength={12}
+                value={profile.name}
+                onChange={(e) => patchProfile({ name: e.target.value })}
+                placeholder="输入你的名字（如：小文 / 林逸飞）"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  border: "1px solid rgba(148,163,184,0.35)",
+                  background: "rgba(15,23,42,0.8)",
+                  color: "#fff",
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                }}
+              />
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ display: "block" }}>
+                <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 4 }}>年龄（{profile.age} 岁）</div>
+                <input
+                  type="range"
+                  min={18}
+                  max={60}
+                  step={1}
+                  value={profile.age}
+                  onChange={(e) => patchProfile({ age: Number(e.target.value) })}
+                  style={{ width: "100%", accentColor: "#38bdf8", cursor: "pointer" }}
+                />
+              </label>
+              <label style={{ display: "block" }}>
+                <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 4 }}>常驻 / 出身城市</div>
+                <select
+                  value={profile.hometown}
+                  onChange={(e) => patchProfile({ hometown: e.target.value })}
+                  style={{
+                    width: "100%",
+                    padding: "6px 8px",
+                    borderRadius: 8,
+                    border: "1px solid rgba(148,163,184,0.35)",
+                    background: "rgba(15,23,42,0.85)",
+                    color: "#fff",
+                    fontSize: 12.5,
+                  }}
+                >
+                  {GBA_HOMETOWNS.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 4 }}>个人签名 / 人生宣言</div>
+              <input
+                type="text"
+                maxLength={60}
+                value={profile.bio}
+                onChange={(e) => patchProfile({ bio: e.target.value })}
+                placeholder="写一句你的湾区人生宣言…"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "7px 10px",
+                  borderRadius: 9,
+                  border: "1px solid rgba(148,163,184,0.3)",
+                  background: "rgba(15,23,42,0.75)",
+                  color: "#e2e8f0",
+                  fontSize: 12,
+                }}
+              />
+            </div>
+
+            <div style={{ padding: "9px 10px", borderRadius: 11, background: "rgba(14,165,233,0.12)", border: "1px solid rgba(56,189,248,0.28)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: "#e0f2fe" }}>👔 着装模式：职业工装联动</div>
+                  <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>
+                    {profile.wearCareerUniform
+                      ? "保留你的捏脸与身材，自动匹配当前职业服装与配饰"
+                      : "穿着你在「换装/套装」中自定义的日常便装"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => patchProfile({ wearCareerUniform: !profile.wearCareerUniform })}
+                  style={{
+                    padding: "5px 10px",
+                    borderRadius: 999,
+                    border: "1px solid #38bdf8",
+                    background: profile.wearCareerUniform ? "#0ea5e9" : "rgba(30,41,59,0.8)",
+                    color: "#fff",
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {profile.wearCareerUniform ? "👔 职业工装" : "🧥 日常便装"}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: "#cbd5e1", fontWeight: 700, marginBottom: 6 }}>💼 当前职业身份（点击即时匹配工装）</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                {GBA_LIFE_PATHS.slice(0, 12).map((lp) => {
+                  const active = activeLifePathId === lp.id;
+                  return (
+                    <button
+                      key={lp.id}
+                      type="button"
+                      onClick={() => onSelectLifePath(lp.id)}
+                      style={{
+                        textAlign: "left",
+                        padding: "7px 8px",
+                        borderRadius: 10,
+                        border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.22)",
+                        background: active ? "rgba(14,165,233,0.28)" : "rgba(30,41,59,0.62)",
+                        color: "#f8fafc",
+                        fontSize: 11.5,
+                        fontWeight: active ? 700 : 500,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div>{lp.emoji} {lp.title.split(" ")[0]}</div>
+                      <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 2 }}>{lp.cityOrigin}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
         {tab === "presets" && (
           <div style={{ display: "grid", gap: 9 }}>
             {GBA_COSTUME_PRESETS.map((preset) => (
@@ -387,39 +576,80 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({ valu
 
       {/* Footer */}
       <div style={{ padding: "10px 16px", borderTop: "1px solid rgba(148,163,184,0.18)", display: "flex", gap: 8 }}>
-        <button
-          type="button"
-          onClick={randomize}
-          style={{
-            flex: 1,
-            padding: "8px 10px",
-            borderRadius: 10,
-            border: "1px solid rgba(56,189,248,0.45)",
-            background: "rgba(14,165,233,0.22)",
-            color: "#e0f2fe",
-            fontSize: 12.5,
-            fontWeight: 700,
-            cursor: "pointer",
-          }}
-        >
-          🎲 随机生成造型
-        </button>
-        <button
-          type="button"
-          onClick={() => onChange({ ...DEFAULT_CHARACTER_CUSTOMIZATION })}
-          style={{
-            padding: "8px 12px",
-            borderRadius: 10,
-            border: "1px solid rgba(148,163,184,0.3)",
-            background: "rgba(51,65,85,0.65)",
-            color: "#cbd5e1",
-            fontSize: 12.5,
-            fontWeight: 700,
-            cursor: "pointer",
-          }}
-        >
-          ↺ 重置默认
-        </button>
+        {mode === "create" ? (
+          <>
+            <button
+              type="button"
+              onClick={randomize}
+              style={{
+                padding: "9px 12px",
+                borderRadius: 10,
+                border: "1px solid rgba(56,189,248,0.45)",
+                background: "rgba(14,165,233,0.2)",
+                color: "#e0f2fe",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              🎲 随机造型
+            </button>
+            <button
+              type="button"
+              onClick={onCompleteCreate ?? onClose}
+              style={{
+                flex: 1,
+                padding: "9px 12px",
+                borderRadius: 10,
+                border: "none",
+                background: "linear-gradient(135deg, #0ea5e9, #2563eb)",
+                color: "#fff",
+                fontSize: 13,
+                fontWeight: 800,
+                cursor: "pointer",
+                boxShadow: "0 4px 14px rgba(14,165,233,0.4)",
+              }}
+            >
+              ✨ 创建角色进入大湾区
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={randomize}
+              style={{
+                flex: 1,
+                padding: "8px 10px",
+                borderRadius: 10,
+                border: "1px solid rgba(56,189,248,0.45)",
+                background: "rgba(14,165,233,0.22)",
+                color: "#e0f2fe",
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              🎲 随机生成造型
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange({ ...DEFAULT_CHARACTER_CUSTOMIZATION })}
+              style={{
+                padding: "8px 12px",
+                borderRadius: 10,
+                border: "1px solid rgba(148,163,184,0.3)",
+                background: "rgba(51,65,85,0.65)",
+                color: "#cbd5e1",
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              ↺ 重置默认
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

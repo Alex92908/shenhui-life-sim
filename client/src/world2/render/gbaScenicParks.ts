@@ -14,13 +14,14 @@
  * Lazy-instantiated strictly when the player is within 620 m of a scenic park, sharing a single
  * 5-species GLB template cache across all 11 cities for zero FPS or VRAM overhead.
  */
+import { addScenicTreeCollider, addScenicWallCollider, type PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { WorldRegionId } from "../cityData";
 import type { GbaLandmarkSite } from "./gbaLandmarks";
 
 type GateStyle = "lingnan-paifang" | "coastal-modern" | "macau-portuguese" | "european-town";
-type EnclosureStyle = "open" | "lingnan-wall" | "iron-wall";
+type EnclosureStyle = "open" | "lingnan-wall" | "iron-wall" | "stone-rail";
 type SpeciesKey = "palm" | "banyan" | "flamboyant" | "kapok" | "terminalia";
 
 interface ScenicParkSpec {
@@ -31,6 +32,7 @@ interface ScenicParkSpec {
   gateStyle: GateStyle;
   /** Real-world enclosure: walled gardens/campuses get authentic perimeter walls; open plazas/waterfronts stay open. */
   enclosure?: EnclosureStyle;
+  enclosureStyle?: EnclosureStyle;
   /** Add an animated 3D parabolic water fountain in front of the scenic plaza (1 GPU InstancedMesh draw call). */
   hasFountain?: boolean;
   /** Direction vector from landmark center toward the main entrance plaza (unit XZ). */
@@ -936,6 +938,7 @@ function buildGardenEnclosure(
   fz: number,
   style: "lingnan-wall" | "iron-wall",
   groundHeightAt: (x: number, z: number) => number,
+  physics?: PhysicsWorld,
 ): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   const rx = -fz;
@@ -976,6 +979,7 @@ function buildGardenEnclosure(
       dummy.scale.set(step, 1, 1);
       dummy.updateMatrix();
       bayMats.push(dummy.matrix.clone());
+      if (physics) addScenicWallCollider(physics, dummy, style === "lingnan-wall" ? 2.91 : 2.705, style === "lingnan-wall" ? 0.42 : 0.44);
 
       const px = ax + dx * (i / count);
       const pz = az + dz * (i / count);
@@ -1061,7 +1065,7 @@ function buildScenicParkLighting(
   fz: number,
   style: GateStyle,
   groundHeightAt: (x: number, z: number) => number,
-): { group: THREE.Group; dispose: () => void } {
+): { group: THREE.Group; setNightFactor: (night: number) => void; dispose: () => void } {
   const group = new THREE.Group();
   const rx = -fz;
   const rz = fx;
@@ -1217,6 +1221,7 @@ export function createGbaScenicParks(
   parent: THREE.Group,
   allSites: readonly GbaLandmarkSite[],
   groundHeightAt: (x: number, z: number) => number,
+  physics?: PhysicsWorld,
 ) {
   const root = new THREE.Group();
   root.name = "gba-11city-scenic-parks";
@@ -1308,7 +1313,7 @@ export function createGbaScenicParks(
     // 1b. Add authentic courtyard/perimeter wall ONLY for genuinely enclosed gardens & campuses
     let wallDispose: (() => void) | null = null;
     if (spec.enclosure === "lingnan-wall" || spec.enclosure === "iron-wall") {
-      const wall = buildGardenEnclosure(site.x, site.z, gateDist, fx, fz, spec.enclosure, groundHeightAt);
+      const wall = buildGardenEnclosure(site.x, site.z, gateDist, fx, fz, spec.enclosure, groundHeightAt, physics);
       wall.group.updateMatrixWorld(true);
       wall.group.traverse((o) => { o.matrixAutoUpdate = false; });
       group.add(wall.group);
@@ -1495,6 +1500,9 @@ export function createGbaScenicParks(
       if (!list.length) continue;
       void loadSpecies(sp.key).then((tpl) => {
         if (!tpl || disposed) return;
+        if (physics && tpl.parts.length) for (const p of list) {
+          addScenicTreeCollider(physics, p.x, groundHeightAt(p.x, p.z) || 0, p.z, p.scale, sp.key === "palm");
+        }
         for (const part of tpl.parts) {
           const inst = new THREE.InstancedMesh(part.geometry, part.material, list.length);
           inst.name = `scenic-${spec.siteId}-${sp.key}`;

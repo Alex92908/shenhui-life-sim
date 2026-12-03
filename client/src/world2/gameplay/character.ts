@@ -26,7 +26,6 @@
 
 import * as THREE from "three";
 import { createGLTFLoader } from "./modelLoader";
-import { fitHandToBox, type FingerContact } from "./handContact";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { addAccessory, disposeGroup, faceSpecFor, makeFigure } from "../../figure";
 import { matchesKeyAction } from "./keybindings";
@@ -108,6 +107,8 @@ export interface PlayerBodyLike {
   move(dirX: number, dirZ: number, speed: number): void;
   jump(): void;
   grounded(): boolean;
+  setStance?(stance: "stand" | "crouch" | "prone"): void;
+  centerOffset?(): number;
 }
 
 /**
@@ -159,8 +160,12 @@ export interface CharacterActor {
   notifyLanded?(impactSpeed: number): void;
   /** Physical head-clearance duck/crouch posture (0 = upright, 0.5 = ducking head under low roof, 1 = deep crouch). */
   setDuckAmount?(amount: number): void;
+  /** Physical prone/crawl posture (lying flat on ground to crawl under low obstacles). */
+  setProne?(active: boolean): void;
   /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
   setSlopeGrade?(slopeDeg: number): void;
+  /** Align the character's pelvis/hips flush onto a bench/chair seat surface (world Y in metres). */
+  alignHipsToSurface?(seatWorldY: number): void;
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
   update(dt: number, alignSeat?: () => void): void;
@@ -252,12 +257,8 @@ export function mixamoBone(root: THREE.Object3D, name: string): THREE.Object3D |
 
 let iphoneScreenTexture: THREE.CanvasTexture | null = null;
 
-const PHONE_HALF_SIZE = new THREE.Vector3(0.036, 0.074, 0.004);
 const SELFIE_WRIST = new THREE.Vector3(-0.21, 1.49, 0.42);
 const SELFIE_ELBOW = new THREE.Vector3(-0.54, 1.19, 0.24);
-// Raise left hand naturally beside the left cheek/shoulder for a clear upward V-sign (比耶)
-const SELFIE_LEFT_WRIST = new THREE.Vector3(0.20, 1.53, 0.15);
-const SELFIE_LEFT_ELBOW = new THREE.Vector3(0.42, 1.22, 0.06);
 const UP = new THREE.Vector3(0, 1, 0);
 
 function createSelfieHold(body: THREE.Object3D, hand: THREE.Object3D) {
@@ -283,7 +284,6 @@ function createSelfieHold(body: THREE.Object3D, hand: THREE.Object3D) {
   const palm = new THREE.Vector3();
   const elbow = new THREE.Vector3();
   const animatedWrist = new THREE.Vector3();
-  const animatedLeftWrist = new THREE.Vector3();
 
   // Natural upper-body bones (head tilt & subtle spine lean; left arm stays relaxed in natural idle)
   const headBone = mixamoBone(body, "Head");
@@ -800,6 +800,10 @@ function createGlbActor(
   let selfieHold: ReturnType<typeof createSelfieHold> | null = null;
   let weaponPosture: WeaponPosture = "none";
   let targetDuckAmount = 0;
+  let targetProne = false;
+  let currentProneBlend = 0;
+  let proneCrawlPhase = 0;
+  let crouchWalkBlend = 0;
   let targetSlopeDeg = 0;
   let currentSlopeDeg = 0;
   let climbCyclePhase = 0;
@@ -898,6 +902,9 @@ function createGlbActor(
     },
     setDuckAmount(amount: number) {
       targetDuckAmount = THREE.MathUtils.clamp(amount, 0, 1);
+    },
+    setProne(active: boolean) {
+      targetProne = active;
     },
     setSlopeGrade(slopeDeg: number) {
       targetSlopeDeg = THREE.MathUtils.clamp(slopeDeg, 0, 75);
@@ -1041,6 +1048,19 @@ function createGlbActor(
       landSquashTimer = 0.22;
       landSquashStrength = THREE.MathUtils.clamp((impactSpeed - 1.5) / 8.0, 0.22, 1.0);
     },
+    alignHipsToSurface(seatWorldY: number) {
+      const hips = mixamoBone(model, "Hips");
+      if (!hips) return;
+      group.updateMatrixWorld(true);
+      const hipsWorld = hips.getWorldPosition(new THREE.Vector3());
+      // In Mixamo Sitting_Idle, the Hips joint sits ~0.13m above the bottom of the glutes/thighs.
+      const targetHipsY = seatWorldY + 0.13;
+      const deltaY = targetHipsY - hipsWorld.y;
+      if (Number.isFinite(deltaY)) {
+        model.position.y += THREE.MathUtils.clamp(deltaY, -1.2, 1.2);
+        group.updateMatrixWorld(true);
+      }
+    },
     setBikePedaling(cadence: number, vehicleName = "自行车", contacts: BikeRiderContactPoints | null = null) {
       const next = Math.max(0, cadence);
       if (next > 0 && current !== "sit") crossfadeTo("sit");
@@ -1065,10 +1085,11 @@ function createGlbActor(
         }
       }
       model.position.y = modelBaseY;
+      const sitActionActive = current === "sit" || (activeMocapAction !== null && activeMocapAction === actions.get("sit"));
       if (!alignSeat && !isAthleticHero && current !== "jump" && footBones.length) {
         // A retargeted clip (especially Mixamo sittingidle) can move hips below y=0.
         // Keep feet grounded cleanly on the street/bench when sitting or walking!
-        const maxLift = current === "sit" ? 1.25 : 0.65;
+        const maxLift = sitActionActive ? 1.25 : 0.65;
         const targetLift = THREE.MathUtils.clamp(bindFootHeight - lowestFoot(), 0, maxLift);
         smoothedFootLift += (targetLift - smoothedFootLift) * Math.min(1, dt * 18);
         model.position.y += smoothedFootLift;
@@ -1076,6 +1097,51 @@ function createGlbActor(
         smoothedFootLift = 0;
       }
       alignSeat?.();
+      // Natural seated feet-on-ground + hand placement on benches (when not riding a custom vehicle/coaster seat):
+      // Plant both feet flat on the ground in front of the bench via 2-bone leg IK, then rest hands on top of mid-thighs!
+      if (sitActionActive && bikeCadence === 0) {
+        if (!alignSeat) {
+          group.updateMatrixWorld(true);
+          const lFoot = mixamoBone(group, "LeftFoot");
+          const rFoot = mixamoBone(group, "RightFoot");
+          const lToe = mixamoBone(group, "LeftToeBase");
+          const rToe = mixamoBone(group, "RightToeBase");
+          if (lFoot && rFoot) {
+            const lf = group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3()));
+            const rf = group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3()));
+            const lFootTarget = new THREE.Vector3(lf.x, 0.09, Math.max(0.32, lf.z + 0.04));
+            const rFootTarget = new THREE.Vector3(rf.x, 0.09, Math.max(0.32, rf.z + 0.04));
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, lFootTarget, new THREE.Vector3(0.18, 0.56, 0.72));
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, rFootTarget, new THREE.Vector3(-0.18, 0.56, 0.72));
+            group.updateMatrixWorld(true);
+            if (lToe) {
+              const lfNow = group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3()));
+              rotateBoneToward(group, lFoot, lToe, group.localToWorld(new THREE.Vector3(lfNow.x, 0.03, lfNow.z + 0.14)));
+            }
+            if (rToe) {
+              const rfNow = group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3()));
+              rotateBoneToward(group, rFoot, rToe, group.localToWorld(new THREE.Vector3(rfNow.x, 0.03, rfNow.z + 0.14)));
+            }
+          }
+        }
+        if (gestureTimer <= 0 && !selfieHold && weaponPosture === "none") {
+          group.updateMatrixWorld(true);
+          const lHip = mixamoBone(group, "LeftUpLeg");
+          const lKnee = mixamoBone(group, "LeftLeg");
+          const rHip = mixamoBone(group, "RightUpLeg");
+          const rKnee = mixamoBone(group, "RightLeg");
+          if (lHip && lKnee && rHip && rKnee) {
+            const lh = group.worldToLocal(lHip.getWorldPosition(new THREE.Vector3()));
+            const lk = group.worldToLocal(lKnee.getWorldPosition(new THREE.Vector3()));
+            const rh = group.worldToLocal(rHip.getWorldPosition(new THREE.Vector3()));
+            const rk = group.worldToLocal(rKnee.getWorldPosition(new THREE.Vector3()));
+            const lTarget = lh.clone().lerp(lk, 0.56).add(new THREE.Vector3(0.02, 0.11, 0));
+            const rTarget = rh.clone().lerp(rk, 0.56).add(new THREE.Vector3(-0.02, 0.11, 0));
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lTarget, new THREE.Vector3(0.48, 0.72, -0.32));
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rTarget, new THREE.Vector3(-0.48, 0.72, -0.32));
+          }
+        }
+      }
       if (bikeCadence > 0 && bikePoseBones.every((bone): bone is THREE.Object3D => bone !== undefined)) {
         if (!pedalBase) {
           pedalBase = bikePoseBones.map((bone) => bone.quaternion.clone());
@@ -1168,28 +1234,177 @@ function createGlbActor(
           if (rFore) rFore.rotation.x -= (0.55 - reachR * 0.25) * scrambleT;
         }
       }
-      if (currentDuckAmount > 0.01) {
+      if (currentDuckAmount > 0.01 && !targetProne && currentProneBlend < 0.05) {
         const d = currentDuckAmount;
-        const hips = mixamoBone(group, "Hips");
-        const spine1 = mixamoBone(group, "Spine1");
-        const spine2 = mixamoBone(group, "Spine2");
-        const neck = mixamoBone(group, "Neck");
-        const head = mixamoBone(group, "Head");
-        const lUp = mixamoBone(group, "LeftUpLeg");
-        const rUp = mixamoBone(group, "RightUpLeg");
-        const lKnee = mixamoBone(group, "LeftLeg");
-        const rKnee = mixamoBone(group, "RightLeg");
-        if (hips && current !== "sit") hips.position.y -= 0.30 * d;
-        if (spine1) spine1.rotation.x += 0.28 * d;
-        if (spine2) spine2.rotation.x += 0.34 * d;
-        if (neck) neck.rotation.x += 0.16 * d;
-        if (head) head.rotation.x += 0.12 * d;
         if (current !== "sit") {
-          if (lUp) lUp.rotation.x -= 0.52 * d;
-          if (rUp) rUp.rotation.x -= 0.52 * d;
-          if (lKnee) lKnee.rotation.x += 0.92 * d;
-          if (rKnee) rKnee.rotation.x += 0.92 * d;
+          // PUBG / CF (吃鸡 / 穿越火线) classic athletic tactical crouch — NOT kneeling:
+          // Wide grounded athletic stance (front foot forward, back foot planted behind, both knees well off ground),
+          // relaxed natural arms hanging slightly bent at the sides (empty-handed PUBG style).
+          const crouchWalk = current === "walk" || current === "run";
+          crouchWalkBlend += ((crouchWalk ? 1 : 0) - crouchWalkBlend) * Math.min(1, dt * 8);
+          if (crouchWalk) proneCrawlPhase += dt * 5.6;
+          // 1. Sample standing grounded ankle & toe heights BEFORE lowering the pelvis so shoes stay glued to ground
+          group.updateMatrixWorld(true);
+          const lFoot = mixamoBone(group, "LeftFoot");
+          const rFoot = mixamoBone(group, "RightFoot");
+          const lToe = mixamoBone(group, "LeftToeBase");
+          const rToe = mixamoBone(group, "RightToeBase");
+          const lf0 = lFoot ? group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3())) : null;
+          const rf0 = rFoot ? group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3())) : null;
+          const lt0 = lToe ? group.worldToLocal(lToe.getWorldPosition(new THREE.Vector3())) : null;
+          const rt0 = rToe ? group.worldToLocal(rToe.getWorldPosition(new THREE.Vector3())) : null;
+          const standingSoleRefY = lt0 && rt0 ? Math.min(lt0.y, rt0.y) : lf0 && rf0 ? Math.min(lf0.y, rf0.y) : 0.04;
+          const lFootDropY = lf0 && lt0 ? lt0.y - lf0.y : -0.06;
+          const rFootDropY = rf0 && rt0 ? rt0.y - rf0.y : -0.06;
+          // 2. Athletic PUBG/CF hip drop (~0.34m) — low combat center of gravity, never sitting on heels or kneeling
+          const hipDrop = THREE.MathUtils.lerp(0.34, 0.32, crouchWalkBlend) * d;
+          model.position.y -= hipDrop;
+          const spine1 = mixamoBone(group, "Spine1");
+          const spine2 = mixamoBone(group, "Spine2");
+          const neck = mixamoBone(group, "Neck");
+          const headBone = mixamoBone(group, "Head");
+          const torsoLean = THREE.MathUtils.lerp(0.18, 0.24, crouchWalkBlend);
+          if (spine1) spine1.rotation.x += torsoLean * d;
+          if (spine2) spine2.rotation.x += (torsoLean * 0.75) * d;
+          if (neck) neck.rotation.x -= (torsoLean * 0.85) * d;
+          if (headBone) headBone.rotation.x -= (torsoLean * 0.70) * d;
+          group.updateMatrixWorld(true);
+          if (lf0 && rf0 && lFoot && rFoot) {
+            // Idle PUBG/CF stance: left foot planted forward (+0.26m), right foot planted behind (-0.18m), wide base (±0.18m)
+            const idleLX = 0.18;
+            const idleRX = -0.18;
+            const idleLZ = 0.26;
+            const idleRZ = -0.18;
+            const lFootTarget = new THREE.Vector3(
+              THREE.MathUtils.lerp(lf0.x, THREE.MathUtils.lerp(idleLX, lf0.x + 0.05, crouchWalkBlend), d),
+              lf0.y,
+              THREE.MathUtils.lerp(lf0.z, THREE.MathUtils.lerp(idleLZ, lf0.z, crouchWalkBlend), d),
+            );
+            const rFootTarget = new THREE.Vector3(
+              THREE.MathUtils.lerp(rf0.x, THREE.MathUtils.lerp(idleRX, rf0.x - 0.05, crouchWalkBlend), d),
+              rf0.y,
+              THREE.MathUtils.lerp(rf0.z, THREE.MathUtils.lerp(idleRZ, rf0.z, crouchWalkBlend), d),
+            );
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, lFootTarget, new THREE.Vector3(0.24, 0.58, 0.85));
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, rFootTarget, new THREE.Vector3(-0.24, 0.56, 0.78));
+            // Level both shoes flat parallel to the ground so toes never tilt up or stab down
+            group.updateMatrixWorld(true);
+            if (lToe) {
+              const lfNow = group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3()));
+              const flatL = group.localToWorld(new THREE.Vector3(lfNow.x, lfNow.y + lFootDropY, lfNow.z + 0.14));
+              rotateBoneToward(group, lFoot, lToe, flatL);
+            }
+            if (rToe) {
+              const rfNow = group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3()));
+              const flatR = group.localToWorld(new THREE.Vector3(rfNow.x, rfNow.y + rFootDropY, rfNow.z + 0.14));
+              rotateBoneToward(group, rFoot, rToe, flatR);
+            }
+            // Exact ground-lock: shift model.position.y so the lowest shoe sole sits at the EXACT standing ground Y (zero floating, zero sinking!)
+            group.updateMatrixWorld(true);
+            const currentSoleRefY = lToe && rToe
+              ? Math.min(
+                  group.worldToLocal(lToe.getWorldPosition(new THREE.Vector3())).y,
+                  group.worldToLocal(rToe.getWorldPosition(new THREE.Vector3())).y,
+                )
+              : Math.min(
+                  group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3())).y,
+                  group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3())).y,
+                );
+            const groundErr = currentSoleRefY - standingSoleRefY;
+            if (Math.abs(groundErr) > 0.002) {
+              model.position.y -= THREE.MathUtils.clamp(groundErr, -0.45, 0.45);
+              group.updateMatrixWorld(true);
+            }
+          }
+          // 3. PUBG empty-handed arms: naturally hanging & slightly bent at the sides near hips (no folded hands on knees!)
+          if (weaponPosture === "none" && gestureTimer <= 0 && !selfieHold) {
+            group.updateMatrixWorld(true);
+            const hipsBone = mixamoBone(group, "Hips");
+            const hipPos = hipsBone ? group.worldToLocal(hipsBone.getWorldPosition(new THREE.Vector3())) : new THREE.Vector3(0, 0.58, 0);
+            const armSwing = crouchWalk ? Math.sin(proneCrawlPhase) * 0.16 : 0;
+            const lHandTarget = new THREE.Vector3(0.27, hipPos.y - 0.06, 0.06 + armSwing);
+            const rHandTarget = new THREE.Vector3(-0.27, hipPos.y - 0.06, -0.02 - armSwing);
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lHandTarget, new THREE.Vector3(0.35, hipPos.y + 0.16, -0.14));
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rHandTarget, new THREE.Vector3(-0.35, hipPos.y + 0.16, -0.14));
+          }
+        } else {
+          // Seated duck (e.g. tall avatar clearing Ferris cabin roof)
+          const spine1 = mixamoBone(group, "Spine1");
+          const spine2 = mixamoBone(group, "Spine2");
+          const neck = mixamoBone(group, "Neck");
+          if (spine1) spine1.rotation.x += 0.22 * d;
+          if (spine2) spine2.rotation.x += 0.24 * d;
+          if (neck) neck.rotation.x += 0.14 * d;
         }
+      } else {
+        crouchWalkBlend = 0;
+      }
+      // GTA 6 / MGSV tactical Prone / Army-Crawl (Z key):
+      // Alternating arm pulls + opposite frog-kick knee push-off + lateral body roll sway!
+      currentProneBlend += ((targetProne && current !== "sit" ? 1 : 0) - currentProneBlend) * Math.min(1, dt * 10);
+      if (currentProneBlend > 0.01) {
+        const pb = currentProneBlend;
+        const crawling = current === "walk" || current === "run";
+        if (crawling) proneCrawlPhase += dt * 4.8;
+        const crawlSin = crawling ? Math.sin(proneCrawlPhase) : 0;
+        model.rotation.x = pb * 1.48;
+        // Realistic side-to-side hip/shoulder weight shift while crawling
+        model.rotation.z = crawling ? crawlSin * 0.13 * pb : 0;
+        model.position.y = THREE.MathUtils.lerp(model.position.y, 0.23, pb);
+        const nk = mixamoBone(group, "Neck");
+        const hd = mixamoBone(group, "Head");
+        if (nk) nk.rotation.x -= 0.52 * pb;
+        if (hd) hd.rotation.x -= 0.38 * pb;
+        if (pb > 0.35) {
+          group.updateMatrixWorld(true);
+          // 1. Tactical forearm-propped hands slightly wider than shoulders (clear of face & ground!)
+          if (weaponPosture === "none") {
+            const lArm = mixamoBone(group, "LeftArm");
+            const rArm = mixamoBone(group, "RightArm");
+            if (lArm && rArm) {
+              const ls = group.worldToLocal(lArm.getWorldPosition(new THREE.Vector3()));
+              const rs = group.worldToLocal(rArm.getWorldPosition(new THREE.Vector3()));
+              const reachL = crawlSin * 0.22;
+              const reachR = -crawlSin * 0.22;
+              const lCrawlTarget = new THREE.Vector3(ls.x + 0.10, 0.13, ls.z + 0.34 + reachL);
+              const rCrawlTarget = new THREE.Vector3(rs.x - 0.10, 0.13, rs.z + 0.34 + reachR);
+              applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lCrawlTarget, new THREE.Vector3(ls.x + 0.42, 0.16, ls.z + 0.06));
+              applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rCrawlTarget, new THREE.Vector3(rs.x - 0.42, 0.16, rs.z + 0.06));
+            }
+          }
+          // 2. Natural soldier/PUBG prone legs: straight & relaxed behind hips when idle (NO frog-splits!),
+          // with subtle alternating one-leg knee push-off while crawling and toes relaxed along the grass.
+          const lHip = mixamoBone(group, "LeftUpLeg");
+          const rHip = mixamoBone(group, "RightUpLeg");
+          if (lHip && rHip) {
+            const lh = group.worldToLocal(lHip.getWorldPosition(new THREE.Vector3()));
+            const rh = group.worldToLocal(rHip.getWorldPosition(new THREE.Vector3()));
+            const bendL = crawling ? Math.max(0, -crawlSin) : 0;
+            const bendR = crawling ? Math.max(0, crawlSin) : 0;
+            // Full leg extension (~0.96m behind hip) when idle or trailing; clear 0.36m knee pull-up & push-off on active crawl leg
+            const lFootCrawl = new THREE.Vector3(lh.x + 0.03 + bendL * 0.13, 0.11 + bendL * 0.05, lh.z - 0.96 + bendL * 0.36);
+            const rFootCrawl = new THREE.Vector3(rh.x - 0.03 - bendR * 0.13, 0.11 + bendR * 0.05, rh.z - 0.96 + bendR * 0.36);
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, lFootCrawl, new THREE.Vector3(lh.x + 0.14 + bendL * 0.30, 0.15 + bendL * 0.05, lh.z - 0.42));
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, rFootCrawl, new THREE.Vector3(rh.x - 0.14 - bendR * 0.30, 0.15 + bendR * 0.05, rh.z - 0.42));
+            // Relax shoe toes backward along the ground instead of sticking rigidly straight up
+            const lFootBone = mixamoBone(group, "LeftFoot");
+            const rFootBone = mixamoBone(group, "RightFoot");
+            const lToeBone = mixamoBone(group, "LeftToeBase");
+            const rToeBone = mixamoBone(group, "RightToeBase");
+            group.updateMatrixWorld(true);
+            if (lFootBone && lToeBone) {
+              const lfNow = group.worldToLocal(lFootBone.getWorldPosition(new THREE.Vector3()));
+              rotateBoneToward(group, lFootBone, lToeBone, group.localToWorld(new THREE.Vector3(lfNow.x + 0.04, 0.06, lfNow.z - 0.15)));
+            }
+            if (rFootBone && rToeBone) {
+              const rfNow = group.worldToLocal(rFootBone.getWorldPosition(new THREE.Vector3()));
+              rotateBoneToward(group, rFootBone, rToeBone, group.localToWorld(new THREE.Vector3(rfNow.x - 0.04, 0.06, rfNow.z - 0.15)));
+            }
+          }
+        }
+      } else if (dodgeRollTimer <= 0) {
+        model.rotation.x = 0;
+        model.rotation.z = 0;
       }
       if (weaponAimHoldTimer > 0) weaponAimHoldTimer = Math.max(0, weaponAimHoldTimer - dt);
       const activeMeleeOrGuard =
@@ -1777,6 +1992,8 @@ export interface CharacterControllerOpts {
   actor: CharacterActor;
   /** Camera yaw (radians) from the renderer — forward is (-sin yaw, -cos yaw). */
   getCameraYaw: () => number;
+  /** GTA 6 / Sleeping Dogs gentle auto-follow camera: softly aligns behind facing when moving. */
+  nudgeCameraYaw?: (targetYaw: number, dt: number, rate?: number) => void;
   /** Touch joystick vector, same convention as the legacy StreetStick:
    *  x = strafe right, y = forward, each -1..1. */
   stick: { x: number; y: number };
@@ -1790,12 +2007,19 @@ export interface CharacterControllerOpts {
   enabled?: () => boolean;
   walkSpeed?: number; // default 3 m/s
   runSpeed?: number; // default 6 m/s
+  onStanceChange?: (stance: "stand" | "crouch" | "prone") => void;
 }
 
 export interface CharacterController {
   update(dt: number, speedMultiplier?: number): void;
   dispose(): void;
   setActorVisible(v: boolean): void;
+  /** Sync internal locomotion facing angle when ADS aim or bench sit rotates the actor. */
+  syncFacing?(angleRad: number): void;
+  /** True when the player is holding any WASD/arrow/joystick movement input. */
+  hasMoveInput?(): boolean;
+  setStance?(stance: "stand" | "crouch" | "prone"): void;
+  getStance?(): "stand" | "crouch" | "prone";
   position(): Vec3Like;
   readonly moving: boolean;
   readonly speed: number;
@@ -1816,6 +2040,16 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
   let stride = 0;
   const jumpFeel = new JumpFeelState();
 
+  let stance: "stand" | "crouch" | "prone" = "stand";
+  const applyStance = (next: "stand" | "crouch" | "prone") => {
+    if (stance === next) return;
+    stance = next;
+    opts.body.setStance?.(stance);
+    opts.actor.setDuckAmount?.(stance === "crouch" ? 0.92 : 0);
+    opts.actor.setProne?.(stance === "prone");
+    opts.onStanceChange?.(stance);
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     const k = e.key.toLowerCase();
     if (e.repeat || e.defaultPrevented || (e.target instanceof HTMLElement &&
@@ -1825,13 +2059,20 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
     if (k === " ") {
       e.preventDefault();
       if (opts.enabled?.() === false) return;
+      if (stance !== "stand") {
+        applyStance("stand");
+        return;
+      }
       jumpFeel.requestJump();
     }
-    // GTA-style quick upper-body gestures (work while standing, walking, or running!) & dodge-roll
+    // Stances: C = Crouch (下蹲), Z = Prone/Crawl (匍匐), V = Dodge Roll, G/H = Gestures
     if (opts.enabled?.() !== false) {
       if (k === "g") opts.actor.playGesture?.("wave");
       else if (k === "h") opts.actor.playGesture?.("cheer");
-      else if (k === "c") {
+      else if (k === "c") applyStance(stance === "crouch" ? "stand" : "crouch");
+      else if (k === "z") applyStance(stance === "prone" ? "stand" : "prone");
+      else if (k === "v") {
+        applyStance("stand");
         opts.actor.playDodgeRoll?.();
         const yaw = opts.getCameraYaw();
         opts.body.move(-Math.sin(yaw), -Math.cos(yaw), runSpeed * 1.15);
@@ -1882,7 +2123,9 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
       const stickMag = Math.hypot(opts.stick.x, opts.stick.y);
       stickRunning = stickMag > (stickRunning ? 0.72 : 0.84);
       const navRunMode = speedMultiplier > 1.2;
-      const running = keys.has("shift") || stickRunning || navRunMode;
+      const running = (keys.has("shift") || stickRunning || navRunMode) && stance === "stand";
+      if (keys.has("shift") && stance !== "stand" && mag > 0.1) applyStance("stand");
+      const stanceSpeedMult = stance === "prone" ? 0.34 : stance === "crouch" ? 0.56 : 1;
       let onMovingBelt = false;
       if (mag > 0.01) {
         const nx = ix / Math.max(1, mag);
@@ -1895,18 +2138,26 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         const rz = -Math.sin(yaw);
         const dirX = fx * ny + rx * nx;
         const dirZ = fz * ny + rz * nx;
-        // When navMode === "run" (speedMultiplier=1.5), avoid stacking 1.5x on top of
-        // runSpeed (which would reach 9 m/s); keep a crisp 6 m/s jog speed.
-        const effectiveMult = navRunMode && !keys.has("shift") ? 1 : Math.max(0.55, speedMultiplier);
-        const targetSpeed = Math.min(1, mag) * (running ? runSpeed : walkSpeed) * effectiveMult;
-        opts.body.move(dirX, dirZ, targetSpeed);
         const targetFacing = Math.atan2(dirX, dirZ);
-        // Shortest-arc facing lerp so the character turns crisply instead of sluggishly.
+        // Shortest-arc facing lerp: realistic weighty pivot when prone (no spinning like a top!),
+        // crisp athletic turn when crouched or standing.
         let d = targetFacing - facing;
         while (d > Math.PI) d -= Math.PI * 2;
         while (d < -Math.PI) d += Math.PI * 2;
-        facing += d * Math.min(1, dt * 16);
+        const turnRate = stance === "prone" ? 5.5 : stance === "crouch" ? 11 : 16;
+        facing += d * Math.min(1, dt * turnRate);
         opts.actor.setFacing(facing);
+        // When prone, ease crawl speed while pivoting so the character turns on elbows/knees instead of sliding sideways
+        const proneAlignMult = stance === "prone" ? 0.35 + 0.65 * Math.max(0, Math.cos(d)) : 1;
+        // When navMode === "run" (speedMultiplier=1.5), avoid stacking 1.5x on top of
+        // runSpeed (which would reach 9 m/s); keep a crisp 6 m/s jog speed.
+        const effectiveMult = navRunMode && !keys.has("shift") ? 1 : Math.max(0.55, speedMultiplier);
+        const targetSpeed = Math.min(1, mag) * (running ? runSpeed : walkSpeed) * effectiveMult * stanceSpeedMult * proneAlignMult;
+        opts.body.move(dirX, dirZ, targetSpeed);
+        // GTA 6 / Sleeping Dogs auto-follow camera: gently drift camera behind character when moving forward/sideways
+        if (iy >= -0.25) {
+          opts.nudgeCameraYaw?.(facing + Math.PI, dt, stance === "prone" ? 1.85 : 1.35);
+        }
       } else {
         const belt = enabled ? opts.groundMotion?.(opts.body.position()) ?? 0 : 0;
         onMovingBelt = Boolean(belt);
@@ -1938,13 +2189,32 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
       // the capsule CENTRE (0.9 m up when standing); the actor's origin
       // is at its feet.
       const p = opts.body.renderPosition?.() ?? opts.body.position();
-      opts.actor.group.position.set(p.x, p.y - BODY_CENTER_OFFSET, p.z);
+      const centerOff = opts.body.centerOffset?.() ?? BODY_CENTER_OFFSET;
+      opts.actor.group.position.set(p.x, p.y - centerOff, p.z);
       opts.actor.update(dt);
+    },
+    setStance(next: "stand" | "crouch" | "prone") {
+      applyStance(next);
+    },
+    getStance() {
+      return stance;
     },
     dispose() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
+    },
+    syncFacing(angleRad: number) {
+      facing = angleRad;
+      opts.actor.setFacing(angleRad);
+    },
+    hasMoveInput() {
+      return (
+        keys.has("w") || keys.has("s") || keys.has("a") || keys.has("d") ||
+        keys.has("arrowup") || keys.has("arrowdown") || keys.has("arrowleft") || keys.has("arrowright") ||
+        keys.has(" ") ||
+        Math.hypot(opts.stick.x, opts.stick.y) > 0.14
+      );
     },
   };
   return controller;

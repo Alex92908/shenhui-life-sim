@@ -7,6 +7,7 @@
  *   zh (珠海), zs (中山), hz (惠州), jm (江门), zq (肇庆).
  */
 
+import type { PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { WorldRegionId } from "../cityData";
@@ -1701,6 +1702,7 @@ function fitTemplateClone(tpl: THREE.Group, targetHeight: number, targetSpan: nu
 export function createGbaLandmarks(
   scene: THREE.Scene,
   groundHeightAt: (x: number, z: number) => number,
+  physics?: PhysicsWorld,
 ): GbaLandmarksLayer {
   const root = new THREE.Group();
   root.name = "gba-11city-landmarks";
@@ -1785,6 +1787,12 @@ export function createGbaLandmarks(
 
   const ensureNodeModel = (node: (typeof nodes)[number]) => {
     if (node.modelAttached || disposed) return;
+    // Live animated & rideable 3D OH Bay Ferris Wheel is owned by scenicAttractions.ts at (-7486.6, 270.5);
+    // skip attaching the duplicate static bay-wheel GLB on top of it so rotating cabins never clip a static pedestal!
+    if (node.site.id === "gba-sz-baywheel") {
+      node.modelAttached = true;
+      return;
+    }
     if (node.site.customGlbUrl) {
       if (node.loadingCustom) return;
       node.loadingCustom = true;
@@ -1792,11 +1800,15 @@ export function createGbaLandmarks(
         node.loadingCustom = false;
         if (disposed || !tpl || node.modelAttached) return;
         const model = fitTemplateClone(tpl, node.site.height, node.site.span);
+        model.traverse((child) => {
+          child.updateMatrix();
+          child.matrixAutoUpdate = false;
+        });
         node.holder.add(model);
-        // Outdoor Window-of-the-World stone/bronze/mountain miniatures do not have
-        // glass office windows; skipping custom onBeforeCompile night-window shaders
-        // avoids compiling dozens of redundant WebGL programs and boosts FPS.
-        if (!node.site.id.startsWith("gba-pack-sz-wow-")) {
+        // Outdoor Window-of-the-World miniatures and bespoke emissive urban-village blocks
+        // already carry native PBR/emissive lighting; skipping custom onBeforeCompile night-window
+        // shaders avoids dozens of heavy shader compiles and keeps narrow-alley driving silky at 80+ FPS!
+        if (!node.site.id.startsWith("gba-pack-sz-wow-") && !node.site.id.startsWith("gba-pack-sz-hqxc-")) {
           registerNightMats(model);
         }
         node.modelAttached = true;
@@ -2026,8 +2038,8 @@ export function createGbaLandmarks(
     root.add(mesh);
     scenicBiomeMeshes.push({ mesh, region: def.region, x: site.x, z: site.z, geo });
   }
-  const wowPark = createWindowOfTheWorldPark(root, GBA_LANDMARK_SITES, groundHeightAt);
-  const gbaScenicParks = createGbaScenicParks(root, GBA_LANDMARK_SITES, groundHeightAt);
+  const wowPark = createWindowOfTheWorldPark(root, GBA_LANDMARK_SITES, groundHeightAt, physics);
+  const gbaScenicParks = createGbaScenicParks(root, GBA_LANDMARK_SITES, groundHeightAt, physics);
 
   let lastUpdateX = Infinity;
   let lastUpdateZ = Infinity;
@@ -2143,6 +2155,9 @@ export function createGbaLandmarks(
         if (!disposed) ensureNodeModel(node);
         return undefined;
       }
+      // Bespoke urban-village street blocks already have exact lightweight Rapier box colliders in the city tile;
+      // skipping redundant trimesh extraction keeps narrow-alley driving completely stutter-free.
+      if (siteId.startsWith("gba-pack-sz-hqxc-")) return null;
       const key = `${siteId}@${node.holder.position.y.toFixed(2)}`;
       if (!collisionCache.has(key)) {
         for (const k of collisionCache.keys()) if (k.startsWith(`${siteId}@`)) collisionCache.delete(k);

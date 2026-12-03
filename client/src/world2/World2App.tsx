@@ -34,7 +34,7 @@
 //   interaction points still use separate clearance because OSM entrances
 //   are often missing or mapped away from the facade.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MutableRefObject, ReactNode } from "react";
 import * as THREE from "three";
 import { api, type ApiResponse } from "../api";
@@ -51,6 +51,8 @@ import { AccountModal, accountToken } from "../Account";
 import { localLegacyBalance, localPlayerIdentity } from "../playerIdentity";
 import { buildingAreaM2, buildingDisplayName, createEmptySliceCity, latLonToEnu, loadWorldCity, loadShenzhenCityDetail, loadRegionWorldIndex, loadRegionWorldCell, loadFullCityTileIndex, loadFullCityTile, loadShenzhenNavMeshBytes, toSharedWorldCity, WORLD_CITY_NAMES, type WorldCityId, type WorldRegionId, type FullCityTileIndex } from "./cityData";
 import type { SliceBuilding, SliceCity, SliceRoad, SliceStreetLine } from "./cityData";
+import { GBA_ICONIC_PACK70_SITES } from "./data/gbaIconicPack";
+import { getCommercialShopCatalog } from "./data/gbaMallCatalog";
 import type { CommercialLayout } from "./gameplay/commercialInteriors";
 import {
   addBuildingColliders,
@@ -102,7 +104,6 @@ import {
   type CharacterVariant,
 } from "./gameplay/character";
 import type { CharacterActor, CharacterController, Vec3Like } from "./gameplay/character";
-import { applyHeroIdentityProps, heroLookForLifePath } from "./gameplay/heroIdentityLooks";
 import { createVehicleController } from "./gameplay/vehicle";
 import type { VehicleController } from "./gameplay/vehicle";
 import { createTraffic } from "./gameplay/traffic";
@@ -135,7 +136,7 @@ import { createNeeds } from "./gameplay/needs";
 import type { Needs } from "./gameplay/needs";
 import { createInteriors } from "./gameplay/interiors";
 import { createMappedStreetSigns } from "./render/mappedSigns";
-import { createStreetAmenities, type BusStop } from "./render/streetAmenities";
+import { createStreetAmenities, type BenchSeat, type BusStop } from "./render/streetAmenities";
 import { createBusBoarding } from "./gameplay/busBoarding";
 import { makeCoastalFerry } from "./gameplay/ferryVisual";
 import { createElevatedRoads } from "./render/elevatedRoads";
@@ -180,7 +181,7 @@ import {
 import { createLivingDiorama, DEFAULT_DIORAMA_CONFIG, type DioramaConfig, type LivingDioramaSystem } from "./render/livingDiorama";
 import { Panorama360View } from "./render/Panorama360Modal";
 import { createMetroEntrances } from "./render/metroEntrances";
-import { isCoastalWater, loadBayCoast, loadShenzhenCoast, nearestCoastalLand } from "./render/mappedCoast";
+import { isCoastalWater, loadBayCoast, nearestCoastalLand } from "./render/mappedCoast";
 import { ferryPathFrom, loadRegionalHubs, nearestFerryDock, SHENZHEN_FERRY, type FerryService } from "./data/regionalHubs";
 import { applyCivicEntrances, loadCivicEntrances } from "./data/civicEntrances";
 import { applyBuildingNames, loadBuildingNames } from "./data/buildingNames";
@@ -213,6 +214,24 @@ import {
   type ScenicSnapshot,
 } from "./render/scenicAttractions";
 import {
+  createScenicPhysicalWorldSystem,
+  getScenicSpotEnu,
+  type PhysicalCheckpointState,
+  type ScenicPhysicalWorldSystem,
+} from "./render/scenicPhysicalWorld";
+import {
+  createAviationAndSportsSystem,
+  AVIATION_SPORT_CATALOG,
+  type AviationAndSportsSystem,
+  type AviationSportSnapshot,
+} from "./render/aviationAndSports";
+import { AviationSportsModal } from "./ui/AviationSportsModal";
+import {
+  SCENIC_UNIQUE_EXPERIENCES,
+  loadCompletedScenicStamps,
+  markScenicStampCompleted,
+} from "./data/scenicUniquePlay";
+import {
   mountActorToSocket,
   unmountActorFromSocket,
   type MountedActorState,
@@ -228,11 +247,17 @@ import { ScenicPlayModal } from "./ui/ScenicPlayModal";
 import {
   applyCharacterCustomization,
   customizationToHeroLook,
+  customizationWithCareerOverlay,
+  GBA_COSTUME_PRESETS,
   loadCharacterCustomization,
+  loadPlayerProfile,
   saveCharacterCustomization,
+  savePlayerProfile,
   type CharacterCustomization,
+  type PlayerProfile,
 } from "./gameplay/characterStudio";
 import { CharacterStudioModal } from "./ui/CharacterStudioModal";
+import { InteriorDirectoryModal, type InteriorShowcaseItem } from "./ui/InteriorDirectoryModal";
 import { DrivingHudBar } from "./ui/DrivingHudBar";
 import { CareerTrackerPill } from "./ui/CareerTrackerPill";
 import { createRemoteCrowdManager, type RemoteCrowdManager, type RemoteCrowdStats } from "./gameplay/remoteCrowd";
@@ -241,10 +266,10 @@ import { createRemoteCrowdManager, type RemoteCrowdManager, type RemoteCrowdStat
 // Real slice anchors — derived from slice-city.json, not invented.
 // ---------------------------------------------------------------------------
 
-const DYNAMIC_BUILDING_COLLISION_RADIUS_M = 240;
-// Refresh before leaving the current coverage radius, leaving 130 m overlap while
-// walking or driving so collider rebuilds don't fire every few seconds.
-const DYNAMIC_BUILDING_COLLISION_REFRESH_M = 110;
+const DYNAMIC_BUILDING_COLLISION_RADIUS_M = 135;
+// Rebuild the sliding window every 65 m (with per-frame budgeting for 48-135 m buildings)
+// so dense urban-village tiles (4,500+ buildings) NEVER stall driving with 50-100 ms collider spikes.
+const DYNAMIC_BUILDING_COLLISION_REFRESH_M = 65;
 
 interface XYBounds { minX: number; maxX: number; minZ: number; maxZ: number }
 const footprintBoundsCache = new WeakMap<object, XYBounds>();
@@ -434,9 +459,53 @@ function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): 
       d: Math.round(baseSize.d * scale * 10) / 10,
       h: baseSize.h,
     };
-    const role = layout === "cafe" || layout === "market" || layout === "restaurant" || layout === "teahouse" ? "shop" : "lobby";
+    const role = layout === "cafe" || layout === "market" || layout === "mall" || layout === "restaurant" || layout === "teahouse" ? "shop" : "lobby";
     return [{ ...entrance, id: `commercial:${building.id}`, name: finalName, role, layout, size }];
-  });
+  }).concat(
+    // Inject walkable front-door [E] / click-to-enter entrances for ALL 11-city bespoke pack100 buildings
+    // (malls, supermarkets, hospitals, hotels, offices, apartments, HSR/airport/metro hubs, schools, theaters)
+    GBA_ICONIC_PACK70_SITES.flatMap((site): EnterableDef[] => {
+      if (Math.abs(site.x - focus.x) > 640 || Math.abs(site.z - focus.z) > 640) return [];
+      const nm = site.name;
+      const layout: CommercialLayout | null =
+        /深圳北站|高铁|火车站|西九龙|广州南站/i.test(nm) ? "szNorthHsr"
+        : /机场|航站楼|T3/i.test(nm) ? "baoanAirportT3"
+        : /地铁|坪洲站/i.test(nm) ? "metroHubHall"
+        : /汽车站|客运站/i.test(nm) ? "busTerminal"
+        : /医院|诊所|卫生院/i.test(nm) ? "clinic"
+        : /幼儿园|学校|中学|大学|书院/i.test(nm) ? "classroom"
+        : /大剧院|演艺|日月贝|音乐厅/i.test(nm) ? "worldTheater"
+        : /山姆|盒马|开市客|Costco|超市|农贸市场|永旺|万家|永辉|卜蜂莲花|超级市场|City'super/i.test(nm) ? "market"
+        : /购物中心|大仟里|万达|万象|壹方城|华发商都|天河城|大融城|新都汇|华贸|国贸城|敏捷广场|富华里|新八佰伴|港惠|岭南站|汇一城|海港城|星湖一方|官也街/i.test(nm) ? "mall"
+        : /酒店|豪生|威尼斯人|伦敦人|新葡京|度假村/i.test(nm) ? "hotel"
+        : /腾讯|企鹅岛|大疆|天空之城|华为|科技/i.test(nm) ? "techOffice"
+        : /财富港|中心|大厦|总部|国际|金融|大楼/i.test(nm) ? "officeLobby"
+        : /公寓|新村|雅居|小区|花园|苑/i.test(nm) ? "apartment"
+        : null;
+      if (!layout) return [];
+      const dist = Math.hypot(site.x - focus.x, site.z - focus.z);
+      if (dist > 620) return [];
+      const doorRadius = Math.min(82, Math.max(26, (site.span || 56) * 0.68));
+      const size =
+        layout === "baoanAirportT3" ? { w: 30, d: 22, h: 10.0 }
+        : layout === "szNorthHsr" ? { w: 28, d: 22, h: 9.5 }
+        : layout === "metroHubHall" ? { w: 22, d: 16, h: 5.5 }
+        : layout === "mall" || layout === "worldTheater" ? { w: 23, d: 17, h: 5.5 }
+        : layout === "clinic" || layout === "classroom" || layout === "busTerminal" || layout === "hotel" || layout === "techOffice" || layout === "officeLobby" ? { w: 18, d: 14, h: 4.6 }
+        : layout === "market" ? { w: 18, d: 13.5, h: 4.1 }
+        : { w: 16, d: 12, h: 3.8 };
+      return [{
+        id: `commercial:pack:${site.id}`,
+        name: site.name,
+        role: layout === "market" || layout === "mall" ? "shop" : "lobby",
+        layout,
+        door: { x: site.x, y: 0, z: site.z },
+        doorRadius,
+        normal: { x: 0, z: 1 },
+        size,
+      }];
+    }),
+  );
 }
 
 type GbaRegionId = WorldRegionId;
@@ -827,6 +896,7 @@ function World2Stick({ stick, continuous, onToggle }: {
 
 interface GameRef {
   scene?: World2Scene;
+  city?: SliceCity;
   ledger: SliceLedger;
   job: OfficeJob;
   needs: Needs;
@@ -845,9 +915,15 @@ interface GameRef {
   switchHeroVariant?: (variant: CharacterVariant) => Promise<void>;
   applyHeroIdentity?: (lifePathId: string) => Promise<void>;
   applyHeroCustomization?: (cfg: CharacterCustomization) => Promise<void>;
+  respawnPlayer?: (x: number, z: number, groundY?: number) => void;
   constructionZones?: ConstructionZonesSystem | null;
   scenicAttractions?: ScenicAttractionsSystem | null;
+  scenicPhysicalWorld?: ScenicPhysicalWorldSystem | null;
+  aviationAndSports?: AviationAndSportsSystem | null;
+  groundHeightAt?: (x: number, z: number) => number;
   teleportTo?: (x: number, z: number) => void;
+  findClearVenueAnchor?: (x: number, z: number, clearance?: number) => { x: number; z: number };
+  sitOnNearestBench?: () => "seated" | "stood" | "none";
   rigKind: string;
   startPassenger?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
   /** Direct 3D cabin interior ride (metro/bus/taxi/ferry/plane) launched from the 🚆 乘车 Transit Planner. */
@@ -1085,6 +1161,8 @@ export function World2App() {
   });
   const [talk, setTalk] = useState<TalkState | null>(null);
   const [shopOpen, setShopOpen] = useState(false);
+  const [mallCart, setMallCart] = useState<Record<string, number>>({});
+  const [tastedStoreIds, setTastedStoreIds] = useState<Record<string, boolean>>({});
   const [homeOpen, setHomeOpen] = useState(false);
   const [placeSpot, setPlaceSpot] = useState<RealPlace | null>(null);
   const [citySpot, setCitySpot] = useState<WidePlace | null>(null);
@@ -1355,7 +1433,66 @@ export function World2App() {
   const [constructionSites, setConstructionSites] = useState<ConstructionSiteInfo[]>([]);
   const [scenicModalOpen, setScenicModalOpen] = useState(false);
   const [scenicInitialSpot, setScenicInitialSpot] = useState<ScenicTicketSpec | null>(null);
+  const [nearbyTicketSpot, setNearbyTicketSpot] = useState<ScenicTicketSpec | null>(null);
+  const nearbyTicketSpotRef = useRef<ScenicTicketSpec | null>(null);
+  const [playerStance, setPlayerStance] = useState<"stand" | "crouch" | "prone">("stand");
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "e" && ev.key !== "E") return;
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const spot = nearbyTicketSpotRef.current;
+      if (!spot) return;
+      ev.preventDefault();
+      setScenicInitialSpot(spot);
+      setScenicModalOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [annualPassOwned, setAnnualPassOwned] = useState<boolean>(() => hasGbaAnnualPass());
+  const [scenicStamps, setScenicStamps] = useState<string[]>(() => loadCompletedScenicStamps());
+  const [activeUniqueScenic, setActiveUniqueScenic] = useState<{ spotId: string; doneSteps: string[] } | null>(null);
+  const activeUniqueScenicRef = useRef<{ spotId: string; doneSteps: string[] } | null>(null);
+  const [scenicCheckpoints, setScenicCheckpoints] = useState<PhysicalCheckpointState[]>([]);
+  const advanceUniqueScenicStep = useCallback((spotId: string, stepId: string) => {
+    const cur = activeUniqueScenicRef.current;
+    if (!cur || cur.spotId !== spotId) return;
+    if (cur.doneSteps.includes(stepId)) return;
+    const exp = SCENIC_UNIQUE_EXPERIENCES[spotId];
+    if (!exp) return;
+    const stepIdx = exp.steps.findIndex((s) => s.id === stepId);
+    const step = exp.steps[stepIdx];
+    if (!step) return;
+    const nextDone = [...cur.doneSteps, stepId];
+    const nextState = { spotId, doneSteps: nextDone };
+    activeUniqueScenicRef.current = nextState;
+    setActiveUniqueScenic(nextState);
+    const g = gameRef.current;
+    g?.scenicPhysicalWorld?.markStepCompleted(stepId);
+    sfx("chime");
+    g?.playerActor?.playGesture?.(stepIdx === 0 ? "wave" : stepIdx === 1 ? "cheer" : "clap");
+    if (nextDone.length >= exp.steps.length) {
+      const updatedStamps = markScenicStampCompleted(exp.spotId);
+      setScenicStamps(updatedStamps);
+      if (g) {
+        g.ledger.credit(exp.rewardYuan);
+        g.needs.enjoy(0, exp.rewardMood);
+        g.needs.rest();
+        const p = g.playerActor?.group.position;
+        if (p) g.scenicPhysicalWorld?.launchCompletionLanterns({ x: p.x, y: p.y, z: p.z });
+      }
+      setHud((h) => ({
+        ...h,
+        money: g?.ledger.money ?? h.money,
+        mood: g?.needs.mood ?? h.mood,
+        energy: g?.needs.energy ?? h.energy,
+        toast: `${exp.completionToast} · +¥${exp.rewardYuan}（11城收集 ${updatedStamps.length}/46）`,
+      }));
+    } else {
+      setHud((h) => ({ ...h, toast: step.actionToast }));
+    }
+  }, []);
   const [ticketQueueState, setTicketQueueState] = useState<{
     spec: ScenicTicketSpec;
     remainingSec: number;
@@ -1384,7 +1521,7 @@ export function World2App() {
   const [photoFraming, setPhotoFraming] = useState(false);
   const [photoSelfie, setPhotoSelfie] = useState(false);
   const [parkRecording, setParkRecording] = useState(false);
-  const [parkRecordMs, setParkRecordMs] = useState(0);
+  const [, setParkRecordMs] = useState(0);
   const parkRecordingRef = useRef(false);
   const parkRecorderRef = useRef<CanvasRecorder | null>(null);
   const parkRecordStartedRef = useRef(0);
@@ -1464,7 +1601,7 @@ export function World2App() {
     applyPhotoLook(false);
     setEmoteMenuOpen(false);
   };
-  const exitPhotoFraming = () => {
+  const _exitPhotoFraming = () => {
     if (parkRecordingRef.current) finishParkRecordingRef.current();
     const game = gameRef.current;
     const scene = game?.scene;
@@ -1481,6 +1618,7 @@ export function World2App() {
     photoFramingRef.current = false;
     setPhotoFraming(false);
   };
+  void _exitPhotoFraming;
   const toggleParkRecording = () => {
     if (parkRecordingRef.current) {
       finishParkRecording();
@@ -1561,8 +1699,129 @@ export function World2App() {
     activeLifeAction: null,
     tipsyLevel: 0,
   });
-  const [characterStudioOpen, setCharacterStudioOpen] = useState(false);
+  const [gameDay, setGameDay] = useState<number>(() => Math.max(1, loadWorld2Save().gameDay ?? legacyDayNumber()));
+  const gameDayRef = useRef<number>(gameDay);
+  gameDayRef.current = gameDay;
+  const advanceGameDay = useCallback((delta = 1, notify = true) => {
+    if (delta <= 0) return;
+    const nextDay = gameDayRef.current + delta;
+    gameDayRef.current = nextDay;
+    setGameDay(nextDay);
+    if (notify) {
+      setHud((h) => ({ ...h, toast: `🌅 新的一天！大湾区生活进入第 ${nextDay} 天` }));
+    }
+  }, []);
+  const [playerProfile, setPlayerProfile] = useState<PlayerProfile>(() => loadPlayerProfile());
+  const playerProfileRef = useRef<PlayerProfile>(playerProfile);
+  playerProfileRef.current = playerProfile;
+  const [characterStudioMode, setCharacterStudioMode] = useState<"create" | "profile">(() =>
+    playerProfile.created ? "profile" : "create",
+  );
+  const [characterStudioOpen, setCharacterStudioOpen] = useState<boolean>(() => !playerProfile.created);
+  const [interiorDirectoryOpen, setInteriorDirectoryOpen] = useState(false);
+  const [aviationModalOpen, setAviationModalOpen] = useState(false);
+  const [avSnap, setAvSnap] = useState<AviationSportSnapshot>({
+    mode: "none",
+    altitudeM: 0,
+    speedKmh: 0,
+    score: 0,
+    combo: 0,
+    droneCameraActive: false,
+    lastEventText: "",
+  });
+  const avKeysRef = useRef({ ascend: false, descend: false });
+  useEffect(() => {
+    if (avSnap.mode === "none") {
+      avKeysRef.current.ascend = false;
+      avKeysRef.current.descend = false;
+      return;
+    }
+    const isFlight =
+      avSnap.mode === "airplane" ||
+      avSnap.mode === "helicopter" ||
+      avSnap.mode === "flying_car" ||
+      avSnap.mode === "drone" ||
+      avSnap.mode === "hot_air_balloon" ||
+      avSnap.mode === "paraglider";
+    const onDown = (ev: KeyboardEvent) => {
+      if (ev.code === "Space") {
+        ev.preventDefault();
+        if (isFlight) avKeysRef.current.ascend = true;
+        if (!ev.repeat) {
+          const game = gameRef.current;
+          if (!game?.aviationAndSports) return;
+          const res = game.aviationAndSports.triggerAction();
+          if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+          if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+          if (res.restoreEnergy) game.needs.rest();
+          if (res.scored) sfx("chime");
+          setAvSnap(game.aviationAndSports.snapshot());
+          if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
+        }
+      } else if (ev.code === "KeyF" && !ev.repeat) {
+        const game = gameRef.current;
+        if (!game?.aviationAndSports) return;
+        const res = game.aviationAndSports.triggerSecondaryAction();
+        if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+        if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+        if (res.restoreEnergy) game.needs.rest();
+        if (res.scored) sfx("chime");
+        setAvSnap(game.aviationAndSports.snapshot());
+        if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
+      } else if (ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyC") {
+        if (isFlight) avKeysRef.current.descend = true;
+      }
+    };
+    const onUp = (ev: KeyboardEvent) => {
+      if (ev.code === "Space") avKeysRef.current.ascend = false;
+      if (ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyC") avKeysRef.current.descend = false;
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+  }, [avSnap.mode]);
   const [heroCustom, setHeroCustom] = useState<CharacterCustomization>(() => loadCharacterCustomization());
+  useEffect(() => {
+    const canSpaceBungee = scenicSnap.rideMode === "bungee" && scenicSnap.bungeeState === "ready";
+    const canSpaceFish = scenicSnap.fishingPhase !== "idle";
+    const canSpaceFw = scenicSnap.rideMode === "fireworks";
+    if (!canSpaceBungee && !canSpaceFish && !canSpaceFw) return;
+    const onSpace = (ev: KeyboardEvent) => {
+      if (ev.code !== "Space") return;
+      ev.preventDefault();
+      const game = gameRef.current;
+      if (!game?.scenicAttractions) return;
+      if (canSpaceBungee) {
+        const res = game.scenicAttractions.triggerBungeeJump?.();
+        if (res?.ok) {
+          setScenicSnap(game.scenicAttractions.snapshot());
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: res.toast }));
+        }
+      } else if (canSpaceFish) {
+        const res = game.scenicAttractions.reelFishingLine();
+        if (res.caught && res.reward) {
+          game.ledger.credit(res.reward);
+          game.needs.enjoy(0, 18);
+          sfx("chime");
+        }
+        setScenicSnap(game.scenicAttractions.snapshot());
+        setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: res.message }));
+      } else if (canSpaceFw) {
+        const res = game.scenicAttractions.launchCustomFirework?.("gold");
+        if (res) {
+          game.needs.enjoy(0, 6);
+          sfx("chime");
+          setHud((h) => ({ ...h, mood: game.needs.mood, toast: res.toast }));
+        }
+      }
+    };
+    window.addEventListener("keydown", onSpace);
+    return () => window.removeEventListener("keydown", onSpace);
+  }, [scenicSnap.rideMode, scenicSnap.bungeeState, scenicSnap.fishingPhase]);
   const [jailState, setJailState] = useState<{
     remainingSec: number;
     totalSec: number;
@@ -1753,7 +2012,7 @@ export function World2App() {
     const h = ((hourRef.current % 24) + 24) % 24;
     return h >= 6.0 && h < 23.5; // GBA Metro operating hours: 06:00 – 23:30
   };
-  const takeMetroToPlace = (target: { name: string; x: number; z: number }) => {
+  const _takeMetroToPlace = (target: { name: string; x: number; z: number }) => {
     setSearchFocus(false);
     setSearchExpanded(false);
     (document.activeElement as HTMLElement | null)?.blur();
@@ -1857,6 +2116,7 @@ export function World2App() {
     pendingMetroWalkRef.current = null;
     completeMetroBoard();
   };
+  void _takeMetroToPlace;
   const [regionId, setRegionId] = useState<GbaRegionId>(() => {
     const requested = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("region");
     if (INTERCITY_DESTINATIONS.some((destination) => destination.id === requested)) return requested as GbaRegionId;
@@ -2246,6 +2506,7 @@ export function World2App() {
         shopsByRegion: { ...latest.shopsByRegion, [regionId]: shopState },
         ...(position ? { x: position.x, z: position.z } : {}),
         ...(activeScene ? { timeOfDay: activeScene.getTimeOfDay() } : {}),
+        gameDay: gameDayRef.current,
       });
       syncWorld2Money(forceCloudSync);
       syncWorld2Cloud(forceCloudSync);
@@ -2512,6 +2773,45 @@ export function World2App() {
             game.needs.enjoy(0, 18);
             game.ledger.credit(90);
             setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🎓 在${vName}完成大湾区数字科技公开课研习 · 奖学金 +¥90 · 心情 +18` }));
+            return;
+          }
+          if (lay === "baoanAirportT3") {
+            game.interiors.exit();
+            const runwayOrigin = { x: -14318, z: -8567 };
+            const res = game.aviationAndSports?.start("airplane", runwayOrigin);
+            if (res) {
+              setAvSnap(game.aviationAndSports!.snapshot());
+              sfx("chime");
+              setHud((h) => ({ ...h, toast: `✈️ 已在宝安机场 T3 过安检登机！双发客机已从跑道起飞冲上云霄！` }));
+            }
+            return;
+          }
+          if (lay === "szNorthHsr") {
+            game.interiors.exit();
+            const dests = [
+              { id: "gz" as const, name: "广州南 · 广州塔商圈", enu: getScenicSpotEnu("gz_canton_tower") },
+              { id: "hk" as const, name: "香港西九龙 · 故宫艺术区", enu: getScenicSpotEnu("hk_west_kowloon") },
+              { id: "zh" as const, name: "珠海站 · 日月贝海滨", enu: getScenicSpotEnu("zh_riyuebei") },
+            ];
+            const pick = dests[Math.floor(Math.random() * dests.length)]!;
+            if (pick.enu) {
+              setRegionId(pick.id);
+              game.teleportTo?.(pick.enu.x, pick.enu.z + 25);
+            }
+            game.needs.enjoy(0, 14);
+            sfx("chime");
+            setHud((h) => ({ ...h, mood: game.needs.mood, toast: `🚄 滴！深圳北站刷证过闸乘坐复兴号高铁，极速抵达【${pick.name}】！` }));
+            return;
+          }
+          if (lay === "metroHubHall" || lay === "busTerminal") {
+            game.interiors.exit();
+            game.needs.enjoy(0, 10);
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              mood: game.needs.mood,
+              toast: lay === "metroHubHall" ? "🚇 滴！深圳地铁枢纽扫码过闸，已快速抵达换乘街区！" : "🚌 滴！湾区跨城快巴检票上车，一路畅行！",
+            }));
             return;
           }
           if (lay === "library") {
@@ -2800,19 +3100,21 @@ export function World2App() {
     let lastDynamicColliderFocus = { x: Number.NaN, z: Number.NaN };
     // Camera yaw comes from the scene (render/scene.ts owns the camera).
     let w2scene: World2Scene | null = null;
-    let coastData: Awaited<ReturnType<typeof loadShenzhenCoast>> = null;
+    let coastData: Awaited<ReturnType<typeof loadBayCoast>> = null;
     const makeCharacter = (b: PlayerBody): CharacterController => {
       if (!actor) throw new Error("[world2] makeCharacter before rig loaded");
       return createCharacterController({
         body: b,
         actor,
         getCameraYaw: () => w2scene?.getCameraYaw() ?? Math.PI,
+        nudgeCameraYaw: (targetYaw, dt, rate) => w2scene?.nudgeYawToward?.(targetYaw, dt, rate),
         stick: stickRef.current,
         autoForward: () => continuousForwardRef.current,
         groundMotion: (position) => gameRef.current?.interiors?.metroGroundMotion(position) ?? 0,
         onStopAutoForward: () => changeContinuousForward(false),
         playFootstep: playPlayerFootstep,
         onInteract: doInteract,
+        onStanceChange: (st) => setPlayerStance(st),
         enabled: () => !passengerActive.current && !metroLiftBusy.current && !transitPopupRef.current && !atlasVisible.current &&
           !talkOpenRef.current && !shopOpenRef.current && !homeOpenRef.current && !airportServiceOpenRef.current && !placeOpenRef.current,
       });
@@ -2849,7 +3151,11 @@ export function World2App() {
       }
       const land = nearestCoastalLand(coastData, tx, tz) ?? nearestCoastalLand(coastData, x, z);
       if (land) {
-        respawnPlayer(land.x, land.z);
+        if (gameRef.current?.teleportTo) {
+          gameRef.current.teleportTo(land.x, land.z);
+        } else {
+          respawnPlayer(land.x, land.z);
+        }
         if (faceLandmark) {
           const viewYaw = Math.atan2(faceLandmark.x - land.x, faceLandmark.z - land.z);
           w2scene?.setYaw(viewYaw, true);
@@ -3159,7 +3465,9 @@ export function World2App() {
       };
       gameRef.current = g;
       if (cancelled) return;
-      const shore = regionId === "sz" ? loadShenzhenCoast() : loadBayCoast();
+      // Always load the 11-city GBA coastline (covers [-188km..139km, -90km..84km] including Shenzhen)
+      // so driving/flying/switching across all 11 cities never falls back to coarse 64m SRTM water squares.
+      const shore = loadBayCoast();
       const [regionWorldModule, regionWorldIndex, shenzhenCityModule, shenzhenDetail, fullCityIndex, metroAccess, mappedCoast, hubs, storefronts] = await Promise.all([
         import("./render/regionWorld"),
         loadRegionWorldIndex(),
@@ -3343,24 +3651,39 @@ export function World2App() {
           }
           if (mesh) {
             try {
-              landmarkColliders.set(s.id, [w.world.createCollider(
+              const collider = w.world.createCollider(
                 w.rapier.ColliderDesc.trimesh(mesh.positions, mesh.indices).setFriction(0.7),
-              )]);
+              );
+              w.markBuildingCollider(collider);
+              landmarkColliders.set(s.id, [collider]);
               continue;
             } catch (error) {
               console.warn(`[world2] landmark trimesh collider failed (${s.id}), using box`, error);
             }
           }
-          // Fallback only for oversized/broken models: a modest core box, never over walk-through sites.
-          if (/-(uffington|tulip|stage|colonnade|glassarch|torii|ivory|arc|eiffel)$/.test(s.id) || s.archetype === "ancient-gate" || s.id.includes("-scenic-")) {
+          // Fallback only for oversized/broken models: a modest core box, never over walk-through sites
+          // or bespoke street-block corridors (whose individual houses already have exact tile colliders).
+          if (/-(uffington|tulip|stage|colonnade|glassarch|torii|ivory|arc|eiffel)$/.test(s.id) || s.archetype === "ancient-gate" || s.id.includes("-scenic-") || s.id.startsWith("gba-pack-sz-hqxc-")) {
             landmarkColliders.set(s.id, []);
             continue;
           }
           const halfSpan = Math.max(2.2, Math.min(34, (s.span ?? 14) * 0.38));
           const h = Math.max(8, Math.min(80, s.height ?? 24));
-          landmarkColliders.set(s.id, [w.world.createCollider(
+          const collider = w.world.createCollider(
             w.rapier.ColliderDesc.cuboid(halfSpan, h * 0.5, halfSpan).setTranslation(s.x, baseY + h * 0.5, s.z),
-          )]);
+          );
+          w.markBuildingCollider(collider);
+          landmarkColliders.set(s.id, [collider]);
+        }
+      };
+      const pendingDynamicBuildings: SliceBuilding[] = [];
+      const drainPendingDynamicColliders = (budget = 8) => {
+        let added = 0;
+        while (pendingDynamicBuildings.length > 0 && added < budget) {
+          const b = pendingDynamicBuildings.pop()!;
+          if (dynamicBuildingColliders.has(b.id) || isBespokeLandmarkOccupied(b)) continue;
+          dynamicBuildingColliders.set(b.id, addBuildingColliders(w, [b]));
+          added++;
         }
       };
       const refreshFullDetailColliders = (focus: { x: number; z: number }) => {
@@ -3388,9 +3711,16 @@ export function World2App() {
           for (const collider of colliders) w.world.removeCollider(collider, true);
           dynamicStreetLineColliders.delete(id);
         }
+        pendingDynamicBuildings.length = 0;
         for (const [id, building] of nearby) {
-          if (isBespokeLandmarkOccupied(building)) continue;
-          if (!dynamicBuildingColliders.has(id)) dynamicBuildingColliders.set(id, addBuildingColliders(w, [building]));
+          if (dynamicBuildingColliders.has(id) || isBespokeLandmarkOccupied(building)) continue;
+          // Build immediate colliders only for close buildings (< 48m); amortize outer ring (48-135m) at 8/frame
+          // so driving through dense urban-village alleys stays silky smooth with zero Rapier spikes!
+          if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= 48) {
+            dynamicBuildingColliders.set(id, addBuildingColliders(w, [building]));
+          } else {
+            pendingDynamicBuildings.push(building);
+          }
         }
         for (const [id, line] of nearbyStreetLines) {
           // Skip raw OSM park hedge/curb streetLines inside Window of the World so cars &
@@ -3434,11 +3764,6 @@ export function World2App() {
         const gY = scene2.groundHeightAt(x, z);
         const mY = mountainHeightFn?.(x, z);
         return mY !== null && mY !== undefined && mY > gY ? mY : gY;
-      };
-      const surfaceHeightAt = (x: number, z: number) => {
-        const gY = terrainHeightAt(x, z);
-        const deckY = elevatedRoads.deckHeightAt(x, z);
-        return deckY !== null && deckY > gY ? deckY : gY;
       };
       const amenities = createStreetAmenities(
         scene,
@@ -3538,7 +3863,12 @@ export function World2App() {
             }]);
           }
           steps.push(
-            ["trafficRoutes", () => traffic.setRoads(snapshot.city.roads, focus, snapshot.city.fixtures)],
+            ["trafficRoutes", () => {
+              const clearRoads = snapshot.city.roads.filter((road) =>
+                !road.points.some(([rx, rz]) => isInsideTicketBoothFn(rx, rz, 3.0)),
+              );
+              traffic.setRoads(clearRoads, focus, snapshot.city.fixtures);
+            }],
             ["commercialDoors", () => regionalInteriors?.setCommercialBuildings(commercialEntrances(snapshot.city, focus))],
             ["roadNav", () => roadNav?.setRoadsProgressive(snapshot.city.roads, { ...focus, y: 0 }, snapshot.city.buildings, snapshot.city.fixtures)],
             ["npcRoads", () => streamedNpcGroup?.setLocalRoads(snapshot.city.roads, { ...focus, y: 0 }, snapshot.city.fixtures)],
@@ -3637,7 +3967,13 @@ export function World2App() {
       const primaryRig = heroRig.kind === "glb" ? heroRig : rig;
       g.rigKind = primaryRig.kind;
       traffic.setRiderRig(altRig);
-      const initialLook = heroLookForLifePath(activeLifePathId);
+      const savedHeroCustom = loadCharacterCustomization();
+      const initialEffectiveCfg = customizationWithCareerOverlay(
+        savedHeroCustom,
+        activeLifePathId,
+        playerProfileRef.current.wearCareerUniform,
+      );
+      const initialLook = customizationToHeroLook(initialEffectiveCfg);
       const startRig = initialLook.variant === "athletic_man" && femaleHeroRig.kind === "glb"
         ? femaleHeroRig
         : initialLook.variant === "npc_boss" && bossHeroRig.kind === "glb"
@@ -3654,13 +3990,19 @@ export function World2App() {
         build: initialLook.build,
         height: initialLook.height,
       });
-      applyHeroIdentityProps(actor.group, initialLook);
+      applyCharacterCustomization(actor.group, initialEffectiveCfg);
       actor.group.position.set(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
       scene.add(actor.group);
       g.playerActor = actor;
       g.applyHeroIdentity = async (lifePathId: string) => {
         if (cancelled || !body || vehicle.driving) return;
-        const look = heroLookForLifePath(lifePathId);
+        const latestCustom = loadCharacterCustomization();
+        const mergedCfg = customizationWithCareerOverlay(
+          latestCustom,
+          lifePathId,
+          playerProfileRef.current.wearCareerUniform,
+        );
+        const look = customizationToHeroLook(mergedCfg);
         const targetRig = look.variant === "athletic_man"
           ? femaleHeroRig
           : look.variant === "npc_boss"
@@ -3686,7 +4028,7 @@ export function World2App() {
           build: look.build,
           height: look.height,
         });
-        applyHeroIdentityProps(actor.group, look);
+        applyCharacterCustomization(actor.group, mergedCfg);
         actor.group.position.copy(prevPos);
         actor.group.rotation.y = prevRot;
         actor.group.visible = wasVisible;
@@ -3739,7 +4081,6 @@ export function World2App() {
       let activeStudioVariant: CharacterVariant = initialLook.variant;
       g.applyHeroCustomization = async (cfg: CharacterCustomization) => {
         if (cancelled || !body) return;
-        saveCharacterCustomization(cfg);
         if (cfg.variant !== activeStudioVariant && !vehicle.driving) {
           activeStudioVariant = cfg.variant;
           const targetRig =
@@ -3809,18 +4150,30 @@ export function World2App() {
         r.kind === "glb" && arr.findIndex((x) => x.variant === r.variant) === i,
       );
       if (!npcRigs.length) npcRigs.push(altRig);
+      let isInsideTicketBoothFn: (x: number, z: number, pad: number) => boolean = () => false;
+      let isInsideBuildingFn: (x: number, z: number, pad: number) => boolean = () => false;
       const npcs = createNpcGroup({
         scene,
         physics: w,
-        groundHeight: surfaceHeightAt,
+        // Ground pedestrians walk on layer-0 ground terrain only (NEVER elevated viaduct decks!)
+        groundHeight: terrainHeightAt,
         rig: altRig,
         rigs: npcRigs,
         crowd,
         nav,
-        isRoadBlocked: (a, b) => roadNav?.blocksSegment(a, b) ?? false,
+        isRoadBlocked: (a, b) => {
+          if (roadNav?.blocksSegment(a, b)) return true;
+          for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+            const px = a[0] + (b[0] - a[0]) * t;
+            const pz = a[1] + (b[1] - a[1]) * t;
+            if (isInsideTicketBoothFn(px, pz, 0.9) || isInsideBuildingFn(px, pz, 0.65)) return true;
+          }
+          return false;
+        },
+        isObstaclePoint: (x, z, pad = 0.6) => isInsideTicketBoothFn(x, z, pad) || isInsideBuildingFn(x, z, pad),
         isPedestrianCrossingOpen: (point, heading) => traffic.isPedestrianCrossingOpen(point, heading),
         cast: buildSliceCast(npcAnchors, cityId),
-        playerName: "小文",
+        playerName: playerProfileRef.current.name,
         memories: initialSave.npcMemoriesByRegion?.[regionId] ??
           (initialLegacyRegion === regionId ? initialSave.npcMemories : undefined),
         onBrawlHit: (ev) => {
@@ -3845,6 +4198,7 @@ export function World2App() {
       interiors.setFurnished(home.owned);
       interiors.setHomeSign(home.rented);
       g.interiors = interiors;
+      g.respawnPlayer = respawnPlayer;
       let liftTimer: number | undefined;
       metroLiftRun.current = (floor) => {
         if (!body || metroLiftBusy.current || !interiors.metroLiftAt(body.position()) ||
@@ -3900,31 +4254,98 @@ export function World2App() {
       const scenicAttractions = createScenicAttractionsSystem(scene, scene2.groundHeightAt, {
         x: anchors.playerSpawn.x,
         z: anchors.playerSpawn.z,
-      });
+      }, w);
+      const scenicPhysicalWorld = createScenicPhysicalWorldSystem(scene, scene2.groundHeightAt);
+      const aviationAndSports = createAviationAndSportsSystem(scene, scene2.groundHeightAt);
+      const ticketBoothBounds = scenicAttractions.ticketBoothBounds;
+      for (const { bounds } of ticketBoothBounds) {
+        const half = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+        const center = bounds.getCenter(new THREE.Vector3());
+        w.markBuildingCollider(w.world.createCollider(w.rapier.ColliderDesc.cuboid(half.x, half.y, half.z)
+          .setTranslation(center.x, center.y, center.z)));
+      }
+      const stationDeckBounds = scenicAttractions.stationDeckBounds ?? [];
+      const isInsideTicketBooth = (x: number, z: number, pad: number) =>
+        ticketBoothBounds.some(({ bounds: { min, max }, blocksGround }) =>
+          blocksGround &&
+          x >= min.x - pad && x <= max.x + pad && z >= min.z - pad && z <= max.z + pad) ||
+        stationDeckBounds.some(({ min, max }) =>
+          x >= min.x - pad && x <= max.x + pad && z >= min.z - pad && z <= max.z + pad);
+      isInsideTicketBoothFn = isInsideTicketBooth;
       mountainHeightFn = scenicAttractions.mountainHeightAt;
       // Seat 3 real rigged remy.glb companion NPCs inside the Ferris Wheel panoramic cabin!
       if (altRig.kind === "glb") {
         scenicAttractions.mountFerrisCompanions(altRig);
       }
       let scenicMountState: MountedActorState | null = null;
+      let seatedBench: BenchSeat | null = null;
+      const standUpFromBench = () => {
+        if (!seatedBench) return;
+        const exitX = seatedBench.exitX;
+        const exitZ = seatedBench.exitZ;
+        const exitY = seatedBench.floorY;
+        seatedBench = null;
+        body?.setMounted?.(false);
+        body?.setPosition?.(exitX, exitY + 0.9, exitZ);
+        actor?.setState("idle");
+      };
+      g.sitOnNearestBench = () => {
+        if (seatedBench) {
+          standUpFromBench();
+          return "stood";
+        }
+        if (interiors.inside || vehicle.driving || scenicMountState) return "none";
+        const curPos = body?.position() ?? { x: livePose.x, z: livePose.z };
+        const bench = amenities.nearestBench(curPos.x, curPos.z, 3.8);
+        if (!bench) return "none";
+        seatedBench = bench;
+        body?.setMounted?.(true);
+        body?.setPosition?.(bench.x, bench.floorY + 0.9, bench.z);
+        if (actor) {
+          actor.stopGesture?.();
+          actor.group.position.set(bench.x, bench.floorY, bench.z);
+          actor.setFacing(bench.yaw);
+          actor.setState("sit");
+        }
+        return "seated";
+      };
       g.constructionZones = constructionZones;
       g.scenicAttractions = scenicAttractions;
+      g.scenicPhysicalWorld = scenicPhysicalWorld;
+      g.aviationAndSports = aviationAndSports;
+      g.groundHeightAt = scene2.groundHeightAt;
       let scenicUiSyncAcc = 0;
       let lastScenicUiSig = "";
       let lastCareerUiSig = "";
+      g.findClearVenueAnchor = (x: number, z: number, clearance = 13.5) => {
+        const isClear = (px: number, pz: number) =>
+          !isInsideAnyBuilding(px, pz, clearance) && !isInsideAnyBuilding(px, pz + 9.2, 2.2);
+        if (isClear(x, z)) return { x, z };
+        for (let r = 12; r <= 120; r += 10) {
+          for (let a = 0; a < 16; a++) {
+            const ang = (a / 16) * Math.PI * 2;
+            const cx = x + Math.cos(ang) * r;
+            const cz = z + Math.sin(ang) * r;
+            if (isClear(cx, cz)) return { x: cx, z: cz };
+          }
+        }
+        return { x, z };
+      };
       g.teleportTo = (x: number, z: number) => {
         if (vehicle.driving) vehicle.exit();
         let safeX = x;
         let safeZ = z;
         // Guarantee teleport NEVER lands inside an existing OSM building footprint!
-        if (isInsideAnyBuilding(safeX, safeZ, 1.5)) {
+        const blocked = (px: number, pz: number) =>
+          isInsideAnyBuilding(px, pz, 1.5) || isInsideTicketBooth(px, pz, 0.45);
+        if (blocked(safeX, safeZ)) {
           let found = false;
           for (let r = 6; r <= 60 && !found; r += 6) {
             for (let a = 0; a < 12; a++) {
               const ang = (a / 12) * Math.PI * 2;
               const cx = x + Math.cos(ang) * r;
               const cz = z + Math.sin(ang) * r;
-              if (!isInsideAnyBuilding(cx, cz, 1.5)) {
+              if (!blocked(cx, cz)) {
                 safeX = cx;
                 safeZ = cz;
                 found = true;
@@ -4016,6 +4437,7 @@ export function World2App() {
           return false;
         },
         isBlocked: (x, z, radius = 1.6) => {
+          if (isInsideTicketBooth(x, z, radius)) return true;
           if (constructionZones.isBlocked(x, z, radius)) return true;
           const idx = getSpatialIndex();
           const gx0 = Math.floor((x - radius) / SPATIAL_CELL), gx1 = Math.floor((x + radius) / SPATIAL_CELL);
@@ -4356,7 +4778,7 @@ export function World2App() {
       placeDensityRef.current = (density) => placeSigns.setDensity(density);
       const distant = createDistantCity(scene);
       distant.setTime(initialSave.timeOfDay ?? 16.5);
-      const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt);
+      const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt, w);
       landmarkMeshSource = gbaLandmarks;
       let landmarkColliderRetryAt = 0;
       const gbaProBlocks = createGbaProBlocksLayer(scene);
@@ -4414,7 +4836,10 @@ export function World2App() {
       const pets = createPets(scene, roadNav ?? nav, anchors.plaza, initialSave.petBonds);
       g.pets = pets;
       const birds = createStreetBirds(scene, roadNav ?? nav, anchors.plaza);
-      waterfowl = createWaterfowl(scene, city.greenAreas ?? [], city.waterways ?? [], city.roads ?? []);
+      waterfowl = createWaterfowl(scene, city.greenAreas ?? [], city.waterways ?? [], city.roads ?? [], {
+        hasWaterArea: (id) => baseAreaIds.has(id) || (streamedGroundCover?.hasWaterArea(id) ?? false),
+        groundHeightAt: scene2.groundHeightAt,
+      });
       const insects = createParkInsects(scene, city.greenAreas ?? []);
       zoo = createZoo(scene, scene2.groundHeightAt, city.greenAreas ?? []);
       const tidewaterMeadow = createTidewaterMeadow(scene, scene2.groundHeightAt);
@@ -4428,6 +4853,8 @@ export function World2App() {
         }
         return cachedFilteredStreetBuildings;
       };
+      isInsideBuildingFn = (x: number, z: number, pad: number) =>
+        Boolean(buildingAt(streetBuildings(), { x, y: 1.0, z }, pad));
       const outdoorExitFloor = (x: number, z: number, floorY: number) => {
         const terrain = scene2.groundHeightAt(x, z);
         if (isCoastalWater(coastData, x, z) && Math.max(terrain, floorY) < 0.45) return null;
@@ -4446,11 +4873,15 @@ export function World2App() {
         }
         return null;
       };
+      let shorelineCheckAt = 0;
+      let lastDryDrivePosition: { x: number; z: number; heading: number } | null = null;
       const vehicle = createVehicleController({
         scene,
         createVehicle: (x, z, h, spec: VehicleSpec) => createVehicle(w, x, z, h, spec),
         warmObject: (object, ready) => scene2.warmObject(object, ready, true),
-        spawn: anchors.carSpawn,
+        spawn: isInsideTicketBooth(anchors.carSpawn.x, anchors.carSpawn.z, 2.8)
+          ? { ...anchors.carSpawn, x: anchors.carSpawn.x + 12, z: anchors.carSpawn.z + 14 }
+          : anchors.carSpawn,
         getPlayerPos: () => body?.position() ?? { x: 0, y: 0, z: 0 },
         getTimeOfDay: () => scene2.getTimeOfDay(),
         groundHeightAt: terrainHeightAt,
@@ -4474,6 +4905,7 @@ export function World2App() {
           });
           const parkingSpot = (candidate: { x: number; z: number; heading: number }) => {
             if (isCoastalWater(coastData, candidate.x, candidate.z)) return null;
+            if (isInsideTicketBooth(candidate.x, candidate.z, Math.max(spec.length, spec.width) * 0.65)) return null;
             const dx = position.x - candidate.x, dz = position.z - candidate.z;
             const cos = Math.cos(candidate.heading), sin = Math.sin(candidate.heading);
             const intersectsPlayer = Math.abs(dx * cos + dz * sin) < spec.length / 2 + 0.49
@@ -4597,6 +5029,7 @@ export function World2App() {
           return false;
         },
         isBlocked: (x, z, radius = 1.6) => {
+          if (isInsideTicketBooth(x, z, radius)) return true;
           if (constructionZones.isBlocked(x, z, radius)) return true;
           if (elevatedRoads.isPierBlocked(x, z, Math.min(radius, 0.95))) return true;
           if (amenities.isPoleBlocked(x, z, Math.min(radius, 0.72))) return true;
@@ -4726,6 +5159,8 @@ export function World2App() {
           setHud((h) => ({ ...h, toast: "📯 嘀嘀！鸣笛示意前方行人车辆让行" }));
         },
         onEnter: (riderMounted) => {
+          lastDryDrivePosition = null;
+          shorelineCheckAt = 0;
           changeContinuousForward(false);
           if (!riderMounted) character?.setActorVisible(false);
           else actor?.setState("sit");
@@ -4944,8 +5379,6 @@ export function World2App() {
         return departPassenger(kind, stops, fare, arrive, undefined, true);
       };
       g.skipPassenger = finishPassenger;
-      let shorelineCheckAt = 0;
-      let lastDryDrivePosition: { x: number; z: number; heading: number } | null = null;
       const isPointInDeepWater = (x: number, z: number): boolean => {
         // An active mapped motor road is ALWAYS dry drivable asphalt, even if a coarse shoreline polygon clips its edge
         for (let ri = 0; ri < renderCity.roads.length; ri++) {
@@ -5027,7 +5460,7 @@ export function World2App() {
         waitingFerry = null;
       };
       let presenceInFlight = false;
-      remoteCrowd = createRemoteCrowdManager(scene, rig, scene2.renderer);
+      remoteCrowd = createRemoteCrowdManager(scene, altRig, scene2.renderer, npcRigs);
       crowdSimToggleRef.current = (count: number, allDriving = false) => {
         const p = vehicle.driving ? vehicle.body.position() : body?.position();
         const center = { x: p?.x ?? anchors.playerSpawn.x, z: p?.z ?? anchors.playerSpawn.z };
@@ -5258,10 +5691,20 @@ export function World2App() {
         const playerPos = vehicle.driving
           ? { x: vehicle.body.position().x, y: vehicle.body.position().y + 0.35, z: vehicle.body.position().z }
           : body.position();
-        const yaw = scene2.getCameraYaw();
+        const camYaw = scene2.getCameraYaw();
+        const adsActive = isAimingLocal || aiming;
+        // When hip-firing (no ADS aim), fire along the character's current facing instead of
+        // abruptly spinning the character to an unexpected camera angle; when ADS aiming,
+        // align cleanly to the screen crosshair and sync controller facing.
+        const actorFacing = !vehicle.driving && !adsActive && actor
+          ? actor.group.rotation.y
+          : camYaw + Math.PI;
+        const yaw = actorFacing - Math.PI;
         if (!vehicle.driving) {
-          actor?.setFacing(yaw + Math.PI);
-          actor?.setWeaponPosture?.(weaponPostureFor(curWeapon.id), isAimingLocal);
+          if (adsActive) {
+            g.character?.syncFacing?.(actorFacing);
+          }
+          actor?.setWeaponPosture?.(weaponPostureFor(curWeapon.id), adsActive);
           // Trigger raised shooting/swinging posture BEFORE spawning muzzle flash so weapon-muzzle aligns
           actor?.triggerWeaponAction?.(isGunAction ? "fire" : "melee");
           actor?.update(0.001);
@@ -5274,7 +5717,7 @@ export function World2App() {
         }
         const allTargets = [
           ...npcs.combatTargets(),
-          ...(remoteCrowd?.combatTargets(surfaceHeightAt) ?? []),
+          ...(remoteCrowd?.combatTargets(terrainHeightAt) ?? []),
         ];
         const strike = urbanLife.triggerKungFuStrike(playerPos, yaw, allTargets, { aiming: isAimingLocal || aiming, heavy });
         const nowFireMs = performance.now();
@@ -5547,7 +5990,13 @@ export function World2App() {
         if (e.target !== canvasEl && !(e.target instanceof HTMLCanvasElement)) return;
         pointerDownAt = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() };
         if (photoFramingRef.current && (e.button === 0 || e.button === 2)) return;
-        if (e.button === 2 && !vehicle.driving && !interiors.inside && !wastedRef.current) {
+        if (
+          e.button === 2 &&
+          !vehicle.driving &&
+          !interiors.inside &&
+          !wastedRef.current &&
+          urbanLife.getEquippedWeapon().category === "firearm"
+        ) {
           isAimingLocal = true;
           setAiming(true);
           if (prevCamDistBeforeAim === null) {
@@ -5683,6 +6132,7 @@ export function World2App() {
       const phaseMaxMs: Record<string, number> = {};
       let nextShellCheck = 0;
       const recoverTrappedPlayer = (position: Vec3Like) => {
+        if (activeUniqueScenicRef.current || aviationAndSports.snapshot().mode !== "none") return false;
         const foot = position.y - PLAYER_HEIGHT / 2;
         const building = buildingAt(streetBuildings(), { ...position, y: foot + 0.12 });
         if (!building || isInsideWowReplicaPark(position.x, position.z) || !shouldRecoverFromShell(building, position.x, position.z)) return false;
@@ -5730,10 +6180,14 @@ export function World2App() {
             scene2.updateStreetGround(vehicle.driving ? vehicle.body.position() : p, renderCity);
             const streetFocus = vehicle.driving ? vehicle.body.position() : p;
             elevatedRoads.update(streetFocus.x, streetFocus.z, true);
-            if (!vehicle.driving && !scenicMountState) frameBody.clearTerrain(terrainHeightAt(p.x, p.z));
           }
           groundTiles.update(interiors.inside ? fullDetailFocus : frameBody.position(), vehicle.body.position());
           w.step(dt);
+          if (!interiors.inside && !passenger && !vehicle.driving && !scenicMountState) {
+            const pAfter = frameBody.position();
+            const visGroundY = Math.max(terrainHeightAt(pAfter.x, pAfter.z), scene2.groundHeightAt(pAfter.x, pAfter.z));
+            frameBody.clearTerrain(visGroundY);
+          }
         });
         const driving = vehicle.driving;
         if (!driving && !passenger && !interiors.inside && !scenicMountState && nowMs >= nextShellCheck) {
@@ -5814,6 +6268,24 @@ export function World2App() {
             }
             actor?.update(dt);
             vehicle.update(dt);
+          } else if (seatedBench) {
+            const activeBench: BenchSeat = seatedBench;
+            const moveOut = frameCharacter.hasMoveInput?.() ?? (Math.hypot(stickRef.current.x, stickRef.current.y) > 0.14);
+            if (moveOut || interiors.inside || vehicle.driving || scenicMountState) {
+              standUpFromBench();
+              frameCharacter.update(dt, needs.speedMultiplier * navSpeedRef.current);
+            } else {
+              actor?.setBikePedaling(0);
+              if (actor) {
+                const benchActor = actor;
+                const targetSeatY = activeBench.seatY;
+                benchActor.group.position.set(activeBench.x, activeBench.floorY, activeBench.z);
+                frameCharacter.syncFacing?.(activeBench.yaw);
+                benchActor.setState("sit");
+                benchActor.update(dt, () => benchActor.alignHipsToSurface?.(targetSeatY));
+              }
+            }
+            vehicle.update(dt);
           } else {
             actor?.setBikePedaling(0);
             const curWeapon = urbanLife.getEquippedWeapon();
@@ -5824,7 +6296,7 @@ export function World2App() {
               if (actor?.group) actor.group.visible = photoSelfieRef.current;
               actor?.setFacing(photoSelfieRef.current ? selfieFacingRef.current : scene2.getCameraYaw() + Math.PI);
             } else if (isAimingLocal && !interiors.inside) {
-              actor?.setFacing(scene2.getCameraYaw() + Math.PI);
+              frameCharacter.syncFacing?.(scene2.getCameraYaw() + Math.PI);
               if (isFireHeldLocal) triggerPlayerAttack();
             }
             vehicle.update(dt); // parked car: mesh sync only
@@ -5884,8 +6356,14 @@ export function World2App() {
           if (vehicle.isWatercraft || onBridge || !isPointInDeepWater(vPos.x, vPos.z)) {
             lastDryDrivePosition = { x: vPos.x, z: vPos.z, heading: vehicle.body.heading() };
           } else {
-            const safe = lastDryDrivePosition
-              ?? (coastData ? (() => { const n = nearestCoastalLand(coastData, vPos.x, vPos.z); return n ? { x: n.x, z: n.z, heading: vehicle.body.heading() } : null; })() : null);
+            const localDryPosition = lastDryDrivePosition &&
+              Math.hypot(lastDryDrivePosition.x - vPos.x, lastDryDrivePosition.z - vPos.z) <= 24 &&
+              !isPointInDeepWater(lastDryDrivePosition.x, lastDryDrivePosition.z)
+              ? lastDryDrivePosition : null;
+            const nearbyLand = localDryPosition || !coastData ? null : nearestCoastalLand(coastData, vPos.x, vPos.z);
+            const safe = localDryPosition ?? (nearbyLand && Math.hypot(nearbyLand.x - vPos.x, nearbyLand.z - vPos.z) <= 24 &&
+              !isPointInDeepWater(nearbyLand.x, nearbyLand.z)
+              ? { ...nearbyLand, heading: vehicle.body.heading() } : null);
             if (safe) {
               // Step 2.5m back away from water edge so the car never gets trapped oscillating on the bank
               const awayX = safe.x - vPos.x;
@@ -5901,14 +6379,20 @@ export function World2App() {
           }
         }
         if (!interiors.inside) fullDetailFocus = focus;
+        // Stagger heavy spatial rebuilds across separate frames (max 1 per frame -> eliminates 50-60 FPS movement spikes!)
+        let didSpatialRebuildThisFrame = false;
         if (!passenger && !interiors.inside && Math.hypot(focus.x - lastDynamicColliderFocus.x, focus.z - lastDynamicColliderFocus.z) > DYNAMIC_BUILDING_COLLISION_REFRESH_M) {
           timed("colliders", () => refreshFullDetailColliders(fullDetailFocus));
+          didSpatialRebuildThisFrame = true;
+        } else if (pendingDynamicBuildings.length > 0 && !passenger && !interiors.inside) {
+          timed("colliders", () => drainPendingDynamicColliders(8));
         }
-        if (!passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastRoadNavFocus.x, focus.z - lastRoadNavFocus.z) > 520) {
+        if (!didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastRoadNavFocus.x, focus.z - lastRoadNavFocus.z) > 520) {
           timed("nav", () => roadNav?.setRoadsProgressive(renderCity.roads, { ...fullDetailFocus, y: 0 }, renderCity.buildings, renderCity.fixtures));
           lastRoadNavFocus = { x: focus.x, z: focus.z };
+          didSpatialRebuildThisFrame = true;
         }
-        if (!passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastNpcRoadFocus.x, focus.z - lastNpcRoadFocus.z) > 520) {
+        if (!didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastNpcRoadFocus.x, focus.z - lastNpcRoadFocus.z) > 520) {
           timed("npcNav", () => npcs.setLocalRoads(renderCity.roads, { ...fullDetailFocus, y: 0 }, renderCity.fixtures));
           lastNpcRoadFocus = { x: focus.x, z: focus.z };
         }
@@ -5917,23 +6401,8 @@ export function World2App() {
           outdoorZ = focus.z;
         }
         setLivePose(outdoorX, outdoorZ, scene2.getCameraYaw());
-        const crowdContact = remoteCrowd?.update(dt, focus, scene2.camera, surfaceHeightAt, driving);
-        if (crowdContact && !interiors.inside) {
-          // Clamp horizontal deflection and keep car grounded on exact floorY (never launch vertically!)
-          const maxPush = 0.35;
-          const pushLen = Math.hypot(crowdContact.pushX, crowdContact.pushZ);
-          const scale = pushLen > maxPush ? maxPush / pushLen : 1;
-          const px = crowdContact.pushX * scale;
-          const pz = crowdContact.pushZ * scale;
-          if (driving) {
-            const vp = vehicle.body.position();
-            const nx = vp.x + px;
-            const nz = vp.z + pz;
-            vehicle.body.place(nx, nz, vehicle.body.heading(), scene2.groundHeightAt(nx, nz));
-          } else if (body) {
-            body.move(px * 12, pz * 12, dt);
-          }
-        }
+        // Remote crowd pedestrians politely yield instead of pushing the player around
+        remoteCrowd?.update(dt, focus, scene2.camera, terrainHeightAt, driving);
         timed("npcs", () => { if (interiors.inside) interiors.update(dt, body?.position()); else npcs.update(dt, fullDetailFocus); });
         const airportBoarding = interiors.airportBoardingStatus();
         if (pendingBus) {
@@ -5975,6 +6444,7 @@ export function World2App() {
           scene2.getTimeOfDay(),
           Boolean(scenicMountState),
         ));
+        let droneCamFocus: { x: number; y: number; z: number } | null = null;
         timed("street.total", () => {
           const hour = scene2.getTimeOfDay();
           timed("streetscape", () => streetscape.update(dt, hour, focus, cameraMode === "map", !interiors.inside));
@@ -6027,6 +6497,30 @@ export function World2App() {
               !interiors.inside && !tunnelView && cameraMode === "street",
               { moveX: stickRef.current.x, moveZ: stickRef.current.y, camYaw: scene2.getCameraYaw() },
             );
+            const avSnapNow = aviationAndSports.snapshot();
+            let avSeatSocket: THREE.Object3D | null = null;
+            let avMountYaw: number | null = null;
+            if (avSnapNow.mode !== "none") {
+              const avRes = aviationAndSports.update(
+                dt,
+                fullDetailFocus,
+                actor?.group,
+                {
+                  moveX: stickRef.current.x,
+                  moveZ: stickRef.current.y,
+                  ascend: avKeysRef.current.ascend,
+                  descend: avKeysRef.current.descend,
+                  camYaw: scene2.getCameraYaw(),
+                },
+              );
+              avSeatSocket = aviationAndSports.getMountSeatSocket();
+              if (avRes.overridePlayerPos) {
+                avMountYaw = avRes.overridePlayerPos.yaw;
+              }
+              if (avRes.droneCamPos) {
+                droneCamFocus = { x: avRes.droneCamPos.x, y: avRes.droneCamPos.y, z: avRes.droneCamPos.z };
+              }
+            }
             actor?.setSlopeGrade?.(scRes.slopeDeg ?? 0);
             const scSnapNow = scenicAttractions.snapshot();
             const curScenicMode = scSnapNow.rideMode;
@@ -6056,29 +6550,108 @@ export function World2App() {
                   d: 13,
                   h: 4.8,
                 });
+                const curSc = activeUniqueScenicRef.current;
+                const expSc = curSc ? SCENIC_UNIQUE_EXPERIENCES[curSc.spotId] : null;
+                if (curSc && expSc && actor) {
+                  scenicPhysicalWorld.activateCheckpoints(
+                    curSc.spotId,
+                    { x: actor.group.position.x, y: actor.group.position.y, z: actor.group.position.z },
+                    expSc.steps,
+                    curSc.doneSteps,
+                    true,
+                  );
+                }
               }
             }
-            if (seatSocket && actor && !driving) {
-              // Unified parent-child socket mount via motionBinding.ts (ZERO jitter, true rigid lock!)
-              const isStandingDeck = curScenicMode === "cruise" || curScenicMode === "fireworks";
-              if (!scenicMountState || scenicMountState.socket !== seatSocket) {
+            // Update physical 3D scenic checkpoints, Whale Shark tunnel animations, & real ride-milestone auto-progression
+            const curSc = activeUniqueScenicRef.current;
+            const pPos = actor?.group.position ?? { x: fullDetailFocus.x, y: scene2.groundHeightAt(fullDetailFocus.x, fullDetailFocus.z), z: fullDetailFocus.z };
+            const pwRes = scenicPhysicalWorld.update(dt, { x: pPos.x, y: pPos.y, z: pPos.z });
+            if (curSc) {
+              if (pwRes.triggeredStepId) {
+                advanceUniqueScenicStep(curSc.spotId, pwRes.triggeredStepId);
+              }
+              // Physical ride / activity milestone progression (zero fake clicks!)
+              const done = curSc.doneSteps;
+              const elapsedR = scSnapNow.rideElapsedSec ?? 0;
+              if (!done.includes("s1")) {
+                if (
+                  scRes.turnstileVerified ||
+                  (curScenicMode !== "none" && curScenicMode !== "world_plaza" && curScenicMode !== "world_theater") ||
+                  scSnapNow.fishingPhase !== "idle"
+                ) {
+                  advanceUniqueScenicStep(curSc.spotId, "s1");
+                }
+              }
+              if (done.includes("s1") && !done.includes("s2")) {
+                const hitClimax =
+                  (curScenicMode === "ferris" && (scSnapNow.rideAltitudeM >= 22 || elapsedR >= 6)) ||
+                  (curScenicMode === "coaster" && (scSnapNow.rideSpeedKmh >= 65 || elapsedR >= 5)) ||
+                  (curScenicMode === "cable_car" && scSnapNow.hikeProgressPct >= 45) ||
+                  (curScenicMode === "hiking" && scSnapNow.hikeProgressPct >= 45) ||
+                  (curScenicMode === "bungee" && (scSnapNow.rideSpeedKmh >= 45 || elapsedR >= 3.2)) ||
+                  (curScenicMode === "cruise" && ((scSnapNow.cruiseProgressPct ?? 0) >= 22 || elapsedR >= 6)) ||
+                  (curScenicMode === "disneyland" && elapsedR >= 5) ||
+                  (curScenicMode === "fireworks" && elapsedR >= 4.5) ||
+                  (curScenicMode === "swimming" && (scSnapNow.swimDistanceM ?? 0) >= 8) ||
+                  (scSnapNow.fishingPhase === "bite" || (scSnapNow.fishCaughtCount ?? 0) > 0);
+                if (hitClimax) advanceUniqueScenicStep(curSc.spotId, "s2");
+              }
+              if (done.includes("s2") && !done.includes("s3")) {
+                const hitFinish =
+                  (curScenicMode === "ferris" && (scSnapNow.rideAltitudeM >= 35 || elapsedR >= 13)) ||
+                  (curScenicMode === "coaster" && elapsedR >= 11) ||
+                  (curScenicMode === "cable_car" && (scSnapNow.hikeSummitReached || scSnapNow.hikeProgressPct >= 96)) ||
+                  (curScenicMode === "hiking" && (scSnapNow.hikeSummitReached || scSnapNow.hikeProgressPct >= 96)) ||
+                  (curScenicMode === "bungee" && (scSnapNow.hikeSummitReached || elapsedR >= 6.8)) ||
+                  (curScenicMode === "cruise" && ((scSnapNow.cruiseProgressPct ?? 0) >= 55 || elapsedR >= 13)) ||
+                  (curScenicMode === "disneyland" && elapsedR >= 11) ||
+                  (curScenicMode === "fireworks" && elapsedR >= 10) ||
+                  (curScenicMode === "swimming" && (scSnapNow.swimDistanceM ?? 0) >= 20) ||
+                  (scSnapNow.fishCaughtCount ?? 0) > 0;
+                if (hitFinish) advanceUniqueScenicStep(curSc.spotId, "s3");
+              }
+              if (scenicUiSyncAcc > 0.22 && pwRes.checkpoints.length > 0) {
+                setScenicCheckpoints(pwRes.checkpoints);
+              }
+            }
+            const activeSeatSocket = avSeatSocket ?? seatSocket;
+            if (activeSeatSocket && actor && !driving) {
+              // Unified parent-child socket mount via motionBinding.ts (Ferris-Wheel-grade ZERO jitter, rigid full-body lock!)
+              const isAvMount = Boolean(avSeatSocket);
+              const isCruiseCabin = !isAvMount && curScenicMode === "cruise" && scSnapNow.cruiseDeckView === "cabin";
+              const isStandingDeck =
+                (isAvMount && avSnapNow.mode === "hot_air_balloon") ||
+                (!isAvMount && ((curScenicMode === "cruise" && !isCruiseCabin) || curScenicMode === "fireworks"));
+              if (!scenicMountState || scenicMountState.socket !== activeSeatSocket) {
                 if (scenicMountState) unmountActorFromSocket(scenicMountState, scene);
-                scenicMountState = mountActorToSocket(actor, seatSocket, { pose: isStandingDeck ? "idle" : "sit" });
+                scenicMountState = mountActorToSocket(actor, activeSeatSocket, { pose: isStandingDeck ? "idle" : "sit" });
               }
               body?.setMounted?.(true);
               actor.setState(isStandingDeck ? "idle" : "sit");
+              actor.update(dt);
               // Auto head-clearance ducking if character height exceeds cabin roof clearance (never clip!)
-              const tallExcess = isStandingDeck ? 0 : Math.max(0, (actor.group.scale.y - 1.02) * 2.5);
+              const tallExcess = isStandingDeck || isAvMount ? 0 : Math.max(0, (actor.group.scale.y - 1.02) * 2.5);
               actor.setDuckAmount?.(Math.min(0.65, tallExcess));
-              seatSocket.updateWorldMatrix(true, false);
-              const sockWorld = seatSocket.getWorldPosition(new THREE.Vector3());
+              activeSeatSocket.updateWorldMatrix(true, false);
+              const sockWorld = activeSeatSocket.getWorldPosition(new THREE.Vector3());
               body?.setPosition?.(sockWorld.x, sockWorld.y + 0.9, sockWorld.z);
-              // Keep camera `focus` 100% phase-locked to the post-update gondola/seat socket (ZERO 1-frame jitter!)
+              // Keep camera `focus` 100% phase-locked to the post-update socket (ZERO 1-frame jitter!)
               focus.x = sockWorld.x;
-              focus.y = sockWorld.y + 0.9;
+              focus.y = sockWorld.y + (isCruiseCabin ? 0.58 : 0.9);
               focus.z = sockWorld.z;
-              if (scRes.overridePlayerPos && (curScenicMode === "coaster" || curScenicMode === "cable_car")) {
+              if (isAvMount && avMountYaw !== null) {
+                scene2.setYaw(avMountYaw + Math.PI, false);
+              } else if (scRes.overridePlayerPos && (curScenicMode === "coaster" || curScenicMode === "cable_car")) {
                 scene2.setYaw(scRes.overridePlayerPos.yaw + Math.PI, false);
+              }
+              // Keep night sky locked during night cruises & fireworks shows even when real-time clock sync is active
+              if (
+                ((curScenicMode === "cruise" && scSnapNow.cruiseNightLights) || curScenicMode === "fireworks") &&
+                Math.abs(hourRef.current - 20.8) > 1.2
+              ) {
+                hourRef.current = 20.8;
+                scene2.setTimeOfDay(20.8);
               }
             } else {
               if (scenicMountState) {
@@ -6102,7 +6675,7 @@ export function World2App() {
                   actor.group.position.set(ox, oy - 0.85, oz);
                   actor.setFacing(scRes.overridePlayerPos.yaw);
                   if (curEntryPhase !== "none") {
-                    actor.setState(curEntryPhase === "queue" || curEntryPhase === "turnstile" ? "walk" : "idle");
+                    actor.setState(curEntryPhase === "booth" ? "idle" : "walk");
                     actor.update(dt);
                   } else if (curScenicMode === "hiking") {
                     const hikePct = scenicAttractions.snapshot().hikeProgressPct;
@@ -6125,9 +6698,20 @@ export function World2App() {
             scenicUiSyncAcc += dt;
             if (scenicUiSyncAcc >= 0.48) {
               scenicUiSyncAcc = 0;
+              const avNow = aviationAndSports.snapshot();
+              if (avNow.mode !== "none") setAvSnap(avNow);
               const snap = scenicAttractions.snapshot();
+              const nearBooth =
+                snap.rideMode === "none" && snap.entryPhase === "none" && !interiors.inside && !driving
+                  ? scenicAttractions.nearestTicketBooth?.(fullDetailFocus.x, fullDetailFocus.z, 5.4) ?? null
+                  : null;
+              const nextBoothSpot = nearBooth ? (ALL_GBA_SCENIC_SPOTS.find((s) => s.id === nearBooth.spotId) ?? null) : null;
+              if (nextBoothSpot?.id !== nearbyTicketSpotRef.current?.id) {
+                nearbyTicketSpotRef.current = nextBoothSpot;
+                setNearbyTicketSpot(nextBoothSpot);
+              }
               if (snap.rideMode !== "none" || snap.entryPhase !== "none" || snap.fishingPhase !== "idle" || snap.activeLifeAction !== null) {
-                const sig = `${snap.rideMode}|${snap.entryPhase}|${Math.round(snap.rideAltitudeM / 2)}|${snap.hikeProgressPct}|${snap.coasterSpeedKmh}|${snap.fishingPhase}|${snap.activeLifeAction ?? ""}`;
+                const sig = `${snap.rideMode}|${snap.entryPhase}|${Math.round(snap.rideAltitudeM / 2)}|${snap.hikeProgressPct}|${snap.rideSpeedKmh}|${snap.fishingPhase}|${snap.activeLifeAction ?? ""}`;
                 if (sig !== lastScenicUiSig) {
                   lastScenicUiSig = sig;
                   setScenicSnap(snap);
@@ -6137,9 +6721,10 @@ export function World2App() {
           });
           timed("gbaLandmarks", () => {
             const ferrisLoc = scenicAttractions.getAttractionLocations().ferris;
+            const scSnapLand = scenicAttractions.snapshot();
             const nearPlayableFerris =
-              scenicAttractions.snapshot().rideMode === "ferris" ||
-              scenicAttractions.snapshot().entryPhase !== "none" ||
+              scSnapLand.rideMode === "ferris" ||
+              scSnapLand.entryPhase !== "none" ||
               Math.hypot(ferrisLoc.x - fullDetailFocus.x, ferrisLoc.z - fullDetailFocus.z) < 500;
             gbaLandmarks.update(
               fullDetailFocus,
@@ -6204,7 +6789,7 @@ export function World2App() {
             furnitureCount: homeSnap.furniture.length,
             civicHonor: socialEthics.snapshot().score,
           });
-          const cSig = `${evalRes.state.currentChapterIndex}|${evalRes.state.completedCount}|${evalRes.state.activeChapter?.progressText ?? ""}`;
+          const cSig = `${evalRes.state.completedCount}|${evalRes.state.totalCount}|${evalRes.state.currentMilestone?.progressText ?? ""}`;
           if (cSig !== lastCareerUiSig || evalRes.newlyCompleted.length > 0) {
             lastCareerUiSig = cSig;
             setCareerState(evalRes.state);
@@ -6320,8 +6905,13 @@ export function World2App() {
         // One game hour takes three real minutes. Keep the sun, ambient
         // audio and office shift on the same clock so work can progress
         // while the player remains inside the office.
-        timed("render", () => scene2.update(dt, focus, frameIntervalMs, interiors.inside, driving || !!passenger || frameCharacter.moving));
+        timed("render", () => scene2.update(dt, droneCamFocus ?? focus, frameIntervalMs, interiors.inside, driving || !!passenger || frameCharacter.moving));
+        const prevSceneHour = sceneHour;
         sceneHour = scene2.getTimeOfDay();
+        // Trigger midnight rollover for ANY forward wrap past 24:00 -> 00:00 (handles both normal speed and 144x time-lapse!)
+        if (prevSceneHour - sceneHour > 12) {
+          advanceGameDay(1, true);
+        }
         hourRef.current = sceneHour;
         const shiftResult = job.update(dt, interiors.current?.role === "office");
         hudAcc += dt;
@@ -6580,6 +7170,7 @@ export function World2App() {
         streetMicroEcology.dispose();
         constructionZones.dispose();
         scenicAttractions.dispose();
+        scenicPhysicalWorld.dispose();
         livingDiorama.dispose();
         metroEntrances.dispose();
         placeSigns.dispose();
@@ -7764,21 +8355,168 @@ export function World2App() {
           )}
         </div>
       )}
+      {interiorDirectoryOpen && (
+        <InteriorDirectoryModal
+          currentLayout={gameRef.current?.interiors?.current?.layout ?? null}
+          onEnter={(item: InteriorShowcaseItem) => {
+            const game = gameRef.current;
+            if (!game?.interiors) return;
+            const curPos = game.character?.position() ?? { x: 0, y: 0, z: 0 };
+            if (game.interiors.inside) {
+              const out = game.interiors.exit();
+              if (out) game.respawnPlayer?.(out.x, out.z);
+            }
+            const doorPos = game.character?.position() ?? curPos;
+            const spawn = game.interiors.enterDefinition({
+              id: `showcase:${item.layout}`,
+              name: item.name,
+              role: item.category === "commerce" ? "shop" : "lobby",
+              layout: item.layout,
+              door: { x: doorPos.x, y: 0, z: doorPos.z },
+              normal: { x: 0, z: 1 },
+              size: item.size,
+            });
+            if (spawn) {
+              game.respawnPlayer?.(spawn.x, spawn.z, spawn.y);
+              setHud((h) => ({ ...h, inside: item.name, toast: `${item.emoji} 已步入 3D 室内：${item.name}（走向门口按 [E] 或点按钮可返回街面）` }));
+            }
+          }}
+          onExit={() => {
+            const game = gameRef.current;
+            if (!game?.interiors?.inside) return;
+            const out = game.interiors.exit();
+            if (out) {
+              game.respawnPlayer?.(out.x, out.z);
+              setHud((h) => ({ ...h, inside: null, toast: "🚪 已走出室内回到街面" }));
+            }
+          }}
+          onClose={() => setInteriorDirectoryOpen(false)}
+        />
+      )}
       {characterStudioOpen && (
         <CharacterStudioModal
           value={heroCustom}
           onChange={(next) => {
             setHeroCustom(next);
             setHeroVariant(next.variant);
-            void gameRef.current?.applyHeroCustomization?.(next);
+            const effective = customizationWithCareerOverlay(next, activeLifePathId, playerProfile.wearCareerUniform);
+            saveCharacterCustomization(next);
+            void gameRef.current?.applyHeroCustomization?.(effective);
+          }}
+          profile={playerProfile}
+          onProfileChange={(nextProfile) => {
+            setPlayerProfile(nextProfile);
+            savePlayerProfile(nextProfile);
+            gameRef.current?.npcs?.setPlayerName(nextProfile.name);
+            if (nextProfile.wearCareerUniform !== playerProfile.wearCareerUniform) {
+              const effective = customizationWithCareerOverlay(heroCustom, activeLifePathId, nextProfile.wearCareerUniform);
+              void gameRef.current?.applyHeroCustomization?.(effective);
+            }
+          }}
+          activeLifePathId={activeLifePathId}
+          onSelectLifePath={(nextId) => {
+            setActiveLifePathId(nextId);
+            void gameRef.current?.applyHeroIdentity?.(nextId);
+            const lp = GBA_LIFE_PATHS.find((p) => p.id === nextId);
+            if (lp) setHud((h) => ({ ...h, toast: `${lp.emoji} 已切换身份：${lp.title}（保留你的捏脸与身材）` }));
+          }}
+          mode={characterStudioMode}
+          onCompleteCreate={() => {
+            const finalized: PlayerProfile = { ...playerProfile, created: true };
+            setPlayerProfile(finalized);
+            savePlayerProfile(finalized);
+            gameRef.current?.npcs?.setPlayerName(finalized.name);
+            setCharacterStudioMode("profile");
+            setCharacterStudioOpen(false);
+            setHud((h) => ({ ...h, toast: `✨ 欢迎来到大湾区，${finalized.name}！随时可点击「🪪 个人档案」修改资料与造型` }));
           }}
           onClose={() => {
+            if (!playerProfile.created) {
+              const finalized: PlayerProfile = { ...playerProfile, created: true };
+              setPlayerProfile(finalized);
+              savePlayerProfile(finalized);
+            }
+            setCharacterStudioMode("profile");
             setCharacterStudioOpen(false);
-            setHud((h) => ({ ...h, toast: "🎨 人物造型已实时应用并保存！" }));
+            setHud((h) => ({ ...h, toast: `🪪 ${playerProfile.name} 的个人档案与 3D 造型已保存！` }));
           }}
         />
       )}
       {/* Physical 3D Ticket Stub & Live Entry Progress HUD (Ticket Booth -> Queue -> Turnstile -> Board) */}
+      {playerStance !== "stand" && !hud.driving && (
+        <div
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: 52,
+            transform: "translateX(-50%)",
+            zIndex: 91,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "5px 12px",
+            borderRadius: 999,
+            background: "rgba(15,23,42,0.86)",
+            border: "1px solid rgba(56,189,248,0.55)",
+            color: "#e0f2fe",
+            fontSize: 12,
+            fontWeight: 700,
+          }}
+        >
+          <span>{playerStance === "crouch" ? "🧎 下蹲潜行中" : "🦎 匍匐爬行中"}</span>
+          <button
+            type="button"
+            onClick={() => gameRef.current?.character?.setStance?.("stand")}
+            style={{ padding: "2px 8px", borderRadius: 999, border: "none", background: "#38bdf8", color: "#0f172a", fontSize: 11, fontWeight: 800, cursor: "pointer" }}
+          >
+            起身 [Space]
+          </button>
+          {playerStance === "crouch" && (
+            <button
+              type="button"
+              onClick={() => gameRef.current?.character?.setStance?.("prone")}
+              style={{ padding: "2px 8px", borderRadius: 999, border: "none", background: "rgba(255,255,255,0.14)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+            >
+              匍匐 [Z]
+            </button>
+          )}
+        </div>
+      )}
+      {nearbyTicketSpot && !scenicModalOpen && scenicSnap.rideMode === "none" && scenicSnap.entryPhase === "none" && (
+        <button
+          type="button"
+          onClick={() => {
+            setScenicInitialSpot(nearbyTicketSpot);
+            setScenicModalOpen(true);
+          }}
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: 92,
+            transform: "translateX(-50%)",
+            zIndex: 92,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "9px 18px",
+            borderRadius: 999,
+            border: "1.5px solid rgba(250,204,21,0.85)",
+            background: "linear-gradient(135deg, rgba(15,23,42,0.92), rgba(30,41,59,0.92))",
+            boxShadow: "0 10px 28px rgba(0,0,0,0.5)",
+            color: "#fef08a",
+            fontSize: 13,
+            fontWeight: 800,
+            cursor: "pointer",
+            whiteSpace: "nowrap",
+          }}
+        >
+          <span>🎫</span>
+          <span>购买「{nearbyTicketSpot.name}」门票</span>
+          <span style={{ padding: "2px 7px", borderRadius: 6, background: "#facc15", color: "#0f172a", fontSize: 11, fontWeight: 900 }}>
+            E
+          </span>
+        </button>
+      )}
       {scenicSnap.entryPhase !== "none" && scenicSnap.heldTicket && (
         <div
           style={{
@@ -7824,10 +8562,12 @@ export function World2App() {
                 : scenicSnap.entryPhase === "queue"
                   ? scenicSnap.heldTicket.useVip
                     ? "⚡ 2/3 VIP 优速通道免排队 · 正在前往验票闸机…"
-                    : `🚶 2/3 蛇形护栏排队中 · 前方 ${scenicSnap.queueAheadCount} 位游客…`
-                  : scenicSnap.heldTicket.verified
-                    ? "✅ 3/3 滴！验票通过 · 闸机绿灯放行，正在入园！"
-                    : "📡 3/3 自动验票闸机 · 正在扫码核销门票…"}
+                    : `🚶 2/3 护栏通道排队中 · 前方 ${scenicSnap.queueAheadCount} 位游客…`
+                  : scenicSnap.entryPhase === "boarding"
+                    ? "✅ 验票通过 · 正前往登乘区…"
+                      : scenicSnap.heldTicket.verified
+                      ? "✅ 3/3 滴！验票通过 · 闸机绿灯放行，正在入园！"
+                      : "📡 3/3 自动验票闸机 · 正在扫码核销门票…"}
             </div>
             <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2, fontFamily: "monospace" }}>
               {scenicSnap.heldTicket.attractionName} · 核销码 {scenicSnap.heldTicket.verifyCode} ·{" "}
@@ -7842,7 +8582,7 @@ export function World2App() {
         <div
           style={{
             position: "fixed",
-            top: 10,
+            top: 52,
             left: "50%",
             transform: "translateX(-50%)",
             zIndex: 94,
@@ -7861,9 +8601,42 @@ export function World2App() {
             whiteSpace: "nowrap",
           }}
         >
+          {(scenicSnap.rideMode === "coaster" ||
+            scenicSnap.rideMode === "ferris" ||
+            scenicSnap.rideMode === "cruise" ||
+            scenicSnap.rideMode === "cable_car" ||
+            scenicSnap.rideMode === "disneyland") && (
+            <div style={{ display: "flex", alignItems: "center", gap: 3, padding: "2px 4px", borderRadius: 999, background: "rgba(255,255,255,0.08)" }}>
+              {[0.5, 1, 1.5, 2].map((spd) => {
+                const active = Math.abs((scenicSnap.rideSpeedScale ?? 1) - spd) < 0.05;
+                return (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => {
+                      gameRef.current?.scenicAttractions?.setRideSpeedScale?.(spd);
+                      setScenicSnap((s) => ({ ...s, rideSpeedScale: spd }));
+                    }}
+                    style={{
+                      padding: "2px 6px",
+                      borderRadius: 999,
+                      border: "none",
+                      background: active ? "#38bdf8" : "transparent",
+                      color: active ? "#0f172a" : "#cbd5e1",
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {spd}×
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {scenicSnap.rideMode === "coaster" && (
             <>
-              <span>🎢 欢乐谷过山车 · {scenicSnap.rideSpeedKmh} km/h · 高度 {scenicSnap.rideAltitudeM}m</span>
+              <span>🎢 {scenicSnap.heldTicket?.attractionName ?? "欢乐谷过山车"} · {scenicSnap.rideSpeedKmh} km/h · 高度 {scenicSnap.rideAltitudeM}m</span>
               <button
                 type="button"
                 onClick={() => {
@@ -7897,24 +8670,76 @@ export function World2App() {
           )}
           {scenicSnap.rideMode === "cruise" && (
             <>
-              <span>🚢 湾区之星号双层豪华游轮 · 航速 {scenicSnap.rideSpeedKmh} 节 · 深圳湾全景航线</span>
+              <span>
+                🚢 {scenicSnap.hikePeakName || "湾区之星号豪华游轮"} ·{" "}
+                {scenicSnap.cruisePhase === "boarding"
+                  ? "登船收梯"
+                  : scenicSnap.cruisePhase === "weigh_anchor"
+                    ? "起锚离港"
+                    : scenicSnap.cruisePhase === "anchored"
+                      ? "⚓ 抛锚观景"
+                      : scenicSnap.cruisePhase === "docking"
+                        ? "返港靠岸"
+                        : `航行 ${scenicSnap.rideSpeedKmh} 节`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = gameRef.current?.scenicAttractions?.toggleCruiseAnchor?.();
+                  if (res) {
+                    setScenicSnap(gameRef.current!.scenicAttractions!.snapshot());
+                    sfx("chime");
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }
+                }}
+                style={{ padding: "4px 9px", borderRadius: 999, border: "none", background: scenicSnap.cruisePhase === "anchored" ? "#16a34a" : "#d97706", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                {scenicSnap.cruisePhase === "anchored" ? "⛵ 起锚航行" : "⚓ 抛锚观景"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = gameRef.current?.scenicAttractions?.toggleCruiseDeckView?.();
+                  if (res) {
+                    setScenicSnap(gameRef.current!.scenicAttractions!.snapshot());
+                    sfx("chime");
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }
+                }}
+                style={{ padding: "4px 9px", borderRadius: 999, border: "none", background: "#7c3aed", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                {scenicSnap.cruiseDeckView === "cabin" ? "🌅 上甲板" : "🛋️ 进舱内"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextNight = !scenicSnap.cruiseNightLights;
+                  gameRef.current?.scenicAttractions?.setCruiseNightLights?.(nextNight);
+                  setScenicSnap(gameRef.current!.scenicAttractions!.snapshot());
+                  sfx("chime");
+                  setHud((h) => ({ ...h, toast: nextNight ? "🌙 已开启游轮全船夜景灯光（甲板彩灯 + 舱内暖光 + 探照灯）！" : "☀️ 已切换为日间海湾航行！" }));
+                }}
+                style={{ padding: "4px 9px", borderRadius: 999, border: "none", background: scenicSnap.cruiseNightLights ? "#f59e0b" : "#1e293b", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                {scenicSnap.cruiseNightLights ? "☀️ 日间" : "🌙 夜航灯光"}
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   const ret = gameRef.current?.scenicAttractions?.stopRide();
                   if (ret) gameRef.current?.teleportTo?.(ret.x, ret.z);
                   setScenicSnap((s) => ({ ...s, rideMode: "none", entryPhase: "none", heldTicket: null }));
-                  setHud((h) => ({ ...h, toast: "🚢 豪华游轮已靠岸，欢迎下次登船！" }));
+                  setHud((h) => ({ ...h, toast: "⚓ 豪华游轮已抛锚靠岸并放下舷梯，平安下船！" }));
                 }}
                 style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#0284c7", color: "#fff", fontWeight: 800, cursor: "pointer" }}
               >
-                ⚓ 靠岸下船
+                🚪 抛锚靠岸下船
               </button>
             </>
           )}
           {scenicSnap.rideMode === "ferris" && (
             <>
-              <span>🎡 湾区之光摩天轮 · 4人同舱全景轿厢 · 高度 {scenicSnap.rideAltitudeM}m</span>
+              <span>🎡 {scenicSnap.heldTicket?.attractionName ?? "湾区之光摩天轮"} · 全景轿厢 · 高度 {scenicSnap.rideAltitudeM}m</span>
               <button
                 type="button"
                 onClick={() => {
@@ -7998,7 +8823,44 @@ export function World2App() {
           )}
           {scenicSnap.rideMode === "bungee" && (
             <>
-              <span>🪂 {scenicSnap.hikePeakName} · 速降 {scenicSnap.rideSpeedKmh} km/h · 高度 {scenicSnap.rideAltitudeM}m</span>
+              <span>
+                🪂 {scenicSnap.hikePeakName} ·{" "}
+                {scenicSnap.bungeeState === "ready"
+                  ? `已就位 ${scenicSnap.rideAltitudeM}m 高空跳台`
+                  : `速降 ${scenicSnap.rideSpeedKmh} km/h · 高度 ${scenicSnap.rideAltitudeM}m`}
+              </span>
+              {scenicSnap.bungeeState === "ready" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = gameRef.current?.scenicAttractions?.triggerBungeeJump?.();
+                    if (res?.ok) {
+                      setScenicSnap(gameRef.current!.scenicAttractions!.snapshot());
+                      sfx("chime");
+                      setHud((h) => ({ ...h, toast: res.toast }));
+                    }
+                  }}
+                  style={{ padding: "5px 14px", borderRadius: 999, border: "none", background: "linear-gradient(90deg,#f97316,#ef4444)", color: "#fff", fontWeight: 900, cursor: "pointer", boxShadow: "0 0 12px rgba(249,115,22,0.75)" }}
+                >
+                  🪂 纵身一跃！[空格]
+                </button>
+              )}
+              {scenicSnap.bungeeState === "done" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = gameRef.current?.scenicAttractions?.resetBungeeLedge?.();
+                    if (res) {
+                      setScenicSnap(gameRef.current!.scenicAttractions!.snapshot());
+                      sfx("chime");
+                      setHud((h) => ({ ...h, toast: res.toast }));
+                    }
+                  }}
+                  style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#f59e0b", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+                >
+                  🔄 再跳一次
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -8007,7 +8869,7 @@ export function World2App() {
                   setScenicSnap((s) => ({ ...s, rideMode: "none" }));
                   setHud((h) => ({ ...h, toast: "🏅 已安全解开安全绳返回观光塔底！" }));
                 }}
-                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#ef4444", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#475569", color: "#fff", fontWeight: 800, cursor: "pointer" }}
               >
                 🚪 结束挑战
               </button>
@@ -8087,6 +8949,34 @@ export function World2App() {
               <button
                 type="button"
                 onClick={() => {
+                  const res = gameRef.current?.scenicAttractions?.launchCustomFirework?.("gold");
+                  if (res) {
+                    gameRef.current?.needs.enjoy(0, 6);
+                    sfx("chime");
+                    setHud((h) => ({ ...h, mood: gameRef.current!.needs.mood, toast: res.toast }));
+                  }
+                }}
+                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "linear-gradient(90deg,#f59e0b,#f97316)", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                🎆 发射金色烟花 [空格]
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = gameRef.current?.scenicAttractions?.launchCustomFirework?.("rainbow");
+                  if (res) {
+                    gameRef.current?.needs.enjoy(0, 6);
+                    sfx("chime");
+                    setHud((h) => ({ ...h, mood: gameRef.current!.needs.mood, toast: res.toast }));
+                  }
+                }}
+                style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "linear-gradient(90deg,#ec4899,#06b6d4)", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+              >
+                🌈 七彩礼花
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   const ret = gameRef.current?.scenicAttractions?.stopRide();
                   if (ret) gameRef.current?.teleportTo?.(ret.x, ret.z);
                   setScenicSnap((s) => ({ ...s, rideMode: "none" }));
@@ -8100,7 +8990,85 @@ export function World2App() {
           )}
           {scenicSnap.rideMode === "swimming" && (
             <>
-              <span>🏊 湾区海滨畅游中 · WASD 自由游泳</span>
+              <span>
+                {scenicSnap.swimActivity === "sunbathe"
+                  ? "☀️ 躺椅日光浴中 · 心情体力持续恢复"
+                  : `🏊 畅游中 (${scenicSnap.swimDistanceM ?? 0}m) · WASD 自由划水`}
+              </span>
+              {scenicSnap.swimActivity !== "sunbathe" && (
+                <div style={{ display: "inline-flex", gap: 4 }}>
+                  {(
+                    [
+                      { id: "freestyle", label: "自由泳" },
+                      { id: "breaststroke", label: "蛙泳" },
+                      { id: "backstroke", label: "仰泳" },
+                    ] as const
+                  ).map((st) => {
+                    const activeStroke = (scenicSnap.swimStroke ?? "freestyle") === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          const res = gameRef.current?.scenicAttractions?.setSwimStroke?.(st.id);
+                          setScenicSnap(gameRef.current!.scenicAttractions!.snapshot());
+                          if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                        }}
+                        style={{
+                          padding: "3px 8px",
+                          borderRadius: 999,
+                          border: activeStroke ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.22)",
+                          background: activeStroke ? "#0284c7" : "rgba(15,23,42,0.7)",
+                          color: "#fff",
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {st.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const game = gameRef.current;
+                  if (!game?.scenicAttractions) return;
+                  const nextAct = scenicSnap.swimActivity === "sunbathe" ? "swim" : "sunbathe";
+                  const res = game.scenicAttractions.setSwimActivity?.(nextAct);
+                  if (res?.targetPos) game.teleportTo?.(res.targetPos.x, res.targetPos.z);
+                  if (nextAct === "sunbathe") {
+                    game.needs.enjoy(0, 18);
+                    game.needs.rest();
+                    // Also count sunbathing toward Step 3 completion!
+                    const cur = activeUniqueScenicRef.current;
+                    if (cur && !cur.doneSteps.includes("s3")) {
+                      game.scenicPhysicalWorld?.markStepCompleted("s3");
+                    }
+                  }
+                  sfx("chime");
+                  setScenicSnap(game.scenicAttractions.snapshot());
+                  setHud((h) => ({
+                    ...h,
+                    mood: game.needs.mood,
+                    energy: game.needs.energy,
+                    toast: res?.toast ?? (nextAct === "sunbathe" ? "☀️ 已躺上躺椅晒太阳！" : "🏊 已重新下水游泳！"),
+                  }));
+                }}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "none",
+                  background: scenicSnap.swimActivity === "sunbathe" ? "#0284c7" : "#f59e0b",
+                  color: "#fff",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                }}
+              >
+                {scenicSnap.swimActivity === "sunbathe" ? "🏊 下水游泳" : "☀️ 躺椅晒太阳"}
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -8143,7 +9111,7 @@ export function World2App() {
                   cursor: "pointer",
                 }}
               >
-                🎣 提竿收线
+                🎣 提竿收线 [空格]
               </button>
               <button
                 type="button"
@@ -8195,6 +9163,223 @@ export function World2App() {
             />
           </div>
         </div>
+      )}
+      {avSnap.mode !== "none" && (() => {
+        const meta = AVIATION_SPORT_CATALOG.find((c) => c.id === avSnap.mode);
+        const isFlight =
+      avSnap.mode === "airplane" ||
+      avSnap.mode === "helicopter" ||
+      avSnap.mode === "flying_car" ||
+      avSnap.mode === "drone" ||
+      avSnap.mode === "hot_air_balloon" ||
+      avSnap.mode === "paraglider";
+        return (
+          <div
+            style={{
+              position: "fixed",
+              top: 52,
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 106,
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "7px 14px",
+              borderRadius: 999,
+              background: "rgba(15, 23, 42, 0.90)",
+              border: "1px solid rgba(56,189,248,0.65)",
+              color: "#f8fafc",
+              fontSize: 12.5,
+              fontWeight: 700,
+              boxShadow: "0 8px 26px rgba(0,0,0,0.48)",
+              backdropFilter: "blur(8px)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span>
+              {meta?.emoji} {meta?.name}
+              {isFlight
+                ? ` · 海拔 ${avSnap.altitudeM}m · ${avSnap.speedKmh} km/h`
+                : avSnap.mode === "basketball" || avSnap.mode === "football"
+                  ? ` · 比分 ${avSnap.score}:${avSnap.aiScore ?? 0}${avSnap.combo > 1 ? ` (x${avSnap.combo})` : ""}`
+                  : ` · 得分 ${avSnap.score}${avSnap.combo > 1 ? ` (x${avSnap.combo})` : ""}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const game = gameRef.current;
+                if (!game?.aviationAndSports) return;
+                const res = game.aviationAndSports.triggerAction();
+                if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+                if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+                if (res.restoreEnergy) game.needs.rest();
+                if (res.scored) sfx("chime");
+                setAvSnap(game.aviationAndSports.snapshot());
+                if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
+              }}
+              style={{
+                padding: "4px 11px",
+                borderRadius: 999,
+                border: "none",
+                background: meta?.accent ?? "#0284c7",
+                color: "#fff",
+                fontWeight: 900,
+                cursor: "pointer",
+              }}
+            >
+              {meta?.actionLabel ?? "执行动作 [空格]"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const game = gameRef.current;
+                if (!game?.aviationAndSports) return;
+                const res = game.aviationAndSports.triggerSecondaryAction();
+                if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+                if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+                if (res.restoreEnergy) game.needs.rest();
+                if (res.scored) sfx("chime");
+                setAvSnap(game.aviationAndSports.snapshot());
+                if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
+              }}
+              style={{
+                padding: "4px 11px",
+                borderRadius: 999,
+                border: "1px solid rgba(250,204,21,0.65)",
+                background: "rgba(234,88,12,0.85)",
+                color: "#fff",
+                fontWeight: 900,
+                cursor: "pointer",
+              }}
+            >
+              {meta?.secondaryActionLabel ?? "✨ 特技 [F]"}
+            </button>
+            {isFlight && (
+              <button
+                type="button"
+                onClick={() => {
+                  const game = gameRef.current;
+                  if (!game?.aviationAndSports) return;
+                  const res = game.aviationAndSports.triggerDescend();
+                  setAvSnap(game.aviationAndSports.snapshot());
+                  if (res.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                }}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.25)",
+                  background: "rgba(30,41,59,0.85)",
+                  color: "#e2e8f0",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                }}
+              >
+                ⬇️ 下降 [Shift]
+              </button>
+            )}
+            {avSnap.mode === "drone" && (
+              <button
+                type="button"
+                onClick={() => {
+                  const game = gameRef.current;
+                  if (!game?.aviationAndSports) return;
+                  const res = game.aviationAndSports.toggleDroneCamera();
+                  setAvSnap(game.aviationAndSports.snapshot());
+                  setHud((h) => ({ ...h, toast: res.toast }));
+                }}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.28)",
+                  background: "rgba(30,41,59,0.85)",
+                  color: "#e0f2fe",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                }}
+              >
+                {avSnap.droneCameraActive ? "👁️ 人物视角" : "📷 航拍视角"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const game = gameRef.current;
+                if (!game?.aviationAndSports) return;
+                const res = game.aviationAndSports.stop();
+                setAvSnap(game.aviationAndSports.snapshot());
+                if (res) {
+                  game.teleportTo?.(res.returnX, res.returnZ);
+                  setHud((h) => ({ ...h, toast: res.toast }));
+                }
+              }}
+              style={{
+                padding: "4px 10px",
+                borderRadius: 999,
+                border: "none",
+                background: "#ef4444",
+                color: "#fff",
+                fontWeight: 800,
+                cursor: "pointer",
+              }}
+            >
+              🚪 结束
+            </button>
+          </div>
+        );
+      })()}
+      {aviationModalOpen && (
+        <AviationSportsModal
+          activeMode={avSnap.mode}
+          onStart={(nextMode) => {
+            const game = gameRef.current;
+            if (!game?.aviationAndSports) return;
+            if (game.vehicle?.driving) game.vehicle.exit();
+            const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
+            const coastalSurfEnu =
+              nextMode === "surfing" || nextMode === "kayak" || nextMode === "scuba_diving"
+                ? getScenicSpotEnu("sz_dameisha_swim")
+                : null;
+            const needsCourtClearance =
+              nextMode === "surfing" ||
+              nextMode === "kayak" ||
+              nextMode === "skiing" ||
+              nextMode === "basketball" ||
+              nextMode === "football" ||
+              nextMode === "pingpong" ||
+              nextMode === "badminton" ||
+              nextMode === "camping" ||
+              nextMode === "wild_fishing" ||
+              nextMode === "wild_hiking" ||
+              nextMode === "expedition" ||
+              nextMode === "hunting" ||
+              nextMode === "beach_concert" ||
+              nextMode === "scuba_diving";
+            const baseOrigin = coastalSurfEnu ?? { x: pos.x, z: pos.z };
+            const origin = needsCourtClearance
+              ? (game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin)
+              : baseOrigin;
+            const res = game.aviationAndSports.start(nextMode, origin);
+            if (needsCourtClearance) {
+              game.teleportTo?.(res.spawnX, res.spawnZ);
+              game.scene?.setYaw(0, true);
+              game.playerActor?.setFacing(Math.PI);
+            }
+            sfx("chime");
+            setAvSnap(game.aviationAndSports.snapshot());
+            setHud((h) => ({ ...h, toast: res.toast }));
+          }}
+          onStop={() => {
+            const game = gameRef.current;
+            if (!game?.aviationAndSports) return;
+            const res = game.aviationAndSports.stop();
+            setAvSnap(game.aviationAndSports.snapshot());
+            if (res) {
+              game.teleportTo?.(res.returnX, res.returnZ);
+              setHud((h) => ({ ...h, toast: res.toast }));
+            }
+          }}
+          onClose={() => setAviationModalOpen(false)}
+        />
       )}
       {parkFlash && (
         <div style={{ position: "fixed", inset: 0, background: "#fff", opacity: 0.72, pointerEvents: "none", zIndex: 120 }} />
@@ -8328,6 +9513,7 @@ export function World2App() {
           regionName={GBA_REGION_NAMES[regionId]}
           money={hud.money}
           hasAnnualPass={annualPassOwned}
+          completedStamps={scenicStamps}
           snap={scenicSnap}
           initialSpot={scenicInitialSpot}
           onClose={() => { setScenicModalOpen(false); setScenicInitialSpot(null); }}
@@ -8355,6 +9541,17 @@ export function World2App() {
             if (totalCost > 0 && !game.ledger.debit(totalCost)) {
               setHud((h) => ({ ...h, toast: `余额不足 ¥${totalCost}，无法购买「${spec.name}」门票` }));
               return;
+            }
+            const spotGpsOrigin = getScenicSpotEnu(spec.id) ?? undefined;
+            game.scenicPhysicalWorld?.clear();
+            if (SCENIC_UNIQUE_EXPERIENCES[spec.id]) {
+              const initScenic = { spotId: spec.id, doneSteps: [] };
+              activeUniqueScenicRef.current = initScenic;
+              setActiveUniqueScenic(initScenic);
+              setScenicCheckpoints([]);
+            }
+            if (spec.cityId && spec.cityId !== "all" && spec.cityId !== regionId) {
+              setRegionId(spec.cityId as GbaRegionId);
             }
             const payLabel = receipt?.methodLabel ?? (annualPassOwned ? "大湾区年卡" : "微信支付");
             const payCode = receipt?.verifyCode ?? "8842 9106 3357";
@@ -8384,7 +9581,7 @@ export function World2App() {
               // (never magically teleport across the city onto a mountain peak from another attraction!)
               if (ticketedTarget === "hiking") {
                 const isLianhua = spec.name.includes("莲花山");
-                const trailhead = isLianhua ? { x: 11001, z: -166 } : { x: 26547, z: -2360 };
+                const trailhead = isLianhua ? { x: 11001, z: -166 } : (spotGpsOrigin ?? { x: 26547, z: -2360 });
                 const distM = Math.hypot(trailhead.x - pos.x, trailhead.z - pos.z);
                 if (distM > 1500) {
                   setWaypoint({ name: `${spec.name}（山脚登山口）`, x: trailhead.x, z: trailhead.z });
@@ -8399,20 +9596,23 @@ export function World2App() {
               if (game.vehicle?.driving) game.vehicle.exit();
               const hikeOpts =
                 spec.actionKind === "hiking_sunrise" || spec.actionKind === "hiking_nightview"
-                  ? { peakName: spec.name, peakElevationM: spec.peakElevationM ?? 943, isNightView: spec.actionKind === "hiking_nightview" }
+                  ? { peakName: spec.name, peakElevationM: spec.peakElevationM ?? 943, isNightView: spec.actionKind === "hiking_nightview", targetOrigin: spotGpsOrigin }
                   : spec.actionKind === "cable_car"
-                    ? { peakName: spec.name, peakElevationM: spec.peakElevationM ?? 552, isNightView: spec.cityId === "hk" }
+                    ? { peakName: spec.name, peakElevationM: spec.peakElevationM ?? 552, isNightView: spec.id === "hk_victoria_peak", targetOrigin: spotGpsOrigin }
                     : spec.actionKind === "bungee_drop"
-                      ? { peakName: spec.name, peakElevationM: spec.peakElevationM ?? 233 }
+                      ? { peakName: spec.name, peakElevationM: spec.peakElevationM ?? 233, targetOrigin: spotGpsOrigin }
                       : spec.actionKind === "fireworks_show"
-                        ? { peakName: spec.name, peakElevationM: 0 }
-                        : undefined;
+                        ? { peakName: spec.name, peakElevationM: 0, targetOrigin: spotGpsOrigin }
+                        : spec.actionKind === "yacht" || spec.actionKind === "speedboat"
+                          ? { peakName: spec.name, peakElevationM: 0, targetOrigin: spotGpsOrigin }
+                          : undefined;
               const startPos = game.scenicAttractions.startTicketedEntry(
                 ticketedTarget,
                 { x: pos.x, z: pos.z },
                 game.playerActor?.group,
                 {
                   attractionName: spec.name,
+                  attractionId: spec.id,
                   price: totalCost,
                   methodLabel: payLabel,
                   verifyCode: payCode,
@@ -8421,12 +9621,38 @@ export function World2App() {
                 hikeOpts,
               );
               game.teleportTo?.(startPos.x, startPos.z);
+              if (ticketedTarget === "world_plaza") {
+                const exp = SCENIC_UNIQUE_EXPERIENCES[spec.id];
+                const locs = game.scenicAttractions.getAttractionLocations();
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: locs.worldWindow.x, y: startPos.y, z: locs.worldWindow.z },
+                    exp.steps,
+                    [],
+                    false,
+                  );
+                }
+              } else if (ticketedTarget === "cruise") {
+                const exp = SCENIC_UNIQUE_EXPERIENCES[spec.id];
+                const waterOrigin = spotGpsOrigin ?? { x: startPos.x, z: startPos.z };
+                game.scenicPhysicalWorld?.setMarineBuoyCourseActive(true, { x: waterOrigin.x, y: startPos.y, z: waterOrigin.z });
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: waterOrigin.x, y: startPos.y, z: waterOrigin.z },
+                    exp.steps,
+                    [],
+                    false,
+                  );
+                }
+              }
               sfx("chime");
               setScenicSnap(game.scenicAttractions.snapshot());
               setHud((h) => ({
                 ...h,
                 money: game.ledger.money,
-                toast: ticketedTarget === "ferris" || ticketedTarget === "fireworks" || ticketedTarget === "world_plaza" || ticketedTarget === "world_theater"
+                toast: game.scenicAttractions?.snapshot().entryPhase === "booth"
                   ? `🎫 【${payLabel}】支付 ¥${totalCost} 成功！已在 3D 售票厅拿到实体门票（核销码 ${payCode}），请沿护栏前往闸机扫码！`
                   : `🎫 【${payLabel}】支付 ¥${totalCost} 成功！已手持「${spec.name}」实体门票（核销码 ${payCode}）核销入场！`,
               }));
@@ -8434,10 +9660,182 @@ export function World2App() {
             }
 
             const launchAttraction = () => {
+              if (game.interiors?.inside) game.interiors.exit();
               const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
               const locs = game.scenicAttractions!.getAttractionLocations();
+              const exp = SCENIC_UNIQUE_EXPERIENCES[spec.id];
+              const activateScenicVenueAndBeacons = (anchorX: number, anchorZ: number) => {
+                const ay = game.groundHeightAt ? game.groundHeightAt(anchorX, anchorZ) : 0;
+                if (spec.id === "sz_infinity_pool" || spec.id === "hz_tanyue_howard" || spec.id === "jm_gudou_hotspring") {
+                  game.scenicPhysicalWorld?.setSwimmingPoolActive(true, { x: anchorX, y: ay, z: anchorZ });
+                } else if (
+                  spec.id === "mo_hac_sa" ||
+                  spec.id === "sz_dameisha_swim" ||
+                  spec.id === "sz_xiaomeisha_beach" ||
+                  spec.id === "sz_yangmeikeng" ||
+                  spec.id === "hk_repulse_bay" ||
+                  spec.id === "hz_xunliao_swim" ||
+                  spec.id === "zh_lovers_road"
+                ) {
+                  game.scenicPhysicalWorld?.setBeachBoardwalkActive(true, { x: anchorX, y: ay, z: anchorZ });
+                } else if (spec.id === "sz_bay_glory" || spec.id === "mo_tower" || spec.id === "mo_bungee" || spec.id === "gz_canton_tower" || spec.id === "hk_victoria_peak") {
+                  game.scenicPhysicalWorld?.setSkyDeckActive(true, { x: anchorX, y: ay, z: anchorZ });
+                } else if (
+                  spec.id === "sz_wutong_sunrise" || spec.id === "sz_lianhuashan" || spec.id === "gz_baiyun_mt" ||
+                  spec.id === "fs_xiqiao_mt" || spec.id === "dg_yinping_mt" || spec.id === "zs_wugui_mt" ||
+                  spec.id === "hz_luofu_mt" || spec.id === "jm_guifeng_mt" || spec.id === "zq_dinghu_mt"
+                ) {
+                  game.scenicPhysicalWorld?.setMountainSummitActive(true, { x: anchorX, y: ay, z: anchorZ });
+                } else if (
+                  spec.id === "fs_lingnan" || spec.id === "jm_kaiping" || spec.id === "zs_sunwen" ||
+                  spec.id === "hz_westlake" || spec.id === "zq_sevenstar" || spec.id === "dg_songshan_boat" ||
+                  spec.id === "gz_pearl_cruise" || spec.id === "zh_lovers_road"
+                ) {
+                  game.scenicPhysicalWorld?.setHeritagePlazaActive(true, { x: anchorX, y: ay, z: anchorZ });
+                }
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: anchorX, y: ay, z: anchorZ },
+                    exp.steps,
+                    [],
+                    false,
+                  );
+                }
+              };
               sfx("chime");
-              if (spec.actionKind === "coaster") {
+              if (spec.id === "zh_chimelong") {
+                // Flagship Walkable 3D Venue: Zhuhai Chimelong Whale Shark Underwater Acrylic Tunnel!
+                if (game.vehicle?.driving) game.vehicle.exit();
+                const tunnelCenter = spotGpsOrigin ?? { x: pos.x, z: pos.z };
+                const ty = game.groundHeightAt ? game.groundHeightAt(tunnelCenter.x, tunnelCenter.z) : 0;
+                game.scenicPhysicalWorld?.setWhaleSharkTunnelActive(true, { x: tunnelCenter.x, y: ty, z: tunnelCenter.z });
+                game.teleportTo?.(tunnelCenter.x, tunnelCenter.z + 11.2);
+                game.scene?.setYaw(0, true);
+                game.playerActor?.setFacing(Math.PI);
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: tunnelCenter.x, y: ty, z: tunnelCenter.z },
+                    exp.steps,
+                    [],
+                    true,
+                  );
+                }
+                setHud((h) => ({
+                  ...h,
+                  money: game.ledger.money,
+                  toast: "🐋 滴！检票进入珠海长隆【3D 鲸鲨海底亚克力隧道】！WASD 漫步海底隧道，抬头欣赏 9.5 米鲸鲨与魔鬼鱼群，依次走入发光打卡点！",
+                }));
+              } else if (
+                spec.id === "zh_chimelong_penguin" ||
+                spec.id === "zh_chimelong_beluga" ||
+                spec.id === "zh_chimelong_spaceship" ||
+                spec.id === "mo_house_water" ||
+                spec.id === "fs_lingnan" ||
+                spec.id === "gz_chimelong_safari" ||
+                spec.id === "gz_chimelong_circus" ||
+                spec.id === "zs_sunwen" ||
+                spec.id === "jm_kaiping" ||
+                spec.id === "mo_ruins_st_paul" ||
+                spec.id === "zh_riyuebei" ||
+                spec.id === "sz_dapeng_fortress" ||
+                spec.id === "sz_gankeng_town" ||
+                spec.id === "gz_shamian_island" ||
+                spec.id === "gz_yongqingfang" ||
+                spec.id === "hk_avenue_stars" ||
+                spec.id === "hk_west_kowloon" ||
+                spec.id === "sz_penguin_island" ||
+                spec.id === "sz_dji_sky_city" ||
+                spec.id === "sz_fairy_lake" ||
+                spec.id === "sz_splendid_china" ||
+                spec.id === "gz_chen_clan" ||
+                spec.id === "gz_sunac_snow" ||
+                spec.id === "gz_yuexiu_park" ||
+                spec.id === "mo_parisian_tower" ||
+                spec.id === "mo_fisherman_wharf" ||
+                spec.id === "zh_yuanming_new" ||
+                spec.id === "fs_qinghui_garden" ||
+                spec.id === "dg_humen_fort" ||
+                spec.id === "zs_sun_yatsen_home" ||
+                spec.id === "zh_hzmb_bridge" ||
+                spec.id === "zs_shenzhong_link" ||
+                spec.id === "jm_chikan_town" ||
+                spec.id === "zq_song_wall" ||
+                spec.id === "zq_ziyungu" ||
+                spec.id === "dg_keyuan_garden" ||
+                spec.id === "zs_zhanyuan_garden" ||
+                spec.id === "sz_baoan_t3_spot"
+              ) {
+                if (spec.id === "sz_baoan_t3_spot") {
+                  game.enterFilmSet?.({
+                    id: "pub-baoan-t3",
+                    name: "深圳宝安机场 · T3 大飞鱼航站楼",
+                    layout: "baoanAirportT3",
+                    role: "lobby",
+                    w: 30.0,
+                    d: 22.0,
+                    h: 10.0,
+                  });
+                  setHud((h) => ({ ...h, money: game.ledger.money, toast: "✈️ 已步入深圳宝安机场 T3 大飞鱼航站楼！按 E 过安检即可直接登机起飞！" }));
+                  return;
+                }
+                // Dedicated Walkable 3D Physical Venues (ZERO generic indoor room fallbacks!)
+                if (game.vehicle?.driving) game.vehicle.exit();
+                const rawVenueCenter = spotGpsOrigin ?? { x: pos.x, z: pos.z };
+                const venueCenter = game.findClearVenueAnchor?.(rawVenueCenter.x, rawVenueCenter.z, 13.5) ?? rawVenueCenter;
+                const vy = game.groundHeightAt ? game.groundHeightAt(venueCenter.x, venueCenter.z) : 0;
+                if (spec.id === "zh_chimelong_penguin" || spec.id === "gz_sunac_snow") {
+                  game.scenicPhysicalWorld?.setPenguinHabitatActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (
+                  spec.id === "sz_penguin_island" ||
+                  spec.id === "sz_dji_sky_city" ||
+                  spec.id === "mo_parisian_tower" ||
+                  spec.id === "zh_hzmb_bridge" ||
+                  spec.id === "zs_shenzhong_link"
+                ) {
+                  game.scenicPhysicalWorld?.setSkyDeckActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (spec.id === "zh_chimelong_beluga") {
+                  game.scenicPhysicalWorld?.setBelugaShowActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (spec.id === "zh_chimelong_spaceship") {
+                  game.scenicPhysicalWorld?.setSpaceshipSubActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (spec.id === "mo_house_water") {
+                  game.scenicPhysicalWorld?.setWaterDanceStageActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (spec.id === "fs_lingnan") {
+                  game.scenicPhysicalWorld?.setLionDanceArenaActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (spec.id === "gz_chimelong_safari") {
+                  game.scenicPhysicalWorld?.setSafariParkActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else if (spec.id === "gz_chimelong_circus") {
+                  game.scenicPhysicalWorld?.setCircusArenaActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                } else {
+                  game.scenicPhysicalWorld?.setHeritagePlazaActive(true, { x: venueCenter.x, y: vy, z: venueCenter.z });
+                }
+                game.teleportTo?.(venueCenter.x, venueCenter.z + 9.2);
+                game.scene?.setYaw(0, true);
+                game.playerActor?.setFacing(Math.PI);
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: venueCenter.x, y: vy, z: venueCenter.z },
+                    exp.steps,
+                    [],
+                    true,
+                  );
+                }
+                const venueToastMap: Record<string, string> = {
+                  zh_chimelong_penguin: "🐧 滴！进入珠海长隆【3D 极地企鹅馆冰雪极光池】！WASD 漫步冰池围观摇摆帝企鹅群并打卡光柱！",
+                  zh_chimelong_beluga: "🐬 滴！进入珠海长隆【3D 白鲸剧场水中芭蕾池】！观赏双白鲸跃水与发光水泡环并打卡光柱！",
+                  zh_chimelong_spaceship: "🚀 滴！登临【珠海长隆飞船乐园 · 3D 深海潜艇舱】！透过全景窗观赏发光荧光水母并打卡光柱！",
+                  mo_house_water: "🎭 滴！步入澳门新濠天地【3D 水舞间圆形液压水舞台】！观赏 8 柱高压喷泉与高空飞环并打卡光柱！",
+                  fs_lingnan: "🦁 滴！进入佛山祖庙【3D 梅花桩高桩醒狮演武场】！观赏腾跃南狮与战鼓并打卡光柱！",
+                  gz_chimelong_safari: "🦒 滴！进入广州长隆【3D 非洲草原长颈鹿栖息区】！漫步草原与长颈鹿互动并打卡光柱！",
+                  gz_chimelong_circus: "🎪 滴！步入广州长隆【3D 红金国际大马戏环形主舞台】！观赏烈焰飞环与高空秋千并打卡光柱！",
+                  zs_sunwen: "🏮 滴！抵达中山孙文西路【3D 百年骑楼古戏台广场】！漫步红灯笼长廊打卡光柱！",
+                  jm_kaiping: "🏰 滴！抵达江门开平自力村【3D 世遗碉楼田园古戏台】！打卡百年碉楼光柱！",
+                  mo_ruins_st_paul: "🏛️ 滴！抵达世界遗产【澳门大三巴牌坊光影广场】！漫步大石阶与花灯长廊打卡光柱！",
+                };
+                setHud((h) => ({ ...h, money: game.ledger.money, toast: venueToastMap[spec.id] ?? `✨ 已抵达「${spec.name}」3D 实景场馆！` }));
+              } else if (spec.actionKind === "coaster") {
                 if (game.vehicle?.driving) game.vehicle.exit();
                 const st = game.scenicAttractions!.startRide("coaster", { x: pos.x, z: pos.z });
                 if (st) game.teleportTo?.(st.x, st.z);
@@ -8446,35 +9844,78 @@ export function World2App() {
               } else if (spec.actionKind === "ferris" || spec.actionKind === "city_tour_ferris") {
                 if (game.vehicle?.driving) game.vehicle.exit();
                 const st = game.scenicAttractions!.startRide("ferris", { x: pos.x, z: pos.z });
-                if (st) game.teleportTo?.(st.x, st.z);
+                if (st) {
+                  game.teleportTo?.(st.x, st.z);
+                  activateScenicVenueAndBeacons(st.x, st.z);
+                }
                 setScenicSnap(game.scenicAttractions!.snapshot());
                 setHud((h) => ({ ...h, money: game.ledger.money, toast: `🎡 滴！验票通过！已登临「${spec.name}」高空全景座舱！` }));
               } else if (spec.actionKind === "world_theater" || spec.actionKind === "city_tour_indoor") {
+                const indoorLayout =
+                  spec.id === "fs_lingnan" ? "dojo" : spec.id === "zs_sunwen" ? "teahouse" : "worldTheater";
                 game.enterFilmSet?.({
                   id: `scenic-indoor-${spec.id}`,
                   name: spec.name,
-                  layout: "worldTheater",
+                  layout: indoorLayout,
                   role: "shop",
                   w: 16,
                   d: 13,
                   h: 4.8,
                 });
-                setHud((h) => ({ ...h, money: game.ledger.money, toast: `🎭 滴！验票入场！欢迎观演「${spec.name}」室内大秀！` }));
+                const roomPos = game.playerActor?.group.position ?? { x: 0, y: 0, z: 0 };
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: roomPos.x, y: roomPos.y, z: roomPos.z },
+                    exp.steps,
+                    [],
+                    true,
+                  );
+                }
+                setHud((h) => ({ ...h, money: game.ledger.money, toast: `🎭 滴！验票入场「${spec.name}」！请 WASD 步行前往场馆内 3 处发光打卡点！` }));
               } else if (spec.actionKind === "world_outdoor") {
                 game.teleportTo?.(locs.worldWindow.x, locs.worldWindow.z + 18);
-                setHud((h) => ({ ...h, money: game.ledger.money, toast: `🗼 滴！验票入园！已进入「${spec.name}」！` }));
+                if (exp) {
+                  const wy = game.groundHeightAt ? game.groundHeightAt(locs.worldWindow.x, locs.worldWindow.z) : 0;
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: locs.worldWindow.x, y: wy, z: locs.worldWindow.z },
+                    exp.steps,
+                    [],
+                    false,
+                  );
+                }
+                setHud((h) => ({ ...h, money: game.ledger.money, toast: `🗼 滴！验票入园！请 WASD 依次步行打卡铁塔、金字塔与瀑布光柱！` }));
               } else if (spec.actionKind === "fishing") {
                 if (game.vehicle?.driving) game.vehicle.exit();
-                game.teleportTo?.(locs.pier.x, locs.pier.z);
-                game.scenicAttractions!.castFishingLine(locs.pier, 0);
+                const fishOrigin = spotGpsOrigin ?? locs.pier;
+                game.teleportTo?.(fishOrigin.x, fishOrigin.z);
+                activateScenicVenueAndBeacons(fishOrigin.x, fishOrigin.z);
+                game.scenicAttractions!.castFishingLine(fishOrigin, 0);
                 setScenicSnap(game.scenicAttractions!.snapshot());
-                setHud((h) => ({ ...h, toast: "🎣 已在滨水栈道抛竿！浮标剧烈抖动时点「提竿收线」！" }));
+                setHud((h) => ({ ...h, toast: `🎣 已抵达「${spec.name}」水岸抛竿！等浮标剧烈抖动下沉时点「提竿收线」钓起大鱼！` }));
               } else if (spec.actionKind === "swimming") {
                 if (game.vehicle?.driving) game.vehicle.exit();
-                const st = game.scenicAttractions!.startRide("swimming", { x: pos.x, z: pos.z });
-                if (st) game.teleportTo?.(st.x, st.z);
+                const clearSwimOrigin = spotGpsOrigin
+                  ? (game.findClearVenueAnchor?.(spotGpsOrigin.x, spotGpsOrigin.z, 14) ?? spotGpsOrigin)
+                  : undefined;
+                const st = game.scenicAttractions!.startRide("swimming", { x: pos.x, z: pos.z }, {
+                  peakName: spec.name,
+                  peakElevationM: 0,
+                  targetOrigin: clearSwimOrigin,
+                });
+                if (st) {
+                  const anchorPt = clearSwimOrigin ?? { x: st.x, z: st.z };
+                  activateScenicVenueAndBeacons(anchorPt.x, anchorPt.z);
+                  game.teleportTo?.(st.x, st.z);
+                }
                 setScenicSnap(game.scenicAttractions!.snapshot());
-                setHud((h) => ({ ...h, toast: "🏊 已下水畅游湾区海湾！WASD 自由游泳，随时点「上岸」" }));
+                setHud((h) => ({
+                  ...h,
+                  toast: spec.id === "sz_infinity_pool"
+                    ? `🏊 已跃入「${spec.name}」28°C 蓝光恒温泳道！WASD 自由畅游，或点击上方「☀️ 躺椅晒太阳」上岸小憩！`
+                    : `🏖️ 已跃入「${spec.name}」碧蓝海浪！WASD 自由泳/蛙泳/仰泳畅游，或点击上方「☀️ 躺椅晒太阳」享受日光浴！`,
+                }));
               } else if (spec.actionKind === "hiking_sunrise" || spec.actionKind === "hiking_nightview") {
                 if (game.vehicle?.driving) game.vehicle.exit();
                 const isNight = spec.actionKind === "hiking_nightview";
@@ -8483,7 +9924,10 @@ export function World2App() {
                   peakElevationM: spec.peakElevationM ?? 943,
                   isNightView: isNight,
                 });
-                if (st) game.teleportTo?.(st.x, st.z);
+                if (st) {
+                  game.teleportTo?.(st.x, st.z);
+                  activateScenicVenueAndBeacons(st.x, st.z);
+                }
                 setScenicSnap(game.scenicAttractions!.snapshot());
                 setHud((h) => ({
                   ...h,
@@ -8500,7 +9944,10 @@ export function World2App() {
                   peakElevationM: spec.peakElevationM ?? 552,
                   isNightView: isNight,
                 });
-                if (st) game.teleportTo?.(st.x, st.z);
+                if (st) {
+                  game.teleportTo?.(st.x, st.z);
+                  activateScenicVenueAndBeacons(st.x, st.z);
+                }
                 setScenicSnap(game.scenicAttractions!.snapshot());
                 setHud((h) => ({
                   ...h,
@@ -8513,12 +9960,15 @@ export function World2App() {
                   peakName: spec.name,
                   peakElevationM: spec.peakElevationM ?? 233,
                 });
-                if (st) game.teleportTo?.(st.x, st.z);
+                if (st) {
+                  game.teleportTo?.(st.x, st.z);
+                  activateScenicVenueAndBeacons(st.x, st.z);
+                }
                 setScenicSnap(game.scenicAttractions!.snapshot());
                 setHud((h) => ({
                   ...h,
                   money: game.ledger.money,
-                  toast: `🪂 已站上「${spec.name}」高空跳台！3、2、1——纵身一跃！！`,
+                  toast: `🪂 已站上「${spec.name}」高空跳台与玻璃观景广场！3、2、1——纵身一跃！！`,
                 }));
               } else if (spec.actionKind === "fireworks_show") {
                 if (game.vehicle?.driving) game.vehicle.exit();
@@ -8526,7 +9976,10 @@ export function World2App() {
                   peakName: spec.name,
                   peakElevationM: 0,
                 });
-                if (st) game.teleportTo?.(st.x, st.z);
+                if (st) {
+                  game.teleportTo?.(st.x, st.z);
+                  activateScenicVenueAndBeacons(st.x, st.z);
+                }
                 setScenicSnap(game.scenicAttractions!.snapshot());
                 setHud((h) => ({
                   ...h,
@@ -8536,8 +9989,20 @@ export function World2App() {
               } else if (spec.actionKind === "speedboat" || spec.actionKind === "yacht") {
                 const boatName = spec.actionKind === "yacht" ? "维港豪华游艇" : "海湾豪华快艇";
                 if (game.vehicle?.driving) game.vehicle.exit();
-                game.vehicle?.boardAtPose(locs.pier.x, locs.pier.z, 0, boatName);
-                setHud((h) => ({ ...h, money: game.ledger.money, toast: `🚤 滴！船票检票通过！已登临「${spec.name}」出港巡游！` }));
+                const waterOrigin = spotGpsOrigin ?? locs.pier;
+                const wy = game.groundHeightAt ? game.groundHeightAt(waterOrigin.x, waterOrigin.z) : 0;
+                game.vehicle?.boardAtPose(waterOrigin.x, waterOrigin.z, 0, boatName);
+                game.scenicPhysicalWorld?.setMarineBuoyCourseActive(true, { x: waterOrigin.x, y: wy, z: waterOrigin.z });
+                if (exp) {
+                  game.scenicPhysicalWorld?.activateCheckpoints(
+                    spec.id,
+                    { x: waterOrigin.x, y: wy, z: waterOrigin.z },
+                    exp.steps,
+                    [],
+                    false,
+                  );
+                }
+                setHud((h) => ({ ...h, money: game.ledger.money, toast: `🚤 滴！船票检票通过！已在「${spec.name}」真实海域起航，驾驶穿越前方 3 座发光水上航标门完成巡游！` }));
               }
             };
 
@@ -8608,6 +10073,104 @@ export function World2App() {
           }}
         />
       )}
+      {activeUniqueScenic && SCENIC_UNIQUE_EXPERIENCES[activeUniqueScenic.spotId] && (() => {
+        const exp = SCENIC_UNIQUE_EXPERIENCES[activeUniqueScenic.spotId]!;
+        const alreadyStamped = scenicStamps.includes(exp.spotId);
+        return (
+          <div
+            style={{
+              position: "fixed",
+              right: 16,
+              top: 108,
+              zIndex: 72,
+              width: "min(310px, 88vw)",
+              borderRadius: 14,
+              background: "linear-gradient(160deg, rgba(15,23,42,0.92), rgba(30,41,59,0.90))",
+              border: "1px solid rgba(250,204,21,0.45)",
+              boxShadow: "0 14px 36px rgba(0,0,0,0.48)",
+              backdropFilter: "blur(10px)",
+              color: "#f8fafc",
+              padding: "11px 13px",
+              fontFamily: "system-ui, -apple-system, 'PingFang SC', sans-serif",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div style={{ fontWeight: 800, fontSize: 13, color: "#fde047" }}>
+                {exp.stampEmoji} {exp.gameplayTitle}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  activeUniqueScenicRef.current = null;
+                  setActiveUniqueScenic(null);
+                  setScenicCheckpoints([]);
+                  gameRef.current?.scenicPhysicalWorld?.clear();
+                }}
+                style={{ background: "rgba(255,255,255,0.12)", color: "#fff", border: "none", borderRadius: 8, padding: "2px 7px", cursor: "pointer", fontSize: 11 }}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ fontSize: 11, color: "rgba(226,232,240,0.82)", marginTop: 2, marginBottom: 8 }}>
+              {exp.tagline}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {exp.steps.map((step, idx) => {
+                const done = activeUniqueScenic.doneSteps.includes(step.id);
+                const cp = scenicCheckpoints.find((c) => c.stepId === step.id);
+                let liveHint = "实景体验中…";
+                if (done) {
+                  liveHint = "✅ 已达成";
+                } else if (cp) {
+                  liveHint = `📍 距光柱 ${cp.distM}m`;
+                } else if (scenicSnap.rideMode === "ferris") {
+                  liveHint = `🎡 ${scenicSnap.rideAltitudeM}m`;
+                } else if (scenicSnap.rideMode === "coaster") {
+                  liveHint = `🎢 ${scenicSnap.rideSpeedKmh}km/h`;
+                } else if (scenicSnap.rideMode === "hiking" || scenicSnap.rideMode === "cable_car") {
+                  liveHint = `⛰️ ${scenicSnap.hikeProgressPct}%`;
+                } else if (scenicSnap.rideMode === "bungee") {
+                  liveHint = `🪂 ${scenicSnap.rideSpeedKmh}km/h`;
+                } else if (scenicSnap.rideMode === "cruise") {
+                  liveHint = `🛥️ ${scenicSnap.cruiseProgressPct ?? 0}%`;
+                } else if (scenicSnap.rideMode === "swimming") {
+                  liveHint = `🏊 ${scenicSnap.swimDistanceM ?? 0}m`;
+                } else if (scenicSnap.fishingPhase !== "idle") {
+                  liveHint = scenicSnap.fishingPhase === "bite" ? "⚡ 咬钩快提竿!" : "🎣 等鱼咬钩…";
+                } else if (scenicSnap.entryPhase !== "none") {
+                  liveHint = "🎫 过闸验票中…";
+                }
+                return (
+                  <div
+                    key={step.id}
+                    style={{
+                      textAlign: "left",
+                      padding: "6px 9px",
+                      borderRadius: 9,
+                      border: done ? "1px solid rgba(34,197,94,0.55)" : "1px solid rgba(250,204,21,0.32)",
+                      background: done ? "rgba(34,197,94,0.18)" : "rgba(15,23,42,0.72)",
+                      color: done ? "#bbf7d0" : "#f8fafc",
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <span>{step.icon} {idx + 1}. {step.label}</span>
+                    <span style={{ fontSize: 10.5, color: done ? "#86efac" : "#fde047", whiteSpace: "nowrap" }}>{liveHint}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 10.5, color: "#93c5fd", marginTop: 7, display: "flex", justifyContent: "space-between" }}>
+              <span>{alreadyStamped ? `🏅 已获「${exp.stampTitle}」` : `🎁 完成后获「${exp.stampTitle}」+¥${exp.rewardYuan}`}</span>
+              <span>{scenicStamps.length}/{ALL_GBA_SCENIC_SPOTS.length}</span>
+            </div>
+          </div>
+        );
+      })()}
       {constructionModalOpen && (
         <ConstructionModal
           regionId={regionId}
@@ -9113,7 +10676,7 @@ export function World2App() {
           {/* Left: Single Translucent Floating Status Pill */}
           <div style={{ position: "relative", pointerEvents: "auto", display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 13px", borderRadius: 999, background: "rgba(10, 16, 26, 0.72)", border: "1px solid rgba(255,255,255,0.16)", fontSize: 12, fontWeight: 800, boxShadow: "0 4px 18px rgba(0,0,0,0.22)", flexShrink: 0 }}>
             <button type="button" aria-label="玩家状态" onClick={() => openLegacyPanel("tasks")} style={{ border: 0, background: "transparent", color: "#f8fafc", fontWeight: 900, cursor: "pointer", padding: 0, font: "inherit" }}>
-              第{Math.max(1, legacyDayNumber())}天 {String(Math.floor(hourRef.current)).padStart(2,"0")}:{String(Math.floor((hourRef.current % 1) * 60)).padStart(2,"0")}
+              第{gameDay}天 {String(Math.floor(hourRef.current)).padStart(2,"0")}:{String(Math.floor((hourRef.current % 1) * 60)).padStart(2,"0")}
             </button>
             <button
               type="button"
@@ -9262,6 +10825,22 @@ export function World2App() {
 
             <button
               type="button"
+              aria-label="飞行运动"
+              title="客机 / 直升机 / 飞行汽车 / 无人机 / 滑板 / 轮滑 / 冲浪 / 篮足乒羽"
+              onClick={() => {
+                setAviationModalOpen((v) => !v);
+                setScenicModalOpen(false);
+                setConstructionModalOpen(false);
+                setCharacterStudioOpen(false);
+                setDockExpanded(false);
+              }}
+              style={{ height: 34, padding: "0 12px", borderRadius: 999, border: aviationModalOpen || avSnap.mode !== "none" ? "1px solid rgba(56,189,248,0.9)" : "1px solid rgba(255,255,255,0.18)", background: aviationModalOpen || avSnap.mode !== "none" ? "rgba(2,132,199,0.88)" : "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+            >
+              🚁 飞行·运动
+            </button>
+
+            <button
+              type="button"
               aria-label="手机"
               title="打开手机（任务 / 职业 / 市场 / 聊天 / 账号）"
               onClick={() => openLegacyPanel("phone")}
@@ -9365,7 +10944,8 @@ export function World2App() {
                         <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>角色、造型与玩法</div>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
                           <button type="button" onClick={() => { openLegacyPanel("lifepaths"); setDockExpanded(false); }} style={chip(false)}>{activeLifePath.emoji} 身份职业</button>
-                          <button type="button" onClick={() => { setCharacterStudioOpen((v) => !v); setConstructionModalOpen(false); setDockExpanded(false); }} style={chip(characterStudioOpen)}>🎨 造型工坊</button>
+                          <button type="button" onClick={() => { setCharacterStudioMode("profile"); setCharacterStudioOpen((v) => !v); setConstructionModalOpen(false); setDockExpanded(false); }} style={chip(characterStudioOpen)}>🪪 {playerProfile.name} · 档案/捏脸</button>
+                          <button type="button" onClick={() => { setInteriorDirectoryOpen((v) => !v); setDockExpanded(false); }} style={chip(interiorDirectoryOpen)}>🏛️ 39套室内</button>
                           <button type="button" onClick={() => { const game = gameRef.current; const pos = game?.playerActor?.group.position ?? { x: 0, z: 0 }; setConstructionSites(game?.constructionZones?.getSites({ x: pos.x, z: pos.z }) ?? []); setConstructionModalOpen((v) => !v); setDockExpanded(false); }} style={chip(constructionModalOpen)}>🏗️ 施工旧改</button>
                           <button type="button" onClick={() => {
                             const glCanvas = document.querySelector("canvas");
@@ -10368,6 +11948,15 @@ export function World2App() {
                       act?.setSelfiePose?.(true);
                       window.setTimeout(() => act?.setSelfiePose?.(false), 3200);
                       setHud((h) => ({ ...h, toast: "📸 举起手机拍照打卡中！" }));
+                    } else if (id === "sit") {
+                      const benchRes = gameRef.current?.sitOnNearestBench?.() ?? "none";
+                      if (benchRes === "seated") {
+                        setHud((h) => ({ ...h, toast: "🪑 已坐在长椅上歇息（移动方向键或再点坐下即可起身）" }));
+                      } else if (benchRes === "stood") {
+                        setHud((h) => ({ ...h, toast: "🚶 已从长椅起身" }));
+                      } else {
+                        gameRef.current?.playerActor?.playGesture?.("sit");
+                      }
                     } else {
                       gameRef.current?.playerActor?.playGesture?.(id);
                     }
@@ -10766,36 +12355,60 @@ export function World2App() {
             </div>
           </div>
           <div style={{ gridColumn: "1 / -1", padding: "10px 11px", marginBottom: 8, borderRadius: 12, background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--line)" }}>
-            <b style={{ display: "block", fontSize: 13, marginBottom: 6 }}>🧍 主人公 3D 高精模型切换 (11~15 通道高清 PBR)</b>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <b style={{ fontSize: 13 }}>🧍 主人公 3D 高精模型与造型 (8 款高清 PBR)</b>
+              <button
+                type="button"
+                onClick={() => { setControlsOpen(false); setCharacterStudioOpen(true); }}
+                style={{ ...btnStyle, padding: "4px 9px", fontSize: 11, background: "#0ea5e9", color: "#fff", borderColor: "#0284c7" }}
+              >
+                🎨 捏脸换装工坊
+              </button>
+            </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
               {([
-                ["remy", "🧑 湾区都市男主 (黑发潮装)"],
-                ["athletic_man", "🏃‍♀️ 运动女主 (Ara 3D 高清)"],
-                ["hero_exec", "🧑‍💻 湾区科技精英 (Avaturn 写实男主)"],
-                ["npc_boss", "🤵 中环金融大亨 (西装眼镜精英)"],
-              ] as const).map(([vId, label]) => (
-                <button
-                  key={vId}
-                  type="button"
-                  aria-pressed={heroVariant === vId}
-                  onClick={() => {
-                    setHeroVariant(vId);
-                    void gameRef.current?.switchHeroVariant?.(vId);
-                    setHud((h) => ({ ...h, toast: `🧍 已切换主人公 3D 模型为：${label}` }));
-                  }}
-                  style={{
-                    ...btnStyle,
-                    padding: "7px 8px",
-                    fontSize: 12,
-                    textAlign: "center",
-                    background: heroVariant === vId ? "#e94228" : "var(--surface)",
-                    color: heroVariant === vId ? "white" : "var(--text)",
-                    borderColor: heroVariant === vId ? "#e94228" : "var(--line)",
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
+                ["npc_boss", "central_exec", "🤵 中环金融精英 (高清男主)"],
+                ["npc_boss", "bay_pilot", "🚁 湾区低空飞行员"],
+                ["remy", "tech_geek", "🧑‍💻 湾区清爽男主"],
+                ["athletic_man", "bay_athlete", "🏃‍♀️ 深圳湾运动女神"],
+                ["athletic_man", "qianhai_director", "👩‍💼 前海职场女总监"],
+                ["npc_boss", "hk_retro", "🎞️ 港风复古男神"],
+                ["athletic_man", "oct_curator", "🎨 华侨城艺术策展人"],
+                ["remy", "livehouse_singer", "🎸 滨海乐队主唱"],
+              ] as const).map(([vId, presetId, label]) => {
+                const preset = GBA_COSTUME_PRESETS.find((p) => p.id === presetId);
+                const active = heroVariant === vId && (!preset?.patch.shirtColor || heroCustom.shirtColor === preset.patch.shirtColor);
+                return (
+                  <button
+                    key={presetId}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setHeroVariant(vId);
+                      if (preset && vId !== "remy") {
+                        const nextCfg: CharacterCustomization = { ...heroCustom, ...preset.patch, variant: vId };
+                        setHeroCustom(nextCfg);
+                        saveCharacterCustomization(nextCfg);
+                        void gameRef.current?.applyHeroCustomization?.(nextCfg);
+                      } else {
+                        void gameRef.current?.switchHeroVariant?.(vId);
+                      }
+                      setHud((h) => ({ ...h, toast: `🧍 已切换主人公 3D 模型与造型：${label}` }));
+                    }}
+                    style={{
+                      ...btnStyle,
+                      padding: "7px 8px",
+                      fontSize: 12,
+                      textAlign: "center",
+                      background: active ? "#e94228" : "var(--surface)",
+                      color: active ? "white" : "var(--text)",
+                      borderColor: active ? "#e94228" : "var(--line)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div style={{ gridColumn: "1 / -1", padding: "10px 11px", marginBottom: 8, borderRadius: 12, background: consoleUltra ? "linear-gradient(135deg, #0b1d2e, #1b3b5a)" : "var(--surface2)", color: consoleUltra ? "#e8f7ff" : "var(--text)", border: consoleUltra ? "1.5px solid #00f0ff" : "1px solid var(--line)" }}>
@@ -11634,20 +13247,148 @@ export function World2App() {
         </div>
       </World2Popup>}
 
-      {shopOpen && gameRef.current?.interiors?.current?.layout === "market" &&
-        <World2Popup title={gameRef.current.interiors.current.name} onClose={() => setShopOpen(false)} mobileUi={mobileUi} width={400}>
-          <div style={{ display: "grid", gap: 7 }}>
-            {[["矿泉水", 3, 3], ["饼干", 9, 11], ["三明治", 16, 22]].map(([name, price, hunger]) =>
-              <button key={name} type="button" style={legacyCardStyle} onClick={() => {
-                const game = gameRef.current;
-                if (!game) return;
-                if (!game.ledger.debit(Number(price))) { syncNeeds("余额不足"); return; }
-                game.needs.enjoy(Number(hunger), 2);
-                syncNeeds(`已购买${name} · ¥${price}`);
-              }}>{name} · ¥{price}</button>)}
-          </div>
-        </World2Popup>}
-      {shopOpen && gameRef.current && gameRef.current.interiors?.current?.layout !== "market" && <World2Popup title={`🧋 ${gameRef.current.interiors?.current?.id.startsWith("commercial:") ? gameRef.current.interiors.current.name : gameRef.current.shop.name}`} onClose={() => setShopOpen(false)} mobileUi={mobileUi} width={480}>
+      {shopOpen && (gameRef.current?.interiors?.current?.layout === "market" || gameRef.current?.interiors?.current?.layout === "mall") && (() => {
+        const cur = gameRef.current!.interiors!.current!;
+        const isMarket = cur.layout === "market";
+        const items = getCommercialShopCatalog(isMarket ? "market" : "mall", regionId);
+        const alreadyTasted = !!tastedStoreIds[cur.id];
+        const cartEntries = items
+          .map((item) => ({ item, qty: mallCart[item.id] ?? 0 }))
+          .filter((e) => e.qty > 0);
+        const cartRawTotal = cartEntries.reduce((s, e) => s + e.item.price * e.qty, 0);
+        const cartCount = cartEntries.reduce((s, e) => s + e.qty, 0);
+        const hasMemberDiscount = cartRawTotal >= 150;
+        const cartFinalTotal = hasMemberDiscount ? Math.round(cartRawTotal * 0.9) : cartRawTotal;
+        return (
+          <World2Popup
+            title={`${isMarket ? "🛒" : "🏬"} ${cur.name} · ${GBA_REGION_NAMES[regionId]}专柜`}
+            onClose={() => { setShopOpen(false); setMallCart({}); }}
+            mobileUi={mobileUi}
+            width={520}
+          >
+            <div style={{ display: "grid", gap: 8, maxHeight: 460, overflowY: "auto", paddingRight: 2 }}>
+              <div style={{ ...legacyCardStyle, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 12, opacity: 0.92 }}>
+                  {isMarket
+                    ? `🧺 货架自选购物车（满 ¥150 享会员 9 折）· ${GBA_REGION_NAMES[regionId]}特产专柜`
+                    : `✨ 旗舰商超自助扫码结账（满 ¥150 享 9 折）· 餐饮/潮牌/手信一站购齐`}
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    disabled={alreadyTasted}
+                    style={{ ...btnStyle, fontSize: 12, opacity: alreadyTasted ? 0.5 : 1 }}
+                    onClick={() => {
+                      const game = gameRef.current;
+                      if (!game || alreadyTasted) return;
+                      game.needs.enjoy(10, 8);
+                      setTastedStoreIds((prev) => ({ ...prev, [cur.id]: true }));
+                      sfx("chime");
+                      syncNeeds(`🍽️ 在「${cur.name}」熟食试吃台免费试吃！饱腹+10 心情+8`);
+                    }}
+                  >
+                    {alreadyTasted ? "✅ 已免费试吃" : "🍽️ 免费试吃台"}
+                  </button>
+                  <button
+                    type="button"
+                    style={{ ...btnStyle, fontSize: 12 }}
+                    onClick={() => {
+                      const game = gameRef.current;
+                      if (!game) return;
+                      const pay = 48 + Math.floor(Math.random() * 24);
+                      game.ledger.credit(pay);
+                      game.needs.enjoy(-6, 10);
+                      sfx("chime");
+                      syncNeeds(`🛵 已完成「${cur.name}」同城生鲜闪送跑腿单，赚取配送费 +¥${pay}！`);
+                    }}
+                  >
+                    🛵 接商超闪送单 (+¥50~70)
+                  </button>
+                </div>
+              </div>
+              {items.map((item) => {
+                const qty = mallCart[item.id] ?? 0;
+                return (
+                  <article
+                    key={item.id}
+                    style={{ ...legacyCardStyle, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+                  >
+                    <span>
+                      <b>{item.emoji} {item.name}</b>
+                      {item.category === "specialty" && (
+                        <span style={{ marginLeft: 6, fontSize: 11, padding: "1px 6px", borderRadius: 999, background: "rgba(245,158,11,0.22)", color: "#fbbf24" }}>
+                          {GBA_REGION_NAMES[regionId]}特产
+                        </span>
+                      )}
+                      <small style={{ display: "block", ...legacyDimStyle }}>
+                        {item.desc}（{item.hunger > 0 ? `饱腹+${item.hunger} ` : ""}心情+{item.mood}）
+                      </small>
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        type="button"
+                        style={{ ...btnStyle, padding: "4px 8px", fontSize: 12 }}
+                        onClick={() => setMallCart((prev) => ({ ...prev, [item.id]: (prev[item.id] ?? 0) + 1 }))}
+                      >
+                        🛒 {qty > 0 ? `×${qty} +1` : "+加购"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={hud.money < item.price}
+                        style={{ ...btnStyle, whiteSpace: "nowrap", opacity: hud.money < item.price ? 0.5 : 1 }}
+                        onClick={() => {
+                          const game = gameRef.current;
+                          if (!game) return;
+                          if (!game.ledger.debit(item.price)) { syncNeeds("余额不足"); return; }
+                          game.needs.enjoy(item.hunger, item.mood);
+                          sfx("chime");
+                          syncNeeds(`${item.emoji} 已购买「${item.name}」· ¥${item.price}（心情+${item.mood}${item.hunger > 0 ? ` 饱腹+${item.hunger}` : ""}）`);
+                        }}
+                      >
+                        ¥{item.price}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+              {cartCount > 0 && (
+                <div style={{ ...legacyCardStyle, position: "sticky", bottom: 0, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: "rgba(15,23,42,0.96)", border: "1px solid rgba(56,189,248,0.45)" }}>
+                  <span style={{ fontSize: 13 }}>
+                    <b>🧾 购物车 {cartCount} 件</b> · 合计 <b>¥{cartFinalTotal}</b>
+                    {hasMemberDiscount && <span style={{ marginLeft: 6, color: "#34d399", fontSize: 11 }}>已享满¥150 会员9折！</span>}
+                  </span>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button type="button" style={{ ...btnStyle, opacity: 0.75 }} onClick={() => setMallCart({})}>清空</button>
+                    <button
+                      type="button"
+                      disabled={hud.money < cartFinalTotal}
+                      style={{ ...btnStyle, background: "#0284c7", opacity: hud.money < cartFinalTotal ? 0.5 : 1 }}
+                      onClick={() => {
+                        const game = gameRef.current;
+                        if (!game) return;
+                        if (!game.ledger.debit(cartFinalTotal)) { syncNeeds("余额不足"); return; }
+                        let totalH = 0;
+                        let totalM = 0;
+                        for (const e of cartEntries) {
+                          totalH += e.item.hunger * e.qty;
+                          totalM += e.item.mood * e.qty;
+                        }
+                        game.needs.enjoy(Math.min(100, totalH), Math.min(100, totalM));
+                        setMallCart({});
+                        sfx("chime");
+                        syncNeeds(`🧾 滴！自助收银扫码结账成功：${cartCount} 件商品实付 ¥${cartFinalTotal}${hasMemberDiscount ? "（会员9折）" : ""}，心情+${Math.min(100, totalM)}！`);
+                      }}
+                    >
+                      📲 扫码结账 ¥{cartFinalTotal}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </World2Popup>
+        );
+      })()}
+      {shopOpen && gameRef.current && gameRef.current.interiors?.current?.layout !== "market" && gameRef.current.interiors?.current?.layout !== "mall" && <World2Popup title={`🧋 ${gameRef.current.interiors?.current?.id.startsWith("commercial:") ? gameRef.current.interiors.current.name : gameRef.current.shop.name}`} onClose={() => setShopOpen(false)} mobileUi={mobileUi} width={480}>
         <div style={{ display: "grid", gap: 8 }}>
           <div style={{ ...legacyCardStyle, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <span>今日售出 {gameRef.current.shop.sales} 份 · 收银台 <b>¥{gameRef.current.shop.till}</b></span>
@@ -12018,6 +13759,10 @@ export function World2App() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 7, marginBottom: 12 }}>
           {([
             { id: "pub-cvs", emoji: "🏪", name: "24H 便利店（7-11/美宜佳）", desc: "按 E 吃鱼蛋柠檬茶 · 90s 攻防 Buff", layout: "convenienceStore", role: "lobby", w: 11.5, d: 9.5, h: 3.4 },
+            { id: "pub-sz-north", emoji: "🚄", name: "深圳北站 · 宏伟高铁枢纽大厅", desc: "28m 拱形钢桁架穹顶 · 巨幅时刻大屏 · 8组检票闸机", layout: "szNorthHsr", role: "lobby", w: 28.0, d: 22.0, h: 9.5 },
+            { id: "pub-baoan-t3", emoji: "✈️", name: "深圳宝安机场 · T3 大飞鱼航站楼", desc: "30m 蜂窝天窗穹顶 · 树形空调柱 · A/B/C值机岛与免税区", layout: "baoanAirportT3", role: "lobby", w: 30.0, d: 22.0, h: 10.0 },
+            { id: "pub-metro-hub", emoji: "🚇", name: "深圳地铁 · 超级换乘站厅", desc: "1/4/11号线发光导向梁 · 客服中心 · 8组进站闸机", layout: "metroHubHall", role: "lobby", w: 22.0, d: 16.0, h: 5.5 },
+            { id: "pub-bus-term", emoji: "🚌", name: "湾区客运汽车总站大厅", desc: "跨城大巴售票窗 · 4个检票发车口 · 候车休息厅", layout: "busTerminal", role: "lobby", w: 18.0, d: 14.0, h: 5.2 },
             { id: "pub-port", emoji: "🛂", name: "深港跨境口岸联检大厅", desc: "按 E 刷通行证 e 道自助通关深↔港", layout: "borderPort", role: "lobby", w: 14.5, d: 11.0, h: 4.4 },
             { id: "pub-diner", emoji: "🍢", name: "城中村大排档 · 牛肉火锅", desc: "按 E 吃火锅回血 +45 · 攻击 +35%", layout: "nightMarketDiner", role: "lobby", w: 12.0, d: 10.0, h: 3.6 },
             { id: "pub-barber", emoji: "💈", name: "理发店 & 潮牌买手店", desc: "按 E 换潮牌造型 · 消除警方通缉", layout: "barberFashion", role: "lobby", w: 11.5, d: 9.5, h: 3.5 },
@@ -12086,8 +13831,8 @@ export function World2App() {
             { id: "set-bar", emoji: "🍸", name: "精酿清吧 / 酒廊片场", desc: "实木吧台 · 发光酒瓶背墙 · 高脚凳 · 暗调灯", layout: "barLounge", role: "shop", w: 12.0, d: 10.0, h: 3.8 },
             { id: "set-apartment", emoji: "🛋️", name: "轻奢精装公寓片场", desc: "L型沙发 · 茶几落地灯 · 厨卫 · 卧室大床", layout: "apartment", role: "home", w: 11.5, d: 9.8, h: 3.2 },
             { id: "set-hotel", emoji: "🏨", name: "五星酒店大堂片场", desc: "大理石前台 · 休息沙发区 · 落地灯 · 绿植", layout: "hotel", role: "lobby", w: 14.0, d: 11.5, h: 4.6 },
-            { id: "set-hospital", emoji: "🏥", name: "医院病房与护士站片场", desc: "双人病床 · 护士台 · 药柜 · 饮水机", layout: "clinic", role: "lobby", w: 12.5, d: 10.0, h: 3.5 },
-            { id: "set-school", emoji: "🏫", name: "校园教室片场", desc: "白板讲台 · 教师办公桌 · 图书角 · 饮水机", layout: "classroom", role: "office", w: 12.5, d: 10.0, h: 3.6 },
+            { id: "set-hospital", emoji: "🏥", name: "三甲医院宏伟门诊与急诊大厅", desc: "18m 挑高门诊中庭 · 挂号导诊台 · 病房药房 · 饮水机", layout: "clinic", role: "lobby", w: 18.0, d: 14.0, h: 5.0 },
+            { id: "set-school", emoji: "🏫", name: "湾区名校阶梯大礼堂与教室", desc: "18m 阶梯礼堂 · 多媒体讲台 · 书香图书角 · 课桌阵", layout: "classroom", role: "office", w: 18.0, d: 14.0, h: 5.2 },
             { id: "set-mall", emoji: "🛍️", name: "繁华商场中庭片场", desc: "品牌橱窗 · 中庭休闲沙发 · 绿植光廊", layout: "mall", role: "lobby", w: 15.0, d: 12.0, h: 4.8 },
             { id: "set-teahouse", emoji: "🍵", name: "岭南茶室书斋片场", desc: "实木书架 · 功夫茶席 · 盆景雅座", layout: "teahouse", role: "shop", w: 11.0, d: 9.5, h: 3.5 },
           ] as const).map((set) => (
@@ -12440,6 +14185,17 @@ export function World2App() {
             <button type="button" onClick={() => onCityAction(citySpot, "visit")} style={btnStyle}>
               {citySpot.action}{citySpot.cost > 0 ? ` · ¥${citySpot.cost}` : ""}
             </button>
+            {/欢乐谷|雪域雄鹰/.test(citySpot.name) && (
+              <button type="button" style={btnStyle} onClick={() => {
+                const booth = gameRef.current?.scenicAttractions?.getAttractionLocations().happyValleyTicketBooth;
+                if (!booth) return;
+                setCitySpot(null);
+                setGuideMode("walk");
+                locateMapPlace({ ...booth, name: "欢乐谷 · 雪域雄鹰登乘区", kind: "place" });
+              }}>
+                步行前往雪域雄鹰
+              </button>
+            )}
             {citySpot.gig && (
               <button type="button" onClick={() => onCityAction(citySpot, "gig")} style={btnStyle}>
                 做兼职 · {citySpot.gig} · ¥{GIG_PAY}
@@ -12731,6 +14487,10 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
       if (lay === "cinema") return oneCard("🎬", g.interiors.current.name, "IMAX 巨幕影厅", "购票观赏港风大片 · ¥55");
       if (lay === "clinic") return oneCard("🩺", g.interiors.current.name, "三甲全科诊室", "全科理疗与急诊坐诊 · +¥160");
       if (lay === "classroom") return oneCard("🎓", g.interiors.current.name, "多媒体智慧教室", "研习科技公开课 · +¥90");
+      if (lay === "baoanAirportT3") return oneCard("✈️", g.interiors.current.name, "T3 大飞鱼值机安检大厅", "过安检直接登机起飞 [E]");
+      if (lay === "szNorthHsr") return oneCard("🚄", g.interiors.current.name, "深圳北站高铁出发大厅", "刷证过闸乘复兴号出发 [E]");
+      if (lay === "metroHubHall") return oneCard("🚇", g.interiors.current.name, "超级地铁换乘站厅", "扫码过闸换乘湾区地铁 [E]");
+      if (lay === "busTerminal") return oneCard("🚌", g.interiors.current.name, "跨城客运汽车总站", "检票乘跨城快巴出发 [E]");
       if (lay === "library") return oneCard("📚", g.interiors.current.name, "人文阅览区", "品读岭南典籍 · 心情 +22");
       if (lay === "mall") return oneCard("🛍️", g.interiors.current.name, "中心商业中庭", "潮牌购物与下午茶 · ¥88");
       if (lay === "officeLobby") return oneCard("🚁", g.interiors.current.name, "高速观光电梯厅", "乘电梯直达天台停机坪");
@@ -12823,6 +14583,10 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
       if (lay === "cinema") return "E · 购票观看 IMAX 巨幕大片 · ¥55";
       if (lay === "clinic") return "E · 全科理疗与急诊协助 · +¥160";
       if (lay === "classroom") return "E · 研习湾区公开课 · +¥90";
+      if (lay === "szNorthHsr") return "E · 刷身份证过闸乘复兴号高铁出发";
+      if (lay === "baoanAirportT3") return "E · T3 大飞鱼值机安检并逛免税店";
+      if (lay === "metroHubHall") return "E · 扫码过闸换乘湾区地铁线网";
+      if (lay === "busTerminal") return "E · 购买跨城快巴车票检票上车";
       if (lay === "library") return "E · 阅读岭南典籍 · 心情 +22";
       if (lay === "mall") return "E · 商场购物与下午茶 · ¥88";
       if (lay === "officeLobby") return "E · 乘高速电梯直达天台 H 停机坪";

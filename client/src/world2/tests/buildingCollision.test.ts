@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import RAPIER from "@dimforge/rapier3d-compat";
-import { addBuildingColliders, addGroundPlane, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
+import { addBuildingColliders, addGroundPlane, addScenicTreeCollider, addScenicWallCollider, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
 import type { SliceCity, SliceBuilding } from "../cityData";
 const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
 const base = city.buildings[0]!;
@@ -67,3 +67,28 @@ console.log("PASS concave and rotated building collision, both footprint winding
   } finally { world.dispose(); }
 }
 console.log("PASS a car pressed against a wall does not yaw into it");
+
+{
+  const world = await createPhysicsWorld();
+  try {
+    addGroundPlane(world, 60);
+    for (const x of [-6, 6]) {
+      addScenicWallCollider(world, {
+        position: { x, y: 0, z: 0 },
+        quaternion: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 8 },
+      }, 2.97, 0.48);
+    }
+    addScenicTreeCollider(world, 6, 0, 5, 1, false);
+    world.step(1 / 60);
+    const forward = { x: 0, y: 0, z: 1 };
+    assert.ok(world.castBuildingRay({ x: 6, y: 1.8, z: -4 }, forward, 8) !== null);
+    assert.equal(world.castBuildingRay({ x: 0, y: 1.8, z: -4 }, forward, 8), null);
+    assert.ok(world.castBuildingRay({ x: 6, y: 1.8, z: 2 }, forward, 5) !== null);
+    const player = createPlayerCapsule(world, 6, -4);
+    player.move(0, 1, 4);
+    for (let frame = 0; frame < 120; frame++) world.step(1 / 60);
+    assert.ok(player.position().z < -0.5, "player capsule must stop outside the scenic wall");
+  } finally { world.dispose(); }
+}
+console.log("PASS scenic wall and tree camera collision, open gate and blocked walking");

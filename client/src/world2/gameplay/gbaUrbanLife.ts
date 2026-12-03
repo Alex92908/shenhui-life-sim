@@ -114,17 +114,17 @@ export function careerRankFor(path: BayLifePath, xp: number): { level: number; t
 
 export const GBA_LIFE_PATHS: readonly BayLifePath[] = [
   {
-    id: "police_patrol",
-    emoji: "🚔",
-    title: "湾区治安特警 / 飞虎巡逻官",
-    cityOrigin: "香港西九龙 · 深圳南山",
-    tagline: "驾驶闪灯警车巡逻海湾街区，制止街头飙车与扒手，守护十一城平安（致敬《热血无赖》警探线）。",
-    dailyAction: "执行街区治安巡逻与突发出警",
-    shiftPay: 280,
-    moodBonus: 22,
+    id: "drone_pilot",
+    emoji: "🚁",
+    title: "湾区低空飞行与 eVTOL 机长",
+    cityOrigin: "深圳大疆天空之城 · 珠海航展",
+    tagline: "执飞大湾区低空 eVTOL 飞行汽车与航拍无人机，穿梭深港跨海低空航线，领航未来立体交通。",
+    dailyAction: "执飞低空跨湾航线与航拍测绘",
+    shiftPay: 320,
+    moodBonus: 26,
     energyCost: 18,
-    outcomeToast: "🚔 完成一轮高危街区巡逻，成功震慑飞车党并协助市民！获得警务津贴 ¥280 · 心情 +22",
-    perks: ["街头制暴正义加成", "红蓝警灯巡逻哨岗", "全城治安声望"],
+    outcomeToast: "🚁 完成一轮前海—蛇口低空飞行任务，航拍数据完美交付！获得机长津贴 ¥320 · 心情 +26",
+    perks: ["低空 eVTOL 航线特权", "无人机高清航拍加成", "湾区低空经济先锋声望"],
   },
   {
     id: "kungfu_sifu",
@@ -1189,12 +1189,10 @@ export function createGbaUrbanLife(
   ringGeo.rotateX(-Math.PI / 2);
 
   const deckTex = trackTex(makeBoardwalkDeckTexture());
-  const dojoSignTex = trackTex(makeHighResSignTexture("岭南国术醒狮馆", "咏春木人桩 · 高桩醒狮 · 功夫切磋", "#4a1212", "#f6c945"));
   const daipaidongTex = trackTex(makeHighResSignTexture("老字号猛火大排档", "避风塘炒蟹 · 海鲜砂锅粥 · 广式烧腊", "#141e30", "#ff4d6d"));
   const policeSignTex = trackTex(makeHighResSignTexture("湾区警务治安岗亭", "24H 铁骑巡逻 · 见义勇为联防点", "#102542", "#4cc9f0"));
 
   const deckMat = trackMat(new THREE.MeshStandardMaterial({ map: deckTex, color: 0xc89f7c, roughness: 0.78, side: THREE.DoubleSide }));
-  const dojoSignMat = trackMat(new THREE.MeshBasicMaterial({ map: dojoSignTex, color: dojoSignTex ? 0xffffff : 0xf6c945, side: THREE.DoubleSide }));
   const daipaidongSignMat = trackMat(new THREE.MeshBasicMaterial({ map: daipaidongTex, color: daipaidongTex ? 0xffffff : 0xff4d6d, side: THREE.DoubleSide }));
   const policeSignMat = trackMat(new THREE.MeshBasicMaterial({ map: policeSignTex, color: policeSignTex ? 0xffffff : 0x4cc9f0, side: THREE.DoubleSide }));
 
@@ -1278,7 +1276,6 @@ export function createGbaUrbanLife(
 
   const buildBeachAndParkVenues = (areas: SliceGreenArea[]) => {
     let beachCount = 0;
-    let parkCount = 0;
     for (const area of areas) {
       if (area.footprint.length < 4) continue;
       const ring = area.footprint.slice(0, -1);
@@ -1345,44 +1342,6 @@ export function createGbaUrbanLife(
         towerRoof.scale.set(1.85, 1.4, 1.85);
         towerRoof.position.set(tx, ty + 4.18, tz);
         venueGroup.add(towerRoof);
-      } else if (/park|garden|recreation_ground|pedestrian_area/i.test(area.kind) && parkCount < 16) {
-        parkCount++;
-        const py = groundAt(cx, cz);
-
-        // Lingnan Kung Fu & Lion Dance Dojo Corner (武馆木人桩 + 醒狮梅花桩 + 牌匾)
-        const dojoPlatform = new THREE.Mesh(boxGeo, deckMat);
-        dojoPlatform.scale.set(8.6, 0.14, 6.2);
-        dojoPlatform.position.set(cx + 3.5, py + 0.07, cz);
-        venueGroup.add(dojoPlatform);
-
-        // 2 Wing Chun Wooden Dummies
-        venueGroup.add(createWingChunDummy(cx + 1.2, py + 0.14, cz - 1.6));
-        venueGroup.add(createWingChunDummy(cx + 3.4, py + 0.14, cz - 1.6));
-
-        // 5 Lion Dance High Poles (醒狮梅花桩)
-        for (let p = 0; p < 5; p++) {
-          const poleH = 0.65 + p * 0.18;
-          const pole = new THREE.Mesh(cylGeo, redPlasticMat);
-          pole.scale.set(0.11, poleH, 0.11);
-          pole.position.set(cx + 1.4 + p * 0.95, py + 0.14 + poleH / 2, cz + 1.25);
-          venueGroup.add(pole);
-          const pad = new THREE.Mesh(cylGeo, chromeMat);
-          pad.scale.set(0.28, 0.06, 0.28);
-          pad.position.set(cx + 1.4 + p * 0.95, py + 0.14 + poleH + 0.03, cz + 1.25);
-          venueGroup.add(pad);
-        }
-
-        // Dojo Signboard Arch
-        const signPostL = new THREE.Mesh(cylGeo, woodMat);
-        signPostL.scale.set(0.1, 3.2, 0.1);
-        signPostL.position.set(cx + 1.6, py + 1.6, cz - 2.7);
-        const signPostR = new THREE.Mesh(cylGeo, woodMat);
-        signPostR.scale.set(0.1, 3.2, 0.1);
-        signPostR.position.set(cx + 5.4, py + 1.6, cz - 2.7);
-        const signBoard = new THREE.Mesh(boxGeo, dojoSignMat);
-        signBoard.scale.set(4.1, 1.15, 0.16);
-        signBoard.position.set(cx + 3.5, py + 2.85, cz - 2.7);
-        venueGroup.add(signPostL, signPostR, signBoard);
       }
     }
   };

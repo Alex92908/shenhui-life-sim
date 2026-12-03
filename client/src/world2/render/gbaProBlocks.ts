@@ -150,7 +150,9 @@ function buildRoadCorridorGrid(roads: readonly SliceRoad[], revision: number): R
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i]!;
     if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || !ARTERIAL_MOTOR_ROAD_RE.test(r.kind)) continue;
-    const halfW = roadWidth(r.kind, r.widthM) * 0.48;
+    const isLocalAlley = r.kind === "residential" || r.kind === "service" || r.kind === "unclassified";
+    // Use a tighter core buffer on narrow local alleys so adjacent village house front walls never get half-sliced into paper shells!
+    const halfW = roadWidth(r.kind, r.widthM) * (isLocalAlley ? 0.36 : 0.48);
     const halfW2 = halfW * halfW;
     const pts = r.points;
     for (let j = 1; j < pts.length; j++) {
@@ -410,6 +412,10 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial;
         if (!std || !("emissive" in std)) continue;
+        // Slight negative depth bias prevents distant Z-fighting against overlapping OSM/simple walls
+        std.polygonOffset = true;
+        std.polygonOffsetFactor = -1;
+        std.polygonOffsetUnits = -2;
         const name = (std.name || "").toLowerCase();
         const isRoof = name.includes("roof") || name.includes("cap") || name.includes("slab");
         if (isRoof) {
@@ -500,6 +506,8 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
               // Skip 9-tap PCFSoftShadowMap sampling on glass skyscraper facades (huge GPU fillrate win)
               node.receiveShadow = false;
             }
+            node.updateMatrix();
+            node.matrixAutoUpdate = false;
           });
           applyNightToGroup(gltf.scene, next.meta.region);
           targetEntry.holder.add(gltf.scene);

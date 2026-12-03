@@ -11,13 +11,15 @@ Usage:
   python3 scripts/blender/bake_gba_pro_blocks.py --merge-shards 6
 """
 
+import argparse
 import gzip
+import hashlib
 import json
 import math
 import os
 import sys
 
-REPO_ROOT = "/Users/alexmbp/PycharmProjects/shenhui-life-sim"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TILES_DIR = os.path.join(REPO_ROOT, "client/public/world2/cities/full/tiles")
 OUT_DIR = os.path.join(REPO_ROOT, "client/public/models/world/pro-blocks")
 MANIFEST_PATH = os.path.join(OUT_DIR, "manifest.json")
@@ -63,6 +65,50 @@ BESPOKE_EXCLUSIONS = [
     (-1305.5, -3211.6, 70.0, 60.0), # DJI Sky City
     (-1737.5, 617.8, 52.0, 48.0),   # Hanking Center
     (1880.9, 1349.0, 330.0, 335.0),  # Window of the World replicas
+    (*enu(22.58122, 113.08915), 24.0, 24.0),  # Jiangmen Changdi Historic Arch (长堤历史街区古门楼)
+    # 22 bespoke malls, fresh markets, parks & scenic entrances
+    (*enu(22.5535, 113.8878), 64.0, 48.0),    # 宝安壹方城
+    (*enu(22.5178, 113.9022), 44.0, 32.0),    # 前海山姆会员商店
+    (*enu(22.7195, 114.2345), 42.0, 28.0),    # 龙岗万达广场
+    (*enu(22.5762, 113.8685), 28.0, 20.0),    # 西乡农贸市场
+    (*enu(23.1318, 113.3212), 45.0, 32.0),    # 广州天河城
+    (*enu(23.0085, 113.3468), 40.0, 28.0),    # 番禺万达广场
+    (*enu(23.0148, 113.7575), 44.0, 30.0),    # 民盈·国贸城
+    (*enu(23.0635, 113.1525), 40.0, 28.0),    # 南海万达广场
+    (*enu(22.2286, 113.5162), 50.0, 28.0),    # 珠海华发商都
+    (*enu(22.5365, 113.3832), 38.0, 26.0),    # 中山大信·新都汇
+    (*enu(23.1095, 114.4165), 42.0, 28.0),    # 惠州华贸天地
+    (*enu(22.6078, 113.0812), 38.0, 26.0),    # 江门汇悦·大融城
+    (*enu(22.5418, 113.9792), 32.0, 16.0),    # 深圳欢乐谷正门牌楼
+    (*enu(22.546871, 113.977943), 72.0, 72.0), # 深圳欢乐谷雪域雄鹰过山车轨道 + 站台 + 售票厅
+    (2645.0, 275.0, 26.0, 26.0),              # 深圳欢乐谷玛雅水公园金字塔
+    (2815.0, 255.0, 20.0, 20.0),              # 深圳欢乐谷太空梭发射塔
+    (*enu(22.5531, 114.0585), 18.0, 14.0),    # 莲花山山顶广场
+    (*enu(22.5175, 113.9565), 18.0, 12.0),    # 深圳湾日出剧场观海亭
+    (*enu(22.5168, 113.9498), 18.0, 12.0),    # 人才公园求贤阁
+    (*enu(23.1645, 113.2965), 16.0, 10.0),    # 白云山南门牌坊
+    (*enu(23.1408, 113.2625), 12.0, 12.0),    # 越秀公园五羊亭台
+    (*enu(23.0935, 114.4005), 16.0, 10.0),    # 惠州西湖平湖门
+    (*enu(23.0815, 112.4735), 12.0, 12.0),    # 七星岩湖畔观景亭
+    (*enu(22.9278, 113.8892), 18.0, 12.0),    # 松湖烟雨观景楼
+    (*enu(22.2882, 113.5888), 18.0, 12.0),    # 野狸岛观海长廊
+    # Dense urban Wave 2/3/4 bespoke 1:1 landmarks (zero OSM clipping)
+    (-40609.9, 39379.4, 48.0, 48.0),          # 澳门渔人码头古罗马斗兽场
+    (-37042.4, 29872.7, 56.0, 56.0),          # 珠海大剧院「日月贝」
+    (8008.9, -6796.1, 76.0, 62.0),            # 深圳北站高铁枢纽
+    (-9252.9, -495.4, 72.0, 72.0),            # 腾讯企鹅岛未来科技城
+    (-1017.8, -3322.9, 54.0, 54.0),           # 大疆「天空之城」
+    (11463.3, -11939.1, 52.0, 52.0),          # 华为坂田全球总部
+    (3701.2, 1842.3, 34.0, 34.0),             # 锦绣中华民俗村
+    (17580.5, -11404.7, 36.0, 36.0),          # 甘坑客家古镇
+    (-70558.5, -65907.0, 34.0, 34.0),         # 广州越秀公园镇海楼与五羊
+    (-21353.6, -55298.2, 32.0, 32.0),         # 东莞可园邀山阁
+    (-152950.4, -55665.6, 44.0, 44.0),        # 肇庆宋城墙与披云楼
+    (-137220.5, 26188.0, 42.0, 42.0),         # 江门赤坎华侨古镇
+    (-14185.0, -13965.0, 52.0, 42.0),         # 宝安区福永人民医院（德丰路81号）
+    (-13945.0, -14255.0, 54.0, 46.0),         # 福永柏林公寓所在小区（政丰北路73号）
+    (-8845.0, -2425.0, 82.0, 58.0),           # 宝安大仟里购物中心
+    (-9155.1, -2378.8, 54.0, 38.0),           # 宝安财富港国际中心
 ]
 
 
@@ -80,6 +126,11 @@ def is_excluded_building(b):
     for ex, ez, rx, rz in BESPOKE_EXCLUSIONS:
         if abs(cx - ex) < rx and abs(cz - ez) < rz:
             return True
+    # Exclude generic Pro Block boxes across ALL 4 rows of 华侨新村 (西堤一~四巷 + 1栋~13栋 up to 码头路!)
+    ds = (cx - (-8313.83)) * (-0.58034) + (cz - (-2750.73)) * 0.81437
+    dt = (cx - (-8313.83)) * (-0.81437) + (cz - (-2750.73)) * (-0.58034)
+    if -118.0 <= ds <= 440.0 and 3.0 <= dt <= 118.0:
+        return True
     return False
 
 
@@ -91,6 +142,10 @@ def merge_shards(num_shards):
             with open(sp, "r", encoding="utf-8") as f:
                 blocks.extend(json.load(f))
             os.remove(sp)
+    write_manifest(blocks)
+
+
+def write_manifest(blocks):
     blocks.sort(key=lambda b: (b["region"], b["tx"], b["tz"]))
     by_region = {}
     for b in blocks:
@@ -118,7 +173,7 @@ def merge_shards(num_shards):
         print(f"  {r}: {st['buildings']:,} buildings ({st['blocks']} blocks, {st['bytes'] / 1024 / 1024:.2f} MB)")
 
 
-def run_blender_bake(shard_idx, num_shards):
+def run_blender_bake(shard_idx, num_shards, tile_id=None):
     import bpy
     import bmesh
 
@@ -258,6 +313,8 @@ def run_blender_bake(shard_idx, num_shards):
             rf.material_index = mat_roof_idx
             for loop in rf.loops:
                 loop[uv_layer].uv = (loop.vert.co.x / 20.0, loop.vert.co.y / 20.0)
+            if len(top_verts) > 4:
+                bmesh.ops.triangulate(bm, faces=[rf], quad_method="BEAUTY", ngon_method="EAR_CLIP")
         except ValueError:
             pass
         if height >= 22.0:
@@ -296,7 +353,13 @@ def run_blender_bake(shard_idx, num_shards):
                     pass
 
     all_files = sorted(f for f in os.listdir(TILES_DIR) if f.endswith(".json.gz"))
-    my_files = all_files[shard_idx::num_shards]
+    if tile_id:
+        filename = f"{tile_id}.json.gz"
+        if filename not in all_files:
+            raise ValueError(f"Unknown tile: {tile_id}")
+        my_files = [filename]
+    else:
+        my_files = all_files[shard_idx::num_shards]
     results = []
     processed = 0
 
@@ -393,6 +456,19 @@ def run_blender_bake(shard_idx, num_shards):
         if processed % 150 == 0:
             print(f"[shard {shard_idx}/{num_shards}] baked {processed} blocks...", flush=True)
 
+    if tile_id:
+        if len(results) != 1:
+            raise ValueError(f"Tile {tile_id} has no buildings to bake")
+        result = results[0]
+        asset_path = os.path.join(OUT_DIR, result["url"].rsplit("/", 1)[-1])
+        with open(asset_path, "rb") as asset:
+            revision = hashlib.sha256(asset.read()).hexdigest()[:12]
+        result["url"] += f"?v={revision}"
+        with open(MANIFEST_PATH, encoding="utf-8") as manifest:
+            blocks = json.load(manifest)["blocks"]
+        write_manifest([block for block in blocks if block["id"] != tile_id] + results)
+        return
+
     shard_out = os.path.join(OUT_DIR, f"_shard_{shard_idx}.json")
     with open(shard_out, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False)
@@ -402,17 +478,19 @@ def run_blender_bake(shard_idx, num_shards):
 def main():
     argv = sys.argv
     extra = argv[argv.index("--") + 1 :] if "--" in argv else argv[1:]
-    if "--merge-shards" in extra:
-        n = int(extra[extra.index("--merge-shards") + 1])
-        merge_shards(n)
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--merge-shards", type=int)
+    mode.add_argument("--tile")
+    mode.add_argument("--shard", default="0/1")
+    parser.add_argument("--all", action="store_true", help="Bake all tiles, optionally using a shard")
+    args = parser.parse_args(extra)
+    if args.merge_shards is not None:
+        merge_shards(args.merge_shards)
         return
 
-    shard_idx, num_shards = 0, 1
-    if "--shard" in extra:
-        s_str = extra[extra.index("--shard") + 1]
-        a, b = s_str.split("/")
-        shard_idx, num_shards = int(a), int(b)
-    run_blender_bake(shard_idx, num_shards)
+    shard_idx, num_shards = map(int, args.shard.split("/"))
+    run_blender_bake(shard_idx, num_shards, args.tile)
 
 
 if __name__ == "__main__":

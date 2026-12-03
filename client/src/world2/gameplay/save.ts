@@ -24,6 +24,7 @@ export interface World2Save {
   x?: number;
   z?: number;
   timeOfDay?: number;
+  gameDay?: number;
   petBonds?: Record<string, number>;
   npcMemories?: Record<string, NpcMemory>;
   npcMemoriesByRegion?: Partial<Record<WorldRegionId, Record<string, NpcMemory>>>;
@@ -64,6 +65,7 @@ export function loadWorld2Save(): World2Save {
       shopSales: Math.max(0, Math.floor(v.shopSales!)),
       ...(hasPosition ? { x: v.x!, z: v.z! } : {}),
       ...(Number.isFinite(v.timeOfDay) ? { timeOfDay: ((v.timeOfDay! % 24) + 24) % 24 } : {}),
+      ...(Number.isFinite(v.gameDay) && v.gameDay! >= 1 ? { gameDay: Math.floor(v.gameDay!) } : {}),
       ...(v.petBonds && typeof v.petBonds === "object" ? { petBonds: cleanBonds(v.petBonds) } : {}),
       ...(v.npcMemories && typeof v.npcMemories === "object" ? { npcMemories: cleanNpcMemories(v.npcMemories) } : {}),
       ...(v.npcMemoriesByRegion && typeof v.npcMemoriesByRegion === "object" ? { npcMemoriesByRegion: cleanNpcMemoriesByRegion(v.npcMemoriesByRegion) } : {}),
