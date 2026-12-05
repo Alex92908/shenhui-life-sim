@@ -162,6 +162,11 @@ export interface CharacterActor {
   setDuckAmount?(amount: number): void;
   /** Physical prone/crawl posture (lying flat on ground to crawl under low obstacles). */
   setProne?(active: boolean): void;
+  /** Switch into resort swimwear/wetsuit, remove headphones/street gear, and attach swim goggles. */
+  setSwimwear?(active: boolean): void;
+  /** Real procedural swimming stroke skeleton animation (overrides running clip in water). */
+  setSwimPose?(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke"): void;
+  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast"): void;
   /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
   setSlopeGrade?(slopeDeg: number): void;
   /** Align the character's pelvis/hips flush onto a bench/chair seat surface (world Y in metres). */
@@ -801,6 +806,17 @@ function createGlbActor(
   let weaponPosture: WeaponPosture = "none";
   let targetDuckAmount = 0;
   let targetProne = false;
+  let swimwearActive = false;
+  let swimPoseMode: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
+  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" = "none";
+  let sportsPhase = 0;
+  let sportsHandProp: THREE.Object3D | null = null;
+  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" = "none";
+  let swimPhase = 0;
+  let swimGogglesGroup: THREE.Group | null = null;
+  const savedSwimColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
+  const savedSwimMaps = new Map<THREE.MeshStandardMaterial, THREE.Texture | null>();
+  const savedHiddenAccessories = new Map<THREE.Object3D, boolean>();
   let currentProneBlend = 0;
   let proneCrawlPhase = 0;
   let crouchWalkBlend = 0;
@@ -905,6 +921,217 @@ function createGlbActor(
     },
     setProne(active: boolean) {
       targetProne = active;
+    },
+    setSwimPose(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke") {
+      swimPoseMode = pose;
+    },
+    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast") {
+      sportsPoseMode = pose;
+      const wantProp: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" =
+        pose === "pp_ready" || pose === "pp_swing"
+          ? "paddle"
+          : pose === "badm_ready" || pose === "badm_smash"
+            ? "racket"
+            : pose === "fishing_hold" || pose === "fishing_cast"
+              ? "rod"
+              : pose === "archery_draw"
+                ? "bow"
+                : pose === "guitar_play"
+                  ? "guitar"
+                  : pose === "hiking_pole"
+                    ? "trek_pole"
+                    : pose === "camp_roast"
+                      ? "skewer"
+                      : "none";
+      if (wantProp !== sportsHandPropKind) {
+        if (sportsHandProp) {
+          sportsHandProp.removeFromParent();
+          sportsHandProp = null;
+        }
+        sportsHandPropKind = wantProp;
+        if (wantProp !== "none") {
+          const boneName = wantProp === "bow" ? "LeftHand" : "RightHand";
+          const handBone = mixamoBone(group, boneName);
+          if (handBone) {
+            handBone.updateWorldMatrix(true, false);
+            const ws = new THREE.Vector3();
+            handBone.getWorldScale(ws);
+            const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
+            const prop = new THREE.Group();
+            if (wantProp === "paddle") {
+              // Authentic red-rubber wooden-handle ping-pong paddle
+              const handle = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.014, 0.016, 0.11, 10),
+                new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.6 }),
+              );
+              handle.position.y = 0.05;
+              const blade = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.085, 0.085, 0.014, 18),
+                new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 }),
+              );
+              blade.rotation.x = Math.PI / 2;
+              blade.position.y = 0.17;
+              prop.add(handle, blade);
+            } else if (wantProp === "racket") {
+              // Authentic badminton racket (grip + slim shaft + oval frame + strings)
+              const grip = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.014, 0.015, 0.16, 10),
+                new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.7 }),
+              );
+              grip.position.y = 0.07;
+              const shaft = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.005, 0.005, 0.28, 8),
+                new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6, roughness: 0.25 }),
+              );
+              shaft.position.y = 0.28;
+              const rim = new THREE.Mesh(
+                new THREE.TorusGeometry(0.11, 0.008, 8, 20),
+                new THREE.MeshStandardMaterial({ color: 0x10b981, metalness: 0.5, roughness: 0.25 }),
+              );
+              rim.scale.set(0.84, 1.15, 1);
+              rim.position.y = 0.53;
+              const strings = new THREE.Mesh(
+                new THREE.CircleGeometry(0.105, 16),
+                new THREE.MeshBasicMaterial({ color: 0xf8fafc, wireframe: true, transparent: true, opacity: 0.65, side: THREE.DoubleSide }),
+              );
+              strings.scale.set(0.84, 1.15, 1);
+              strings.position.y = 0.53;
+              prop.add(grip, shaft, rim, strings);
+            } else if (wantProp === "rod") {
+              // Carbon spinning fishing rod + metallic reel
+              const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.016, 0.24, 10), new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.75 }));
+              const blank = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.012, 1.65, 8), new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.4, roughness: 0.3 }));
+              blank.position.y = 0.88;
+              const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.04, 12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7, roughness: 0.25 }));
+              reel.rotation.z = Math.PI / 2;
+              reel.position.set(0, 0.14, 0.045);
+              prop.add(cork, blank, reel);
+            } else if (wantProp === "bow") {
+              // Curved recurve archery bow + taut bowstring
+              const limbs = new THREE.Mesh(
+                new THREE.TorusGeometry(0.56, 0.014, 8, 24, Math.PI * 0.82),
+                new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.45 }),
+              );
+              limbs.rotation.z = -Math.PI * 0.41;
+              limbs.position.x = -0.35;
+              const bowString = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.003, 0.003, 1.06, 6),
+                new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
+              );
+              bowString.position.x = -0.18;
+              prop.add(limbs, bowString);
+            } else if (wantProp === "guitar") {
+              // Sunburst acoustic/electric guitar
+              const body = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.18, 0.20, 0.07, 18),
+                new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.22, clearcoat: 0.85 }),
+              );
+              body.rotation.x = Math.PI / 2;
+              body.scale.set(0.86, 1.0, 1.15);
+              body.position.set(-0.14, 0.04, 0.06);
+              const hole = new THREE.Mesh(new THREE.CircleGeometry(0.055, 16), new THREE.MeshBasicMaterial({ color: 0x111827 }));
+              hole.position.set(-0.14, 0.04, 0.10);
+              const neck = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.56, 0.024), new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.55 }));
+              neck.rotation.z = 0.72;
+              neck.position.set(-0.42, 0.26, 0.06);
+              prop.add(body, hole, neck);
+            } else if (wantProp === "trek_pole") {
+              const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.014, 0.15, 8), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.6 }));
+              const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 1.12, 8), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.6, roughness: 0.3 }));
+              shaft.position.y = -0.58;
+              prop.add(handle, shaft);
+            } else {
+              // Campfire roasting skewer with golden marshmallows/BBQ
+              const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.78, 6), new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.8 }));
+              stick.position.y = 0.36;
+              const bbq = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.16, 10), new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 }));
+              bbq.position.y = 0.64;
+              prop.add(stick, bbq);
+            }
+            prop.scale.setScalar(inv);
+            prop.position.set(0, 0.04 * inv, 0.02 * inv);
+            handBone.add(prop);
+            sportsHandProp = prop;
+          }
+        }
+      }
+    },
+    setSwimwear(active: boolean) {
+      if (swimwearActive === active) return;
+      swimwearActive = active;
+      // Hide headphones, sunglasses, hats, backpacks & street accessories while swimming!
+      group.traverse((node) => {
+        if (
+          node.name === "hero-identity-props" ||
+          node.name === "hero-identity-gear" ||
+          node.name === "npc-identity-accessories"
+        ) {
+          if (active) {
+            if (!savedHiddenAccessories.has(node)) savedHiddenAccessories.set(node, node.visible);
+            node.visible = false;
+          } else if (savedHiddenAccessories.has(node)) {
+            node.visible = savedHiddenAccessories.get(node)!;
+          }
+        }
+        if (!(node instanceof THREE.Mesh)) return;
+        const meshName = (node.name || "").toLowerCase();
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        for (const m of mats) {
+          const std = m as THREE.MeshStandardMaterial;
+          if (!std || !("color" in std)) continue;
+          const matName = (std.name || "").toLowerCase();
+          const isUnifiedOutfit = matName === "outfit";
+          const isTop = !isUnifiedOutfit && (meshName.includes("top") || meshName.includes("shirt") || meshName.includes("jacket"));
+          const isBottom = meshName.includes("bottom") || meshName.includes("pants") || meshName.includes("trouser");
+          const isShoes = matName === "shoes" || meshName.includes("shoe") || meshName.includes("boot") || meshName.includes("sneaker");
+          if (!isUnifiedOutfit && !isTop && !isBottom && !isShoes) continue;
+          if (active) {
+            if (!savedSwimColors.has(std)) savedSwimColors.set(std, std.color.clone());
+            if (!savedSwimMaps.has(std)) savedSwimMaps.set(std, std.map);
+            std.map = null;
+            if (isShoes) {
+              std.color.setHex(0xd8a882); // barefoot skin tone
+              std.roughness = 0.72;
+            } else if (isUnifiedOutfit) {
+              // Sleek dark-navy neoprene triathlon wetsuit (avoids looking like a recolored polo+trousers!)
+              std.color.setHex(0x0c2d48);
+              std.roughness = 0.36;
+              std.metalness = 0.08;
+            } else if (isBottom) {
+              std.color.setHex(0x0284c7); // ocean-blue swim trunks
+            } else {
+              std.color.setHex(0xd8a882); // sunlit bare torso for separate-mesh rigs
+            }
+          } else {
+            const orig = savedSwimColors.get(std);
+            if (orig) std.color.copy(orig);
+            if (savedSwimMaps.has(std)) std.map = savedSwimMaps.get(std) ?? null;
+          }
+          std.needsUpdate = true;
+        }
+      });
+      // Attach sleek 3D swim goggles on head while swimming (hidden on land)
+      if (active) {
+        if (!swimGogglesGroup && head) {
+          swimGogglesGroup = new THREE.Group();
+          swimGogglesGroup.name = "swim-goggles-prop";
+          const lensMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.12, metalness: 0.65 });
+          const strapMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6 });
+          for (const gx of [-0.036, 0.036]) {
+            const lens = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.018), lensMat);
+            lens.position.set(gx, 0.02, 0.095);
+            swimGogglesGroup.add(lens);
+          }
+          const strap = new THREE.Mesh(new THREE.TorusGeometry(0.092, 0.008, 6, 20), strapMat);
+          strap.rotation.x = Math.PI / 2;
+          strap.position.set(0, 0.02, 0.005);
+          swimGogglesGroup.add(strap);
+          head.add(swimGogglesGroup);
+        }
+        if (swimGogglesGroup) swimGogglesGroup.visible = true;
+      } else if (swimGogglesGroup) {
+        swimGogglesGroup.visible = false;
+      }
     },
     setSlopeGrade(slopeDeg: number) {
       targetSlopeDeg = THREE.MathUtils.clamp(slopeDeg, 0, 75);
@@ -1405,6 +1632,153 @@ function createGlbActor(
       } else if (dodgeRollTimer <= 0) {
         model.rotation.x = 0;
         model.rotation.z = 0;
+      }
+      // Procedural swimming stroke skeleton animation (replaces running leg/arm clip in water!)
+      if (swimPoseMode !== "none") {
+        const strokeFreq = swimPoseMode === "freestyle" ? 5.6 : swimPoseMode === "breaststroke" ? 3.8 : swimPoseMode === "backstroke" ? 4.8 : 2.6;
+        swimPhase = (swimPhase + dt * strokeFreq) % (Math.PI * 2);
+        const s = Math.sin(swimPhase);
+        const c = Math.cos(swimPhase);
+        const lArm = mixamoBone(group, "LeftArm");
+        const rArm = mixamoBone(group, "RightArm");
+        const lFore = mixamoBone(group, "LeftForeArm");
+        const rFore = mixamoBone(group, "RightForeArm");
+        const lUpLeg = mixamoBone(group, "LeftUpLeg");
+        const rUpLeg = mixamoBone(group, "RightUpLeg");
+        const lLeg = mixamoBone(group, "LeftLeg");
+        const rLeg = mixamoBone(group, "RightLeg");
+        const neckBone = mixamoBone(group, "Neck");
+        const headBone = mixamoBone(group, "Head");
+        if (swimPoseMode === "tread") {
+          // Upright chest-deep treading water: gentle sculling arms & slow flutter kick
+          if (lArm) { lArm.rotation.x = 0.25 + s * 0.22; lArm.rotation.z = 0.55 + c * 0.18; }
+          if (rArm) { rArm.rotation.x = 0.25 - s * 0.22; rArm.rotation.z = -0.55 - c * 0.18; }
+          if (lFore) lFore.rotation.x = -0.55;
+          if (rFore) rFore.rotation.x = -0.55;
+          if (lUpLeg) lUpLeg.rotation.x = s * 0.22;
+          if (rUpLeg) rUpLeg.rotation.x = -s * 0.22;
+          if (lLeg) lLeg.rotation.x = 0.28 + Math.max(0, -s) * 0.25;
+          if (rLeg) rLeg.rotation.x = 0.28 + Math.max(0, s) * 0.25;
+        } else if (swimPoseMode === "breaststroke") {
+          // Synchronized breaststroke forward reach & wide sweep + frog kick
+          const sweep = (s + 1) * 0.5;
+          if (lArm) { lArm.rotation.x = -1.65 + sweep * 0.95; lArm.rotation.z = 0.25 + Math.max(0, c) * 0.85; }
+          if (rArm) { rArm.rotation.x = -1.65 + sweep * 0.95; rArm.rotation.z = -0.25 - Math.max(0, c) * 0.85; }
+          if (lFore) lFore.rotation.x = -0.45 - Math.max(0, c) * 0.45;
+          if (rFore) rFore.rotation.x = -0.45 - Math.max(0, c) * 0.45;
+          const frog = Math.max(0, -s);
+          if (lUpLeg) { lUpLeg.rotation.x = -0.15 - frog * 0.55; lUpLeg.rotation.z = 0.08 + frog * 0.32; }
+          if (rUpLeg) { rUpLeg.rotation.x = -0.15 - frog * 0.55; rUpLeg.rotation.z = -0.08 - frog * 0.32; }
+          if (lLeg) lLeg.rotation.x = 0.14 + frog * 0.95;
+          if (rLeg) rLeg.rotation.x = 0.14 + frog * 0.95;
+          if (neckBone) neckBone.rotation.x = -0.45;
+          if (headBone) headBone.rotation.x = -0.35;
+        } else {
+          // Freestyle & Backstroke: alternating full overhead windmill arms + straight flutter kick!
+          const dir = swimPoseMode === "backstroke" ? -1 : 1;
+          if (lArm) { lArm.rotation.x = -1.45 * dir + s * 1.18; lArm.rotation.z = 0.22 + Math.max(0, c) * 0.35; }
+          if (rArm) { rArm.rotation.x = -1.45 * dir - s * 1.18; rArm.rotation.z = -0.22 - Math.max(0, -c) * 0.35; }
+          if (lFore) lFore.rotation.x = -0.35 * dir;
+          if (rFore) rFore.rotation.x = -0.35 * dir;
+          const kick = Math.sin(swimPhase * 2.0);
+          if (lUpLeg) { lUpLeg.rotation.x = kick * 0.26; lUpLeg.rotation.z = 0.04; }
+          if (rUpLeg) { rUpLeg.rotation.x = -kick * 0.26; rUpLeg.rotation.z = -0.04; }
+          if (lLeg) lLeg.rotation.x = 0.14 + Math.max(0, -kick) * 0.18;
+          if (rLeg) rLeg.rotation.x = 0.14 + Math.max(0, kick) * 0.18;
+          if (neckBone) neckBone.rotation.x = swimPoseMode === "backstroke" ? 0.22 : -0.42;
+          if (headBone) headBone.rotation.x = swimPoseMode === "backstroke" ? 0.18 : -0.32;
+        }
+      }
+      // Procedural basketball dribbling / overhead jump-shot / slam-dunk arm pose
+      if (sportsPoseMode !== "none") {
+        sportsPhase = (sportsPhase + dt * 6.2) % (Math.PI * 2);
+        const lArm = mixamoBone(group, "LeftArm");
+        const rArm = mixamoBone(group, "RightArm");
+        const lFore = mixamoBone(group, "LeftForeArm");
+        const rFore = mixamoBone(group, "RightForeArm");
+        const neckBone = mixamoBone(group, "Neck");
+        if (sportsPoseMode === "bball_dribble") {
+          const bounce = Math.sin(sportsPhase);
+          if (rArm) { rArm.rotation.x = -0.58 + bounce * 0.24; rArm.rotation.z = -0.18; }
+          if (rFore) rFore.rotation.x = -0.72 - bounce * 0.26;
+          if (lArm) { lArm.rotation.x = -0.35; lArm.rotation.z = 0.36; }
+          if (lFore) lFore.rotation.x = -0.65;
+        } else if (sportsPoseMode === "bball_shoot") {
+          // Two-handed overhead jump-shot release with wrist follow-through
+          if (rArm) { rArm.rotation.x = -2.38; rArm.rotation.z = -0.12; }
+          if (rFore) rFore.rotation.x = -0.34;
+          if (lArm) { lArm.rotation.x = -2.18; lArm.rotation.z = 0.16; }
+          if (lFore) lFore.rotation.x = -0.46;
+          if (neckBone) neckBone.rotation.x = -0.26;
+        } else if (sportsPoseMode === "bball_dunk") {
+          // High one-handed slam-dunk extension
+          if (rArm) { rArm.rotation.x = -2.78; rArm.rotation.z = -0.08; }
+          if (rFore) rFore.rotation.x = -0.14;
+          if (lArm) { lArm.rotation.x = -0.45; lArm.rotation.z = 0.65; }
+          if (neckBone) neckBone.rotation.x = -0.30;
+        } else if (sportsPoseMode === "football_kick" || sportsPoseMode === "football_bicycle") {
+          // Real foot-kicking follow-through (right leg swings forward & up to strike the soccer ball!)
+          const rUpLeg = mixamoBone(group, "RightUpLeg");
+          const rLeg = mixamoBone(group, "RightLeg");
+          const lUpLeg = mixamoBone(group, "LeftUpLeg");
+          const isBike = sportsPoseMode === "football_bicycle";
+          if (rUpLeg) rUpLeg.rotation.x = isBike ? -1.75 : -1.18;
+          if (rLeg) rLeg.rotation.x = isBike ? 0.12 : 0.22;
+          if (lUpLeg) lUpLeg.rotation.x = isBike ? -0.35 : 0.22;
+          if (lArm) { lArm.rotation.x = -0.55; lArm.rotation.z = 0.68; }
+          if (rArm) { rArm.rotation.x = 0.48; rArm.rotation.z = -0.52; }
+        } else if (sportsPoseMode === "pp_ready") {
+          // Table-tennis ready stance: right paddle arm poised forward with gentle rhythm
+          const sway = Math.sin(sportsPhase * 0.7) * 0.14;
+          if (rArm) { rArm.rotation.x = -0.68 + sway; rArm.rotation.z = -0.28; }
+          if (rFore) rFore.rotation.x = -0.88;
+          if (lArm) { lArm.rotation.x = -0.45; lArm.rotation.z = 0.35; }
+          if (lFore) lFore.rotation.x = -0.78;
+        } else if (sportsPoseMode === "pp_swing") {
+          // Crisp forehand topspin whip swing across the body!
+          const whip = Math.sin(sportsPhase * 2.2);
+          if (rArm) { rArm.rotation.x = -1.45 - whip * 0.35; rArm.rotation.z = 0.22; }
+          if (rFore) rFore.rotation.x = -0.52;
+          if (lArm) { lArm.rotation.x = -0.35; lArm.rotation.z = 0.52; }
+        } else if (sportsPoseMode === "badm_ready") {
+          if (rArm) { rArm.rotation.x = -0.85; rArm.rotation.z = -0.32; }
+          if (rFore) rFore.rotation.x = -0.75;
+          if (lArm) { lArm.rotation.x = -0.35; lArm.rotation.z = 0.42; }
+        } else if (sportsPoseMode === "badm_smash") {
+          // Overhead badminton jump-smash follow-through
+          if (rArm) { rArm.rotation.x = -2.55; rArm.rotation.z = -0.14; }
+          if (rFore) rFore.rotation.x = -0.25;
+          if (lArm) { lArm.rotation.x = -0.45; lArm.rotation.z = 0.62; }
+          if (neckBone) neckBone.rotation.x = -0.28;
+        } else if (sportsPoseMode === "fishing_hold" || sportsPoseMode === "fishing_cast") {
+          const isCast = sportsPoseMode === "fishing_cast";
+          const bob = Math.sin(sportsPhase * 0.5) * 0.08;
+          if (rArm) { rArm.rotation.x = isCast ? -1.85 : -0.78 + bob; rArm.rotation.z = -0.12; }
+          if (rFore) rFore.rotation.x = isCast ? -0.35 : -0.58;
+          if (lArm) { lArm.rotation.x = -0.52; lArm.rotation.z = 0.28; }
+          if (lFore) lFore.rotation.x = -0.75;
+        } else if (sportsPoseMode === "archery_draw") {
+          // Left arm extended straight holding recurve bow; right arm drawn back to cheek!
+          if (lArm) { lArm.rotation.x = -1.48; lArm.rotation.z = 0.12; }
+          if (lFore) lFore.rotation.x = -0.08;
+          if (rArm) { rArm.rotation.x = -1.35; rArm.rotation.z = -0.78; }
+          if (rFore) rFore.rotation.x = -1.45;
+        } else if (sportsPoseMode === "guitar_play") {
+          // Left hand fretting guitar neck, right hand strumming rhythmically!
+          const strum = Math.sin(sportsPhase * 1.4) * 0.22;
+          if (lArm) { lArm.rotation.x = -0.72; lArm.rotation.z = 0.35; }
+          if (lFore) lFore.rotation.x = -0.95;
+          if (rArm) { rArm.rotation.x = -0.58 + strum; rArm.rotation.z = -0.22; }
+          if (rFore) rFore.rotation.x = -1.15 - strum * 0.6;
+        } else if (sportsPoseMode === "hiking_pole") {
+          const swing = Math.sin(sportsPhase * 0.85) * 0.28;
+          if (rArm) { rArm.rotation.x = -0.55 + swing; rArm.rotation.z = -0.18; }
+          if (rFore) rFore.rotation.x = -0.65;
+        } else if (sportsPoseMode === "camp_roast") {
+          const gentle = Math.sin(sportsPhase * 0.55) * 0.10;
+          if (rArm) { rArm.rotation.x = -0.88 + gentle; rArm.rotation.z = -0.14; }
+          if (rFore) rFore.rotation.x = -0.42;
+        }
       }
       if (weaponAimHoldTimer > 0) weaponAimHoldTimer = Math.max(0, weaponAimHoldTimer - dt);
       const activeMeleeOrGuard =
@@ -2018,6 +2392,7 @@ export interface CharacterController {
   syncFacing?(angleRad: number): void;
   /** True when the player is holding any WASD/arrow/joystick movement input. */
   hasMoveInput?(): boolean;
+  readMoveInput(out: { x: number; y: number }): void;
   setStance?(stance: "stand" | "crouch" | "prone"): void;
   getStance?(): "stand" | "crouch" | "prone";
   position(): Vec3Like;
@@ -2207,6 +2582,13 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
     syncFacing(angleRad: number) {
       facing = angleRad;
       opts.actor.setFacing(angleRad);
+    },
+    readMoveInput(out) {
+      out.x = opts.stick.x + Number(keys.has("d") || keys.has("arrowright")) - Number(keys.has("a") || keys.has("arrowleft"));
+      out.y = opts.stick.y + Number(keys.has("w") || keys.has("arrowup")) - Number(keys.has("s") || keys.has("arrowdown"));
+      const length = Math.max(1, Math.hypot(out.x, out.y));
+      out.x /= length;
+      out.y /= length;
     },
     hasMoveInput() {
       return (

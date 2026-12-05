@@ -434,7 +434,14 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     horizonIndices.push(i, i + horizonSize, i + 1, i + 1, i + horizonSize, i + horizonSize + 1);
   }
   horizonGeometry.setIndex(horizonIndices);
-  const horizonMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: false });
+  const horizonMaterial = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    fog: false,
+    toneMapped: false,
+    polygonOffset: true,
+    polygonOffsetFactor: 14,
+    polygonOffsetUnits: 32,
+  });
   horizonMaterial.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", `
       vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
@@ -520,11 +527,19 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       const i = cellIdx * 3;
       horizonPositions[i] = px;
       // Distant silhouettes stay behind the separately simulated street
-      // relief, and low land stays below the city datum.
-      const visibleRelief = THREE.MathUtils.smoothstep(distance, 310, 620);
-      const lowlandRelief = THREE.MathUtils.smoothstep(distance, 450, 1_250);
+      // relief and high-res SRTM mountains, and low land stays below the city datum.
+      const visibleRelief = THREE.MathUtils.smoothstep(distance, 780, 1_350);
+      const lowlandRelief = THREE.MathUtils.smoothstep(distance, 920, 1_650);
       const upland = THREE.MathUtils.smoothstep(y, 48, 160);
-      const shapedY = y * THREE.MathUtils.lerp(lowlandRelief, visibleRelief, upland) - 0.6;
+      // Suppress coarse 200m horizon mesh inside high-res SRTM mountain footprints (莲花山 / 梧桐山)
+      // so flat green 200m triangles never cut across detailed mountain peaks & valleys!
+      const dLianhua = Math.hypot((lat - 22.5535) * METERS_PER_DEGREE, (lon - 114.0585) * METERS_PER_DEGREE * 0.923);
+      const dWutong = Math.hypot((lat - 22.5762) * METERS_PER_DEGREE, (lon - 114.2138) * METERS_PER_DEGREE * 0.923);
+      const mtnMask = THREE.MathUtils.smoothstep(dLianhua, 680, 1_050) * THREE.MathUtils.smoothstep(dWutong, 1_050, 1_550);
+      // Keep the flat lowland sheet of the horizon well below the street concrete plane (-0.05m)
+      // within 650m so depth-bias can never cause a green-to-concrete pop line in front of the player!
+      const baseOffset = THREE.MathUtils.lerp(-10.0, -1.2, THREE.MathUtils.smoothstep(distance, 650, 1_150));
+      const shapedY = y * THREE.MathUtils.lerp(lowlandRelief, visibleRelief, upland) * mtnMask + baseOffset;
       horizonPositions[i + 1] = shapedY;
       horizonPositions[i + 2] = pz;
       horizonHeightBuf[cellIdx] = y;

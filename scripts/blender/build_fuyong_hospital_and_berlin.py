@@ -1,6 +1,6 @@
 """Build 1:1 Blender Draco GLB neighborhoods for Shenzhen Bao'an Fuyong (福永):
   1. sz-fuyong-hospital.glb   — 深圳市宝安区福永人民医院（德丰路81号）：10F门诊综合楼 + 7F急诊住院双翼 + 玻璃连廊 + 急诊雨棚 + 医疗红十字 + 院区围墙与花园
-  2. sz-fuyong-berlin-apt.glb — 福永柏林公寓所在小区（政丰北路73号 · 白石厦社区）：8F柏林公寓主楼 + 柏林雅居1~5栋完整小区轮廓 + 底商街铺 + 中心绿地与北门岗亭
+  2. sz-fuyong-berlin-apt.glb — 福永柏林公寓所在小区（政丰北路73号 · 白石厦社区）：柏林公寓主楼及周边估算街区模型
 
 Follows the 4-Draw-Call 60-120 FPS Watertight Solid Neighborhood Template (SKILL.md §5):
   - Exact 4 materials per GLB (Mat_Opaque_VC, Mat_Reflective_VC, Mat_ShopGlow, Mat_SignGold)
@@ -244,7 +244,7 @@ def build_fuyong_hospital():
 
 
 def build_fuyong_berlin_apt():
-    """Build 福永柏林公寓所在小区（政丰北路73号 · 白石厦社区）1:1 residential estate."""
+    """Build 福永柏林公寓所在小区（政丰北路73号 · 白石厦社区）street scene with approximate surrounding buildings."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mats = [
         make_vc_mat("Mat_Opaque_VC", metallic=0.0, roughness=0.56),
@@ -259,18 +259,25 @@ def build_fuyong_berlin_apt():
     # 1. Estate courtyard base & central pocket garden
     add_solid_box(bm, col, -46, 46, -38, 38, 0.0, 0.14, 3)
     add_solid_box(bm, col, -16, 16, -12, 12, 0.14, 0.26, 12)
-    add_solid_box(bm, col, -4, 4, -4, 4, 0.26, 0.42, 1)
+    # Paved courtyard paths connect the open gate to both residential rows.
+    add_solid_box(bm, col, -3.2, 3.2, -38, 18.0, 0.14, 0.275, 3)
+    add_solid_box(bm, col, -25.8, 25.8, -2.2, 2.2, 0.14, 0.275, 3)
+    for side in (-1, 1):
+        for offset in (-8.0, 7.0):
+            left, right = sorted((side * 11.0, side * 15.2))
+            add_solid_box(bm, col, left, right, offset - 1.2, offset + 1.2, 0.26, 0.48, 3)
+            add_solid_box(bm, col, left + 0.16, right - 0.16, offset - 1.04, offset + 1.04, 0.48, 0.51, 12)
 
     # 2. 6 Watertight Solid Residential Buildings in courtyard layout:
     #    - 柏林公寓主楼 (south-west frontage facing 政丰北路, 8F)
-    #    - 柏林雅居 1栋 ~ 5栋 (6~8F surrounding the courtyard)
+    #    - Unlabelled surrounding housing (approximate layouts)
     buildings = [
         ("柏林公寓",     -28, -4, -33, -17, 8, 1, 9),
-        ("柏林雅居 1栋",   6, 30, -33, -17, 7, 2, 8),
-        ("柏林雅居 2栋", -42, -26, -10, 14, 7, 1, 10),
-        ("柏林雅居 3栋",  26, 42, -10, 14, 7, 1, 8),
-        ("柏林雅居 4栋", -30, -4,  18, 33, 8, 2, 10),
-        ("柏林雅居 5栋",   6, 32,  18, 33, 6, 1, 9),
+        (None,   6, 30, -33, -17, 7, 2, 8),
+        (None, -42, -26, -10, 14, 7, 1, 10),
+        (None,  26, 42, -10, 14, 7, 1, 8),
+        (None, -30, -4,  18, 33, 8, 2, 10),
+        (None,   6, 32,  18, 33, 6, 1, 9),
     ]
 
     for bname, x0, x1, y0, y1, levels, wall_pal, sign_pal in buildings:
@@ -316,10 +323,8 @@ def build_fuyong_berlin_apt():
 
         # Outward non-mirrored 3D rooftop & entrance signage
         if bname == "柏林公寓":
-            add_3d_sign(bm, col, "福永 · 柏林公寓", mx, y0 - 0.25, tot_h + 1.2, 0.0, -1.0, 2.0, font_obj)
+            add_3d_sign(bm, col, "柏林公寓", mx, y0 - 0.25, tot_h + 1.2, 0.0, -1.0, 2.0, font_obj)
             add_3d_sign(bm, col, "柏林公寓", mx, y0 - 0.46, gf_h - 0.65, 0.0, -1.0, 0.92, font_obj)
-        else:
-            add_3d_sign(bm, col, bname, mx, y0 - 0.20, tot_h + 1.18, 0.0, -1.0, 1.45, font_obj)
 
     # 3. Solid Estate Perimeter Wall (0.56m thick) + Main Gate & Guardhouse facing 政丰北路 (-Y)
     add_solid_box(bm, col, -46, -5.5, -38, -37.44, 0.0, 2.0, 1)
@@ -332,7 +337,6 @@ def build_fuyong_berlin_apt():
     add_solid_box(bm, col, 5.2, 6.2, -38.3, -37.1, 0.0, 4.9, 0)
     add_solid_box(bm, col, -6.5, 6.5, -38.5, -36.9, 4.6, 5.8, 9)
     add_solid_box(bm, col, 6.4, 9.2, -37.2, -34.6, 0.0, 2.8, 11)
-    add_3d_sign(bm, col, "柏林公寓小区", 0.0, -38.62, 4.82, 0.0, -1.0, 0.92, font_obj)
 
     finalize_and_export("sz-fuyong-berlin-apt", bm, mats)
 

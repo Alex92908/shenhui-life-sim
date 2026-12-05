@@ -107,7 +107,8 @@ export interface World2Scene {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
-  update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs?: number, indoors?: boolean, moving?: boolean): void;
+  isHighRefresh(): boolean;
+  update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs?: number, indoors?: boolean, moving?: boolean, aircraftDistance?: number, allowWarmup?: boolean): void;
   /** Upload one mesh material to a tiny offscreen target per frame, then expose the model. */
   warmObject(object: THREE.Object3D, onReady: () => void, priority?: boolean): void;
   /** Upload a large layer's textures in small batches before making it visible. */
@@ -143,8 +144,10 @@ export interface World2Scene {
   setPhotoLook(mode: "scene" | "selfie" | null): void;
   addCameraShake?(trauma: number, pitchKick?: number): void;
   setAimZoom?(active: boolean): void;
+  setRideCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setYaw(yaw: number, snap?: boolean): void;
+  getYaw?(): number;
   /** GTA 6 / Sleeping Dogs gentle auto-follow camera: softly aligns behind moving character when not manually orbiting. */
   nudgeYawToward?(targetYaw: number, dt: number, rate?: number): void;
   /** Rapier broadphase query for the third-person camera spring arm. */
@@ -168,14 +171,17 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     powerPreference: "high-performance",
     logarithmicDepthBuffer: false,
   });
-  // Keep crisp native >= 1.0x sharpness at all times (never blur down to 0.65x!).
+  // Keep default pixel ratio capped at 1.0 (<=1.65M px) so Retina / 4K displays stay locked at 100–120 FPS
+  // instead of burning 2x fragment-shader fillrate at 1.35x; Ultra mode still enables full native Retina DPR.
   const deviceRatio = window.devicePixelRatio || 1;
-  const PR_LADDER = [1.0, 1.15, 1.35].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, compactViewport ? 1.15 : 1.35)));
-  const maxRenderPixels = compactViewport ? 1_600_000 : 2_600_000;
+  const PR_LADDER = [0.75, 0.85, 1.0].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, 1.0)));
+  const maxRenderPixels = compactViewport ? 1_250_000 : 1_650_000;
   let prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
   while (prIndex > 0 && container.clientWidth * container.clientHeight * PR_LADDER[prIndex]! ** 2 > maxRenderPixels) prIndex--;
   let prCheckFrames = 0;
   let prCooldown = 0;
+  let highRefreshSamples = 0;
+  let highRefresh = false;
   let lastShadowAt = -Infinity;
   let lastShadowX = Infinity;
   let lastShadowZ = Infinity;
@@ -660,8 +666,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     metalness: 0,
     envMapIntensity: 0.14,
     polygonOffset: true,
-    polygonOffsetFactor: 10,
-    polygonOffsetUnits: 24,
+    polygonOffsetFactor: 4,
+    polygonOffsetUnits: 8,
   });
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundW, groundD, 24, 24), groundMaterial);
   ground.rotation.x = -Math.PI / 2;
@@ -794,6 +800,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // follow distance, while the existing drag gesture continues to orbit.
   let streetCameraDistance = STREET_CAM_DIST;
   let streamer: ChunkStreamer | null = null;
+  let rideCamera: { view: THREE.Vector3; target: THREE.Vector3 } | null = null;
   let passengerCamera: { view: THREE.Vector3; target: THREE.Vector3 } | null = null;
   let disposed = false;
   const frameMs: number[] = []; // ring buffer of recent frame times (ms)
@@ -1096,7 +1103,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     renderer,
     scene,
     camera,
-    update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs = dt * 1000, indoors = false, moving = false): void {
+    isHighRefresh: () => highRefresh,
+    update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs = dt * 1000, indoors = false, moving = false, aircraftDistance?: number, allowWarmup = true): void {
       if (disposed) return;
       const clampedDt = Math.min(0.1, Math.max(0.001, dt));
       const updateStart = performance.now();
@@ -1106,21 +1114,30 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       // the actual frame interval, including stalls longer than 50 ms.
       frameMs.push(Math.max(0.001, frameIntervalMs));
       if (frameMs.length > 120) frameMs.shift();
-      // adaptive resolution: every ~1.5 s look at the recent frame time and
-      // step the render scale down when frames run long, up when there is headroom
+      // Odd multiples of an 8.33 ms refresh also identify 120 Hz when
+      // a dense scene skips enough refreshes that it rarely draws on the first one.
+      if (!highRefresh) {
+        const refreshes = Math.round(frameIntervalMs * 120 / 1000);
+        const on120HzCadence = refreshes >= 1 && refreshes <= 5 && refreshes % 2 === 1 &&
+          Math.abs(frameIntervalMs - refreshes * 1000 / 120) < 0.65;
+        if (on120HzCadence) highRefresh = ++highRefreshSamples >= 12;
+      }
       if (prCooldown > 0) prCooldown--;
-      if (!consoleUltraMode && ++prCheckFrames >= 48 && frameMs.length >= 36 && prCooldown === 0) {
+      if (!consoleUltraMode && ++prCheckFrames >= 72 && frameMs.length >= 48 && prCooldown === 0) {
         prCheckFrames = 0;
         const recent = frameMs.slice(-48).sort((a, b) => a - b);
         const p50 = recent[Math.floor(recent.length * 0.50)]!;
         const p75 = recent[Math.floor(recent.length * 0.75)]!;
         const larger = PR_LADDER[prIndex + 1] ?? 0;
         const canIncrease = larger > 0 && container.clientWidth * container.clientHeight * larger ** 2 < maxRenderPixels;
-        const next = p75 > 26.0 ? Math.max(0, prIndex - 2)
-          : p75 > 16.8 ? Math.max(0, prIndex - 1)
-          : p50 < 9.5 && p75 < 11.5 && canIncrease ? prIndex + 1 : prIndex;
+        const downThreshold = highRefresh ? 11.5 : 24;
+        const severeThreshold = highRefresh ? 20 : 36;
+        const canRecoverQuality = highRefresh ? p50 < 8.7 && p75 < 9.4 : p50 < 10.5 && p75 < 13;
+        const next = p75 > severeThreshold ? Math.max(0, prIndex - 2)
+          : p75 > downThreshold ? Math.max(0, prIndex - 1)
+          : canRecoverQuality && canIncrease ? prIndex + 1 : prIndex;
         if (next !== prIndex && next >= 0 && next < PR_LADDER.length) {
-          prCooldown = next < prIndex ? 60 : 240;
+          prCooldown = next < prIndex ? 180 : 360;
           prIndex = next;
           renderer.setPixelRatio(PR_LADDER[prIndex]!);
           renderer.setSize(container.clientWidth, container.clientHeight);
@@ -1197,9 +1214,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       moonDisc.scale.setScalar(mode === "map" ? 10 : 1);
       moonDisc.position.set(skyCenterX, 0, skyCenterZ).addScaledVector(moonDir, celestialDist);
       moonDisc.lookAt(skyCenterX, 0, skyCenterZ);
-      if (passengerCamera) {
-        camera.position.lerp(passengerCamera.view, 1 - Math.exp(-clampedDt * 12));
-        camera.lookAt(passengerCamera.target);
+      const mountedCamera = passengerCamera ?? (mode === "street" ? rideCamera : null);
+      if (mountedCamera) {
+        camera.position.lerp(mountedCamera.view, 1 - Math.exp(-clampedDt * 12));
+        camera.lookAt(mountedCamera.target);
       } else if (photoLook && mode === "street") {
         // Physics focus is the capsule centre, 0.9 m above the feet. Eyes sit on the 1.76 m body.
         const eye = fy - 0.9 + 1.55;
@@ -1236,7 +1254,19 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         camera.position.set(focus.x + Math.sin(mapAzimuth) * horizontal, h * Math.cos(mapTilt), focus.z + Math.cos(mapAzimuth) * horizontal);
         camera.lookAt(focus.x, 0, focus.z);
       } else {
-        const distance = indoors ? Math.min(streetCameraDistance, 4.5) : streetCameraDistance;
+        const distance = indoors ? Math.min(streetCameraDistance, 4.5) : aircraftDistance ?? streetCameraDistance;
+        // Dynamically widen camera.near & ground base separation during high-altitude flight
+        // so grazing-angle coastal water vs ground planes NEVER Z-fight on a 24-bit depth buffer!
+        const highFlight = !indoors && (aircraftDistance !== undefined || fy > 22);
+        const desiredNear = highFlight ? 2.5 : 0.28;
+        if (Math.abs(camera.near - desiredNear) > 0.05) {
+          camera.near = desiredNear;
+          camera.updateProjectionMatrix();
+        }
+        const desiredGroundY = highFlight ? -0.85 : -0.05;
+        if (Math.abs(ground.position.y - desiredGroundY) > 0.01) {
+          ground.position.y = desiredGroundY;
+        }
         if (cameraRecoilPitch > 0.0005) {
           cameraRecoilPitch *= Math.exp(-11 * Math.min(0.05, dt));
         } else {
@@ -1253,13 +1283,22 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           Math.max(fy + STREET_CAM_HEIGHT_FLOOR, fy + (indoors ? 0.2 : 1.5) + Math.sin(pitch) * distance),
           focus.z + Math.cos(yaw) * cameraHorizontal,
         );
-        const rayLength = camTarget.distanceTo(lookTarget);
-        cameraRayDirection.subVectors(camTarget, lookTarget).normalize();
-        let centerObstructed = false;
+        if (!smoothLookReady || snapStreetCamera) {
+          smoothLookTarget.copy(lookTarget);
+          smoothLookReady = true;
+        } else {
+          // Lock horizontal X/Z directly to the already fixed-step-interpolated focus
+          // while smoothing vertical bumps.
+          const vRate = 1 - Math.exp(-clampedDt * 14);
+          smoothLookTarget.x = lookTarget.x;
+          smoothLookTarget.y += (lookTarget.y - smoothLookTarget.y) * vRate;
+          smoothLookTarget.z = lookTarget.z;
+        }
+        const rayLength = camTarget.distanceTo(smoothLookTarget);
+        cameraRayDirection.subVectors(camTarget, smoothLookTarget).normalize();
         if (buildingRaycast) {
           const rayStart = performance.now();
-          let hit = buildingRaycast(lookTarget, cameraRayDirection, rayLength);
-          centerObstructed = hit !== null && Number.isFinite(hit) && hit < rayLength;
+          let hit = buildingRaycast(smoothLookTarget, cameraRayDirection, rayLength);
           // Multi-ray frustum whisker check (±0.50m horizontal & ±0.28m vertical)
           // wider than the near-plane frustum corners (near=0.28m) so the camera can NEVER
           // peek inside a building wall even when rubbing against a narrow alley facade!
@@ -1271,7 +1310,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
             [0, 0.28, 0],
             [0, -0.24, 0],
           ] as const) {
-            const whiskerOrigin = new THREE.Vector3(lookTarget.x + ox, lookTarget.y + oy, lookTarget.z + oz);
+            const whiskerOrigin = new THREE.Vector3(smoothLookTarget.x + ox, smoothLookTarget.y + oy, smoothLookTarget.z + oz);
             const wHit = buildingRaycast(whiskerOrigin, cameraRayDirection, rayLength);
             if (wHit !== null && Number.isFinite(wHit) && (hit === null || wHit < hit)) {
               hit = wHit;
@@ -1283,36 +1322,36 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         const hitDistance = cachedBuildingHit;
         const obstruction = hitDistance !== null && Number.isFinite(hitDistance) && hitDistance < rayLength;
         const desiredDist = obstruction ? Math.max(0.18, hitDistance - 0.64) : rayLength;
-        // Snap immediately only on direct center-ray wall hit; smoothly ease side-whisker grazes
-        // so driving past staggered narrow-alley corners NEVER causes jarring camera zoom-jerks!
-        if (snapStreetCamera || (centerObstructed && desiredDist < smoothCamDist)) {
+        // Apply the nearest camera obstruction this frame and ease out after it clears.
+        if (snapStreetCamera || desiredDist < smoothCamDist) {
           smoothCamDist = desiredDist;
-        } else if (desiredDist < smoothCamDist) {
-          smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * 24));
         } else {
           smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * 6.5));
         }
-        if (!smoothLookReady || snapStreetCamera) {
-          smoothLookTarget.copy(lookTarget);
-          smoothLookReady = true;
-        } else {
-          // Lock horizontal X/Z directly to the already fixed-step-interpolated focus
-          // so high-speed Shift boost/sprint NEVER suffers dt-variance lag jitter;
-          // smooth only vertical Y bumps and wall pull-in distance (smoothCamDist).
-          const vRate = 1 - Math.exp(-clampedDt * 14);
-          smoothLookTarget.x = lookTarget.x;
-          smoothLookTarget.y += (lookTarget.y - smoothLookTarget.y) * vRate;
-          smoothLookTarget.z = lookTarget.z;
-        }
         camTarget.copy(smoothLookTarget).addScaledVector(cameraRayDirection, smoothCamDist);
+        if (!indoors) {
+          // Keep the street camera & its near-plane frustum strictly above the SRTM mountain
+          // hillside at the camera's own XZ so orbiting uphill never clips under single-sided terrain!
+          const r = 0.65;
+          const terrainAtCam = Math.max(
+            api.groundHeightAt(camTarget.x, camTarget.z),
+            api.groundHeightAt(camTarget.x + r, camTarget.z),
+            api.groundHeightAt(camTarget.x - r, camTarget.z),
+            api.groundHeightAt(camTarget.x, camTarget.z + r),
+            api.groundHeightAt(camTarget.x, camTarget.z - r),
+          );
+          if (camTarget.y < terrainAtCam + 0.75) {
+            camTarget.y = terrainAtCam + 0.75;
+          }
+        }
         camera.position.copy(camTarget);
         snapStreetCamera = false;
         camera.lookAt(smoothLookTarget);
-        // Refresh the directional shadow box only when the player moves >= 75m (moving) / 42m (idle)
-        // or on long sun-angle drift (18s idle, 10s moving) so running/driving stays locked at 75-120 FPS!
-        const shadowStepM = moving ? 75 : 42;
+        // Refresh the directional shadow box only when the player moves >= 135m (moving) / 48m (idle)
+        // or on long sun-angle drift (18s idle, 16s moving) so high-speed driving stays locked at 90-120 FPS!
+        const shadowStepM = moving ? 135 : 48;
         const shadowMoved = Math.hypot(focus.x - lastShadowX, focus.z - lastShadowZ) >= shadowStepM;
-        const shadowIntervalMs = moving ? 10000 : 18000;
+        const shadowIntervalMs = moving ? 16000 : 18000;
         const shadowDue = lastShadowAt === 0 || performance.now() - lastShadowAt >= shadowIntervalMs;
         if (shadowMoved || shadowDue) {
           const activeLightDir = sunDisc.visible ? sunDir : moonDir;
@@ -1342,9 +1381,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       // Non-blocking frame-budget throttle (never freezes warmupQueue onReady callbacks!):
       // During camera orbit or movement, only compile when frame time < 13ms (or gentle 1-per-10-frames fallback).
       const busy = moving || isOrbitingNow;
-      const needsFrameTime = frameIntervalMs >= (busy ? 13 : 18);
-      const fallbackMod = busy ? 10 : 5;
-      const warmup = !needsFrameTime || ++warmupFrames % fallbackMod === 0 ? warmupQueue.shift() : undefined;
+      const needsFrameTime = frameIntervalMs >= (highRefresh ? 9.5 : busy ? 10.5 : 16);
+      const fallbackMod = busy ? 16 : 6;
+      const canWarmup = allowWarmup && !renderer.shadowMap.needsUpdate;
+      const warmup = canWarmup && (!needsFrameTime || ++warmupFrames % fallbackMod === 0)
+        ? warmupQueue.shift() : undefined;
       if (warmup) {
         const warmStart = performance.now();
         if (warmup.kind === "batch") {
@@ -1544,7 +1585,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         comp.setSize(container.clientWidth, container.clientHeight);
         if (bloomPass) bloomPass.strength = bloomStrength;
       } else {
-        prIndex = Math.min(2, PR_LADDER.length - 1);
+        prIndex = PR_LADDER.length - 1;
+        while (prIndex > 1 && container.clientWidth * container.clientHeight * PR_LADDER[prIndex]! ** 2 > maxRenderPixels) prIndex--;
         renderer.setPixelRatio(PR_LADDER[prIndex]!);
         renderer.setSize(container.clientWidth, container.clientHeight);
         renderer.toneMappingExposure = 1.18;
@@ -1624,6 +1666,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     setAimZoom(active: boolean): void {
       aimZoomActive = active;
     },
+    setRideCamera(pose): void {
+      if (pose && !rideCamera && !passengerCamera && mode === "street") camera.position.copy(pose.view);
+      if (!pose && rideCamera) snapStreetCamera = true;
+      rideCamera = pose;
+    },
     setPassengerCamera(pose): void {
       if (pose && !passengerCamera) camera.position.copy(pose.view);
       passengerCamera = pose;
@@ -1631,6 +1678,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     setYaw(y: number, snap = false): void {
       yaw = y;
       if (snap) snapStreetCamera = true;
+    },
+    getYaw(): number {
+      return yaw;
     },
     nudgeYawToward(targetYaw: number, dt: number, rate = 1.65): void {
       if (mode !== "street" || photoLook || passengerCamera || aimZoomActive) return;

@@ -51,4 +51,32 @@ assert.ok(p.z < 0.85 && p.y > 4.9, `walk across the modeled staircase into the o
 bridges.dispose();
 player.dispose?.();
 world.dispose();
+
+// Regression: bent steep footbridge staircase (Hong Kong Hoi Wang Rd r627699906 pattern)
+// must be smoothly climbable all the way around the bend onto the 5.3 m upper deck.
+const bentMain = way("bent-main", "footway", [[-24, 0], [0, 0], [20, 0]], "yes", 1);
+const bentStair = way("bent-stair", "footway", [[0, 0], [1.64, -3.25], [8.61, -2.03]], "yes", 1);
+const bentStreet = way("bent-street", "primary", [[-14, -50], [-14, 50]], null, 0);
+const bentWorld = await createPhysicsWorld();
+bentWorld.world.createCollider(bentWorld.rapier.ColliderDesc.cuboid(50, 0.5, 50).setTranslation(0, -0.5, 0));
+const bentScene = new THREE.Scene();
+const bentBridges = createElevatedRoads(bentScene, bentWorld, [bentMain, bentStair, bentStreet]);
+for (let i = 0; i < 6; i++) bentBridges.update(4, -2, true);
+const bentPlayer = createPlayerCapsule(bentWorld, 9.2, -2.03, 0);
+for (let i = 0; i < 30; i++) bentWorld.step(1 / 60);
+for (const goal of [[1.64, -3.25], [0, 0]] as const) {
+  for (let i = 0; i < 300; i++) {
+    const pos = bentPlayer.position();
+    const dx = goal[0] - pos.x, dz = goal[1] - pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.45) break;
+    bentPlayer.move(dx / dist, dz / dist, 2.8);
+    bentWorld.step(1 / 60);
+  }
+}
+const bentTop = bentPlayer.position();
+assert.ok(bentTop.y > 5.8 && Math.hypot(bentTop.x, bentTop.z) < 0.8, `climb bent steep staircase onto upper deck (${JSON.stringify(bentTop)})`);
+bentBridges.dispose();
+bentPlayer.dispose?.();
+bentWorld.dispose();
 console.log("PASS shared-node stair access, clear railing opening and physical ascent");

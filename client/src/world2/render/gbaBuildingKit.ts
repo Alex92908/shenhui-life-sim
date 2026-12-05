@@ -1,3 +1,5 @@
+import huaqiaoFacadePilot from "../data/huaqiaoFacadePilot.json";
+import huaqiaoMappedBuildings from "../data/huaqiaoMappedBuildings.json";
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import { buildingDisplayName, type SliceBuilding, type SliceCity } from "../cityData";
@@ -182,7 +184,14 @@ for (const lm of GBA_ICONIC_PACK70_SITES) {
   else bespokeGrid.set(k, [entry]);
 }
 
+const huaqiaoStreetBuildingIds = new Set([...huaqiaoMappedBuildings.map(({ id }) => id), ...Object.keys(huaqiaoFacadePilot)]);
+
+export function isHuaqiaoStreetBuilding(building: SliceBuilding): boolean {
+  return huaqiaoStreetBuildingIds.has(building.id);
+}
+
 export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
+  if (isHuaqiaoStreetBuilding(b)) return false;
   const name = b.name ?? "";
   if (
     b.id === "b268336867" ||
@@ -240,7 +249,7 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
     cx /= b.footprint.length;
     cz /= b.footprint.length;
     if (Math.abs(cx - 2722.4) < 74 && Math.abs(cz - 208.3) < 74) return true;
-    // Exclude generic modular buildings across ALL 4 rows of 华侨新村 (西堤一~四巷 + 1栋~13栋 up to 码头路, replaced by 96 bespoke Blender 3D buildings!)
+    // Exclude generic modular buildings across ALL 4 rows of 华侨新村 (西堤一至三巷 + 1栋~13栋 up to 码头路, replaced by 96 bespoke Blender 3D buildings!)
     const ds = (cx - -8313.83) * -0.58034 + (cz - -2750.73) * 0.81437;
     const dt = (cx - -8313.83) * -0.81437 + (cz - -2750.73) * -0.58034;
     if (ds >= -118 && ds <= 440 && dt >= 3 && dt <= 118.0) return true;
@@ -273,6 +282,7 @@ const SHOP_SIGN_ARCHETYPES = new Set<GbaKitArchetype>([
  * by one of the 16 Blender photorealistic GBA modular archetypes via GPU InstancedMesh.
  */
 export function classifyBuildingForKit(b: SliceBuilding): KitPlacement | null {
+  if (isHuaqiaoStreetBuilding(b)) return null;
   if (b.enterable) return null;
   if (b.footprint.length < 3 || b.footprint.length > 14) return null;
   if (isAncestralHallBuilding(b)) return null;

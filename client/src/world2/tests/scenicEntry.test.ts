@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import zlib from "node:zlib";
 import * as THREE from "three";
-import { createScenicAttractionsSystem, type ScenicEntryPhase } from "../render/scenicAttractions";
+import { latLonToEnu } from "../cityData";
+import { isCoastalWater, type CoastData } from "../render/mappedCoast";
+import { buildSafeCruiseRoute, createScenicAttractionsSystem, type ScenicEntryPhase } from "../render/scenicAttractions";
 
 Object.defineProperty(globalThis, "document", {
   value: { createElement: () => ({ getContext: () => null }) },
@@ -123,6 +127,27 @@ try {
     const exit = system.stopRide();
     assert.ok(exit);
     assert.ok(Math.hypot(exit.x - start.x, exit.z - start.z) < 10);
+  }
+
+  // Cruise ship routes must stay strictly in open water (never sail onto Shenzhen Bay Park grass or shore!)
+  const bayCoast = JSON.parse(
+    zlib.gunzipSync(fs.readFileSync("client/public/world2/cities/bay-coast.json.gz")).toString("utf8"),
+  ) as CoastData;
+  const gbaOrigin = { lat: 22.54875, lon: 113.9515 };
+  const isWater = (x: number, z: number) => isCoastalWater(bayCoast, x, z);
+  for (const [label, lat, lon] of [
+    ["Shenzhen Bay", 22.5210, 113.9510],
+    ["Victoria Harbour", 22.2930, 114.1720],
+  ] as const) {
+    const [ox, oz] = latLonToEnu(lat, lon, gbaOrigin);
+    const route = buildSafeCruiseRoute({ x: ox, z: oz }, 0.08, isWater);
+    for (let i = 0; i < 72; i++) {
+      const p = route.getPointAt(i / 72);
+      assert.equal(isWater(p.x, p.z), true, `${label} cruise point #${i} (${p.x.toFixed(1)}, ${p.z.toFixed(1)}) must be in water`);
+      for (const [dx, dz] of [[30, 0], [-30, 0], [0, 30], [0, -30]] as const) {
+        assert.equal(isWater(p.x + dx, p.z + dz), true, `${label} cruise hull clearance at #${i} must stay off shore`);
+      }
+    }
   }
 } finally {
   system.dispose();

@@ -23,6 +23,7 @@ export interface World2Save {
   shopSales: number;
   x?: number;
   z?: number;
+  yaw?: number;
   timeOfDay?: number;
   gameDay?: number;
   petBonds?: Record<string, number>;
@@ -55,7 +56,7 @@ export function loadWorld2Save(): World2Save {
     if (!value || typeof value !== "object") return freshSave();
     const v = value as Partial<World2Save>;
     if (v.version !== 1 || !Number.isFinite(v.money) || !Number.isFinite(v.shopTill) || !Number.isFinite(v.shopSales)) return freshSave();
-    const hasPosition = Number.isFinite(v.x) && Number.isFinite(v.z) && Math.abs(v.x!) <= 120_000 && Math.abs(v.z!) <= 120_000;
+    const hasPosition = Number.isFinite(v.x) && Number.isFinite(v.z) && Math.abs(v.x!) <= 250_000 && Math.abs(v.z!) <= 250_000;
     return {
       version: 1,
       ...(v.city === "sz" || v.city === "hk" || v.city === "hz" ? { city: v.city } : {}),
@@ -64,6 +65,7 @@ export function loadWorld2Save(): World2Save {
       shopTill: Math.max(0, Math.floor(v.shopTill!)),
       shopSales: Math.max(0, Math.floor(v.shopSales!)),
       ...(hasPosition ? { x: v.x!, z: v.z! } : {}),
+      ...(Number.isFinite(v.yaw) ? { yaw: v.yaw! } : {}),
       ...(Number.isFinite(v.timeOfDay) ? { timeOfDay: ((v.timeOfDay! % 24) + 24) % 24 } : {}),
       ...(Number.isFinite(v.gameDay) && v.gameDay! >= 1 ? { gameDay: Math.floor(v.gameDay!) } : {}),
       ...(v.petBonds && typeof v.petBonds === "object" ? { petBonds: cleanBonds(v.petBonds) } : {}),

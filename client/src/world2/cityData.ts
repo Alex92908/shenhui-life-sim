@@ -185,6 +185,12 @@ function withStreetGateOpenings(city: SliceCity): SliceCity {
         run.push([b[0] - dx * end / length, b[1] - dz * end / length]);
         if (end) run = [];
       }
+      // Preserve identity when adjoining tiles do not change the openings.
+      if (line.runs?.length === runs.length && runs.every((next, i) => {
+        const previous = line.runs![i]!;
+        return next.length === previous.length &&
+          next.every(([x, z], j) => x === previous[j]![0] && z === previous[j]![1]);
+      })) return line;
       return { ...line, runs };
     }),
   };
@@ -398,7 +404,7 @@ export function mergeFullCityTiles(base: SliceCity, tiles: readonly SliceCity[])
     const identity = ringKey(ring);
     if (!seen.has(identity)) { seen.add(identity); walkable.push(ring); }
   }
-  return {
+  return withStreetGateOpenings({
     ...base,
     bbox,
     buildings: mergeById<SliceBuilding>("buildings"),
@@ -413,7 +419,7 @@ export function mergeFullCityTiles(base: SliceCity, tiles: readonly SliceCity[])
     underground: mergeById<SliceUndergroundFeature>("underground"),
     walkable,
     source: `${base.source}; ${tiles.map((tile) => tile.source).join("; ")}`,
-  };
+  });
 }
 
 /** Download the baked Shenzhen walk mesh only when Shenzhen is selected. */

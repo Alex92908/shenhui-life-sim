@@ -716,30 +716,111 @@ export function createStreetscape(
         ownedMaterials.add(lineMat);
         root.add(new THREE.LineSegments(lineGeo, lineMat));
         if (area.sport === "soccer") {
+          const goalPostMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.35, roughness: 0.28 });
+          const goalNetMat = new THREE.MeshBasicMaterial({
+            color: 0xf8fafc,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.65,
+            side: THREE.DoubleSide,
+          });
+          ownedMaterials.add(goalPostMat);
+          ownedMaterials.add(goalNetMat);
           for (const end of [-1, 1]) {
-            const goalCenter = frame.point(end * (frame.length / 2 - 0.45), 0, 0);
-            const goalWidth = Math.min(3.0, frame.width * 0.28);
-            for (const across of [-goalWidth / 2, goalWidth / 2]) {
-              const postAt = frame.point(end * (frame.length / 2 - 0.45), across, 1.0);
-              addMesh(slimPole, concreteMat, postAt, frame.yaw).scale.y = 2.0;
+            const goalWidth = Math.min(5.2, Math.max(3.2, frame.width * 0.32));
+            const goalH = 2.35;
+            const goalDepth = 1.65;
+            const goalGroup = new THREE.Group();
+            goalGroup.name = "park-soccer-goal";
+            const mouthCenter = frame.point(end * (frame.length / 2 - 0.45), 0, 0);
+            goalGroup.position.copy(mouthCenter);
+            goalGroup.rotation.y = frame.yaw + (end > 0 ? Math.PI : 0);
+            goalGroup.userData.goalPos = { x: mouthCenter.x, y: mouthCenter.y, z: mouthCenter.z };
+            const postGeo = new THREE.CylinderGeometry(0.055, 0.055, goalH, 10);
+            const barGeo = new THREE.CylinderGeometry(0.055, 0.055, goalWidth, 10);
+            const backNetGeo = new THREE.PlaneGeometry(goalWidth, goalH, 12, 6);
+            const topNetGeo = new THREE.PlaneGeometry(goalWidth, goalDepth, 12, 4);
+            const sideNetGeo = new THREE.PlaneGeometry(goalDepth, goalH, 4, 6);
+            for (const g of [postGeo, barGeo, backNetGeo, topNetGeo, sideNetGeo]) ownedGeometries.add(g);
+            for (const sx of [-goalWidth / 2, goalWidth / 2]) {
+              const post = new THREE.Mesh(postGeo, goalPostMat);
+              post.position.set(sx, goalH / 2, 0);
+              const rearBar = new THREE.Mesh(postGeo, goalPostMat);
+              rearBar.position.set(sx, goalH / 2, -goalDepth);
+              const sideNet = new THREE.Mesh(sideNetGeo, goalNetMat);
+              sideNet.rotation.y = Math.PI / 2;
+              sideNet.position.set(sx, goalH / 2, -goalDepth / 2);
+              goalGroup.add(post, rearBar, sideNet);
             }
-            const bar = addMesh(box, concreteMat, goalCenter, frame.yaw);
-            bar.scale.set(goalWidth, 0.07, 0.07);
+            const crossbar = new THREE.Mesh(barGeo, goalPostMat);
+            crossbar.rotation.z = Math.PI / 2;
+            crossbar.position.set(0, goalH, 0);
+            const backNet = new THREE.Mesh(backNetGeo, goalNetMat);
+            backNet.position.set(0, goalH / 2, -goalDepth);
+            const topNet = new THREE.Mesh(topNetGeo, goalNetMat);
+            topNet.rotation.x = Math.PI / 2;
+            topNet.position.set(0, goalH, -goalDepth / 2);
+            goalGroup.add(crossbar, backNet, topNet);
+            root.add(goalGroup);
           }
         } else if (area.sport === "basketball") {
+          const glassMat = new THREE.MeshStandardMaterial({
+            color: 0xe0f2fe,
+            transparent: true,
+            opacity: 0.42,
+            roughness: 0.12,
+            metalness: 0.25,
+          });
+          const padMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.55 });
+          const rimMat = new THREE.MeshStandardMaterial({ color: 0xf97316, metalness: 0.55, roughness: 0.3 });
+          const netMat = new THREE.MeshBasicMaterial({
+            color: 0xf8fafc,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.78,
+          });
+          const squareMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+          for (const m of [glassMat, padMat, rimMat, netMat, squareMat]) ownedMaterials.add(m);
+          const hoopGeometry = new THREE.TorusGeometry(0.24, 0.022, 8, 22);
+          const netGeometry = new THREE.CylinderGeometry(0.23, 0.14, 0.44, 12, 4, true);
+          ownedGeometries.add(hoopGeometry);
+          ownedGeometries.add(netGeometry);
           for (const end of [-1, 1]) {
-            const basket = frame.point(end * (frame.length / 2 - 1.0), 0, 3.0);
-            const support = addMesh(slimPole, lampMat, frame.point(end * (frame.length / 2 - 0.5), 0, 1.55), frame.yaw);
-            support.scale.y = 3.1;
-            const board = addMesh(box, concreteMat, basket, frame.yaw);
-            board.scale.set(1.72, 1.02, 0.09);
-            const hoopGeometry = new THREE.TorusGeometry(0.22, 0.025, 6, 18);
-            ownedGeometries.add(hoopGeometry);
-            const hoop = new THREE.Mesh(hoopGeometry, flowerMat);
+            const hoopGroup = new THREE.Group();
+            hoopGroup.name = "park-bball-hoop";
+            const rimWorld = frame.point(end * (frame.length / 2 - 1.55), 0, 3.05);
+            hoopGroup.userData.rimPos = { x: rimWorld.x, y: rimWorld.y, z: rimWorld.z };
+            // Padded stanchion post + angled extension arm
+            const postBase = frame.point(end * (frame.length / 2 - 0.55), 0, 1.55);
+            const support = addMesh(slimPole, lampMat, postBase, frame.yaw);
+            support.scale.set(1.6, 3.15, 1.6);
+            const pad = addMesh(box, padMat, frame.point(end * (frame.length / 2 - 0.55), 0, 0.95), frame.yaw);
+            pad.scale.set(0.26, 1.85, 0.26);
+            const boom = addMesh(box, lampMat, frame.point(end * (frame.length / 2 - 0.90), 0, 3.10), frame.yaw);
+            boom.scale.set(0.14, 0.14, 0.76);
+            // Tempered glass backboard + crisp white shooter's border
+            const boardPos = frame.point(end * (frame.length / 2 - 1.18), 0, 3.32);
+            const board = new THREE.Mesh(box, glassMat);
+            board.position.copy(boardPos);
+            board.rotation.y = frame.yaw;
+            board.scale.set(1.82, 1.08, 0.06);
+            const frameTop = new THREE.Mesh(box, squareMat);
+            frameTop.position.copy(boardPos).add(new THREE.Vector3(0, 0.53, 0));
+            frameTop.rotation.y = frame.yaw;
+            frameTop.scale.set(1.84, 0.04, 0.07);
+            const frameBot = new THREE.Mesh(box, squareMat);
+            frameBot.position.copy(boardPos).add(new THREE.Vector3(0, -0.53, 0));
+            frameBot.rotation.y = frame.yaw;
+            frameBot.scale.set(1.84, 0.04, 0.07);
+            // Breakaway orange rim + tapered woven nylon net
+            const hoop = new THREE.Mesh(hoopGeometry, rimMat);
             hoop.rotation.x = Math.PI / 2;
             hoop.rotation.y = frame.yaw;
-            hoop.position.copy(frame.point(end * (frame.length / 2 - 1.7), 0, 2.86));
-            root.add(hoop);
+            hoop.position.copy(rimWorld);
+            const net = new THREE.Mesh(netGeometry, netMat);
+            net.position.set(rimWorld.x, rimWorld.y - 0.22, rimWorld.z);
+            hoopGroup.add(board, frameTop, frameBot, hoop, net);
+            root.add(hoopGroup);
           }
         }
       }
@@ -819,7 +900,7 @@ export function createStreetscape(
       shelter.rotation.y = yaw;
       shelter.traverse((object) => {
         const mesh = object as THREE.Mesh;
-        if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
+        if (mesh.isMesh) { mesh.castShadow = false; mesh.receiveShadow = false; }
       });
       chunkFor(x, z).add(shelter);
     }).catch((error: unknown) => console.warn("[world2] bus shelter GLB unavailable", error));

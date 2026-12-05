@@ -299,7 +299,7 @@ export interface ChunkStreamer {
   setSimpleVisible?(visible: boolean): void;
   setMode(mode: "street" | "map"): void;
   /** Street-mode sync at the focus; also runs the frame budget. */
-  update(focus: { x: number; z: number }): void;
+  update(focus: { x: number; z: number }, workBudgetMs?: number): number;
   /** Build one chunk synchronously now (first paint must never be empty). */
   buildNow(key: string): boolean;
   /** Unload + re-sync the given chunks (city data changed under them). */
@@ -747,13 +747,13 @@ export function createChunkStreamer(
       if (m === "map") loadAll();
       else syncStreet(lastFocus.x, lastFocus.z);
     },
-    update(focus: { x: number; z: number }): void {
-      if (disposed || !active) return;
+    update(focus: { x: number; z: number }, workBudgetMs = frameBudgetMs): number {
+      if (disposed || !active) return 0;
       lastFocus = focus;
       if (mode === "street" && (Math.floor(focus.x / CHUNK) !== streetCellX || Math.floor(focus.z / CHUNK) !== streetCellZ)) {
         syncStreet(focus.x, focus.z);
       }
-      processQueue(frameBudgetMs);
+      return processQueue(Math.min(frameBudgetMs, workBudgetMs));
     },
     buildNow,
     visitVisibleChunks(visit): void {

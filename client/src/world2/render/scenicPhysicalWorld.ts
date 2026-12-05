@@ -593,41 +593,148 @@ export function createScenicPhysicalWorldSystem(
   waveStrip.position.set(0, 0.05, -12.5);
   beachGroup.add(waveStrip);
 
-  // 3 Colorful Beach Parasols + Sculpted Sunbathing Loungers (沙滩躺椅) + Glowing BBQ Embers
-  const parasolColors = [0xf97316, 0x06b6d4, 0xfacc15];
-  const towelColors = [0xf43f5e, 0x38bdf8, 0xfbbf24];
-  const poleGeo = new THREE.CylinderGeometry(0.06, 0.06, 2.7, 10);
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.55, roughness: 0.35 });
-  const canopyGeo = new THREE.ConeGeometry(1.9, 0.75, 12);
-  const loungerFrameMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35, metalness: 0.25 });
+  // Luxury Resort Parasol & Teak Sun Lounger builders (shared by Beach Boardwalk & Infinity Pool)
+  const teakMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.68, metalness: 0.05 });
+  const stoneBaseMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.85, metalness: 0.12 });
+  const linenMat = new THREE.MeshStandardMaterial({ color: 0xf8f6f0, roughness: 0.82 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.32, metalness: 0.78 });
+  const makeParasolTexture = (accentHex: string): THREE.CanvasTexture | null => {
+    if (typeof document === "undefined") return null;
+    const c = document.createElement("canvas");
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    const panels = 8;
+    const pw = c.width / panels;
+    for (let p = 0; p < panels; p++) {
+      ctx.fillStyle = p % 2 === 0 ? accentHex : "#faf7f0";
+      ctx.fillRect(p * pw, 0, pw + 1, c.height);
+      ctx.strokeStyle = "rgba(15,23,42,0.18)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(p * pw, 0, pw, c.height);
+    }
+    // Decorative resort trim band near scalloped valance edge
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(0, c.height - 26, c.width, 10);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    return tex;
+  };
+  // Smooth domed resort umbrella profile (LatheGeometry with scalloped valance drop)
+  const domePts = [
+    new THREE.Vector2(0.0, 0.68),
+    new THREE.Vector2(0.45, 0.64),
+    new THREE.Vector2(1.05, 0.52),
+    new THREE.Vector2(1.58, 0.34),
+    new THREE.Vector2(1.96, 0.12),
+    new THREE.Vector2(2.04, 0.0),
+    new THREE.Vector2(2.02, -0.18), // hanging valance fringe
+  ];
+  const domeCanopyGeo = new THREE.LatheGeometry(domePts, 32);
+  const createResortParasol = (accentHex: string, fallbackHex: number) => {
+    const g = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.40, 0.12, 20), stoneBaseMat);
+    base.position.y = 0.06;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 2.75, 14), teakMat);
+    pole.position.y = 1.42;
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), brassMat);
+    finial.position.y = 3.16;
+    const tex = makeParasolTexture(accentHex);
+    const canopy = new THREE.Mesh(
+      domeCanopyGeo,
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        color: tex ? 0xffffff : fallbackHex,
+        roughness: 0.62,
+        side: THREE.DoubleSide,
+      }),
+    );
+    canopy.position.y = 2.46;
+    // 8 underside wooden umbrella ribs radiating from brass runner hub
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 12), brassMat);
+    hub.position.y = 2.36;
+    for (let r = 0; r < 8; r++) {
+      const ang = (r * Math.PI * 2) / 8;
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 1.95, 6), teakMat);
+      rib.position.set(Math.cos(ang) * 0.96, 2.58, Math.sin(ang) * 0.96);
+      rib.rotation.z = Math.PI / 2 - 0.14;
+      rib.rotation.y = -ang;
+      g.add(rib);
+    }
+    g.add(base, pole, hub, canopy, finial);
+    return { group: g, canopy };
+  };
+  const createResortSunLounger = (towelHex: number) => {
+    const lounger = new THREE.Group();
+    // Teak slatted frame + 4 tapered legs
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.08, 2.04), teakMat);
+    frame.position.set(0, 0.30, 0);
+    lounger.add(frame);
+    for (const [lx, lz] of [[-0.36, -0.84], [0.36, -0.84], [-0.36, 0.84], [0.36, 0.84]] as const) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.022, 0.30, 10), teakMat);
+      leg.position.set(lx, 0.15, lz);
+      lounger.add(leg);
+    }
+    // Reclining teak backrest frame + brass support arms
+    const backFrame = new THREE.Mesh(new THREE.BoxGeometry(0.80, 0.06, 0.78), teakMat);
+    backFrame.position.set(0, 0.56, 0.82);
+    backFrame.rotation.x = 0.62;
+    for (const bx of [-0.34, 0.34]) {
+      const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.42, 8), brassMat);
+      brace.position.set(bx, 0.44, 0.92);
+      brace.rotation.x = -0.45;
+      lounger.add(brace);
+    }
+    // Plush tufted ivory linen mattress (seat + angled backrest cushion)
+    const seatPad = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.09, 1.32), linenMat);
+    seatPad.position.set(0, 0.38, -0.32);
+    const backPad = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.09, 0.74), linenMat);
+    backPad.position.set(0, 0.60, 0.78);
+    backPad.rotation.x = 0.62;
+    // Cylindrical resort neck bolster pillow
+    const pillow = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.075, 0.46, 8, 12),
+      new THREE.MeshStandardMaterial({ color: towelHex, roughness: 0.78 }),
+    );
+    pillow.rotation.z = Math.PI / 2;
+    pillow.position.set(0, 0.72, 0.89);
+    // Folded resort beach towel draped across foot of lounger
+    const towel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.78, 0.035, 0.54),
+      new THREE.MeshStandardMaterial({ color: towelHex, roughness: 0.88 }),
+    );
+    towel.position.set(0, 0.44, -0.58);
+    // Small round teak cocktail side table + tropical drink glass
+    const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.035, 18), teakMat);
+    tableTop.position.set(0.68, 0.44, 0.28);
+    const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.44, 10), teakMat);
+    tableLeg.position.set(0.68, 0.22, 0.28);
+    const glass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.035, 0.14, 12),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.12, transparent: true, opacity: 0.78 }),
+    );
+    glass.position.set(0.66, 0.53, 0.26);
+    lounger.add(backFrame, seatPad, backPad, pillow, towel, tableTop, tableLeg, glass);
+    return lounger;
+  };
+
+  // 3 Resort Beach Parasols + Teak Sunbathing Loungers + Glowing BBQ Embers
+  const parasolHexStrings = ["#ea580c", "#0284c7", "#d97706"];
+  const parasolColors = [0xea580c, 0x0284c7, 0xd97706];
+  const towelColors = [0xf43f5e, 0x0ea5e9, 0xf59e0b];
   const parasols: THREE.Mesh[] = [];
   for (let i = 0; i < 3; i++) {
     const px = -7.5 + i * 7.5;
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(px, 1.4, -1.8);
-    beachGroup.add(pole);
-    const canopy = new THREE.Mesh(
-      canopyGeo,
-      new THREE.MeshStandardMaterial({ color: parasolColors[i]!, roughness: 0.55 }),
-    );
-    canopy.position.set(px, 2.8, -1.8);
-    beachGroup.add(canopy);
+    const { group: parasolG, canopy } = createResortParasol(parasolHexStrings[i]!, parasolColors[i]!);
+    parasolG.position.set(px, 0.06, -1.8);
+    beachGroup.add(parasolG);
     parasols.push(canopy);
 
-    // Sculpted white resort sun lounger beside each parasol
-    const lounger = new THREE.Group();
-    lounger.position.set(px + 1.35, 0.06, -1.5);
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.14, 2.05), loungerFrameMat);
-    bed.position.set(0, 0.32, 0);
-    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 0.78), loungerFrameMat);
-    backrest.position.set(0, 0.56, 0.84);
-    backrest.rotation.x = 0.58;
-    const towel = new THREE.Mesh(
-      new THREE.BoxGeometry(0.76, 0.05, 1.65),
-      new THREE.MeshStandardMaterial({ color: towelColors[i]!, roughness: 0.85 }),
-    );
-    towel.position.set(0, 0.41, -0.05);
-    lounger.add(bed, backrest, towel);
+    const lounger = createResortSunLounger(towelColors[i]!);
+    lounger.position.set(px + 1.45, 0.06, -1.5);
     beachGroup.add(lounger);
   }
   // Glowing BBQ grill & ember core
@@ -1192,29 +1299,16 @@ export function createScenicPhysicalWorldSystem(
     block.position.set(-10.1, 0.33, bz);
     poolGroup.add(block);
   }
-  // 4 Poolside Resort Sun Loungers + Turquoise/Coral Towels + Parasols along south deck
+  // 4 Poolside Luxury Teak Sun Loungers + Scalloped Resort Parasols along south deck
   for (let i = 0; i < 4; i++) {
     const lx = -7.5 + i * 5.0;
-    const lounger = new THREE.Group();
+    const lounger = createResortSunLounger(i % 2 === 0 ? 0x0ea5e9 : 0xf43f5e);
     lounger.position.set(lx, 0.08, 5.4);
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.14, 2.05), loungerFrameMat);
-    bed.position.set(0, 0.32, 0);
-    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.12, 0.78), loungerFrameMat);
-    backrest.position.set(0, 0.56, 0.84);
-    backrest.rotation.x = 0.58;
-    const towel = new THREE.Mesh(
-      new THREE.BoxGeometry(0.76, 0.05, 1.65),
-      new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0x38bdf8 : 0xfb7185, roughness: 0.85 }),
-    );
-    towel.position.set(0, 0.41, -0.05);
-    lounger.add(bed, backrest, towel);
     poolGroup.add(lounger);
     if (i % 2 === 0) {
-      const pPole = new THREE.Mesh(poleGeo, poleMat);
-      pPole.position.set(lx + 1.5, 1.4, 5.4);
-      const pCanopy = new THREE.Mesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 }));
-      pCanopy.position.set(lx + 1.5, 2.8, 5.4);
-      poolGroup.add(pPole, pCanopy);
+      const { group: parasolG } = createResortParasol("#0f4c81", 0x0f4c81);
+      parasolG.position.set(lx + 1.65, 0.08, 5.4);
+      poolGroup.add(parasolG);
     }
   }
 

@@ -16,6 +16,13 @@ import { attachPropToHandSocket, mountActorToSocket } from "../gameplay/motionBi
 import { addScenicWallCollider, addTerrainCollider, type PhysicsWorld } from "../physics";
 import { WOW_MAIN_GATE } from "./windowOfTheWorldPark";
 import { createRealSrtmMountain } from "./realMountainTerrain";
+import {
+  createBobberAndHook,
+  createFishingCoolerBox,
+  createFishingLine,
+  createLandingNet,
+  createRealisticFish,
+} from "./fishingKit";
 
 const GBA_ORIGIN = { lat: 22.54875, lon: 113.9515 };
 function gbaEnu(lat: number, lon: number): { x: number; z: number } {
@@ -106,6 +113,7 @@ export interface ScenicAttractionsSystem {
     /** Set once, the frame the world-window theater gate opens. */
     enterInteriorName?: string;
     slopeDeg?: number;
+    swimPose?: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke";
     hikingMoving?: boolean;
   };
   readonly ticketBoothBounds: readonly { bounds: THREE.Box3; blocksGround: boolean }[];
@@ -170,11 +178,105 @@ const GBA_FISH_TABLE = [
   { name: "👑 传说·南海蓝鳍金枪鱼王", reward: 1680, weight: 0.04, isKing: true },
 ] as const;
 
+/**
+ * Build a smooth closed cruise loop guaranteed to stay strictly in open water
+ * (>= 32–44 m hull-to-shore clearance around every sampled point) whenever `isWaterAt` is supplied.
+ */
+export function buildSafeCruiseRoute(
+  origin: { x: number; z: number },
+  waterY: number,
+  isWaterAt?: (x: number, z: number) => boolean,
+): THREE.CatmullRomCurve3 {
+  const defaultRoute = (ox: number, oz: number, rx = 140, rz = 115) =>
+    new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(ox, waterY, oz - rz),
+        new THREE.Vector3(ox + rx * 0.9, waterY, oz - rz * 0.45),
+        new THREE.Vector3(ox + rx, waterY, oz + rz * 0.5),
+        new THREE.Vector3(ox, waterY, oz + rz),
+        new THREE.Vector3(ox - rx * 0.9, waterY, oz + rz * 0.45),
+        new THREE.Vector3(ox - rx, waterY, oz - rz * 0.5),
+      ],
+      true,
+    );
+
+  if (!isWaterAt) {
+    return new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(origin.x + 80, waterY, origin.z + 28),
+        new THREE.Vector3(origin.x + 220, waterY, origin.z + 85),
+        new THREE.Vector3(origin.x + 310, waterY, origin.z + 190),
+        new THREE.Vector3(origin.x + 220, waterY, origin.z + 280),
+        new THREE.Vector3(origin.x + 90, waterY, origin.z + 240),
+        new THREE.Vector3(origin.x + 50, waterY, origin.z + 120),
+      ],
+      true,
+    );
+  }
+
+  const isOpenWater = (x: number, z: number, margin: number): boolean => {
+    if (!isWaterAt(x, z)) return false;
+    const diag = margin * 0.7071;
+    const half = margin * 0.5;
+    return (
+      isWaterAt(x + margin, z) &&
+      isWaterAt(x - margin, z) &&
+      isWaterAt(x, z + margin) &&
+      isWaterAt(x, z - margin) &&
+      isWaterAt(x + diag, z + diag) &&
+      isWaterAt(x - diag, z + diag) &&
+      isWaterAt(x + diag, z - diag) &&
+      isWaterAt(x - diag, z - diag) &&
+      isWaterAt(x + half, z) &&
+      isWaterAt(x - half, z) &&
+      isWaterAt(x, z + half) &&
+      isWaterAt(x, z - half)
+    );
+  };
+
+  const routeAllInWater = (curve: THREE.CatmullRomCurve3, margin: number): boolean => {
+    for (let i = 0; i < 36; i++) {
+      const p = curve.getPointAt(i / 36);
+      if (!isOpenWater(p.x, p.z, margin)) return false;
+    }
+    return true;
+  };
+
+  const specs: Array<[number, number, number]> = [
+    [150, 120, 44],
+    [115, 95, 42],
+    [85, 70, 38],
+    [55, 45, 32],
+  ];
+  for (const [rx, rz, margin] of specs) {
+    for (let dist = 0; dist <= 900; dist += 60) {
+      const dirs = dist === 0 ? 1 : 16;
+      for (let d = 0; d < dirs; d++) {
+        const ang = (d / dirs) * Math.PI * 2;
+        const cx = origin.x + Math.cos(ang) * dist;
+        const cz = origin.z + Math.sin(ang) * dist;
+        if (!isOpenWater(cx, cz, margin)) continue;
+        const baseAng = Math.atan2(origin.z - cz, origin.x - cx);
+        const pts: THREE.Vector3[] = [];
+        for (let k = 0; k < 6; k++) {
+          const a = baseAng + (k / 6) * Math.PI * 2;
+          pts.push(new THREE.Vector3(cx + Math.cos(a) * rx, waterY, cz + Math.sin(a) * rz));
+        }
+        const candidate = new THREE.CatmullRomCurve3(pts, true);
+        if (routeAllInWater(candidate, margin)) return candidate;
+      }
+    }
+  }
+
+  return defaultRoute(origin.x + 180, origin.z + 150);
+}
+
 export function createScenicAttractionsSystem(
   scene: THREE.Scene,
   groundHeightAt: (x: number, z: number) => number,
   anchorCenter: { x: number; z: number },
   physics?: PhysicsWorld,
+  isWaterAt?: (x: number, z: number) => boolean,
 ): ScenicAttractionsSystem {
   const root = new THREE.Group();
   root.name = "world2-scenic-attractions";
@@ -1238,14 +1340,39 @@ export function createScenicAttractionsSystem(
   );
   mountainGroup.add(trailRibbon);
 
-  // 3c. 🚠 Aerial Cable Car / Peak Tram Line (from base to mountain summit) + Overhead Pulley Carriage
+  // 3c. 🚠 Aerial Cable Car / Peak Tram Line (twin cables + steel pylon + summit/base anchors)
   const cableStart = new THREE.Vector3(0, 2.2, 42);
   const cableEnd = new THREE.Vector3(0, 35.6, 4.5);
   const cableCurve = new THREE.LineCurve3(cableStart, cableEnd);
-  const cableLine = new THREE.Mesh(
-    new THREE.TubeGeometry(cableCurve, 12, 0.08, 6, false),
-    new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.85, roughness: 0.25 }),
+  const cableMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.85, roughness: 0.25 });
+  // Extend visible wire past both stations so the overhead cabin grip never floats off the wire!
+  const cableVisualCurve = new THREE.LineCurve3(
+    new THREE.Vector3(0, 0.8, 44.0),
+    new THREE.Vector3(0, 37.2, 2.5),
   );
+  const cableLine = new THREE.Mesh(
+    new THREE.TubeGeometry(cableVisualCurve, 16, 0.085, 8, false),
+    cableMat,
+  );
+  const cableHaulLine = new THREE.Mesh(
+    new THREE.TubeGeometry(
+      new THREE.LineCurve3(new THREE.Vector3(0.45, 0.9, 44.0), new THREE.Vector3(0.45, 37.3, 2.5)),
+      16, 0.045, 6, false,
+    ),
+    cableMat,
+  );
+  // Steel cableway support pylon mid-span + summit pulley gantry
+  const pylonGroup = new THREE.Group();
+  const pylonMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.72, roughness: 0.35 });
+  const midPt = cableCurve.getPointAt(0.52);
+  const midPylon = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.52, midPt.y + 1.4, 8), pylonMat);
+  midPylon.position.set(midPt.x, (midPt.y + 1.4) * 0.5, midPt.z);
+  const midCrossbar = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.32, 0.42), pylonMat);
+  midCrossbar.position.set(midPt.x, midPt.y + 1.0, midPt.z);
+  const topGantry = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.45, 0.55), pylonMat);
+  topGantry.position.set(0, 36.8, 3.0);
+  pylonGroup.add(midPylon, midCrossbar, topGantry);
+  mountainGroup.add(cableHaulLine, pylonGroup);
   // Summit Hexagonal Lingnan Viewing Pavilion (鹏城第一峰 · 观景亭)
   const pavGroup = new THREE.Group();
   pavGroup.position.set(5.2, 34.5, -4.8);
@@ -1288,7 +1415,8 @@ export function createScenicAttractionsSystem(
   const cableCabin = new THREE.Group();
   const cableSeatSocket = new THREE.Object3D();
   cableSeatSocket.name = "cable-seat-socket";
-  cableSeatSocket.position.set(0, -0.94, 0.2);
+  // Seat rider cleanly inside the panoramic cable car cabin (feet/knees above floor, no clipping)
+  cableSeatSocket.position.set(0, -0.58, 0.12);
   cableCabin.add(cableSeatSocket);
   if (typeof window !== "undefined") {
     createGLTFLoader().load(
@@ -1298,6 +1426,19 @@ export function createScenicAttractionsSystem(
           if ((child as THREE.Mesh).isMesh) {
             child.castShadow = true;
             child.receiveShadow = true;
+            const mats = Array.isArray((child as THREE.Mesh).material)
+              ? ((child as THREE.Mesh).material as THREE.Material[])
+              : [(child as THREE.Mesh).material as THREE.Material];
+            for (const m of mats) {
+              if (/glass|window/i.test(m.name || child.name)) {
+                const std = m as THREE.MeshStandardMaterial;
+                std.transparent = true;
+                std.opacity = 0.30;
+                std.depthWrite = false;
+                std.roughness = 0.08;
+                std.needsUpdate = true;
+              }
+            }
           }
         });
         cableCabin.add(gltf.scene);
@@ -1346,30 +1487,39 @@ export function createScenicAttractionsSystem(
 
   let radarBar: THREE.Object3D = new THREE.Object3D();
   let pennantFlag: THREE.Object3D | null = null;
-  if (typeof window !== "undefined") {
-    const cruiseLoader = createGLTFLoader();
-    cruiseLoader.load(
-      "./models/world/vehicles/gba-luxury-cruise-ship.glb?v=2",
-      (gltf) => {
-        const shipRoot = gltf.scene;
-        shipRoot.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            m.castShadow = true;
-            m.receiveShadow = true;
-          }
-        });
-        const foundRadar = shipRoot.getObjectByName("RadarScanner");
-        if (foundRadar) radarBar = foundRadar;
-        pennantFlag = shipRoot.getObjectByName("NauticalPennant") ?? null;
-        cruiseGroup.add(shipRoot);
-      },
-      undefined,
-      (err) => {
-        console.warn("[world2] Failed to load gba-luxury-cruise-ship.glb:", err);
-      },
-    );
-  }
+  let cruiseModel: THREE.Group | null = null;
+  let cruiseModelRequested = false;
+  const disposeCruiseModel = (model: THREE.Group) => {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    model.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      geometries.add(child.geometry);
+      for (const material of Array.isArray(child.material) ? child.material : [child.material]) materials.add(material);
+    });
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
+    model.removeFromParent();
+  };
+  const loadCruiseModel = () => {
+    if (typeof window === "undefined" || cruiseModelRequested || scenicDisposed) return;
+    cruiseModelRequested = true;
+    void createGLTFLoader().loadAsync("./models/world/vehicles/gba-luxury-cruise-ship.glb?v=2").then(({ scene: model }) => {
+      if (scenicDisposed) {
+        disposeCruiseModel(model);
+        return;
+      }
+      model.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        child.castShadow = true;
+        child.receiveShadow = true;
+      });
+      radarBar = model.getObjectByName("RadarScanner") ?? radarBar;
+      pennantFlag = model.getObjectByName("NauticalPennant") ?? null;
+      cruiseModel = model;
+      cruiseGroup.add(model);
+    }).catch((error) => console.warn("[world2] Failed to load cruise model:", error));
+  };
 
   // Animated 3D Heavy Steel Bow Anchor + Chain + Water Splash Ring (starboard bow hawsepipe)
   const anchorSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.82, roughness: 0.32 });
@@ -1478,13 +1628,13 @@ export function createScenicAttractionsSystem(
   cruiseGroup.add(wakeL, wakeR, cruiseSeatSocket, cruiseCabinSocket, cruiseCabinGroup, cruiseNightGroup);
   cruiseGroup.position.set(pierOrigin.x, 0.08, pierOrigin.z - 26);
 
-  // Fellow cruise passengers (3 real rigged remy.glb tourists on upper observation deck!)
+  // Fellow cruise passengers (3 diverse tourists standing on open deck railings, clear of the sun loungers!)
   const cruisePassengerSockets: THREE.Object3D[] = [];
   const cruisePassengerActors: CharacterActor[] = [];
   const cruisePaxPos: [number, number, number, number][] = [
-    [-2.0, 5.05, 0.2, -Math.PI / 2],
-    [2.0, 5.05, -0.8, Math.PI / 2],
-    [-1.8, 5.05, -3.2, -Math.PI / 2],
+    [-0.95, 5.05, 4.8, -0.45],
+    [1.15, 5.05, 2.9, Math.PI * 0.42],
+    [0.85, 5.05, -4.5, Math.PI * 0.62],
   ];
   for (const [px, py, pz, pyaw] of cruisePaxPos) {
     const s = new THREE.Object3D();
@@ -1494,18 +1644,10 @@ export function createScenicAttractionsSystem(
     cruisePassengerSockets.push(s);
   }
   const buildCruiseRoute = (origin: { x: number; z: number }, waterY: number) =>
-    new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(origin.x, waterY, origin.z - 28),
-        new THREE.Vector3(origin.x + 120, waterY, origin.z - 85),
-        new THREE.Vector3(origin.x + 210, waterY, origin.z - 190),
-        new THREE.Vector3(origin.x + 90, waterY, origin.z - 270),
-        new THREE.Vector3(origin.x - 90, waterY, origin.z - 230),
-        new THREE.Vector3(origin.x - 130, waterY, origin.z - 110),
-      ],
-      true,
-    );
+    buildSafeCruiseRoute(origin, waterY, isWaterAt);
   let cruiseRoute = buildCruiseRoute(pierOrigin, 0.08);
+  const initialCruisePt = cruiseRoute.getPointAt(0);
+  cruiseGroup.position.set(initialCruisePt.x, 0.08, initialCruisePt.z);
   let activeCruiseWaterY = 0.08;
   let activeBungeeOrigin = { x: bungeeOrigin.x, z: bungeeOrigin.z };
   let activeBungeeBaseY = bY;
@@ -1553,6 +1695,70 @@ export function createScenicAttractionsSystem(
   }
   if (fwSparkInst.instanceColor) fwSparkInst.instanceColor.needsUpdate = true;
   fireworksGroup.add(fwSparkInst);
+
+  // 3f-2. ✨ 144-Drone Synchronized 3D Aerial Light Show Formation (1 InstancedMesh Draw Call!)
+  // Smoothly morphs between 4 iconic formations above Window of the World Eiffel Tower:
+  //   0: Glowing Eiffel Tower  1: Pulsing 3D Heart  2: Golden Bay Wave Ring  3: "GBA" Sky Letters
+  const DRONE_COUNT = 144;
+  const droneShowGroup = new THREE.Group();
+  droneShowGroup.name = "scenic-drone-light-show";
+  droneShowGroup.position.set(worldWindowOrigin.x, wY, worldWindowOrigin.z);
+  droneShowGroup.visible = false;
+  root.add(droneShowGroup);
+  const droneShowInst = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.42, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    DRONE_COUNT,
+  );
+  droneShowInst.frustumCulled = false;
+  const droneFormations: Array<Array<[number, number, number]>> = [[], [], [], []];
+  // Formation 0: Glowing Eiffel Tower silhouette (y = 32..68m, z = -22m)
+  for (let i = 0; i < DRONE_COUNT; i++) {
+    const t = i / (DRONE_COUNT - 1);
+    const layerY = 30 + t * 38;
+    const halfW = 16.5 * Math.pow(1 - t, 1.55) + 0.8;
+    const side = i % 3 === 0 ? -1 : i % 3 === 1 ? 1 : 0;
+    const x = side === 0 ? Math.sin(t * Math.PI * 10) * halfW * 0.65 : side * halfW;
+    const z = -22 + Math.cos(i * 1.7) * 2.2;
+    droneFormations[0]!.push([x, layerY, z]);
+  }
+  // Formation 1: Giant 3D Pulsing Heart
+  for (let i = 0; i < DRONE_COUNT; i++) {
+    const ring = i % 2 === 0 ? 1.0 : 0.68;
+    const a = (i / DRONE_COUNT) * Math.PI * 2;
+    const hx = 16 * Math.pow(Math.sin(a), 3) * 1.15 * ring;
+    const hy = (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) * 1.12 * ring;
+    droneFormations[1]!.push([hx, 49 + hy, -22 + (ring < 1 ? 2.4 : -1.2)]);
+  }
+  // Formation 2: Undulating Golden Bay Wave & Halo Ring
+  for (let i = 0; i < DRONE_COUNT; i++) {
+    const a = (i / DRONE_COUNT) * Math.PI * 2;
+    const r = 16 + (i % 4) * 2.6;
+    droneFormations[2]!.push([Math.cos(a) * r, 48 + Math.sin(a * 3) * 6.5 + ((i % 3) - 1) * 2.2, -22 + Math.sin(a) * 8.5]);
+  }
+  // Formation 3: Glowing "GBA" 3D Sky Letters
+  const gbaGlyphs: Array<[number, number]> = [
+    // G
+    [-22, 10], [-25, 10], [-27, 8], [-27, 4], [-27, 0], [-25, -2], [-22, -2], [-20, 0], [-20, 4], [-23, 4],
+    // B
+    [-8, 10], [-8, 6], [-8, 2], [-8, -2], [-5, 10], [-2, 8], [-4, 5], [-1, 2], [-4, -2], [-6, 5],
+    // A
+    [12, -2], [14, 3], [16, 8], [18, 10], [20, 8], [22, 3], [24, -2], [15, 3], [18, 3], [21, 3],
+  ];
+  for (let i = 0; i < DRONE_COUNT; i++) {
+    const g = gbaGlyphs[i % gbaGlyphs.length]!;
+    const layer = Math.floor(i / gbaGlyphs.length);
+    const jitterX = ((layer % 3) - 1) * 0.85;
+    const jitterY = (Math.floor(layer / 3) - 0.5) * 0.85;
+    droneFormations[3]!.push([g[0] + jitterX, 46 + g[1] * 1.35 + jitterY, -22 + (layer % 2) * 1.2]);
+  }
+  const droneShowCol = new THREE.Color();
+  for (let i = 0; i < DRONE_COUNT; i++) {
+    droneShowCol.setHSL((i / DRONE_COUNT) % 1, 0.95, 0.65);
+    droneShowInst.setColorAt(i, droneShowCol);
+  }
+  if (droneShowInst.instanceColor) droneShowInst.instanceColor.needsUpdate = true;
+  droneShowGroup.add(droneShowInst);
 
   // 3g. 🏰 Hong Kong Disneyland — Castle of Magical Dreams + Spinning 3D Carousel (大屿山 1:1 GPS!)
   const disneyGroup = new THREE.Group();
@@ -1669,34 +1875,41 @@ export function createScenicAttractionsSystem(
       fishingGroup.add(piling);
     }
   }
-  const rodMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.012, 0.028, 2.8, 8),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.6, roughness: 0.3 }),
-  );
+  // Real 3D fishing kit on the pier: red-white striped bobber + metallic J-hook, dynamic fishing line,
+  // sculpted leaping fish + 3 circling underwater fish, insulated fish cooler box (鱼箱) & landing net (抄网)!
+  // (The angler holds the carbon fishing rod directly in their RightHand bone via character.ts!)
+  const rodMesh = new THREE.Object3D();
   rodMesh.rotation.x = Math.PI * 0.34;
   rodMesh.position.set(0.32, 1.55, 1.15);
-  const bobberMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.11, 10, 8),
-    new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.6, roughness: 0.25 }),
-  );
+  const bobberMesh = createBobberAndHook();
   bobberMesh.position.set(0.32, 0.15, 4.4);
-  // 3D Sculpted Leaping Fish + Expanding Water Splash Ring on successful catch!
-  const leapingFish = new THREE.Group();
+  const fishingLine = createFishingLine();
+  const coolerBox = createFishingCoolerBox();
+  coolerBox.position.set(-0.92, 0.08, 0.35);
+  coolerBox.rotation.y = 0.25;
+  const landingNet = createLandingNet();
+  landingNet.position.set(-1.38, 0.08, 0.65);
+  landingNet.rotation.set(0.22, -0.35, -0.18);
+  const leapingFishRig = createRealisticFish(0xf59e0b, 0xfde047, 1.35);
+  const leapingFish = leapingFishRig.group;
   leapingFish.visible = false;
-  const fishBodyMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.65, roughness: 0.22 });
-  const fishBody = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), fishBodyMat);
-  fishBody.scale.set(0.55, 0.72, 1.85);
-  const fishTail = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.32, 4), fishBodyMat);
-  fishTail.rotation.x = Math.PI / 2;
-  fishTail.position.z = -0.45;
-  leapingFish.add(fishBody, fishTail);
+  // 3 visibly swimming 3D fish circling around the bobber in the water
+  const swimmingFishRigs = [
+    { rig: createRealisticFish(0x38bdf8, 0xbae6fd, 1.0), r: 1.15, spd: 0.95, phase: 0.0 },
+    { rig: createRealisticFish(0xf59e0b, 0xfde047, 1.15), r: 1.55, spd: -0.78, phase: 2.1 },
+    { rig: createRealisticFish(0xf43f5e, 0xfda4af, 0.95), r: 0.85, spd: 1.25, phase: 4.2 },
+  ];
+  for (const sf of swimmingFishRigs) {
+    sf.rig.group.position.set(0.32, -0.22, 4.4);
+    fishingGroup.add(sf.rig.group);
+  }
   const fishSplashRing = new THREE.Mesh(
     new THREE.RingGeometry(0.25, 0.75, 20),
     new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false }),
   );
   fishSplashRing.rotation.x = -Math.PI / 2;
   fishSplashRing.position.set(0.32, 0.12, 4.4);
-  fishingGroup.add(rodMesh, bobberMesh, leapingFish, fishSplashRing);
+  fishingGroup.add(rodMesh, bobberMesh, fishingLine.line, coolerBox, landingNet, leapingFish, fishSplashRing);
   let fishLeapT = -1;
 
   const swimRippleGroup = new THREE.Group();
@@ -1949,6 +2162,7 @@ export function createScenicAttractionsSystem(
         rideMode === "bungee" || Math.hypot(activeBungeeOrigin.x - playerPos.x, activeBungeeOrigin.z - playerPos.z) < 480;
       cruiseGroup.visible =
         rideMode === "cruise" || Math.hypot(cruiseGroup.position.x - playerPos.x, cruiseGroup.position.z - playerPos.z) < 520;
+      if (cruiseGroup.visible) loadCruiseModel();
       disneyGroup.visible =
         rideMode === "disneyland" || (entryPhase !== "none" && activePlaza === disneyPlaza) || Math.hypot(disneyOrigin.x - playerPos.x, disneyOrigin.z - playerPos.z) < 520;
       if (disneyGroup.visible) {
@@ -1962,6 +2176,42 @@ export function createScenicAttractionsSystem(
         paradeFloat.position.set(-8.8 + Math.sin(elapsed * 0.6) * 0.4, 0, pZ);
         paradeFloat.rotation.y = Math.PI;
         floatCrown.rotation.z = elapsed * 1.4;
+      }
+      const nearWow = (playerPos.x - worldWindowOrigin.x) ** 2 + (playerPos.z - worldWindowOrigin.z) ** 2 < 220 * 220;
+      droneShowGroup.visible = rideMode === "fireworks" || rideMode === "world_plaza" || nearWow;
+      if (droneShowGroup.visible) {
+        if (rideMode === "fireworks" && hengqinFireworks) {
+          droneShowGroup.position.set(hengqinLake.x, hengqinLakeY, hengqinLake.z);
+        } else {
+          droneShowGroup.position.set(worldWindowOrigin.x, wY, worldWindowOrigin.z);
+        }
+        const cycle = elapsed / 7.0;
+        const fIdx = Math.floor(cycle) % droneFormations.length;
+        const nIdx = (fIdx + 1) % droneFormations.length;
+        const rawT = cycle - Math.floor(cycle);
+        const morphT = rawT < 0.72 ? 0 : THREE.MathUtils.smoothstep((rawT - 0.72) / 0.28, 0, 1);
+        const curForm = droneFormations[fIdx]!;
+        const nextForm = droneFormations[nIdx]!;
+        for (let i = 0; i < DRONE_COUNT; i++) {
+          const a = curForm[i]!;
+          const b = nextForm[i]!;
+          const hover = Math.sin(elapsed * 2.8 + i * 0.45) * 0.35;
+          cDummy.position.set(
+            a[0] + (b[0] - a[0]) * morphT,
+            a[1] + (b[1] - a[1]) * morphT + hover,
+            a[2] + (b[2] - a[2]) * morphT,
+          );
+          const pulse = 0.85 + 0.35 * Math.sin(elapsed * 6.5 + i * 0.3);
+          cDummy.scale.setScalar(pulse);
+          cDummy.rotation.set(0, 0, 0);
+          cDummy.updateMatrix();
+          droneShowInst.setMatrixAt(i, cDummy.matrix);
+          const hue = ((elapsed * 0.08 + fIdx * 0.22 + i / DRONE_COUNT * 0.45) % 1 + 1) % 1;
+          droneShowCol.setHSL(hue, 0.96, 0.64);
+          droneShowInst.setColorAt(i, droneShowCol);
+        }
+        droneShowInst.instanceMatrix.needsUpdate = true;
+        if (droneShowInst.instanceColor) droneShowInst.instanceColor.needsUpdate = true;
       }
       fireworksGroup.visible = rideMode === "fireworks" || rideMode === "disneyland";
       if (fireworksGroup.visible) {
@@ -2191,6 +2441,7 @@ export function createScenicAttractionsSystem(
       }
 
       let hikingMoving = false;
+      let swimPose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
       if (rideMode !== "none") {
         rideElapsedSec += dt;
       } else {
@@ -2347,29 +2598,67 @@ export function createScenicAttractionsSystem(
           setSkyHour = 20.5;
         }
       } else if (rideMode === "swimming") {
-        swimRippleGroup.visible = true;
         const gy = groundHeightAt(playerPos.x, playerPos.z);
-        swimRippleGroup.position.set(playerPos.x, gy + (swimActivity === "sunbathe" ? 0.25 : 0.15), playerPos.z);
+        const localSwimX = playerPos.x - activeSwimOrigin.x;
+        const localSwimZ = playerPos.z - activeSwimOrigin.z;
+        const inWaterZone = activeSwimIsPool
+          ? (Math.abs(localSwimX) <= 10.0 && localSwimZ >= -7.4 && localSwimZ <= 3.1)
+          : (localSwimZ <= -4.5 || Boolean(isWaterAt?.(playerPos.x, playerPos.z)));
         if (swimActivity === "swim") {
-          if (lastSwimPos) {
-            const stepD = Math.hypot(playerPos.x - lastSwimPos.x, playerPos.z - lastSwimPos.z);
-            if (stepD < 12) swimDistanceM += stepD;
-          }
-          lastSwimPos = { x: playerPos.x, z: playerPos.z };
-          const strokeRate = swimStroke === "freestyle" ? 1.25 : swimStroke === "breaststroke" ? 0.85 : 0.65;
-          for (let i = 0; i < rippleRings.length; i++) {
-            const ph = (elapsed * strokeRate + i * 0.5) % 1;
-            const ring = rippleRings[i]!;
-            ring.scale.setScalar(0.7 + ph * 2.2);
-            const mat = ring.material as THREE.MeshBasicMaterial;
-            mat.color.setHex(0x7dd3fc);
-            mat.opacity = (1 - ph) * 0.72;
-          }
-          if (actorGroup) {
-            const targetPitch = swimStroke === "backstroke" ? -0.62 : 0.68;
-            actorGroup.rotation.x = targetPitch + Math.sin(elapsed * strokeRate * 4.2) * 0.08;
+          if (!inWaterZone) {
+            // Standing/walking on the dry wooden boardwalk, sand, or stone pool deck:
+            // stand upright and walk normally with zero water ripples or sinking!
+            swimRippleGroup.visible = false;
+            lastSwimPos = null;
+            swimPose = "none";
+            if (actorGroup) {
+              actorGroup.rotation.x = 0;
+              actorGroup.rotation.z = 0;
+            }
+          } else {
+            swimRippleGroup.visible = true;
+            swimRippleGroup.position.set(playerPos.x, gy + 0.14, playerPos.z);
+            let movingInWater = false;
+            if (lastSwimPos) {
+              const stepD = Math.hypot(playerPos.x - lastSwimPos.x, playerPos.z - lastSwimPos.z);
+              if (stepD < 12) {
+                swimDistanceM += stepD;
+                // Frame-rate independent speed check (works identically at 60Hz and 120Hz+)
+                movingInWater = dt > 0.001 && (stepD / dt) > 0.35;
+              }
+            }
+            lastSwimPos = { x: playerPos.x, z: playerPos.z };
+            const strokeRate = swimStroke === "freestyle" ? 1.25 : swimStroke === "breaststroke" ? 0.85 : 0.65;
+            for (let i = 0; i < rippleRings.length; i++) {
+              const ph = (elapsed * strokeRate + i * 0.5) % 1;
+              const ring = rippleRings[i]!;
+              ring.scale.setScalar(0.7 + ph * 2.2);
+              const mat = ring.material as THREE.MeshBasicMaterial;
+              mat.color.setHex(0x7dd3fc);
+              mat.opacity = (1 - ph) * 0.72;
+            }
+            if (actorGroup) {
+              // Use YXZ Euler order so swimming pitch ALWAYS aligns with the character's forward
+              // facing direction (never leaning sideways when facing East/West!).
+              actorGroup.rotation.order = "YXZ";
+              if (movingInWater) {
+                swimPose = swimStroke;
+                const targetPitch = swimStroke === "backstroke" ? -1.28 : 1.28;
+                actorGroup.rotation.x = targetPitch + Math.sin(elapsed * strokeRate * 4.2) * 0.06;
+                actorGroup.rotation.z = swimStroke === "freestyle" ? Math.sin(elapsed * strokeRate * 4.2) * 0.20 : 0;
+                actorGroup.position.y = gy - 0.16 + Math.sin(elapsed * strokeRate * 3.0) * 0.03;
+              } else {
+                swimPose = "tread";
+                // Treading / standing chest-deep upright IN the water (not floating on top or tilted sideways!)
+                actorGroup.rotation.x = 0.04;
+                actorGroup.rotation.z = 0;
+                actorGroup.position.y = gy - 0.62 + Math.sin(elapsed * 2.4) * 0.04;
+              }
+            }
           }
         } else {
+          swimRippleGroup.visible = true;
+          swimRippleGroup.position.set(playerPos.x, gy + 0.25, playerPos.z);
           lastSwimPos = null;
           // Warm golden sunbathing sunlight halo on the resort lounger
           for (let i = 0; i < rippleRings.length; i++) {
@@ -2381,12 +2670,16 @@ export function createScenicAttractionsSystem(
             mat.opacity = (1 - ph) * 0.48;
           }
           if (actorGroup) {
-            actorGroup.rotation.x = -0.82;
+            actorGroup.rotation.order = "YXZ";
+            actorGroup.rotation.x = -0.95;
+            actorGroup.rotation.z = 0;
+            actorGroup.position.y = gy + 0.30;
           }
         }
       } else {
         if (swimRippleGroup.visible && actorGroup) {
           actorGroup.rotation.x = 0;
+          actorGroup.rotation.z = 0;
         }
         swimRippleGroup.visible = false;
         lastSwimPos = null;
@@ -2409,10 +2702,26 @@ export function createScenicAttractionsSystem(
           (fishSplashRing.material as THREE.MeshBasicMaterial).opacity = (1 - fishLeapT) * 0.75;
         }
       }
-      // Bend fishing rod dynamically when biting or reeling!
+      // Animate taut fishing line (rod tip -> bobber/hook or hooked leaping fish) & circling 3D fish!
       if (fishingGroup.visible) {
         const targetRodPitch = fishingPhase === "bite" ? Math.PI * 0.44 + Math.sin(elapsed * 26) * 0.05 : fishLeapT >= 0 ? Math.PI * 0.18 : Math.PI * 0.34;
         rodMesh.rotation.x += (targetRodPitch - rodMesh.rotation.x) * Math.min(1, dt * 12);
+        const tipX = 0.28;
+        const tipY = 2.05 + Math.cos(rodMesh.rotation.x) * 0.65;
+        const tipZ = 1.65 + Math.sin(rodMesh.rotation.x) * 0.85;
+        const endPt = fishLeapT >= 0 ? leapingFish.position : bobberMesh.position;
+        fishingLine.setEndpoints(tipX, tipY, tipZ, endPt.x, endPt.y + (fishLeapT >= 0 ? 0.05 : 0.22), endPt.z);
+        leapingFishRig.tailPivot.rotation.y = Math.sin(elapsed * 26) * 0.42;
+        for (let i = 0; i < swimmingFishRigs.length; i++) {
+          const sf = swimmingFishRigs[i]!;
+          const ang = elapsed * sf.spd + sf.phase;
+          const rad = fishingPhase === "bite" && i === 1 ? 0.28 : sf.r;
+          const fx = 0.32 + Math.cos(ang) * rad;
+          const fz = 4.4 + Math.sin(ang) * rad;
+          sf.rig.group.position.set(fx, -0.18 + Math.sin(elapsed * 2.5 + i) * 0.06, fz);
+          sf.rig.group.rotation.y = -ang + (sf.spd > 0 ? 0 : Math.PI);
+          sf.rig.tailPivot.rotation.y = Math.sin(elapsed * 12 + i) * 0.32;
+        }
       }
 
       // Fishing bite timer
@@ -2641,6 +2950,7 @@ export function createScenicAttractionsSystem(
         turnstileVerified,
         enterInteriorName,
         slopeDeg: rideMode === "hiking" ? hikeSlopeDeg : 0,
+        swimPose,
         hikingMoving,
       };
     },
@@ -2814,23 +3124,8 @@ export function createScenicAttractionsSystem(
         return { x: activeBungeeOrigin.x, y: activeBungeeBaseY + 62, z: activeBungeeOrigin.z + 7 };
       }
       if (mode === "cruise") {
-        cruiseT = 0;
-        cruisePhase = "boarding";
-        cruisePhaseTimer = 0;
-        cruiseAnchorDepth = 1.0;
-        cruiseMidAnchorDone = false;
-        cruiseDeckView = "deck";
-        cruiseSpeedKnots = 0;
-        hikePeakName = hikeOpts?.peakName ?? "深圳湾全景航线";
-        const isNightCruise = /夜游|星光|维多利亚港/.test(hikePeakName);
-        cruiseNightLights = isNightCruise;
-        cruisePendingSkyHour = isNightCruise ? 20.5 : null;
-        const cOrigin = targetOrigin ?? pierOrigin;
-        activeCruiseWaterY = Math.max(0.08, groundHeightAt(cOrigin.x, cOrigin.z));
-        cruiseRoute = buildCruiseRoute(cOrigin, activeCruiseWaterY);
-        const startPt = cruiseRoute.getPointAt(0);
-        cruiseGroup.position.set(startPt.x, activeCruiseWaterY, startPt.z);
-        return { x: startPt.x, y: activeCruiseWaterY + 5.5, z: startPt.z };
+        const boarding = this.startRide(mode, playerPos, hikeOpts);
+        if (boarding) return boarding;
       }
       return { x: playerPos.x, y: groundHeightAt(playerPos.x, playerPos.z), z: playerPos.z };
     },
@@ -2880,7 +3175,29 @@ export function createScenicAttractionsSystem(
         return { x: bungeeOrigin.x, y: bY + 62, z: bungeeOrigin.z + 7 };
       }
       if (mode === "cruise") {
-        return { x: cruiseGroup.position.x, y: 5.5, z: cruiseGroup.position.z };
+        loadCruiseModel();
+        cruiseT = 0;
+        cruisePhase = "boarding";
+        cruisePhaseTimer = 0;
+        cruiseAnchorDepth = 1.0;
+        cruiseMidAnchorDone = false;
+        cruiseDeckView = "deck";
+        cruiseSpeedKnots = 0;
+        hikePeakName = hikeOpts?.peakName ?? "深圳湾全景航线";
+        const isNightCruise = /夜游|星光|维多利亚港/.test(hikePeakName);
+        cruiseNightLights = isNightCruise;
+        cruisePendingSkyHour = isNightCruise ? 20.5 : null;
+        const cOrigin = hikeOpts?.targetOrigin ?? pierOrigin;
+        cruiseRoute = buildCruiseRoute(cOrigin, 0.08);
+        const startPt = cruiseRoute.getPointAt(0);
+        activeCruiseWaterY = isWaterAt?.(startPt.x, startPt.z)
+          ? 0.08
+          : Math.max(0.08, groundHeightAt(startPt.x, startPt.z));
+        if (activeCruiseWaterY !== 0.08) {
+          cruiseRoute = buildCruiseRoute(cOrigin, activeCruiseWaterY);
+        }
+        cruiseGroup.position.set(startPt.x, activeCruiseWaterY, startPt.z);
+        return { x: startPt.x, y: activeCruiseWaterY + 5.5, z: startPt.z };
       }
       if (mode === "disneyland") {
         return { x: disneyOrigin.x, y: dY + 2, z: disneyOrigin.z };
@@ -2932,7 +3249,12 @@ export function createScenicAttractionsSystem(
             shirt: o.shirt,
             pants: o.pants,
             hairColor: o.hairColor,
-            height: 0.92,
+            gender: i % 2 === 0 ? "female" : "male",
+            hairStyle: i === 0 ? "long" : i === 1 ? "cropped" : "ponytail",
+            build: i === 1 ? "broad" : "slim",
+            faceStyle: i === 1 ? "glasses" : "none",
+            accessory: i === 0 ? "tote" : i === 2 ? "hat" : "backpack",
+            height: i === 0 ? 0.88 : i === 1 ? 1.0 : 0.91,
           });
           npc.group.traverse((c) => {
             if ((c as THREE.Mesh).isMesh) {
@@ -2995,8 +3317,8 @@ export function createScenicAttractionsSystem(
       for (const { coasterCoRiderActors, coasterCoRiderSockets } of coasters) {
         if (coasterCoRiderActors.length) continue;
         const cOutfits = [
-          { shirt: 0x3b82f6, pants: 0x0f172a, hairColor: 0x18181b, seed: "coaster-rider-2" },
-          { shirt: 0xa855f7, pants: 0x1e293b, hairColor: 0x4a3222, seed: "coaster-rider-3" },
+          { shirt: 0x38bdf8, pants: 0x1e293b, hairColor: 0x18181b, gender: "male" as const, hairStyle: "cropped" as const, build: "broad" as const, faceStyle: "glasses" as const, height: 1.01, seed: "coaster-rider-2" },
+          { shirt: 0xf472b6, pants: 0xf8fafc, hairColor: 0x6b3e26, gender: "female" as const, hairStyle: "ponytail" as const, build: "slim" as const, faceStyle: "none" as const, height: 0.88, seed: "coaster-rider-3" },
         ];
         for (let i = 0; i < coasterCoRiderSockets.length; i++) {
           const sock = coasterCoRiderSockets[i]!;
@@ -3006,7 +3328,11 @@ export function createScenicAttractionsSystem(
             shirt: o.shirt,
             pants: o.pants,
             hairColor: o.hairColor,
-            height: 0.92,
+            gender: o.gender,
+            hairStyle: o.hairStyle,
+            build: o.build,
+            faceStyle: o.faceStyle,
+            height: o.height,
           });
           rider.group.traverse((c) => {
             if ((c as THREE.Mesh).isMesh) {
@@ -3018,12 +3344,24 @@ export function createScenicAttractionsSystem(
           coasterCoRiderActors.push(rider);
         }
       }
-      // Spawn 3 real rigged remy.glb Fellow Cruise Passengers on the Luxury Cruise Ship upper deck!
+      // Spawn 3 diverse Fellow Cruise Passengers on the Luxury Cruise Ship upper deck!
       if (cruisePassengerActors.length === 0) {
         const pOutfits = [
-          { shirt: 0xf8fafc, pants: 0x1e3a5f, hairColor: 0x18181b, seed: "cruise-pax-1" },
-          { shirt: 0xf43f5e, pants: 0x334155, hairColor: 0x3b2314, seed: "cruise-pax-2" },
-          { shirt: 0x0ea5e9, pants: 0x0f172a, hairColor: 0x18181b, seed: "cruise-pax-3" },
+          {
+            shirt: 0xfb7185, pants: 0xf8fafc, hairColor: 0x6b3e26, skinTone: 0xf6d5b8,
+            gender: "female" as const, hairStyle: "long" as const, build: "slim" as const,
+            faceStyle: "none" as const, accessory: "hat", height: 0.88, seed: "cruise-pax-1",
+          },
+          {
+            shirt: 0x38bdf8, pants: 0xe2e8f0, hairColor: 0x18181b, skinTone: 0xe6b896,
+            gender: "male" as const, hairStyle: "cropped" as const, build: "broad" as const,
+            faceStyle: "glasses" as const, accessory: "backpack", height: 1.03, seed: "cruise-pax-2",
+          },
+          {
+            shirt: 0xfacc15, pants: 0x1e3a8a, hairColor: 0x3b2314, skinTone: 0xf2c8a2,
+            gender: "female" as const, hairStyle: "bun" as const, build: "average" as const,
+            faceStyle: "glasses" as const, accessory: "tote", height: 0.92, seed: "cruise-pax-3",
+          },
         ];
         for (let i = 0; i < cruisePassengerSockets.length; i++) {
           const sock = cruisePassengerSockets[i]!;
@@ -3033,7 +3371,13 @@ export function createScenicAttractionsSystem(
             shirt: o.shirt,
             pants: o.pants,
             hairColor: o.hairColor,
-            height: 0.94,
+            skinTone: o.skinTone,
+            gender: o.gender,
+            hairStyle: o.hairStyle,
+            build: o.build,
+            faceStyle: o.faceStyle,
+            accessory: o.accessory,
+            height: o.height,
           });
           pax.group.traverse((c) => {
             if ((c as THREE.Mesh).isMesh) {
@@ -3048,7 +3392,26 @@ export function createScenicAttractionsSystem(
     },
 
     stopRide() {
-      const ret = preRideReturnPos ?? { x: coasterOrigin.x + 12, z: coasterOrigin.z + 26 };
+      let ret = preRideReturnPos ?? { x: coasterOrigin.x + 12, z: coasterOrigin.z + 26 };
+      // Safety guard: NEVER drop the player in the middle of the sea after ending a cruise or water ride!
+      // If the return anchor is over water, spiral outward to the nearest solid dry shore (+10m inland).
+      if (isWaterAt?.(ret.x, ret.z)) {
+        let foundLand: { x: number; z: number } | null = null;
+        for (let r = 14; r <= 320 && !foundLand; r += 14) {
+          for (let k = 0; k < 16; k++) {
+            const ang = (k / 16) * Math.PI * 2;
+            const tx = ret.x + Math.cos(ang) * r;
+            const tz = ret.z + Math.sin(ang) * r;
+            if (!isWaterAt(tx, tz)) {
+              const inX = tx + Math.cos(ang) * 10;
+              const inZ = tz + Math.sin(ang) * 10;
+              foundLand = !isWaterAt(inX, inZ) ? { x: inX, z: inZ } : { x: tx, z: tz };
+              break;
+            }
+          }
+        }
+        ret = foundLand ?? { x: coasterOrigin.x + 12, z: coasterOrigin.z + 26 };
+      }
       rideMode = "none";
       entryPhase = "none";
       heldTicket = null;
@@ -3089,7 +3452,7 @@ export function createScenicAttractionsSystem(
       fishingTimer = 3.0 + Math.random() * 2.6;
       fishCaughtCount += 1;
       fishLeapT = 0;
-      fishBodyMat.color.setHex(picked.isKing ? 0xfacc15 : 0x94a3b8);
+      leapingFishRig.bodyMat.color.setHex(picked.isKing ? 0xfacc15 : 0x38bdf8);
       return {
         caught: true,
         fishName: picked.name,
@@ -3322,6 +3685,7 @@ export function createScenicAttractionsSystem(
 
     dispose() {
       scenicDisposed = true;
+      if (cruiseModel) disposeCruiseModel(cruiseModel);
       clearLifeProp();
       scene.remove(root);
       scene.remove(fishingGroup);

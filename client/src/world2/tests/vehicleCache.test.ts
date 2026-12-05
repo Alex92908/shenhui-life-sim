@@ -25,11 +25,23 @@ GLTFLoader.prototype.loadAsync = function () {
 const settle = async () => { pending.shift()!(); await Promise.resolve(); await Promise.resolve(); };
 try {
   const scene = new THREE.Scene();
+  let playerX = 0;
+  let physicsEnabled = true;
   const controller = createVehicleController({
-    scene, spawn: { x: 0, z: 0, heading: 0 }, getPlayerPos: () => ({ x: 0, y: 0, z: 0 }),
-    createVehicle: () => ({ position: () => ({ x: 0, y: 0, z: 0 }), heading: () => 0, speedKmh: () => 0, drive() {}, configure() {}, place() {} }),
+    scene, spawn: { x: 0, z: 0, heading: 0 }, getPlayerPos: () => ({ x: playerX, y: 0, z: 0 }),
+    createVehicle: () => ({
+      position: () => ({ x: 0, y: 0, z: 0 }), heading: () => 0, speedKmh: () => 0,
+      setEnabled(enabled) { physicsEnabled = enabled; },
+      drive() {}, configure() {}, place() {},
+    }),
   });
+  assert.equal(physicsEnabled, false, "the unloaded parked car must not block the street");
   await settle();
+  controller.update(1 / 60);
+  assert.equal(physicsEnabled, false, "the parked body waits if the player is inside its footprint");
+  playerX = 5;
+  controller.update(1 / 60);
+  assert.equal(physicsEnabled, true, "the visible vehicle is solid once the player clears it");
   controller.selectType("出租车"); await settle();
   controller.selectType("轿车");
   assert.equal(pending.length, 0, "cached ride must not load again");

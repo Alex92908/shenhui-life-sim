@@ -34,6 +34,24 @@ try {
   traffic = undefined;
   assert.equal(scene.children.length, 0);
   console.log("PASS traffic culling, offscreen motion, re-entry and teardown");
+
+  traffic = createTraffic(scene, [{
+    id: "test-road", osmId: 1, name: null, kind: "primary", oneway: 1,
+    points: [[0, 0], [0, 100]],
+  }], [{ x: 0, z: 37, yaw: 0 }]);
+  traffic.update(4.8);
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  const lead = scene.getObjectByName("traffic-robotaxi-3")!;
+  const follower = scene.getObjectByName("traffic-taxi-2")!;
+  for (let i = 0; i < 420; i++) traffic.update(1 / 60, undefined, true, [], 22);
+  assert.ok(lead.visible && follower.visible, "queue vehicles are visible");
+  assert.ok(lead.position.z <= 34.1 + 1e-6, "the lead vehicle holds before the red light");
+  assert.ok(lead.position.z - follower.position.z >= 5.15 - 1e-6, "the following vehicle keeps a bumper gap");
+  const tail = lead.getObjectByName("traffic-night-lights")!.children[2] as THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial>;
+  assert.equal(tail.material.color.getHex(), 0xff3826, "a stopped vehicle shows brighter brake lamps");
+  for (let i = 0; i < 120; i++) traffic.update(1 / 60);
+  assert.ok(lead.position.z > 37, "the queue resumes at green");
+  console.log("PASS red-light queue, bumper gap, brake lamps and green release");
 } finally {
   traffic?.dispose();
   GLTFLoader.prototype.loadAsync = original;

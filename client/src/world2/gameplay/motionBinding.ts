@@ -10,13 +10,14 @@
  *     directly to the character's live `RightHand` bone so props move naturally with every animation.
  */
 import * as THREE from "three";
-import { mixamoBone, type CharacterActor } from "./character";
+import { applyCyclingLimbIK, mixamoBone, type CharacterActor } from "./character";
 
 export interface MountedActorState {
   actor: CharacterActor;
   socket: THREE.Object3D;
   prevParent: THREE.Object3D;
   prevScale: THREE.Vector3;
+  prevVisible?: boolean;
 }
 
 export function mountActorToSocket(
@@ -26,6 +27,7 @@ export function mountActorToSocket(
     pose?: "sit" | "idle";
     localOffset?: [number, number, number];
     localYaw?: number;
+    enclosedCabin?: boolean;
   },
 ): MountedActorState {
   const prevParent = actor.group.parent ?? socket;
@@ -37,7 +39,9 @@ export function mountActorToSocket(
   if (opts?.pose) {
     actor.setState(opts.pose);
   }
-  return { actor, socket, prevParent, prevScale };
+  const prevVisible = opts?.enclosedCabin ? actor.group.visible : undefined;
+  if (opts?.enclosedCabin) actor.group.visible = false;
+  return { actor, socket, prevParent, prevScale, prevVisible };
 }
 
 export function unmountActorFromSocket(
@@ -47,11 +51,44 @@ export function unmountActorFromSocket(
 ): void {
   sceneRoot.add(state.actor.group);
   state.actor.group.scale.copy(state.prevScale);
+  if (state.prevVisible !== undefined) state.actor.group.visible = state.prevVisible;
   state.actor.group.rotation.set(0, 0, 0);
   if (worldPos) {
     state.actor.group.position.set(worldPos.x, worldPos.y ?? 0, worldPos.z);
   }
   state.actor.setState("idle");
+}
+
+/** Cockpit contacts are relative to the pilot's floor socket, facing the nose (+Z). */
+export function updateHelicopterPilot(
+  actor: CharacterActor,
+  dt: number,
+  controls: THREE.Vector4,
+): void {
+  const { group } = actor;
+  const socket = group.parent;
+  const hips = mixamoBone(group, "Hips");
+  if (!socket || !hips) {
+    actor.update(dt);
+    return;
+  }
+  const hipPosition = new THREE.Vector3();
+  actor.update(dt, () => {
+    socket.worldToLocal(hips.getWorldPosition(hipPosition)).sub(group.position);
+    group.position.set(-hipPosition.x, 0.53 - hipPosition.y, -0.18 - hipPosition.z);
+  });
+
+  const contact = new THREE.Vector3();
+  const pole = new THREE.Vector3();
+  const local = (x: number, y: number, z: number) => contact.set(x, y, z).sub(group.position);
+  applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+    local(-0.10 - controls.x * 0.09, 0.68, 0.25 - controls.y * 0.08), pole.set(-0.53, 0.62, -0.22));
+  applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+    local(0.25, 0.57 + controls.z * 0.14, 0.02 - controls.z * 0.05), pole.set(0.54, 0.55, -0.23));
+  applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
+    local(0.16, 0.13, 0.52 + controls.w * 0.045), pole.set(0.22, 0.75, 0.57));
+  applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
+    local(-0.16, 0.13, 0.52 - controls.w * 0.045), pole.set(-0.22, 0.75, 0.57));
 }
 
 export function attachPropToHandSocket(

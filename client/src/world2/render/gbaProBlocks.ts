@@ -226,79 +226,178 @@ function edgeCrossesRoadCorridor(
 }
 
 /**
- * Runtime road-corridor punch-out: removes ground-level (minY < 6m) Pro Block building
- * triangles whose footprint or long wall edge overlaps active ground motor-road carriageways
- * while preserving elevated skybridges (minY >= 6m). Runs once per loaded block (~1-3ms, zero per-frame cost).
+ * Runtime road-corridor punch-out: removes whole ground-level Pro Block building components
+ * (across walls, glass, and roof sub-meshes jointly!) whose footprint or wall edge overlaps
+ * active ground motor-road carriageways while preserving true elevated skybridges
+ * (entire component minY >= 5.5m). Removing whole connected components prevents half-sliced
+ * diagonal wall triangles and floating roof slabs across streets!
+ * Runs once per loaded block (~2ms, zero per-frame cost).
  */
 function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void {
   if (!grid.cells.size) return;
   root.updateWorldMatrix(true, true);
+
+  interface MeshEntry {
+    node: THREE.Mesh;
+    geom: THREE.BufferGeometry;
+    pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+    index: THREE.BufferAttribute | null;
+    e: THREE.Matrix4Tuple;
+    groups: { start: number; count: number; materialIndex?: number }[];
+    baseTri: number;
+    triCount: number;
+  }
+
+  const entries: MeshEntry[] = [];
+  let totalTris = 0;
   root.traverse((node) => {
     if (!(node instanceof THREE.Mesh) || !node.visible) return;
     const geom = node.geometry;
     const pos = geom.getAttribute("position");
     if (!pos) return;
-    const e = node.matrixWorld.elements;
     const index = geom.getIndex();
-    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
     const groups = geom.groups.length > 0
       ? geom.groups.map((g: { start: number; count: number; materialIndex?: number }) => ({ ...g }))
       : [{ start: 0, count: index ? index.count : pos.count, materialIndex: 0 }];
-    const kept: number[] = [];
-    const nextGroups: { start: number; count: number; materialIndex?: number }[] = [];
-    let removedAny = false;
+    let triCount = 0;
+    for (const g of groups) triCount += Math.floor(g.count / 3);
+    if (triCount === 0) return;
+    entries.push({ node, geom, pos, index, e: node.matrixWorld.elements, groups, baseTri: totalTris, triCount });
+    totalTris += triCount;
+  });
+  if (totalTris === 0) return;
+
+  // Pass 1: Build Union-Find across ALL sub-meshes (walls + roofs + glass) via quantized 3D vertices
+  // (10 cm grid) and simultaneously flag triangles whose ground-level footprint/edges overlap a road corridor.
+  const parent = new Int32Array(totalTris);
+  for (let i = 0; i < totalTris; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r]!;
+    while (parent[x] !== r) {
+      const next = parent[x]!;
+      parent[x] = r;
+      x = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const vertOwner = new Map<string, number>();
+  const triHitsRoad = new Uint8Array(totalTris);
+  const triMinY = new Float32Array(totalTris);
+  let anyHit = false;
+
+  for (const entry of entries) {
+    const { pos, index, e, groups } = entry;
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    let globalTri = entry.baseTri;
     for (const group of groups) {
       const startTri = Math.floor(group.start / 3);
       const triCount = Math.floor(group.count / 3);
-      const groupStart = kept.length;
-      for (let t = 0; t < triCount; t++) {
+      for (let t = 0; t < triCount; t++, globalTri++) {
         const a = triAt(startTri + t, 0);
         const b = triAt(startTri + t, 1);
         const c = triAt(startTri + t, 2);
         const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
         const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
         const cx = pos.getX(c), cy = pos.getY(c), cz = pos.getZ(c);
+        const wxa = e[0] * ax + e[4] * ay + e[8] * az + e[12];
         const wya = e[1] * ax + e[5] * ay + e[9] * az + e[13];
+        const wza = e[2] * ax + e[6] * ay + e[10] * az + e[14];
+        const wxb = e[0] * bx + e[4] * by + e[8] * bz + e[12];
         const wyb = e[1] * bx + e[5] * by + e[9] * bz + e[13];
+        const wzb = e[2] * bx + e[6] * by + e[10] * bz + e[14];
+        const wxc = e[0] * cx + e[4] * cy + e[8] * cz + e[12];
         const wyc = e[1] * cx + e[5] * cy + e[9] * cz + e[13];
-        if (Math.min(wya, wyb, wyc) < 6.0) {
-          const wxa = e[0] * ax + e[4] * ay + e[8] * az + e[12];
-          const wza = e[2] * ax + e[6] * ay + e[10] * az + e[14];
-          const wxb = e[0] * bx + e[4] * by + e[8] * bz + e[12];
-          const wzb = e[2] * bx + e[6] * by + e[10] * bz + e[14];
-          const wxc = e[0] * cx + e[4] * cy + e[8] * cz + e[12];
-          const wzc = e[2] * cx + e[6] * cy + e[10] * cz + e[14];
+        const wzc = e[2] * cx + e[6] * cy + e[10] * cz + e[14];
+
+        const ka = `${Math.round(wxa * 10)},${Math.round(wya * 10)},${Math.round(wza * 10)}`;
+        const kb = `${Math.round(wxb * 10)},${Math.round(wyb * 10)},${Math.round(wzb * 10)}`;
+        const kc = `${Math.round(wxc * 10)},${Math.round(wyc * 10)},${Math.round(wzc * 10)}`;
+        const oa = vertOwner.get(ka);
+        if (oa !== undefined) union(globalTri, oa); else vertOwner.set(ka, globalTri);
+        const ob = vertOwner.get(kb);
+        if (ob !== undefined) union(globalTri, ob); else vertOwner.set(kb, globalTri);
+        const oc = vertOwner.get(kc);
+        if (oc !== undefined) union(globalTri, oc); else vertOwner.set(kc, globalTri);
+
+        const minY = Math.min(wya, wyb, wyc);
+        triMinY[globalTri] = minY;
+        if (minY < 5.5) {
           const mcx = (wxa + wxb + wxc) / 3;
           const mcz = (wza + wzb + wzc) / 3;
           if (
             pointOnRoadCorridor(mcx, mcz, grid) ||
-            (wya < 6.0 && pointOnRoadCorridor(wxa, wza, grid)) ||
-            (wyb < 6.0 && pointOnRoadCorridor(wxb, wzb, grid)) ||
-            (wyc < 6.0 && pointOnRoadCorridor(wxc, wzc, grid)) ||
+            (wya < 5.5 && pointOnRoadCorridor(wxa, wza, grid)) ||
+            (wyb < 5.5 && pointOnRoadCorridor(wxb, wzb, grid)) ||
+            (wyc < 5.5 && pointOnRoadCorridor(wxc, wzc, grid)) ||
             edgeCrossesRoadCorridor(wxa, wza, wxb, wzb, grid) ||
             edgeCrossesRoadCorridor(wxb, wzb, wxc, wzc, grid) ||
             edgeCrossesRoadCorridor(wxc, wzc, wxa, wza, grid)
           ) {
-            removedAny = true;
-            continue;
+            triHitsRoad[globalTri] = 1;
+            anyHit = true;
           }
         }
-        kept.push(a, b, c);
+      }
+    }
+  }
+  if (!anyHit) return;
+
+  // Pass 2: Propagate road-hit & minY to component roots so whole colliding buildings (walls + roofs)
+  // are removed cleanly while true elevated skybridges (compMinY >= 5.5m) are preserved intact.
+  const compTouchesRoad = new Uint8Array(totalTris);
+  const compMinY = new Float32Array(totalTris);
+  compMinY.fill(Infinity);
+  for (let i = 0; i < totalTris; i++) {
+    const r = find(i);
+    if (triMinY[i]! < compMinY[r]!) compMinY[r] = triMinY[i]!;
+    if (triHitsRoad[i]) compTouchesRoad[r] = 1;
+  }
+
+  // Pass 3: Rebuild each mesh's index buffer keeping only intact non-colliding building components
+  for (const entry of entries) {
+    const { node, geom, index, groups } = entry;
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    const kept: number[] = [];
+    const nextGroups: { start: number; count: number; materialIndex?: number }[] = [];
+    let removedAny = false;
+    let globalTri = entry.baseTri;
+    for (const group of groups) {
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      const groupStart = kept.length;
+      for (let t = 0; t < triCount; t++, globalTri++) {
+        const r = find(globalTri);
+        if (compTouchesRoad[r] && compMinY[r]! < 5.5) {
+          removedAny = true;
+          continue;
+        }
+        kept.push(
+          triAt(startTri + t, 0),
+          triAt(startTri + t, 1),
+          triAt(startTri + t, 2),
+        );
       }
       const count = kept.length - groupStart;
       if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
     }
-    if (!removedAny) return;
+    if (!removedAny) continue;
     if (kept.length === 0) {
       node.visible = false;
-      return;
+      continue;
     }
     geom.setIndex(kept);
     geom.clearGroups();
     for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
     geom.computeBoundingBox();
     geom.computeBoundingSphere();
-  });
+  }
 }
 
 function disposeObject3D(obj: THREE.Object3D, sharedTextures?: ReadonlySet<THREE.Texture>): void {
@@ -357,24 +456,19 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
   // Shared O(1) uniform driving the world-space architectural night-window GLSL shader
   const nightUniform: NightWindowUniform = { value: 0 };
 
-  // Crisp 2K ambientCG CC0 modern Shenzhen/HK glass & white-frame skyscraper facades:
-  // Albedo (anisotropy=4) + shared RoughnessMap (anisotropy=2) delivers real PBR contrast between
-  // mirror-glossy sky-reflecting glass panes and matte stone/aluminum mullions while keeping 80-110+ FPS!
   const texLoader = typeof document !== "undefined" ? new THREE.TextureLoader() : null;
   const loadAcgPack = (style: "office" | "commercial" | "residential", repU: number, repV: number) => {
     if (!texLoader) return null;
-    const t = texLoader.load(`./textures/ambientcg/${style}_color.jpg`);
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.wrapS = THREE.RepeatWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(repU, repV);
-    t.anisotropy = 4;
-    const r = texLoader.load(`./textures/ambientcg/${style}_rough.jpg`);
-    r.wrapS = THREE.RepeatWrapping;
-    r.wrapT = THREE.RepeatWrapping;
-    r.repeat.set(repU, repV);
-    r.anisotropy = 2;
-    return { map: t, roughnessMap: r };
+    const loadMap = (channel: "color" | "rough" | "normal") => {
+      const texture = texLoader.load(`./textures/ambientcg/${style}_${channel}.jpg`);
+      texture.colorSpace = channel === "color" ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.repeat.set(repU, repV);
+      texture.anisotropy = channel === "color" ? 4 : 2;
+      return texture;
+    };
+    return { map: loadMap("color"), roughnessMap: loadMap("rough"), normalMap: loadMap("normal") };
   };
   // Exact 1:1 real-world UV scaling for Pro Blocks (where 1.0 UV = 16m wide x 20m tall!):
   //   Facade002 (16x10 windows ≈ 32m x 34m) -> repeat (0.50, 0.58)
@@ -390,6 +484,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
     if (!pack) continue;
     sharedAcgTextures.add(pack.map);
     sharedAcgTextures.add(pack.roughnessMap);
+    sharedAcgTextures.add(pack.normalMap);
   }
 
   // Regional architectural color harmony across all 11 GBA cities (subtle PBR albedo tinting
@@ -412,12 +507,27 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial;
         if (!std || !("emissive" in std)) continue;
-        // Slight negative depth bias prevents distant Z-fighting against overlapping OSM/simple walls
-        std.polygonOffset = true;
-        std.polygonOffsetFactor = -1;
-        std.polygonOffsetUnits = -2;
         const name = (std.name || "").toLowerCase();
         const isRoof = name.includes("roof") || name.includes("cap") || name.includes("slab");
+        const isCommercial = !isRoof && /commercial|retail|mall|shop/.test(name);
+        const isEmerald = !isRoof && (name.includes("emerald") || isCommercial);
+        const isGlass = !isRoof && !isEmerald && (name.includes("glass") || name.includes("curtain") || name.includes("window") || name.includes("office"));
+        // Distinct depth-bias tiers per material class eliminate Z-fighting where adjacent
+        // OSM building/podium footprints share coplanar walls (e.g. Elements mall + Sorrento).
+        std.polygonOffset = true;
+        if (isRoof) {
+          std.polygonOffsetFactor = -0.4;
+          std.polygonOffsetUnits = -0.5;
+        } else if (isGlass) {
+          std.polygonOffsetFactor = -1.6;
+          std.polygonOffsetUnits = -6;
+        } else if (isEmerald) {
+          std.polygonOffsetFactor = -1.2;
+          std.polygonOffsetUnits = -4;
+        } else {
+          std.polygonOffsetFactor = -0.8;
+          std.polygonOffsetUnits = -1;
+        }
         if (isRoof) {
           std.color.setHex(0x6c7785);
           std.roughness = 0.72;
@@ -425,15 +535,15 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
           std.needsUpdate = true;
           continue;
         }
-        const isEmerald = name.includes("emerald") || name.includes("comm") || name.includes("retail") || name.includes("mall") || name.includes("shop");
-        const isGlass = !isEmerald && (name.includes("glass") || name.includes("curtain") || name.includes("window") || name.includes("office"));
         const pack = isEmerald ? acgPacks.commercial : isGlass ? acgPacks.office : acgPacks.residential;
         if (pack) {
           if (std.map && std.map !== pack.map) std.map.dispose();
           if (std.roughnessMap && std.roughnessMap !== pack.roughnessMap) std.roughnessMap.dispose();
           std.color.setHex(isGlass ? 0xeaf4ff : isEmerald ? 0xfbf4e8 : resTint);
           std.map = pack.map;
-          std.normalMap = null;
+          if (std.normalMap && !sharedAcgTextures.has(std.normalMap)) std.normalMap.dispose();
+          std.normalMap = pack.normalMap;
+          std.normalScale.setScalar(isGlass ? 0.28 : isEmerald ? 0.40 : 0.55);
           std.roughnessMap = pack.roughnessMap;
           std.metalnessMap = null;
           std.roughness = 1.0; // driven per-pixel by roughnessMap (glossy glass vs matte concrete mullions)
@@ -441,7 +551,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
           std.envMapIntensity = isGlass ? 1.62 : isEmerald ? 1.38 : 0.92;
           std.needsUpdate = true;
         }
-        attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94);
+        attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry");
       }
     });
   };
@@ -569,9 +679,11 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       lastCellKey = cellKey;
       tickSeq++;
 
-      // Collect up to the 4 closest 2km×2km cells (covers a full 4km×4km skyline while cutting ~1.3M distant triangles!)
+      // Collect up to the 4 closest 2km×2km cells (3 in ultra-dense HK Kowloon cells with >=1,400 buildings/tile
+      // to keep a rich multi-block skyline while trimming redundant far-side geometry).
       const activeKeys = new Set<string>();
-      const MAX_VISIBLE_BLOCKS = 4;
+      const centerMeta = metaByCell.get(`${cx}_${cz}`);
+      const MAX_VISIBLE_BLOCKS = centerMeta && centerMeta.region === "hk" && centerMeta.buildingCount >= 1400 ? 3 : 4;
       const candidates: Array<{ k: string; meta: ProBlockMeta; distSq: number }> = [];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -646,6 +758,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         disposeObject3D(entry.holder, sharedAcgTextures);
       }
       loadedEntries.clear();
+      for (const texture of sharedAcgTextures) texture.dispose();
       metaByCell.clear();
       root.removeFromParent();
     },

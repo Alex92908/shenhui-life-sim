@@ -1,0 +1,11 @@
+commercial-airliner.glb — Commercial Passenger Airliner by Mint
+https://mint.gg/free-3d-models/commercial-passenger-airliner
+
+helicopter-lod0.glb and helicopter-lod1.glb — Light Helicopter v1 by tevy
+https://tevy.dev/models/light-helicopter
+
+camera-drone-lod0.glb — Quad-Rotor Recon Drone v1 LOD0 by tevy
+https://tevy.dev/models/quad-rotor-recon-drone
+
+All files are unmodified originals under CC0 1.0.
+https://creativecommons.org/publicdomain/zero/1.0/

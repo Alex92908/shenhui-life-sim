@@ -30,6 +30,7 @@ vArchWorldNormal = normalize(archNMat * objectNormal);
 const ARCH_NIGHT_FRAG_DECL = /* glsl */ `
 uniform float uArchNight;
 uniform float uArchIntensity;
+uniform float uArchMappedFrontage;
 varying vec3 vArchWorldPos;
 varying vec3 vArchWorldNormal;
 
@@ -44,6 +45,13 @@ float archHash21(vec2 p) {
 vec3 evalArchWallWindows(float u, float y, vec2 bldgId, float bldgSeed) {
   // Ground-floor commercial lobby / storefront (y < 4.8m)
   if (y < 4.8) {
+    // Residential and office ground floors have sparse entry lighting.
+    // Commercial wall materials can support a longer illuminated frontage.
+    if (uArchMappedFrontage == 1.0) {
+      float door = abs(fract(u / 9.0) - 0.5);
+      float aperture = (1.0 - smoothstep(0.085, 0.12, door)) * (1.0 - smoothstep(2.65, 3.0, y));
+      return vec3(0.78, 0.66, 0.51) * (aperture * 0.33);
+    }
     float fy = clamp(y / 4.8, 0.0, 1.0);
     float bay = floor(u / 3.6);
     float fx = fract(u / 3.6);
@@ -110,6 +118,12 @@ vec3 evalArchWallWindows(float u, float y, vec2 bldgId, float bldgSeed) {
 
 const ARCH_NIGHT_FRAG_MAIN = /* glsl */ `
 #include <emissivemap_fragment>
+if (uArchMappedFrontage > 0.0 && vArchWorldPos.y < 4.0) {
+  float streetWall = 1.0 - smoothstep(0.2, 0.5, abs(normalize(vArchWorldNormal).y));
+  float stoneBase = 1.0 - smoothstep(0.32, 0.52, vArchWorldPos.y);
+  float lintel = smoothstep(3.02, 3.08, vArchWorldPos.y) * (1.0 - smoothstep(3.25, 3.38, vArchWorldPos.y));
+  diffuseColor.rgb *= 1.0 - streetWall * max(0.23 * stoneBase, 0.10 * lintel);
+}
 if (uArchNight > 0.01) {
   vec3 wn = normalize(vArchWorldNormal);
   // Mask out roofs and downward soffits strictly
@@ -153,15 +167,17 @@ export function attachWorldSpaceNightWindows(
   material: THREE.MeshStandardMaterial,
   nightUniform: NightWindowUniform,
   intensity = 1.05,
+  mappedFrontage?: "entry" | "shop",
 ): void {
   if (material.userData.__archNightInjected) return;
   material.userData.__archNightInjected = true;
   const prevCompile = material.onBeforeCompile;
-  material.customProgramCacheKey = () => `arch-night-win-v1-${intensity.toFixed(2)}`;
+  material.customProgramCacheKey = () => `arch-night-win-v2-${intensity.toFixed(2)}-${mappedFrontage ?? "default"}`;
   material.onBeforeCompile = (shader, renderer) => {
     prevCompile?.call(material, shader, renderer);
     shader.uniforms.uArchNight = nightUniform;
     shader.uniforms.uArchIntensity = { value: intensity };
+    shader.uniforms.uArchMappedFrontage = { value: mappedFrontage === "entry" ? 1 : mappedFrontage === "shop" ? 2 : 0 };
 
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ARCH_NIGHT_VERT_DECL}`)

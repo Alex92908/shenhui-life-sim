@@ -281,8 +281,11 @@ interface LiveNpc {
   nextStrikeAt: number;
   fleeUntil: number;
   fleeDir: { x: number; z: number } | null;
+  lastRelocateMs?: number;
   courierScooter: THREE.Group | null;
   courierBindings: ReturnType<typeof buildRideContacts> | null;
+  playerDetourSide: -1 | 0 | 1;
+  playerDetourUntil: number;
 }
 
 const WALK_SPEED = 2.35;
@@ -698,6 +701,8 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       fleeDir: null,
       courierScooter,
       courierBindings: null,
+      playerDetourSide: 0,
+      playerDetourUntil: 0,
     };
     if (courierScooter) {
       const targetRoot = courierScooter;
@@ -1061,6 +1066,12 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             continue;
           }
         }
+        // If the NPC's destination is right underneath the player, pick a fresh waypoint immediately
+        // instead of orbiting the player forever.
+        if (focus && n.target && Math.hypot(n.target.x - focus.x, n.target.z - focus.z) < 1.85) {
+          n.target = null;
+          n.dwellUntil = 0;
+        }
         // --- movement ---
         if (!localNetworkMode && n.agentId !== null && opts.crowd) {
           const [px, pz] = opts.crowd.position(n.agentId);
@@ -1114,29 +1125,90 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         } else {
           n.lastSpeed = 0;
         }
-        // Polite yielding to the player (on-foot or driving): never bulldoze or push the player!
+        // Committed tangential detour steering around the player:
+        // NPCs smoothly walk PAST the player in a natural arc instead of pushing, freezing, or orbiting in place!
         if (focus && (n.pos.x !== beforeX || n.pos.z !== beforeZ)) {
           const toPlayerX = focus.x - beforeX;
           const toPlayerZ = focus.z - beforeZ;
           const distP = Math.hypot(toPlayerX, toPlayerZ);
           const moveX = n.pos.x - beforeX;
           const moveZ = n.pos.z - beforeZ;
-          const moveLen = Math.hypot(moveX, moveZ) || 1;
-          const forwardDot = distP > 1e-4 ? (toPlayerX * moveX + toPlayerZ * moveZ) / (distP * moveLen) : 1;
-          const yieldRadius = n.courierScooter ? 3.0 : 2.1;
-          if (distP < yieldRadius && forwardDot > 0.25) {
-            // Pause and gently step aside laterally so the player has right of way
-            const sideSign = (n.entry.npc.name.charCodeAt(0) % 2 === 0 ? 1 : -1);
-            const sideX = beforeX + (-moveZ / moveLen) * sideSign * Math.min(0.45, dt * 1.1);
-            const sideZ = beforeZ + (moveX / moveLen) * sideSign * Math.min(0.45, dt * 1.1);
-            if (!opts.isObstaclePoint || !opts.isObstaclePoint(sideX, sideZ, 0.55)) {
-              n.pos.x = sideX;
-              n.pos.z = sideZ;
-            } else {
-              n.pos.x = beforeX;
-              n.pos.z = beforeZ;
+          const moveLen = Math.hypot(moveX, moveZ);
+          const detourRadius = n.courierScooter ? 3.8 : 3.0;
+          const clearance = n.courierScooter ? 1.85 : 1.35;
+          const minDist = n.courierScooter ? 1.65 : 1.12;
+          if (moveLen > 1e-4 && distP < detourRadius) {
+            const fwdX = moveX / moveLen;
+            const fwdZ = moveZ / moveLen;
+            const rightX = -fwdZ;
+            const rightZ = fwdX;
+            const along = toPlayerX * fwdX + toPlayerZ * fwdZ;
+            const lateral = toPlayerX * rightX + toPlayerZ * rightZ;
+            if (along > -0.35 && along < detourRadius && Math.abs(lateral) < clearance) {
+              if (nowMs > n.playerDetourUntil || n.playerDetourSide === 0) {
+                let side: -1 | 1 =
+                  Math.abs(lateral) >= 0.12
+                    ? (lateral >= 0 ? -1 : 1)
+                    : (n.entry.npc.name.charCodeAt(0) % 2 === 0 ? 1 : -1);
+                if (
+                  opts.isObstaclePoint &&
+                  opts.isObstaclePoint(beforeX + rightX * side * 1.4, beforeZ + rightZ * side * 1.4, 0.55) &&
+                  !opts.isObstaclePoint(beforeX - rightX * side * 1.4, beforeZ - rightZ * side * 1.4, 0.55)
+                ) {
+                  side = (side === 1 ? -1 : 1);
+                }
+                n.playerDetourSide = side;
+                n.playerDetourUntil = nowMs + 2200;
+              }
+              const urgency = THREE.MathUtils.clamp(1 - Math.abs(lateral) / clearance, 0.25, 1);
+              const prox = THREE.MathUtils.clamp(1 - Math.max(0, along) / detourRadius, 0.2, 1);
+              const sideWeight = THREE.MathUtils.clamp(0.45 + 0.65 * urgency * prox, 0.45, 0.92);
+              const fwdWeight = Math.max(0.45, 1 - 0.45 * sideWeight);
+              let dirX = fwdX * fwdWeight + rightX * n.playerDetourSide * sideWeight;
+              let dirZ = fwdZ * fwdWeight + rightZ * n.playerDetourSide * sideWeight;
+              const dirLen = Math.hypot(dirX, dirZ) || 1;
+              dirX /= dirLen;
+              dirZ /= dirLen;
+              let candX = beforeX + dirX * moveLen;
+              let candZ = beforeZ + dirZ * moveLen;
+              // Keep hard personal-space buffer so NPC never clips into or pushes the player
+              const awayX = candX - focus.x;
+              const awayZ = candZ - focus.z;
+              const awayD = Math.hypot(awayX, awayZ);
+              if (awayD < minDist) {
+                const ux = awayD > 1e-4 ? awayX / awayD : rightX * n.playerDetourSide;
+                const uz = awayD > 1e-4 ? awayZ / awayD : rightZ * n.playerDetourSide;
+                candX = focus.x + ux * minDist;
+                candZ = focus.z + uz * minDist;
+              }
+              if (!opts.isObstaclePoint || !opts.isObstaclePoint(candX, candZ, 0.55)) {
+                n.pos.x = candX;
+                n.pos.z = candZ;
+                const actX = candX - beforeX;
+                const actZ = candZ - beforeZ;
+                const actLen = Math.hypot(actX, actZ);
+                if (actLen > 1e-3) {
+                  n.lastSpeed = dt > 0 ? Math.min(n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED, actLen / dt) : WALK_SPEED;
+                  n.actor.setFacing(Math.atan2(actX, actZ));
+                }
+                if (!localNetworkMode && n.agentId !== null && opts.crowd) {
+                  opts.crowd.goto(
+                    n.agentId,
+                    focus.x + fwdX * 3.2 + rightX * n.playerDetourSide * (clearance + 0.5),
+                    focus.z + fwdZ * 3.2 + rightZ * n.playerDetourSide * (clearance + 0.5),
+                  );
+                }
+              } else {
+                // Boxed against a wall on both sides: pause cleanly without spinning
+                n.pos.x = beforeX;
+                n.pos.z = beforeZ;
+                n.lastSpeed = 0;
+              }
+            } else if (nowMs > n.playerDetourUntil) {
+              n.playerDetourSide = 0;
             }
-            n.lastSpeed = 0;
+          } else if (distP >= detourRadius + 0.6 && nowMs > n.playerDetourUntil) {
+            n.playerDetourSide = 0;
           }
         }
         if (opts.isObstaclePoint && (n.pos.x !== beforeX || n.pos.z !== beforeZ) && opts.isObstaclePoint(n.pos.x, n.pos.z, 0.6)) {
@@ -1148,7 +1220,9 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           n.lastSpeed = 0;
         }
         // Self-recovery: if an NPC ever spawned or got nudged inside a building wall, relocate cleanly onto the nearest clear sidewalk node
-        if (opts.isObstaclePoint && opts.isObstaclePoint(n.pos.x, n.pos.z, 0.45) && localNodes.size > 0) {
+        // Throttled to once per 1.5s per NPC so panicked/fleeing crowds NEVER scan all localNodes every frame (fixes 25ms CPU spikes!)
+        if (opts.isObstaclePoint && nowMs - (n.lastRelocateMs ?? 0) > 1500 && opts.isObstaclePoint(n.pos.x, n.pos.z, 0.45) && localNodes.size > 0) {
+          n.lastRelocateMs = nowMs;
           let bestPt: Vec3Like | null = null;
           let bestD2 = Infinity;
           for (const node of localNodes.values()) {
@@ -1158,6 +1232,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             if (d2 < bestD2 && !opts.isObstaclePoint(node.point.x, node.point.z, 0.65)) {
               bestD2 = d2;
               bestPt = node.point;
+              if (d2 < 64) break;
             }
           }
           if (bestPt) {
@@ -1184,7 +1259,14 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             }
           }
         }
-        if (opts.physics && pedestrianClearance && (n.pos.x !== beforeX || n.pos.z !== beforeZ)) {
+        // Stagger Rapier WASM vehicle-clearance intersection queries (1-in-4 frames, within 32m of focus)
+        // so 20+ panicked fleeing NPCs NEVER burn 25ms/frame + 25MB/s WASM GC churn!
+        const checkVehicleClearance =
+          Boolean(opts.physics && pedestrianClearance) &&
+          (n.pos.x !== beforeX || n.pos.z !== beforeZ) &&
+          (!focus || Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) <= 32) &&
+          (((Math.floor(nowMs / 16) + n.entry.npc.name.charCodeAt(0)) & 3) === 0);
+        if (checkVehicleClearance && opts.physics && pedestrianClearance) {
           const moveX = n.pos.x - beforeX, moveZ = n.pos.z - beforeZ;
           const floor = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
           const block = opts.physics.world.intersectionWithShape(

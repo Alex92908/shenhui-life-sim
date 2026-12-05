@@ -1,11 +1,11 @@
-"""Build the 120-FPS Gold-Standard 1:1 Blender Draco GLB neighborhood for Shenzhen Bao'an Huaqiao New Village (华侨新村全小区).
+"""Build Draco GLB street models for Shenzhen Bao'an Huaqiao New Village (华侨新村全小区).
 
 Designed as the reusable high-FPS template for scaling 1:1 Blender neighborhoods across the entire GBA map:
   - EXACTLY 3 GPU DRAW CALLS PER CHUNK (down from 33!):
       0: Mat_Opaque_VC     — Vertex-colored PBR matte architecture (tiles, concrete, roofs, walls, lawn)
       1: Mat_Reflective_VC — Vertex-colored PBR reflective glass & brushed stainless steel
       2: Mat_Emissive_VC   — Vertex-colored PBR glowing shopfronts, street signs & merged 3D Chinese signage
-  - All 3D Chinese building signs (华侨公寓, 楼凤居, 尚华一居, 侨丰苑, 平安大楼, 宝金华大厦, 1~13栋, 1号门/西门/南门)
+  - All 3D Chinese building signs (华侨公寓, 楼凤居, 侨丰苑, 平安大楼, 宝金华大厦, 1~13栋, 1号门/西门/南门)
     are generated at resolution_u=1, limited-dissolved, and MERGED into the chunk mesh (0 extra draw calls, -88% text tris!).
   - Hidden ground-contact bottom faces culled (-16% building tris), Draco level-6 compressed (~100-140 KB/chunk).
 
@@ -22,10 +22,12 @@ import bmesh
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 OUT_DIR = os.path.join(REPO_ROOT, "client/public/models/world/landmarks/pack100")
 TILE_PATH = os.path.join(REPO_ROOT, "client/public/world2/cities/full/tiles/-5_-2.json.gz")
+FACADE_PILOT_PATH = os.path.join(REPO_ROOT, "client/src/world2/data/huaqiaoFacadePilot.json")
+MAPPED_BUILDINGS_PATH = os.path.join(REPO_ROOT, "client/src/world2/data/huaqiaoMappedBuildings.json")
 FONT_PATH = "/System/Library/Fonts/STHeiti Medium.ttc"
 os.makedirs(OUT_DIR, exist_ok=True)
 
-# Exact ENU basis of 华侨新村西堤一巷/二巷/三巷/四巷 (from tile -5_-2.json.gz)
+# Exact ENU basis of 华侨新村西堤一巷/二巷/三巷 (from tile -5_-2.json.gz)
 AX, AZ = -8313.83, -2750.73
 BX, BZ = -8568.02, -2393.96
 CORRIDOR_L = math.hypot(BX - AX, BZ - AZ)
@@ -207,7 +209,7 @@ def append_3d_sign_to_bmesh(bm, color_layer, text: str, s: float, t: float, z: f
 def plan_realistic_lots():
     """Plan all 4 rows of the ENTIRE 华侨新村 estate (西堤一巷~四巷 + 码头路 1栋~13栋)."""
     blocks = [
-        (-62.0, -16.0),    # b_idx 0: North residential block (华侨公寓 / 尚华一居)
+        (-62.0, -16.0),    # b_idx 0: North residential block (华侨公寓)
         (-8.0, 68.0),      # b_idx 1: North-mid block (楼凤居)
         (76.0, 156.0),     # b_idx 2: Mid-north block (侨丰苑)
         (164.0, 256.0),    # b_idx 3: Mid-south block (平安大楼)
@@ -258,9 +260,9 @@ def plan_realistic_lots():
 
                 if b_idx == 0 and row_idx == 1 and lot_in_block == 0:
                     lots.append({
-                        "id": "hqxc-v4-huaqiao-apt",
-                        "name": "华侨公寓",
-                        "sign_label": "华侨公寓",
+                        "id": "hqxc-v4-north-row1",
+                        "name": None,
+                        "sign_label": None,
                         "row": 1,
                         "s0": round(s, 2),
                         "s1": round(min(s + 22.0, bs1), 2),
@@ -277,9 +279,9 @@ def plan_realistic_lots():
 
                 if b_idx == 0 and row_idx == 2 and lot_in_block == 0:
                     lots.append({
-                        "id": "hqxc-v4-shanghua-yiju",
-                        "name": "尚华一居",
-                        "sign_label": "尚华一居",
+                        "id": "hqxc-v4-huaqiao-apt",
+                        "name": "华侨公寓",
+                        "sign_label": "华侨公寓",
                         "row": 2,
                         "s0": round(s, 2),
                         "s1": round(min(s + 22.0, bs1), 2),
@@ -397,41 +399,25 @@ def plan_realistic_lots():
                 s += seg_len + gap
                 lot_in_block += 1
 
-    row4_slabs = [
-        ("1栋",  -106.0, -76.0, 7),
-        ("2栋",   -60.0, -32.0, 7),
-        ("3栋",   -24.0,   4.0, 7),
-        ("4栋",    12.0,  38.0, 7),
-        ("5栋",    46.0,  68.0, 7),
-        ("6栋",    77.0, 101.0, 7),
-        ("7栋",   109.0, 133.0, 7),
-        ("8栋",   142.0, 166.0, 7),
-        ("9栋",   202.0, 228.0, 7),
-        ("10栋",  236.0, 256.0, 7),
-        ("11栋",  272.0, 302.0, 7),
-        ("12栋",  332.0, 362.0, 7),
-        ("13栋",  388.0, 422.0, 7),
-    ]
-    for b_num, (label, rs0, rs1, lv) in enumerate(row4_slabs, start=1):
-        lots.append({
-            "id": f"hqxc-v4-bldg-{b_num}",
-            "name": f"华侨新村{label}",
-            "sign_label": f"华侨新村 {label}",
-            "row": 4,
-            "s0": rs0,
-            "s1": rs1,
-            "t0": 88.5,
-            "t1": 113.5,
-            "levels": lv,
-            "seed": 400 + b_num * 13,
-            "special": "estate_slab",
-        })
-        idx += 1
-
+    # The mapped estate row uses surveyed outlines in the regular building renderer.
+    # Drop any estimated lot whose bounds overlap one of those restored footprints.
+    with open(MAPPED_BUILDINGS_PATH, encoding="utf-8") as f:
+        mapped = json.load(f)
+    for building in mapped:
+        coords = [(x - AX, z - AZ) for x, z in building["footprint"]]
+        ss = [x * UX + z * UZ for x, z in coords]
+        ts = [x * NX + z * NZ for x, z in coords]
+        s0, s1, t0, t1 = min(ss), max(ss), min(ts), max(ts)
+        lots = [lot for lot in lots if
+                lot["s1"] <= s0 or lot["s0"] >= s1 or lot["t1"] <= t0 or lot["t0"] >= t1]
     return lots
 
 
 def build_section(slug: str, section_lots: list, add_north_gate: bool = False, add_mid_west_gate: bool = False, add_south_gate: bool = False):
+    with open(FACADE_PILOT_PATH, encoding="utf-8") as f:
+        facade_pilot_ids = set(json.load(f))
+    rendered_lots = [lot for lot in section_lots if lot["id"] not in facade_pilot_ids]
+
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     # EXACTLY 4 GPU DRAW CALLS PER CHUNK!
@@ -453,7 +439,7 @@ def build_section(slug: str, section_lots: list, add_north_gate: bool = False, a
     col_layer = bm.loops.layers.color.new("Col")
     sign_count = 0
 
-    for lot in section_lots:
+    for lot in rendered_lots:
         s0, s1 = lot["s0"], lot["s1"]
         t_lo, t_hi = lot["t0"], lot["t1"]
         row_idx = lot["row"]
@@ -518,18 +504,34 @@ def build_section(slug: str, section_lots: list, add_north_gate: bool = False, a
         for face_t, out_dir in ((t_hi, +1.0), (t_lo, -1.0)):
             gt0 = face_t - 0.34 * out_dir
             gt1 = face_t - 0.46 * out_dir
-            add_box_st(bm, col_layer, s0 + 0.55, s0 + lot_len * 0.46, min(gt0, gt1), max(gt0, gt1), 0.15, gf_h - 0.9, origin_x, origin_z, 6)
-            add_box_st(bm, col_layer, s0 + lot_len * 0.54, s1 - 0.55, min(gt0, gt1), max(gt0, gt1), 0.15, gf_h - 0.9, origin_x, origin_z, 5 if (seed % 2 == 0) else 6)
-            st0 = face_t - 0.05 * out_dir
-            st1 = face_t + 0.36 * out_dir
-            add_box_st(bm, col_layer, s0 + 0.25, s0 + lot_len * 0.60, min(st0, st1), max(st0, st1), gf_h - 0.82, gf_h + 0.08, origin_x, origin_z, sign_mat)
-            if lot_len >= 12.0:
-                add_box_st(bm, col_layer, s0 + lot_len * 0.63, s1 - 0.25, min(st0, st1), max(st0, st1), gf_h - 0.82, gf_h + 0.04, origin_x, origin_z, 8 + ((seed + 1) % 3))
             is_alley_face = (row_idx == 1 and out_dir > 0) or (row_idx in (2, 3, 4) and out_dir < 0)
+            # Pick one visual frontage per ordinary lot. Courtyard backs and
+            # residential entrances get masonry with a narrower recessed door.
+            is_shopfront = is_alley_face and not is_slab and not is_named and seed % 3 != 0
+            if is_shopfront:
+                shop_bays = ((s0 + 0.55, s0 + lot_len * 0.46), (s0 + lot_len * 0.54, s1 - 0.55))
+                for index, (left, right) in enumerate(shop_bays):
+                    glazing = 6 if (seed + index) % 4 == 0 else 5
+                    add_box_st(bm, col_layer, left, right, min(gt0, gt1), max(gt0, gt1), 0.34, gf_h - 0.98, origin_x, origin_z, glazing)
+                    mullion = (left + right) * 0.5
+                    front = face_t - 0.25 * out_dir
+                    add_box_st(bm, col_layer, mullion - 0.035, mullion + 0.035, min(gt0, front), max(gt0, front),
+                               0.34, gf_h - 0.98, origin_x, origin_z, 7)
+                canopy_width = lot_len - 0.70
+                canopy_mat = sign_mat
+            else:
+                door_half = 0.92 if is_named else 0.68
+                add_box_st(bm, col_layer, mid_s - door_half, mid_s + door_half, min(gt0, gt1), max(gt0, gt1),
+                           0.12, min(gf_h - 0.65, 2.75), origin_x, origin_z, 5)
+                canopy_width = 2.7 if is_named else 2.25
+                canopy_mat = 7
             if is_alley_face:
-                at0 = face_t
-                at1 = face_t + 0.62 * out_dir
-                add_box_st(bm, col_layer, s0 + 0.35, s1 - 0.35, min(at0, at1), max(at0, at1), gf_h - 0.94, gf_h - 0.82, origin_x, origin_z, 7)
+                at1 = face_t + (0.48 if is_shopfront else 0.37) * out_dir
+                add_box_st(bm, col_layer, mid_s - canopy_width / 2, mid_s + canopy_width / 2,
+                           min(face_t, at1), max(face_t, at1), gf_h - 0.90, gf_h - 0.74, origin_x, origin_z, canopy_mat)
+                threshold = face_t + 0.45 * out_dir
+                add_box_st(bm, col_layer, mid_s - canopy_width / 2, mid_s + canopy_width / 2,
+                           min(face_t, threshold), max(face_t, threshold), 0.0, 0.105, origin_x, origin_z, 3)
 
         add_box_st(bm, col_layer, s0, s1, t_lo, t_hi, gf_h, total_h, origin_x, origin_z, wall_mat)
         if is_slab:
@@ -669,7 +671,7 @@ def build_section(slug: str, section_lots: list, add_north_gate: bool = False, a
     )
     size_kb = os.path.getsize(out_path) / 1024.0
     print(
-        f"BUILT {slug}.glb (3 DRAW CALLS): {len(section_lots)} buildings, {sign_count} merged 3D signs, "
+        f"BUILT {slug}.glb (3 DRAW CALLS): {len(rendered_lots)} buildings, {sign_count} merged 3D signs, "
         f"{len(mesh.polygons)} polys, {size_kb:.1f} KB | world=({world_x:.1f}, {world_z:.1f}), height={height:.2f}, span={span:.2f}",
         flush=True,
     )
@@ -713,6 +715,9 @@ def sync_tile_colliders_and_cross_alleys(lots: list):
             "levels": lot["levels"],
             "enterable": None,
         })
+    with open(MAPPED_BUILDINGS_PATH, encoding="utf-8") as f:
+        mapped_buildings = json.load(f)
+    kept_bldgs.extend(mapped_buildings)
     d["buildings"] = kept_bldgs
 
     d["roads"] = [
@@ -734,20 +739,6 @@ def sync_tile_colliders_and_cross_alleys(lots: list):
         "incline": None,
         "points": [st_to_world_xz(-66.5 + i * (516.5 / 10), 30.0) for i in range(11)],
     })
-    d["roads"].append({
-        "id": "r_sz_hqxc_xidi4",
-        "osmId": 990005004,
-        "name": "华侨新村西堤四巷",
-        "kind": "residential",
-        "oneway": 0,
-        "bridge": None,
-        "layer": 0,
-        "surface": "asphalt",
-        "widthM": 6,
-        "lanes": None,
-        "incline": None,
-        "points": [st_to_world_xz(-110.0 + i * (550.0 / 10), 83.5) for i in range(11)],
-    })
     for ci, cs in enumerate(CROSS_ALLEYS_S):
         d["roads"].append({
             "id": f"r_sz_hqxc_cross_{ci}",
@@ -766,7 +757,7 @@ def sync_tile_colliders_and_cross_alleys(lots: list):
 
     with gzip.open(TILE_PATH, "wb", compresslevel=6) as f:
         f.write(json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    print(f"SYNCED -5_-2.json.gz: {len(lots)} exact 1:1 named buildings across ALL 4 rows!", flush=True)
+    print(f"SYNCED -5_-2.json.gz: {len(lots)} estimated lots and {len(mapped_buildings)} surveyed buildings.", flush=True)
 
 
 def main():

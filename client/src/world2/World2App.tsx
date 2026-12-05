@@ -49,7 +49,7 @@ import { defaultLifestyleState, sanitizeLifestyleState, JOB_LADDER, COURSES, COU
 import type { LifestyleState } from "../round2/lifestyles";
 import { AccountModal, accountToken } from "../Account";
 import { localLegacyBalance, localPlayerIdentity } from "../playerIdentity";
-import { buildingAreaM2, buildingDisplayName, createEmptySliceCity, latLonToEnu, loadWorldCity, loadShenzhenCityDetail, loadRegionWorldIndex, loadRegionWorldCell, loadFullCityTileIndex, loadFullCityTile, loadShenzhenNavMeshBytes, toSharedWorldCity, WORLD_CITY_NAMES, type WorldCityId, type WorldRegionId, type FullCityTileIndex } from "./cityData";
+import { buildingAreaM2, buildingDisplayName, createEmptySliceCity, enuToLatLon, latLonToEnu, loadWorldCity, loadShenzhenCityDetail, loadRegionWorldIndex, loadRegionWorldCell, loadFullCityTileIndex, loadFullCityTile, loadShenzhenNavMeshBytes, toSharedWorldCity, WORLD_CITY_NAMES, type WorldCityId, type WorldRegionId, type FullCityTileIndex } from "./cityData";
 import type { SliceBuilding, SliceCity, SliceRoad, SliceStreetLine } from "./cityData";
 import { GBA_ICONIC_PACK70_SITES } from "./data/gbaIconicPack";
 import { getCommercialShopCatalog } from "./data/gbaMallCatalog";
@@ -158,7 +158,7 @@ import { formatGameClock, planGbaPublicTransit, type TransitOption } from "./dat
 import { atlasKmToWorld, livePose, setLivePose, worldToAtlas } from "./gameplay/miniFrame";
 import { createPlaceSigns } from "./render/placeSigns";
 import { createGbaLandmarks, GBA_LANDMARK_SITES, type GbaLandmarksLayer } from "./render/gbaLandmarks";
-import { classifyBuildingForKit, createGbaBuildingKitController, isBespokeLandmarkOccupied, isInsideWowReplicaPark, type GbaBuildingKitController } from "./render/gbaBuildingKit";
+import { classifyBuildingForKit, createGbaBuildingKitController, isBespokeLandmarkOccupied, isHuaqiaoStreetBuilding, isInsideWowReplicaPark, type GbaBuildingKitController } from "./render/gbaBuildingKit";
 import { composeParkPhoto, nearestWowPhotoPlace, PARK_CLIP_LIMIT, PARK_CLIP_MAX_MS, parkClipFilename, parkExportDirectory, parkPhotoFilename, releaseParkClip, saveParkFile, type ParkClip, type ParkPhoto } from "./gameplay/parkAlbum";
 import { startCanvasRecorder, type CanvasRecorder } from "./gameplay/parkVideo";
 import { createGbaProBlocksLayer, loadProBlocksManifest, type ProBlocksManifest } from "./render/gbaProBlocks";
@@ -234,6 +234,7 @@ import {
 import {
   mountActorToSocket,
   unmountActorFromSocket,
+  updateHelicopterPilot,
   type MountedActorState,
 } from "./gameplay/motionBinding";
 import {
@@ -265,6 +266,13 @@ import { createRemoteCrowdManager, type RemoteCrowdManager, type RemoteCrowdStat
 // ---------------------------------------------------------------------------
 // Real slice anchors — derived from slice-city.json, not invented.
 // ---------------------------------------------------------------------------
+
+// The neighborhood GLBs supply the visuals. Their synced footprints supply collision.
+// Exclude overhead canopies/bridges/roofs/underground footprints so open plazas & streets never get invisible walls!
+function hasStreetBuildingCollision(building: SliceBuilding): boolean {
+  if (/^(roof|canopy|bridge|skybridge|carport|underground)$/i.test(building.kind ?? "")) return false;
+  return building.id.startsWith("hqxc-v4-") || !isBespokeLandmarkOccupied(building);
+}
 
 const DYNAMIC_BUILDING_COLLISION_RADIUS_M = 135;
 // Rebuild the sliding window every 65 m (with per-frame budgeting for 48-135 m buildings)
@@ -1729,11 +1737,10 @@ export function World2App() {
     droneCameraActive: false,
     lastEventText: "",
   });
-  const avKeysRef = useRef({ ascend: false, descend: false });
+  const avKeysRef = useRef(new Set<string>());
   useEffect(() => {
     if (avSnap.mode === "none") {
-      avKeysRef.current.ascend = false;
-      avKeysRef.current.descend = false;
+      avKeysRef.current.clear();
       return;
     }
     const isFlight =
@@ -1743,10 +1750,33 @@ export function World2App() {
       avSnap.mode === "drone" ||
       avSnap.mode === "hot_air_balloon" ||
       avSnap.mode === "paraglider";
+    const isMountedSurface =
+      avSnap.mode === "kayak" ||
+      avSnap.mode === "coastal_cycling" ||
+      avSnap.mode === "skateboard" ||
+      avSnap.mode === "roller_skates" ||
+      avSnap.mode === "surfing" ||
+      avSnap.mode === "skiing";
+    const steeringKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]);
     const onDown = (ev: KeyboardEvent) => {
+      if (ev.target instanceof HTMLElement && ev.target.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (isFlight && (steeringKeys.has(ev.code) || ev.code === "Space" || ev.code === "KeyC" ||
+          ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyF" ||
+          (avSnap.mode === "helicopter" && (ev.code === "KeyQ" || ev.code === "KeyE")))) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (ev.code !== "KeyF") {
+          avKeysRef.current.add(ev.code);
+          return;
+        }
+      } else if (isMountedSurface && steeringKeys.has(ev.code)) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        avKeysRef.current.add(ev.code);
+        return;
+      }
       if (ev.code === "Space") {
         ev.preventDefault();
-        if (isFlight) avKeysRef.current.ascend = true;
         if (!ev.repeat) {
           const game = gameRef.current;
           if (!game?.aviationAndSports) return;
@@ -1754,33 +1784,32 @@ export function World2App() {
           if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
           if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
           if (res.restoreEnergy) game.needs.rest();
-          if (res.scored) sfx("chime");
           setAvSnap(game.aviationAndSports.snapshot());
           if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
         }
       } else if (ev.code === "KeyF" && !ev.repeat) {
         const game = gameRef.current;
         if (!game?.aviationAndSports) return;
-        const res = game.aviationAndSports.triggerSecondaryAction();
+        const res = avSnap.mode === "drone"
+          ? game.aviationAndSports.triggerAction()
+          : game.aviationAndSports.triggerSecondaryAction();
         if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
         if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
         if (res.restoreEnergy) game.needs.rest();
-        if (res.scored) sfx("chime");
         setAvSnap(game.aviationAndSports.snapshot());
         if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
-      } else if (ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyC") {
-        if (isFlight) avKeysRef.current.descend = true;
       }
     };
-    const onUp = (ev: KeyboardEvent) => {
-      if (ev.code === "Space") avKeysRef.current.ascend = false;
-      if (ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyC") avKeysRef.current.descend = false;
-    };
-    window.addEventListener("keydown", onDown);
-    window.addEventListener("keyup", onUp);
+    const onUp = (ev: KeyboardEvent) => { avKeysRef.current.delete(ev.code); };
+    const clearFlightInputs = () => avKeysRef.current.clear();
+    window.addEventListener("keydown", onDown, true);
+    window.addEventListener("keyup", onUp, true);
+    window.addEventListener("blur", clearFlightInputs);
     return () => {
-      window.removeEventListener("keydown", onDown);
-      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("keydown", onDown, true);
+      window.removeEventListener("keyup", onUp, true);
+      window.removeEventListener("blur", clearFlightInputs);
+      clearFlightInputs();
     };
   }, [avSnap.mode]);
   const [heroCustom, setHeroCustom] = useState<CharacterCustomization>(() => loadCharacterCustomization());
@@ -2130,6 +2159,9 @@ export function World2App() {
     }
     return cityId;
   });
+  const regionIdRef = useRef<GbaRegionId>(regionId);
+  regionIdRef.current = regionId;
+  const persistRef = useRef<(forceCloudSync?: boolean) => void>(() => {});
   useEffect(() => {
     try {
       window.localStorage.setItem("world2-live-sync-v1", liveSyncEnabled ? "true" : "false");
@@ -2478,39 +2510,52 @@ export function World2App() {
       const current = gameRef.current;
       if (!current || cityTransitionRef.current) return;
       const position = current.interiors?.streetExit() ?? current.character?.position();
+      // Derive the active region & city from the live player coordinates (not the stale
+      // useEffect closure!) so teleporting or driving to HK/GZ/MO persists across F5 reload.
+      const nearestDest = position && Number.isFinite(position.x) && Number.isFinite(position.z)
+        ? INTERCITY_DESTINATIONS.reduce((best, dest) =>
+            (dest.x - position.x) ** 2 + (dest.z - position.z) ** 2 <
+              (best.x - position.x) ** 2 + (best.z - position.z) ** 2 ? dest : best,
+          INTERCITY_DESTINATIONS[0]!)
+        : INTERCITY_DESTINATIONS.find((dest) => dest.id === regionIdRef.current) ?? INTERCITY_DESTINATIONS[0]!;
+      const activeRegion: GbaRegionId = nearestDest.id;
+      const activeCity: WorldCityId = nearestDest.saveCity;
       const latest = loadWorld2Save();
       const homeState = { rented: current.home.rented, furniture: [...current.home.owned] };
       const shopState = { till: current.shop.till, sales: current.shop.sales };
       const jobState = { progressHours: current.job.progressHours, completedShifts: current.job.completedShifts };
-      const npcMemory = current.npcs?.memories() ?? latest.npcMemoriesByRegion?.[regionId] ?? latest.npcMemories ?? {};
+      const npcMemory = current.npcs?.memories() ?? latest.npcMemoriesByRegion?.[activeRegion] ?? latest.npcMemories ?? {};
+      const activeYaw = activeScene?.getYaw?.();
       saveWorld2Save({
-        city: cityId,
-        region: regionId,
+        city: activeCity,
+        region: activeRegion,
         money: current.ledger.money,
         jobProgressHours: current.job.progressHours,
         completedJobShifts: current.job.completedShifts,
-        jobsByRegion: { ...latest.jobsByRegion, [regionId]: jobState },
+        jobsByRegion: { ...latest.jobsByRegion, [activeRegion]: jobState },
         ...current.needs.snapshot(),
         referrals: latest.referrals ?? [],
         dailyMissions: latest.dailyMissions,
-        shopTill: regionId === "sz" ? current.shop.till : latest.shopTill,
-        shopSales: regionId === "sz" ? current.shop.sales : latest.shopSales,
+        shopTill: activeRegion === "sz" ? current.shop.till : latest.shopTill,
+        shopSales: activeRegion === "sz" ? current.shop.sales : latest.shopSales,
         petBonds: current.pets?.bonds() ?? initialSave.petBonds ?? {},
         npcMemories: npcMemory,
-        npcMemoriesByRegion: { ...latest.npcMemoriesByRegion, [regionId]: npcMemory },
-        homeRented: regionId === "sz" ? current.home.rented : latest.homeRented,
-        furniture: regionId === "sz" ? [...current.home.owned] : latest.furniture,
-        homesByCity: regionId === cityId ? { ...latest.homesByCity, [cityId]: homeState } : latest.homesByCity,
-        shopsByCity: regionId === cityId ? { ...latest.shopsByCity, [cityId]: shopState } : latest.shopsByCity,
-        homesByRegion: { ...latest.homesByRegion, [regionId]: homeState },
-        shopsByRegion: { ...latest.shopsByRegion, [regionId]: shopState },
+        npcMemoriesByRegion: { ...latest.npcMemoriesByRegion, [activeRegion]: npcMemory },
+        homeRented: activeRegion === "sz" ? current.home.rented : latest.homeRented,
+        furniture: activeRegion === "sz" ? [...current.home.owned] : latest.furniture,
+        homesByCity: activeRegion === activeCity ? { ...latest.homesByCity, [activeCity]: homeState } : latest.homesByCity,
+        shopsByCity: activeRegion === activeCity ? { ...latest.shopsByCity, [activeCity]: shopState } : latest.shopsByCity,
+        homesByRegion: { ...latest.homesByRegion, [activeRegion]: homeState },
+        shopsByRegion: { ...latest.shopsByRegion, [activeRegion]: shopState },
         ...(position ? { x: position.x, z: position.z } : {}),
+        ...(Number.isFinite(activeYaw) ? { yaw: activeYaw } : {}),
         ...(activeScene ? { timeOfDay: activeScene.getTimeOfDay() } : {}),
         gameDay: gameDayRef.current,
       });
       syncWorld2Money(forceCloudSync);
       syncWorld2Cloud(forceCloudSync);
     };
+    persistRef.current = persist;
     const saveTimer = window.setInterval(persist, 5000);
     const onPageHide = () => persist(true);
     window.addEventListener("pagehide", onPageHide);
@@ -2535,7 +2580,7 @@ export function World2App() {
       const bMap = new Map<string, IndexedBldg[]>();
       for (let i = 0; i < renderCity.buildings.length; i++) {
         const b = renderCity.buildings[i]!;
-        if (isBespokeLandmarkOccupied(b)) continue;
+        if (!hasStreetBuildingCollision(b)) continue;
         const fp = b.footprint;
         if (!fp || fp.length < 3) continue;
         let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -2560,6 +2605,8 @@ export function World2App() {
       }
       const lMap = new Map<string, IndexedSeg[]>();
       for (const line of renderCity.streetLines ?? []) {
+        const first = line.points[0];
+        if (line.kind === "hedge" || (first && isInsideWowReplicaPark(first[0], first[1]))) continue;
         const polylines = line.runs ?? [line.points];
         for (const pts of polylines) {
           for (let i = 1; i < pts.length; i++) {
@@ -3080,9 +3127,8 @@ export function World2App() {
     let character: CharacterController | null = null;
     let actor: CharacterActor | null = null;
     let physicsWorld: PhysicsWorld | null = null;
-    const dynamicBuildingColliders = new Map<string, ReturnType<typeof addBuildingColliders>>();
-    const dynamicStreetLineColliders = new Map<string, ReturnType<typeof addStreetLineColliders>>();
-    let loadedFullTileData: SliceCity[] = [];
+    const dynamicBuildingColliders = new Map<string, { source: SliceBuilding; colliders: ReturnType<typeof addBuildingColliders> }>();
+    const dynamicStreetLineColliders = new Map<string, { source: SliceStreetLine; colliders: ReturnType<typeof addStreetLineColliders> }>();
     let citySceneRevision = 0;
     let lastFullTileApplyProfile: { totalMs: number; phases: Record<string, number> } | null = null;
     let fullDetailFocus = { x: 0, y: 0, z: 0 };
@@ -3160,6 +3206,19 @@ export function World2App() {
           const viewYaw = Math.atan2(faceLandmark.x - land.x, faceLandmark.z - land.z);
           w2scene?.setYaw(viewYaw, true);
         }
+        // Keep regionId, clean hash, and localStorage immediately synchronized on teleport
+        // so refreshing right after jumping to another city stays at the new spot.
+        const dest = INTERCITY_DESTINATIONS.reduce((best, item) =>
+          (item.x - land.x) ** 2 + (item.z - land.z) ** 2 < (best.x - land.x) ** 2 + (best.z - land.z) ** 2 ? item : best,
+        INTERCITY_DESTINATIONS[0]!);
+        if (regionIdRef.current !== dest.id) {
+          regionIdRef.current = dest.id;
+          setRegionId(dest.id);
+        }
+        if (window.location.hash.includes("city=") || window.location.hash.includes("region=")) {
+          try { window.history.replaceState(null, "", "#world2"); } catch { /* ignore */ }
+        }
+        persistRef.current(false);
       }
     };
 
@@ -3180,7 +3239,7 @@ export function World2App() {
     };
     const excludeKitBuilding = (b: SliceCity["buildings"][number]) =>
       isBespokeLandmarkOccupied(b) ||
-      (!b.enterable && !isAncestralBuilding(b) && (buildingDisplayRef.current.proBlocks || classifyBuildingForKit(b) !== null));
+      (!b.enterable && !isAncestralBuilding(b) && ((buildingDisplayRef.current.proBlocks && !isHuaqiaoStreetBuilding(b)) || classifyBuildingForKit(b) !== null));
     const createStreamer = (focus: { x: number; z: number }): ChunkStreamer => {
       if (!w2scene) throw new Error("[world2] createStreamer before scene");
       const s = createChunkStreamer(
@@ -3305,7 +3364,7 @@ export function World2App() {
       const savedMatchesRegion =
         Number.isFinite(initialSave.x) &&
         Number.isFinite(initialSave.z) &&
-        (!regionDest || Math.hypot(initialSave.x! - regionDest.x, initialSave.z! - regionDest.z) < 28_000);
+        (!regionDest || Math.hypot(initialSave.x! - regionDest.x, initialSave.z! - regionDest.z) < 75_000);
       if (savedMatchesRegion) {
         anchors.playerSpawn.x = initialSave.x!;
         anchors.playerSpawn.z = initialSave.z!;
@@ -3531,10 +3590,6 @@ export function World2App() {
       physicsWorld = w;
       const groundTiles = createGroundTileGrid(w);
       groundTiles.update(anchors.playerSpawn, anchors.carSpawn);
-      if (regionId === cityId) {
-        addBuildingColliders(w, city.buildings.filter((b) => !isBespokeLandmarkOccupied(b)));
-        addStreetLineColliders(w, city.streetLines ?? []);
-      }
       // The baked Shenzhen slice uses Detour. Other regions already use the
       // streamed sidewalk graph for pedestrians. Rasterizing their complete
       // OSM walkable polygons as a single Recast tile can prevent boot.
@@ -3604,7 +3659,6 @@ export function World2App() {
       city = renderCity = baseMetroCity.city;
       liveRoadsRef.current = baseMetroCity.city.roads;
       metroEntrances.setCity(city, baseMetroCity.sites);
-      const baseBuildingIds = new Set(city.buildings.map((building) => building.id));
       const baseStreetLineIds = new Set((city.streetLines ?? []).map((line) => line.id));
       const baseAreaIds = new Set((city.greenAreas ?? []).map((area) => area.id));
       const baseWaterwayIds = new Set((city.waterways ?? []).map((waterway) => waterway.id));
@@ -3616,11 +3670,17 @@ export function World2App() {
       let landmarkMeshSource: GbaLandmarksLayer | null = null;
       const landmarkColliders = new Map<string, ReturnType<typeof addBuildingColliders>>();
       const pendingLandmarkColliders = new Set<string>();
+      let landmarkColliderDisplay = buildingDisplayRef.current;
       const refreshLandmarkColliders = (focus: { x: number; z: number }) => {
         pendingLandmarkColliders.clear();
+        const disp = buildingDisplayRef.current;
+        landmarkColliderDisplay = disp;
         for (let i = 0; i < GBA_LANDMARK_SITES.length; i++) {
           const s = GBA_LANDMARK_SITES[i]!;
-          const inRange = Math.abs(s.x - focus.x) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M && Math.abs(s.z - focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M;
+          const regionEnabled = !disp.enabledRegions || disp.enabledRegions.has(s.region);
+          const inRange = disp.landmarks && regionEnabled &&
+            Math.abs(s.x - focus.x) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M &&
+            Math.abs(s.z - focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M;
           if (!inRange) {
             const old = landmarkColliders.get(s.id);
             if (old) {
@@ -3658,22 +3718,11 @@ export function World2App() {
               landmarkColliders.set(s.id, [collider]);
               continue;
             } catch (error) {
-              console.warn(`[world2] landmark trimesh collider failed (${s.id}), using box`, error);
+              console.warn(`[world2] landmark trimesh collider failed (${s.id})`, error);
             }
           }
-          // Fallback only for oversized/broken models: a modest core box, never over walk-through sites
-          // or bespoke street-block corridors (whose individual houses already have exact tile colliders).
-          if (/-(uffington|tulip|stage|colonnade|glassarch|torii|ivory|arc|eiffel)$/.test(s.id) || s.archetype === "ancient-gate" || s.id.includes("-scenic-") || s.id.startsWith("gba-pack-sz-hqxc-")) {
-            landmarkColliders.set(s.id, []);
-            continue;
-          }
-          const halfSpan = Math.max(2.2, Math.min(34, (s.span ?? 14) * 0.38));
-          const h = Math.max(8, Math.min(80, s.height ?? 24));
-          const collider = w.world.createCollider(
-            w.rapier.ColliderDesc.cuboid(halfSpan, h * 0.5, halfSpan).setTranslation(s.x, baseY + h * 0.5, s.z),
-          );
-          w.markBuildingCollider(collider);
-          landmarkColliders.set(s.id, [collider]);
+          // A footprint box would seal courtyards and walk-through entrances.
+          landmarkColliders.set(s.id, []);
         }
       };
       const pendingDynamicBuildings: SliceBuilding[] = [];
@@ -3681,8 +3730,8 @@ export function World2App() {
         let added = 0;
         while (pendingDynamicBuildings.length > 0 && added < budget) {
           const b = pendingDynamicBuildings.pop()!;
-          if (dynamicBuildingColliders.has(b.id) || isBespokeLandmarkOccupied(b)) continue;
-          dynamicBuildingColliders.set(b.id, addBuildingColliders(w, [b]));
+          if (dynamicBuildingColliders.has(b.id)) continue;
+          dynamicBuildingColliders.set(b.id, { source: b, colliders: addBuildingColliders(w, [b]) });
           added++;
         }
       };
@@ -3690,48 +3739,47 @@ export function World2App() {
         const nearby = new Map<string, SliceBuilding>();
         const nearbyStreetLines = new Map<string, SliceStreetLine>();
         for (const building of renderCity.buildings) {
-          if (regionId === cityId && baseBuildingIds.has(building.id)) continue;
           if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) {
             nearby.set(building.id, building);
           }
         }
-        for (const tile of loadedFullTileData) for (const line of tile.streetLines ?? []) {
-          if (regionId === cityId && baseStreetLineIds.has(line.id)) continue;
+        for (const line of renderCity.streetLines ?? []) {
+          if (line.kind === "hedge") continue;
+          const first = line.points[0];
+          if (first && isInsideWowReplicaPark(first[0], first[1])) continue;
           if (streetLineBoundsDistance(line, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) nearbyStreetLines.set(line.id, line);
         }
         // Keep colliders for buildings/lines that remain in range. Rebuilding
         // every visible trimesh on a 100 m step caused periodic frame spikes.
-        for (const [id, colliders] of dynamicBuildingColliders) {
-          if (nearby.has(id)) continue;
+        for (const [id, { source, colliders }] of dynamicBuildingColliders) {
+          if (nearby.get(id) === source) continue;
           for (const collider of colliders) w.world.removeCollider(collider, true);
           dynamicBuildingColliders.delete(id);
         }
-        for (const [id, colliders] of dynamicStreetLineColliders) {
-          if (nearbyStreetLines.has(id)) continue;
+        for (const [id, { source, colliders }] of dynamicStreetLineColliders) {
+          if (nearbyStreetLines.get(id) === source) continue;
           for (const collider of colliders) w.world.removeCollider(collider, true);
           dynamicStreetLineColliders.delete(id);
         }
         pendingDynamicBuildings.length = 0;
         for (const [id, building] of nearby) {
-          if (dynamicBuildingColliders.has(id) || isBespokeLandmarkOccupied(building)) continue;
+          if (dynamicBuildingColliders.has(id) || !hasStreetBuildingCollision(building)) continue;
           // Build immediate colliders only for close buildings (< 48m); amortize outer ring (48-135m) at 8/frame
           // so driving through dense urban-village alleys stays silky smooth with zero Rapier spikes!
           if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= 48) {
-            dynamicBuildingColliders.set(id, addBuildingColliders(w, [building]));
+            dynamicBuildingColliders.set(id, { source: building, colliders: addBuildingColliders(w, [building]) });
           } else {
             pendingDynamicBuildings.push(building);
           }
         }
         for (const [id, line] of nearbyStreetLines) {
-          // Skip raw OSM park hedge/curb streetLines inside Window of the World so cars &
-          // pedestrians don't snag on invisible inner park barriers on open paved plazas!
-          const p0 = line.points[0];
-          if (p0 && isInsideWowReplicaPark(p0[0], p0[1])) continue;
-          if (!dynamicStreetLineColliders.has(id)) dynamicStreetLineColliders.set(id, addStreetLineColliders(w, [line]));
+          if (dynamicStreetLineColliders.has(id)) continue;
+          dynamicStreetLineColliders.set(id, { source: line, colliders: addStreetLineColliders(w, [line]) });
         }
         refreshLandmarkColliders(focus);
-        lastDynamicColliderFocus = focus;
+        lastDynamicColliderFocus = { x: focus.x, z: focus.z };
       };
+      refreshFullDetailColliders(anchors.playerSpawn);
       const undergroundLayer = createUndergroundLayer(scene, city);
       let undergroundOpen = false;
       const toggleUnderground = () => {
@@ -3750,12 +3798,16 @@ export function World2App() {
         const distance = Math.hypot(center.x - anchors.playerSpawn.x, center.z - anchors.playerSpawn.z);
         return distance < best.distance ? { center, distance } : best;
       }, { center: { x: anchors.office.x, z: anchors.office.z }, distance: Infinity }).center;
-      scene2.setYaw(
-        Math.atan2(
-          -(firstLandmark.x - anchors.playerSpawn.x),
-          -(firstLandmark.z - anchors.playerSpawn.z),
-        ),
-      );
+      if (savedMatchesRegion && Number.isFinite(initialSave.yaw)) {
+        scene2.setYaw(initialSave.yaw!, true);
+      } else {
+        scene2.setYaw(
+          Math.atan2(
+            -(firstLandmark.x - anchors.playerSpawn.x),
+            -(firstLandmark.z - anchors.playerSpawn.z),
+          ),
+        );
+      }
       const streetscape = createStreetscape(scene, city, scene2.warmObject);
       const mappedSigns = createMappedStreetSigns(scene, w, city, materials.nameLabels);
       const elevatedRoads = createElevatedRoads(scene, w, city.roads);
@@ -3828,20 +3880,29 @@ export function World2App() {
           // snapshot. No subsystem independently merges the detail cells.
           renderCity = snapshot.city;
           liveRoadsRef.current = snapshot.city.roads;
-          loadedFullTileData = detailTiles;
           if (tiles.length) initialParkingCity = null;
           const steps: Array<[string, () => void]> = [
             ["streetRadar", () => {
               setStreetRadarCity(snapshot.city);
               setRegionalMarks(cityMapLabels(snapshot.city));
+            }],
+            ["metroAndSigns", () => {
               metroEntrances.setCity(snapshot.city, [...metroSites.values()]);
               mappedSigns.setCity(snapshot.city);
+            }],
+            ["amenities", () => {
               amenities.setCity(snapshot.city);
+            }],
+            ["elevatedRoads", () => {
               elevatedRoads.setRoads(snapshot.city.roads);
+            }],
+            ["colliders", () => {
               refreshFullDetailColliders(focus);
             }],
-            ["chunkIndex", () => {
+            ["gbaBuildingKit", () => {
               gbaBuildingKit?.setCity(snapshot.city);
+            }],
+            ["chunkIndex", () => {
               streamer?.setCityData(snapshot.city);
             }],
           ];
@@ -3872,7 +3933,6 @@ export function World2App() {
             ["commercialDoors", () => regionalInteriors?.setCommercialBuildings(commercialEntrances(snapshot.city, focus))],
             ["roadNav", () => roadNav?.setRoadsProgressive(snapshot.city.roads, { ...focus, y: 0 }, snapshot.city.buildings, snapshot.city.fixtures)],
             ["npcRoads", () => streamedNpcGroup?.setLocalRoads(snapshot.city.roads, { ...focus, y: 0 }, snapshot.city.fixtures)],
-            ["colliders", () => refreshFullDetailColliders(focus)],
             ["groundCover", () => {
               streamedGroundCover?.dispose();
               streamedGroundCover = tiles.length ? createStreamedGroundCover(scene, snapshot.city, baseAreaIds, baseWaterwayIds, true) : null;
@@ -3889,7 +3949,7 @@ export function World2App() {
             }],
             ["barriers", () => {
               streamedStreetBarriers?.dispose();
-              streamedStreetBarriers = tiles.length ? createStreamedStreetBarriers(scene, snapshot.city.streetLines ?? [], baseStreetLineIds, true) : null;
+              streamedStreetBarriers = tiles.length ? createStreamedStreetBarriers(scene, snapshot.city.streetLines ?? [], cityId === regionId ? baseStreetLineIds : undefined, true) : null;
             }],
             ["worldProps", () => {
               streamedWorldProps?.dispose();
@@ -4251,12 +4311,19 @@ export function World2App() {
         return false;
       };
       const constructionZones = createConstructionZonesSystem(scene, scene2.groundHeightAt, isInsideAnyBuilding);
-      const scenicAttractions = createScenicAttractionsSystem(scene, scene2.groundHeightAt, {
-        x: anchors.playerSpawn.x,
-        z: anchors.playerSpawn.z,
-      }, w);
+      const scenicAttractions = createScenicAttractionsSystem(
+        scene,
+        scene2.groundHeightAt,
+        {
+          x: anchors.playerSpawn.x,
+          z: anchors.playerSpawn.z,
+        },
+        w,
+        (x, z) => Boolean(coastData && isCoastalWater(coastData, x, z)),
+      );
       const scenicPhysicalWorld = createScenicPhysicalWorldSystem(scene, scene2.groundHeightAt);
-      const aviationAndSports = createAviationAndSportsSystem(scene, scene2.groundHeightAt);
+      const aviationAndSports = createAviationAndSportsSystem(scene, scene2.groundHeightAt,
+        (origin, direction, distance) => w.castBuildingRay(origin, direction, distance));
       const ticketBoothBounds = scenicAttractions.ticketBoothBounds;
       for (const { bounds } of ticketBoothBounds) {
         const half = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
@@ -4278,6 +4345,10 @@ export function World2App() {
         scenicAttractions.mountFerrisCompanions(altRig);
       }
       let scenicMountState: MountedActorState | null = null;
+      const helicopterControls = new THREE.Vector4(0, 0, 0, 0);
+      const lastPilotControls = new THREE.Vector4(0, 0, 0, 0);
+      let pilotPoseTime = 0;
+      let pilotPoseSettling = 0;
       let seatedBench: BenchSeat | null = null;
       const standUpFromBench = () => {
         if (!seatedBench) return;
@@ -4399,18 +4470,61 @@ export function World2App() {
         cityLaw.dispatchFiretruck(ev.pos);
         scene2.addCameraShake?.(1.0, 0.055);
       });
+      const escortPoseRef: { current: { x: number; y: number; z: number; yaw: number } | null } = { current: null };
       const cityLaw: CityLawSystem = createCityLawSystem(scene, scene2.groundHeightAt, {
         isWater: (x, z) => {
+          // Fast-path: check O(1) coastal polygon & local waterways FIRST; only scan motor roads
+          // as a culvert/bridge override if the point actually lies inside water (avoids scanning
+          // thousands of roads on every dry-land driving frame!).
+          let inWater = Boolean(coastData && isCoastalWater(coastData, x, z));
+          if (!inWater) {
+            const waterways = renderCity.waterways ?? [];
+            for (let wi = 0; wi < waterways.length; wi++) {
+              const pts = waterways[wi]!.points;
+              if (!pts || pts.length < 2) continue;
+              const halfW = Math.max(2.6, (waterways[wi]!.widthM ?? 6) * 0.5);
+              const hwSq = halfW * halfW;
+              for (let i = 0; i < pts.length - 1; i++) {
+                const ax = pts[i]![0], az = pts[i]![1];
+                const bx = pts[i + 1]![0], bz = pts[i + 1]![1];
+                if (x < Math.min(ax, bx) - halfW || x > Math.max(ax, bx) + halfW ||
+                    z < Math.min(az, bz) - halfW || z > Math.max(az, bz) + halfW) continue;
+                const dx = bx - ax, dz = bz - az;
+                const lenSq = dx * dx + dz * dz;
+                const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq)) : 0;
+                const px = ax + dx * t, pz = az + dz * t;
+                if ((x - px) * (x - px) + (z - pz) * (z - pz) <= hwSq) {
+                  inWater = true;
+                  break;
+                }
+              }
+              if (inWater) break;
+            }
+          }
+          if (!inWater) return false;
+          // Never treat mapped dry coastal plazas/piers/parks/parking/aprons as impassable water
+          for (const area of renderCity.greenAreas ?? []) {
+            if (!/pedestrian_area|parking|plaza|pier|apron|park|garden|pitch|marina/i.test(area.kind)) continue;
+            if (area.footprint.length >= 3 && ringContains(area.footprint, x, z)) return false;
+          }
           // Never treat an active mapped asphalt motor road as impassable water (guards against coarse coastal polygons / culverts)
+          // Fast-reject roads far from (x, z) so coastal police lookahead probes stay O(1) (<0.02ms) instead of scanning every road in the city!
           for (let ri = 0; ri < renderCity.roads.length; ri++) {
             const r = renderCity.roads[ri]!;
             if ((r.layer ?? 0) !== 0 || /footway|pedestrian|path|steps|cycleway/.test(r.kind)) continue;
             const pts = r.points;
+            if (pts.length < 2) continue;
+            const p0 = pts[0]!;
+            const pLast = pts[pts.length - 1]!;
+            if (Math.abs(p0[0] - x) > 900 && Math.abs(pLast[0] - x) > 900) continue;
+            if (Math.abs(p0[1] - z) > 900 && Math.abs(pLast[1] - z) > 900) continue;
             const rw = Math.max(4.5, (r.widthM ?? 8) * 0.5) + 2.2;
             const rwSq = rw * rw;
             for (let i = 1; i < pts.length; i++) {
               const ax = pts[i - 1]![0], az = pts[i - 1]![1];
               const bx = pts[i]![0], bz = pts[i]![1];
+              if (x < Math.min(ax, bx) - rw || x > Math.max(ax, bx) + rw ||
+                  z < Math.min(az, bz) - rw || z > Math.max(az, bz) + rw) continue;
               const dx = bx - ax, dz = bz - az;
               const l2 = dx * dx + dz * dz;
               const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
@@ -4418,23 +4532,7 @@ export function World2App() {
               if (ddx * ddx + ddz * ddz <= rwSq) return false;
             }
           }
-          if (coastData && isCoastalWater(coastData, x, z)) return true;
-          for (const w of renderCity.waterways ?? []) {
-            const pts = w.points;
-            if (!pts || pts.length < 2) continue;
-            const halfW = Math.max(2.6, (w.widthM ?? 6) * 0.5);
-            const hwSq = halfW * halfW;
-            for (let i = 0; i < pts.length - 1; i++) {
-              const ax = pts[i]![0], az = pts[i]![1];
-              const bx = pts[i + 1]![0], bz = pts[i + 1]![1];
-              const dx = bx - ax, dz = bz - az;
-              const lenSq = dx * dx + dz * dz;
-              const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq)) : 0;
-              const px = ax + dx * t, pz = az + dz * t;
-              if ((x - px) * (x - px) + (z - pz) * (z - pz) <= hwSq) return true;
-            }
-          }
-          return false;
+          return true;
         },
         isBlocked: (x, z, radius = 1.6) => {
           if (isInsideTicketBooth(x, z, radius)) return true;
@@ -4448,7 +4546,8 @@ export function World2App() {
               if (bList) {
                 for (let i = 0; i < bList.length; i++) {
                   const b = bList[i]!;
-                  if (x >= b.minX - radius && x <= b.maxX + radius && z >= b.minZ - radius && z <= b.maxZ + radius) return true;
+                  if (x < b.minX - radius || x > b.maxX + radius || z < b.minZ - radius || z > b.maxZ + radius) continue;
+                  if (ringContains(b.fp, x, z) || ringDistance(b.fp, x, z) < radius) return true;
                 }
               }
             }
@@ -4543,10 +4642,12 @@ export function World2App() {
             toast: `🚔 已被押上警车 (${"★".repeat(stars)})！正闪灯押送前往湾区公安分局拘留所（保释金 ¥${fine}）…`,
           }));
         },
-        onEscortTick(x, y, z) {
+        onEscortTick(x, y, z, yaw) {
+          escortPoseRef.current = { x, y, z, yaw };
           body?.setPosition?.(x, y + 1.0, z);
         },
         onArrest(fine, stars) {
+          escortPoseRef.current = null;
           if (vehicle.driving) vehicle.exit();
           body?.setMounted?.(false);
           character?.setActorVisible(true);
@@ -4849,7 +4950,7 @@ export function World2App() {
         const raw = initialParkingCity?.buildings ?? renderCity.buildings;
         if (raw !== cachedRawStreetBuildings) {
           cachedRawStreetBuildings = raw;
-          cachedFilteredStreetBuildings = raw.filter((b) => !isBespokeLandmarkOccupied(b));
+          cachedFilteredStreetBuildings = raw.filter(hasStreetBuildingCollision);
         }
         return cachedFilteredStreetBuildings;
       };
@@ -4993,16 +5094,58 @@ export function World2App() {
         getAutopilotDestination: () => waypointRef.current ? { x: waypointRef.current.x, z: waypointRef.current.z } : null,
         getAutopilotTraffic: (pos, heading) => traffic.getAutopilotPerception(pos, heading),
         isWater: (x, z) => {
+          // Fast-path: check O(1) coastal polygon & local waterways FIRST; only scan motor roads
+          // as a culvert/bridge override if the point actually lies inside water (avoids scanning
+          // thousands of roads on every dry-land driving frame!).
+          let inWater = Boolean(coastData && isCoastalWater(coastData, x, z));
+          if (!inWater) {
+            const waterways = renderCity.waterways ?? [];
+            for (let wi = 0; wi < waterways.length; wi++) {
+              const pts = waterways[wi]!.points;
+              if (!pts || pts.length < 2) continue;
+              const halfW = Math.max(2.6, (waterways[wi]!.widthM ?? 6) * 0.5);
+              const hwSq = halfW * halfW;
+              for (let i = 0; i < pts.length - 1; i++) {
+                const ax = pts[i]![0], az = pts[i]![1];
+                const bx = pts[i + 1]![0], bz = pts[i + 1]![1];
+                if (x < Math.min(ax, bx) - halfW || x > Math.max(ax, bx) + halfW ||
+                    z < Math.min(az, bz) - halfW || z > Math.max(az, bz) + halfW) continue;
+                const dx = bx - ax, dz = bz - az;
+                const lenSq = dx * dx + dz * dz;
+                const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq)) : 0;
+                const px = ax + dx * t, pz = az + dz * t;
+                if ((x - px) * (x - px) + (z - pz) * (z - pz) <= hwSq) {
+                  inWater = true;
+                  break;
+                }
+              }
+              if (inWater) break;
+            }
+          }
+          if (!inWater) return false;
+          // Never treat mapped dry coastal plazas/piers/parks/parking/aprons as impassable water
+          for (const area of renderCity.greenAreas ?? []) {
+            if (!/pedestrian_area|parking|plaza|pier|apron|park|garden|pitch|marina/i.test(area.kind)) continue;
+            if (area.footprint.length >= 3 && ringContains(area.footprint, x, z)) return false;
+          }
           // Never treat an active mapped asphalt motor road as impassable water (guards against coarse coastal polygons / culverts)
+          // Fast-reject roads far from (x, z) so coastal police lookahead probes stay O(1) (<0.02ms) instead of scanning every road in the city!
           for (let ri = 0; ri < renderCity.roads.length; ri++) {
             const r = renderCity.roads[ri]!;
             if ((r.layer ?? 0) !== 0 || /footway|pedestrian|path|steps|cycleway/.test(r.kind)) continue;
             const pts = r.points;
+            if (pts.length < 2) continue;
+            const p0 = pts[0]!;
+            const pLast = pts[pts.length - 1]!;
+            if (Math.abs(p0[0] - x) > 900 && Math.abs(pLast[0] - x) > 900) continue;
+            if (Math.abs(p0[1] - z) > 900 && Math.abs(pLast[1] - z) > 900) continue;
             const rw = Math.max(4.5, (r.widthM ?? 8) * 0.5) + 2.2;
             const rwSq = rw * rw;
             for (let i = 1; i < pts.length; i++) {
               const ax = pts[i - 1]![0], az = pts[i - 1]![1];
               const bx = pts[i]![0], bz = pts[i]![1];
+              if (x < Math.min(ax, bx) - rw || x > Math.max(ax, bx) + rw ||
+                  z < Math.min(az, bz) - rw || z > Math.max(az, bz) + rw) continue;
               const dx = bx - ax, dz = bz - az;
               const l2 = dx * dx + dz * dz;
               const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
@@ -5010,23 +5153,7 @@ export function World2App() {
               if (ddx * ddx + ddz * ddz <= rwSq) return false;
             }
           }
-          if (coastData && isCoastalWater(coastData, x, z)) return true;
-          for (const w of renderCity.waterways ?? []) {
-            const pts = w.points;
-            if (!pts || pts.length < 2) continue;
-            const halfW = Math.max(2.6, (w.widthM ?? 6) * 0.5);
-            const hwSq = halfW * halfW;
-            for (let i = 0; i < pts.length - 1; i++) {
-              const ax = pts[i]![0], az = pts[i]![1];
-              const bx = pts[i + 1]![0], bz = pts[i + 1]![1];
-              const dx = bx - ax, dz = bz - az;
-              const lenSq = dx * dx + dz * dz;
-              const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq)) : 0;
-              const px = ax + dx * t, pz = az + dz * t;
-              if ((x - px) * (x - px) + (z - pz) * (z - pz) <= hwSq) return true;
-            }
-          }
-          return false;
+          return true;
         },
         isBlocked: (x, z, radius = 1.6) => {
           if (isInsideTicketBooth(x, z, radius)) return true;
@@ -5034,25 +5161,6 @@ export function World2App() {
           if (elevatedRoads.isPierBlocked(x, z, Math.min(radius, 0.95))) return true;
           if (amenities.isPoleBlocked(x, z, Math.min(radius, 0.72))) return true;
           if (streetMicroEcology.isPoleBlocked(x, z, Math.min(radius, 0.72))) return true;
-          // Solid collision against actual visible 3D GBA landmarks & Window of the World monuments
-          // (skip open walk-through arches/stages/colonnades & flat ground reliefs)
-          for (let i = 0; i < GBA_LANDMARK_SITES.length; i++) {
-            const s = GBA_LANDMARK_SITES[i]!;
-            if (Math.abs(s.x - x) > 95 || Math.abs(s.z - z) > 95) continue;
-            if (/-(uffington|tulip|stage|colonnade|glassarch|torii|ivory|arc)$/.test(s.id)) continue;
-            if ((s.height ?? 10) < 2.2) continue;
-            // Eiffel Tower has 4 open corner legs — block the 4 corner stone footings, keep center arch open!
-            if (s.id === "gba-pack-sz-wow-eiffel") {
-              for (const lx of [-15.5, 15.5]) {
-                for (const lz of [-15.5, 15.5]) {
-                  if (Math.hypot(x - (s.x + lx), z - (s.z + lz)) < 5.2 + radius) return true;
-                }
-              }
-              continue;
-            }
-            const solidR = Math.max(2.2, Math.min(36, (s.span ?? 14) * 0.42)) + radius * 0.75;
-            if ((x - s.x) ** 2 + (z - s.z) ** 2 < solidR * solidR) return true;
-          }
           const r = Math.max(0.6, radius);
           const idx = getSpatialIndex();
           const gx0 = Math.floor((x - r) / SPATIAL_CELL), gx1 = Math.floor((x + r) / SPATIAL_CELL);
@@ -6120,6 +6228,16 @@ export function World2App() {
       let outdoorZ = 0;
       let hudAcc = 1;
       let perfAcc = 0;
+      let backgroundFrame = 0;
+      let highAircraft = false;
+      let flightFrameMs = 20;
+      let flightStreetDetailReduced = false;
+      let flightHighDetail = false;
+      const rideCamera = { view: new THREE.Vector3(), target: new THREE.Vector3() };
+      const rideMoveInput = { x: 0, y: 0 };
+      const rideMove = new THREE.Vector3();
+      const rideOrientation = new THREE.Quaternion();
+      const riderPosition = new THREE.Vector3();
       let wildlifeFrame = 0;
       let lastCoverageX = Infinity;
       let lastCoverageZ = Infinity;
@@ -6155,7 +6273,9 @@ export function World2App() {
           raf = requestAnimationFrame(frame);
           return;
         }
+        const frameStartedAt = performance.now();
         const frameIntervalMs = nowMs - last;
+        backgroundFrame++;
         const rawDt = Math.min(0.05, Math.max(0.001, frameIntervalMs / 1000));
         const dt = performance.now() < hitstopUntilRef.current ? rawDt * 0.08 : rawDt;
         last = nowMs;
@@ -6175,7 +6295,7 @@ export function World2App() {
           return result;
         };
         timed("phys", () => {
-          if (!interiors.inside && !passenger) {
+          if (!highAircraft && !interiors.inside && !passenger) {
             const p = frameBody.position();
             scene2.updateStreetGround(vehicle.driving ? vehicle.body.position() : p, renderCity);
             const streetFocus = vehicle.driving ? vehicle.body.position() : p;
@@ -6190,6 +6310,7 @@ export function World2App() {
           }
         });
         const driving = vehicle.driving;
+        const flight = aviationAndSports.snapshot();
         if (!driving && !passenger && !interiors.inside && !scenicMountState && nowMs >= nextShellCheck) {
           nextShellCheck = nowMs + 180;
           if (recoverTrappedPlayer(frameBody.position())) {
@@ -6215,22 +6336,22 @@ export function World2App() {
             // Actor is rigidly parented to a moving SeatSocket (Ferris Wheel / Coaster / Cruise Ship / Cable Car).
             // Never run frameCharacter.update() here — it would overwrite local socket coordinates!
             actor?.setBikePedaling(0);
-            const curMode = scenicAttractions.snapshot().rideMode;
+            const ride = scenicAttractions.snapshot();
+            const curMode = ride.rideMode;
             if (curMode === "fireworks") {
               actor?.setState("idle");
-            } else if ((curMode === "ferris" || curMode === "cruise") && actor) {
-              // Inside the Bay Glory panoramic gondola OR on the 24m Luxury Cruise Ship upper teak deck,
-              // allow free WASD walking smoothly in parent-local coordinates (ZERO jitter)!
-              const stick = stickRef.current;
-              const moveX = stick.x;
-              const moveZ = stick.y;
-              if (Math.hypot(moveX, moveZ) > 0.12) {
+            } else if ((curMode === "ferris" || (curMode === "cruise" && ride.cruiseDeckView !== "cabin")) && actor) {
+              frameCharacter.readMoveInput(rideMoveInput);
+              const { x: moveX, y: moveZ } = rideMoveInput;
+              if (!atlasVisible.current && Math.hypot(moveX, moveZ) > 0.12) {
                 const camYaw = scene2.getCameraYaw();
                 const spd = curMode === "cruise" ? 2.4 : 1.45;
-                const wx = (-Math.sin(camYaw) * -moveZ + Math.cos(camYaw) * moveX) * spd * dt;
-                const wz = (-Math.cos(camYaw) * -moveZ - Math.sin(camYaw) * moveX) * spd * dt;
-                const nx = actor.group.position.x + wx;
-                const nz = actor.group.position.z + wz;
+                scenicMountState.socket.getWorldQuaternion(rideOrientation).invert();
+                rideMove.set(Math.cos(camYaw) * moveX - Math.sin(camYaw) * moveZ, 0,
+                  -Math.sin(camYaw) * moveX - Math.cos(camYaw) * moveZ)
+                  .applyQuaternion(rideOrientation).multiplyScalar(spd * dt);
+                const nx = actor.group.position.x + rideMove.x;
+                const nz = actor.group.position.z + rideMove.z;
                 if (curMode === "cruise") {
                   actor.group.position.x = THREE.MathUtils.clamp(nx, -2.1, 2.1);
                   actor.group.position.z = THREE.MathUtils.clamp(nz, -6.0, 4.2);
@@ -6240,7 +6361,7 @@ export function World2App() {
                   actor.group.position.x = r > maxR ? (nx / r) * maxR : nx;
                   actor.group.position.z = r > maxR ? (nz / r) * maxR : nz;
                 }
-                actor.setFacing(Math.atan2(wx, wz));
+                actor.setFacing(Math.atan2(rideMove.x, rideMove.z));
                 actor.setState("walk");
               } else {
                 const distFromSeat = Math.hypot(actor.group.position.x, actor.group.position.z);
@@ -6249,7 +6370,7 @@ export function World2App() {
             } else {
               actor?.setState("sit");
             }
-            actor?.update(dt);
+            if (actor?.group.visible && flight.mode !== "helicopter") actor.update(dt);
             vehicle.update(dt);
           } else if (
             scenicAttractions.snapshot().entryPhase !== "none" ||
@@ -6330,9 +6451,26 @@ export function World2App() {
             })()
           : null;
         const focus = rider?.position ?? scenicSocketPos ?? (driving
-          ? (vehicle.body.renderPosition?.() ?? vehicle.body.position())
+          ? (vehicle.cameraFocus?.() ?? vehicle.body.renderPosition?.() ?? vehicle.body.position())
           : (frameBody.renderPosition?.() ?? frameBody.position()));
-        const aerialView = Boolean(passenger && (passenger.kind === "plane" || passenger.kind === "helicopter") && focus.y > 70);
+        // Enter smooth aerial streaming as soon as piloted aircraft lifts above street level (>=10-14m)
+        // so high-speed flight (187-450 km/h) NEVER triggers synchronous street chunk/prop/nav rebuild stalls!
+        highAircraft = Boolean(scenicSocketPos && flight.altitudeM >= (highAircraft ? 10 : 14) &&
+          (flight.mode === "airplane" || flight.mode === "helicopter" || flight.mode === "flying_car" || flight.mode === "paraglider" || flight.mode === "hot_air_balloon"));
+        const aboveStreet = Boolean(scenicSocketPos && flight.altitudeM >= 8 &&
+          (flight.mode === "airplane" || flight.mode === "helicopter" || flight.mode === "flying_car" || flight.mode === "paraglider" || flight.mode === "hot_air_balloon"));
+        const droneAboveStreet = flight.mode === "drone" && flight.droneCameraActive && flight.altitudeM >= 14;
+        flightFrameMs = flight.flightPosition
+          ? THREE.MathUtils.damp(flightFrameMs, Math.min(60, frameIntervalMs), 1.8, rawDt)
+          : 20;
+        const aerialPassenger = Boolean(
+          passenger && (passenger.kind === "plane" || passenger.kind === "helicopter") && focus.y > 70,
+        );
+        const aerialView = highAircraft || aerialPassenger;
+        // Hysteresis keeps the street detail steady as frame time recovers.
+        flightStreetDetailReduced = aerialView || ((aboveStreet || droneAboveStreet) &&
+          flightFrameMs >= (flightStreetDetailReduced ? 18 : 22));
+        flightHighDetail = false;
         const tunnelView = rider?.tunnel === true;
         const ferryWaiting = ferryQueueRef.current;
         const dock = ferryWaiting && hubs.ferry?.stops[ferryWaiting.from];
@@ -6381,18 +6519,18 @@ export function World2App() {
         if (!interiors.inside) fullDetailFocus = focus;
         // Stagger heavy spatial rebuilds across separate frames (max 1 per frame -> eliminates 50-60 FPS movement spikes!)
         let didSpatialRebuildThisFrame = false;
-        if (!passenger && !interiors.inside && Math.hypot(focus.x - lastDynamicColliderFocus.x, focus.z - lastDynamicColliderFocus.z) > DYNAMIC_BUILDING_COLLISION_REFRESH_M) {
+        if (!aerialView && !passenger && !interiors.inside && Math.hypot(focus.x - lastDynamicColliderFocus.x, focus.z - lastDynamicColliderFocus.z) > DYNAMIC_BUILDING_COLLISION_REFRESH_M) {
           timed("colliders", () => refreshFullDetailColliders(fullDetailFocus));
           didSpatialRebuildThisFrame = true;
-        } else if (pendingDynamicBuildings.length > 0 && !passenger && !interiors.inside) {
+        } else if (!aerialView && pendingDynamicBuildings.length > 0 && !passenger && !interiors.inside) {
           timed("colliders", () => drainPendingDynamicColliders(8));
         }
-        if (!didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastRoadNavFocus.x, focus.z - lastRoadNavFocus.z) > 520) {
+        if (!aerialView && !didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastRoadNavFocus.x, focus.z - lastRoadNavFocus.z) > 520) {
           timed("nav", () => roadNav?.setRoadsProgressive(renderCity.roads, { ...fullDetailFocus, y: 0 }, renderCity.buildings, renderCity.fixtures));
           lastRoadNavFocus = { x: focus.x, z: focus.z };
           didSpatialRebuildThisFrame = true;
         }
-        if (!didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastNpcRoadFocus.x, focus.z - lastNpcRoadFocus.z) > 520) {
+        if (!aerialView && !didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastNpcRoadFocus.x, focus.z - lastNpcRoadFocus.z) > 520) {
           timed("npcNav", () => npcs.setLocalRoads(renderCity.roads, { ...fullDetailFocus, y: 0 }, renderCity.fixtures));
           lastNpcRoadFocus = { x: focus.x, z: focus.z };
         }
@@ -6403,7 +6541,7 @@ export function World2App() {
         setLivePose(outdoorX, outdoorZ, scene2.getCameraYaw());
         // Remote crowd pedestrians politely yield instead of pushing the player around
         remoteCrowd?.update(dt, focus, scene2.camera, terrainHeightAt, driving);
-        timed("npcs", () => { if (interiors.inside) interiors.update(dt, body?.position()); else npcs.update(dt, fullDetailFocus); });
+        timed("npcs", () => { if (interiors.inside) interiors.update(dt, body?.position()); else if (!flightStreetDetailReduced) npcs.update(dt, fullDetailFocus); });
         const airportBoarding = interiors.airportBoardingStatus();
         if (pendingBus) {
           if (interiors.inside || Math.hypot(focus.x - pendingBus.from.x, focus.z - pendingBus.from.z) > 85) {
@@ -6439,18 +6577,20 @@ export function World2App() {
         timed("traffic", () => traffic.update(
           dt,
           focus,
-          !interiors.inside && !tunnelView && !aerialView,
+          !interiors.inside && !tunnelView && !aerialView && !flightStreetDetailReduced,
           npcs.pedestrianPositions(),
           scene2.getTimeOfDay(),
           Boolean(scenicMountState),
         ));
         let droneCamFocus: { x: number; y: number; z: number } | null = null;
+        let aircraftCameraDistance: number | undefined;
+        let rideCameraActive = false;
         timed("street.total", () => {
           const hour = scene2.getTimeOfDay();
-          timed("streetscape", () => streetscape.update(dt, hour, focus, cameraMode === "map", !interiors.inside));
-          timed("mappedSigns", () => mappedSigns.update(focus.x, focus.z, !interiors.inside && cameraMode === "street", dt));
-          amenities.update(focus.x, focus.z, hour, !interiors.inside && cameraMode === "street");
-          streamedStreetBarriers?.update(focus.x, focus.z, !interiors.inside && cameraMode === "street");
+          timed("streetscape", () => streetscape.update(dt, hour, focus, cameraMode === "map", !interiors.inside && !flightStreetDetailReduced));
+          timed("mappedSigns", () => mappedSigns.update(focus.x, focus.z, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street", dt));
+          amenities.update(focus.x, focus.z, hour, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street");
+          streamedStreetBarriers?.update(focus.x, focus.z, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street");
           if (!airport && flightHome && !interiors.inside && Math.hypot(focus.x - flightHome.x, focus.z - flightHome.z) < 8_000) {
             airport = createBaoanAirport(scene, flightHome, hubs.airport ? [hubs.airport.runway] : undefined);
           }
@@ -6458,8 +6598,19 @@ export function World2App() {
           timed("marketClock", () => market?.setTime(hour));
           timed("urbanLife", () => urbanLife.update(dt, focus, hour, !interiors.inside && cameraMode === "street"));
           timed("cityLaw", () => {
+            escortPoseRef.current = null;
             const curSpeedKmh = driving ? vehicle.body.speedKmh() : 0;
             cityLaw.update(dt, focus, curSpeedKmh, driving, Boolean(interiors.inside), wastedRef.current);
+            const ep = escortPoseRef.current as { x: number; y: number; z: number; yaw: number } | null;
+            if (ep) {
+              // Phase-lock camera & focus to the escort cruiser in the EXACT same frame (eliminates 1-frame lag jitter & trunk near-plane flicker!)
+              focus.x = ep.x;
+              focus.y = ep.y + 1.1;
+              focus.z = ep.z;
+              droneCamFocus = { x: ep.x, y: ep.y + 1.15, z: ep.z };
+              aircraftCameraDistance = 8.4;
+              scene2.nudgeYawToward?.(ep.yaw + Math.PI, dt, 3.0);
+            }
             vehicleDamage.update(dt);
             if (driving && !interiors.inside) cityLaw.checkSpeeding(curSpeedKmh, focus);
           });
@@ -6497,33 +6648,71 @@ export function World2App() {
               !interiors.inside && !tunnelView && cameraMode === "street",
               { moveX: stickRef.current.x, moveZ: stickRef.current.y, camYaw: scene2.getCameraYaw() },
             );
-            const avSnapNow = aviationAndSports.snapshot();
+            const avSnapNow = flight;
+            if (avSnapNow.mode !== "helicopter") helicopterControls.set(0, 0, 0, 0);
             let avSeatSocket: THREE.Object3D | null = null;
             let avMountYaw: number | null = null;
+            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" = "none";
             if (avSnapNow.mode !== "none") {
-              const avRes = aviationAndSports.update(
-                dt,
-                fullDetailFocus,
-                actor?.group,
-                {
-                  moveX: stickRef.current.x,
-                  moveZ: stickRef.current.y,
-                  ascend: avKeysRef.current.ascend,
-                  descend: avKeysRef.current.descend,
-                  camYaw: scene2.getCameraYaw(),
-                },
-              );
+              const keys = avKeysRef.current;
+              const helicopter = avSnapNow.mode === "helicopter";
+              const steer = Number(keys.has("KeyD") || (!helicopter && keys.has("ArrowRight"))) -
+                Number(keys.has("KeyA") || (!helicopter && keys.has("ArrowLeft")));
+              const pedals = Number(keys.has("KeyE") || keys.has("ArrowRight") || keys.has("yawRight")) -
+                Number(keys.has("KeyQ") || keys.has("ArrowLeft") || keys.has("yawLeft"));
+              const throttle = Number(keys.has("KeyS") || keys.has("ArrowDown")) - Number(keys.has("KeyW") || keys.has("ArrowUp"));
+              const input = {
+                moveX: THREE.MathUtils.clamp(stickRef.current.x + steer, -1, 1),
+                moveZ: THREE.MathUtils.clamp(stickRef.current.y + throttle, -1, 1),
+                yawInput: pedals,
+                ascend: keys.has("Space") || keys.has("ascend"),
+                descend: keys.has("KeyC") || keys.has("ShiftLeft") || keys.has("ShiftRight") || keys.has("descend"),
+                camYaw: scene2.getCameraYaw(),
+                allowHighDetail: flightHighDetail,
+              };
+              if (helicopter) {
+                helicopterControls.w = THREE.MathUtils.damp(helicopterControls.w, pedals, 12, dt);
+                helicopterControls.x = THREE.MathUtils.damp(helicopterControls.x, input.moveX, 12, dt);
+                helicopterControls.y = THREE.MathUtils.damp(helicopterControls.y, input.moveZ, 12, dt);
+                helicopterControls.z = THREE.MathUtils.damp(
+                  helicopterControls.z, Number(input.ascend) - Number(input.descend), 12, dt,
+                );
+              }
+              const avRes = aviationAndSports.update(dt, fullDetailFocus, actor?.group, input);
               avSeatSocket = aviationAndSports.getMountSeatSocket();
+              avSportsPose = avRes.sportsPose ?? "none";
               if (avRes.overridePlayerPos) {
                 avMountYaw = avRes.overridePlayerPos.yaw;
+                if (avSnapNow.mode === "airplane" || avSnapNow.mode === "helicopter" || avSnapNow.mode === "flying_car" || avSnapNow.mode === "hot_air_balloon") {
+                  droneCamFocus = avRes.overridePlayerPos;
+                  aircraftCameraDistance = avSnapNow.mode === "airplane" ? 27 : avSnapNow.mode === "hot_air_balloon" ? 16 : avSnapNow.mode === "helicopter" ? 13 : 8.8;
+                }
               }
               if (avRes.droneCamPos) {
-                droneCamFocus = { x: avRes.droneCamPos.x, y: avRes.droneCamPos.y, z: avRes.droneCamPos.z };
+                const { x, y, z, lookX, lookY, lookZ } = avRes.droneCamPos;
+                droneCamFocus = { x, y, z };
+                rideCamera.view.set(x, y, z);
+                rideCamera.target.set(lookX, lookY, lookZ);
+                rideCameraActive = true;
               }
             }
             actor?.setSlopeGrade?.(scRes.slopeDeg ?? 0);
             const scSnapNow = scenicAttractions.snapshot();
             const curScenicMode = scSnapNow.rideMode;
+            actor?.setSwimwear?.(curScenicMode === "swimming" || avSnapNow.mode === "surfing" || avSnapNow.mode === "scuba_diving");
+            actor?.setSwimPose?.(avSnapNow.mode === "scuba_diving" ? "freestyle" : (scRes.swimPose ?? "none"));
+            const scenicFishingPose =
+              scSnapNow.fishingPhase === "bite"
+                ? "fishing_cast"
+                : scSnapNow.fishingPhase !== "idle"
+                  ? "fishing_hold"
+                  : "none";
+            actor?.setSportsPose?.(avSportsPose !== "none" ? avSportsPose : scenicFishingPose);
+            if (curScenicMode === "swimming" && scRes.swimPose && scRes.swimPose !== "none") {
+              // Suppress Mixamo running/walking knee-bend clip while swimming so the procedural
+              // swimming stroke skeleton animation drives arms & straight kicking legs cleanly!
+              actor?.setState("idle");
+            }
             const curEntryPhase = scSnapNow.entryPhase;
             const touringPark = curScenicMode === "world_plaza" || isInsideWowReplicaPark(fullDetailFocus.x, fullDetailFocus.z);
             if (touringPark !== wowTourRef.current) {
@@ -6619,29 +6808,72 @@ export function World2App() {
             if (activeSeatSocket && actor && !driving) {
               // Unified parent-child socket mount via motionBinding.ts (Ferris-Wheel-grade ZERO jitter, rigid full-body lock!)
               const isAvMount = Boolean(avSeatSocket);
+              const isHelicopterPilot = isAvMount && avSnapNow.mode === "helicopter";
               const isCruiseCabin = !isAvMount && curScenicMode === "cruise" && scSnapNow.cruiseDeckView === "cabin";
+              const isGliderStance =
+                isAvMount && (
+                  avSnapNow.mode === "skateboard" ||
+                  avSnapNow.mode === "roller_skates" ||
+                  avSnapNow.mode === "surfing" ||
+                  avSnapNow.mode === "skiing"
+                );
               const isStandingDeck =
-                (isAvMount && avSnapNow.mode === "hot_air_balloon") ||
+                (isAvMount && (avSnapNow.mode === "hot_air_balloon" || isGliderStance)) ||
                 (!isAvMount && ((curScenicMode === "cruise" && !isCruiseCabin) || curScenicMode === "fireworks"));
-              if (!scenicMountState || scenicMountState.socket !== activeSeatSocket) {
+              const mountChanged = !scenicMountState || scenicMountState.socket !== activeSeatSocket;
+              if (mountChanged) {
                 if (scenicMountState) unmountActorFromSocket(scenicMountState, scene);
-                scenicMountState = mountActorToSocket(actor, activeSeatSocket, { pose: isStandingDeck ? "idle" : "sit" });
+                scenicMountState = mountActorToSocket(actor, activeSeatSocket, {
+                  pose: isStandingDeck ? "idle" : "sit",
+                  enclosedCabin: isAvMount && (avSnapNow.mode === "airplane" || avSnapNow.mode === "flying_car"),
+                });
               }
               body?.setMounted?.(true);
-              actor.setState(isStandingDeck ? "idle" : "sit");
-              actor.update(dt);
-              // Auto head-clearance ducking if character height exceeds cabin roof clearance (never clip!)
-              const tallExcess = isStandingDeck || isAvMount ? 0 : Math.max(0, (actor.group.scale.y - 1.02) * 2.5);
+              if (actor.group.visible) {
+                if (isHelicopterPilot) {
+                  if (mountChanged) {
+                    pilotPoseTime = 0;
+                    pilotPoseSettling = 0.3;
+                  }
+                  pilotPoseTime = Math.min(0.067, pilotPoseTime + dt);
+                  if (mountChanged || (pilotPoseTime >= 1 / 30 &&
+                      (pilotPoseSettling > 0 || (Math.abs(lastPilotControls.x - helicopterControls.x) > 0.01 ||
+                        Math.abs(lastPilotControls.y - helicopterControls.y) > 0.01 ||
+                        Math.abs(lastPilotControls.z - helicopterControls.z) > 0.01 ||
+                        Math.abs(lastPilotControls.w - helicopterControls.w) > 0.01)))) {
+                    const pilot = actor;
+                    timed("helicopterPilot", () => updateHelicopterPilot(pilot, pilotPoseTime, helicopterControls));
+                    lastPilotControls.copy(helicopterControls);
+                    pilotPoseSettling -= pilotPoseTime;
+                    pilotPoseTime = 0;
+                  }
+                } else if (mountChanged) actor.update(dt);
+              }
+              // Auto head-clearance ducking for enclosed rides, plus athletic slight knee-bend crouch for board/skate gliding
+              const tallExcess = isGliderStance
+                ? (avSnapNow.mode === "skiing" ? 0.34 : avSnapNow.mode === "surfing" ? 0.22 : 0.16)
+                : isStandingDeck || isAvMount
+                  ? 0
+                  : Math.max(0, (actor.group.scale.y - 1.02) * 2.5);
               actor.setDuckAmount?.(Math.min(0.65, tallExcess));
               activeSeatSocket.updateWorldMatrix(true, false);
-              const sockWorld = activeSeatSocket.getWorldPosition(new THREE.Vector3());
+              const followRider = !isAvMount && ((curScenicMode === "cruise" && !isCruiseCabin) || curScenicMode === "ferris");
+              const sockWorld = (followRider ? actor.group : activeSeatSocket).getWorldPosition(riderPosition);
               body?.setPosition?.(sockWorld.x, sockWorld.y + 0.9, sockWorld.z);
               // Keep camera `focus` 100% phase-locked to the post-update socket (ZERO 1-frame jitter!)
               focus.x = sockWorld.x;
               focus.y = sockWorld.y + (isCruiseCabin ? 0.58 : 0.9);
               focus.z = sockWorld.z;
+              if (isCruiseCabin) {
+                activeSeatSocket.localToWorld(rideCamera.view.set(0, 1.06, 0.96));
+                activeSeatSocket.localToWorld(rideCamera.target.set(0.12, 0.92, 4.2));
+                rideCameraActive = true;
+              }
               if (isAvMount && avMountYaw !== null) {
-                scene2.setYaw(avMountYaw + Math.PI, false);
+                // Frame the pilot through the side glazing beside the tail boom.
+                const chaseYaw = avMountYaw + Math.PI + (isHelicopterPilot ? 1.1 : 0);
+                if (mountChanged) scene2.setYaw(chaseYaw, true);
+                else if (!isHelicopterPilot) scene2.nudgeYawToward?.(chaseYaw, dt, 3.4);
               } else if (scRes.overridePlayerPos && (curScenicMode === "coaster" || curScenicMode === "cable_car")) {
                 scene2.setYaw(scRes.overridePlayerPos.yaw + Math.PI, false);
               }
@@ -6735,7 +6967,8 @@ export function World2App() {
             );
             // Landmark models stream in asynchronously; attach their mesh colliders once loaded.
             const nowMs = performance.now();
-            if (pendingLandmarkColliders.size && !interiors.inside && nowMs >= landmarkColliderRetryAt) {
+            if (landmarkColliderDisplay !== buildingDisplayRef.current ||
+                (pendingLandmarkColliders.size && !interiors.inside && nowMs >= landmarkColliderRetryAt)) {
               landmarkColliderRetryAt = nowMs + 500;
               refreshLandmarkColliders(fullDetailFocus);
             }
@@ -6760,12 +6993,12 @@ export function World2App() {
             streamer?.setSimpleVisible?.(!coveredByProBlock);
             const showKitBodies = disp.kitBuildings && !coveredByProBlock;
             const anyKitLayer = showKitBodies || disp.rooftopSigns || disp.shopSigns;
-            const kitVisible = !interiors.inside && !tunnelView && cameraMode === "street" && anyKitLayer;
+            const kitVisible = !interiors.inside && !tunnelView && cameraMode === "street" && (flightStreetDetailReduced ? showKitBodies : anyKitLayer);
             gbaBuildingKit.setVisible(kitVisible);
             gbaBuildingKit.setDisplayOptions({
               showBuildings: showKitBodies,
-              showRooftopSigns: disp.rooftopSigns,
-              showShopSigns: disp.shopSigns,
+              showRooftopSigns: !flightStreetDetailReduced && disp.rooftopSigns,
+              showShopSigns: !flightStreetDetailReduced && disp.shopSigns,
             });
             if (kitVisible) {
               gbaBuildingKit.update(fullDetailFocus.x, fullDetailFocus.z);
@@ -6891,21 +7124,38 @@ export function World2App() {
         // While inside, the street streamer is skipped (interiors.ts):
         // the pocket is not street content, and re-sync on exit rebuilds
         // the street around the door.
+        let builtChunks = 0;
+        // Leave time for drawing. Reserve alternating slots during sustained slow
+        // frames so both chunk streaming and GPU warmup can still make progress.
+        const warmupSlot = backgroundFrame % 5 === 0;
+        const highRefresh = scene2.isHighRefresh();
+        const slowFrame = frameIntervalMs >= (highRefresh ? 11.5 : driving ? 17 : 22);
+        const targetChunkCapMs = highRefresh ? 2.5 : driving ? 3.5 : 8.5;
+        const availableChunkTime = Math.max(0, targetChunkCapMs - (performance.now() - frameStartedAt));
+        const chunkBudget = slowFrame
+          ? (backgroundFrame % (driving ? 8 : 5) === 2 ? 1 : 0)
+          : warmupSlot ? 0 : Math.max(backgroundFrame % 6 === 2 ? 1 : 0, availableChunkTime);
         timed("chunks", () => {
-          if (!interiors.inside && streamer && !tunnelView && !aerialView) streamer.update({ x: focus.x, z: focus.z });
+          if (!interiors.inside && streamer && !tunnelView && !aerialView) {
+            builtChunks = streamer.update(focus, chunkBudget);
+          }
           if (passenger) scene2.updateStreetGround(focus, renderCity);
-          if (!driving || Math.abs(focus.x - lastCoverageX) >= 12 || Math.abs(focus.z - lastCoverageZ) >= 12) {
+          const covStep = driving ? 32 : 12;
+          if (!driving || Math.abs(focus.x - lastCoverageX) >= covStep || Math.abs(focus.z - lastCoverageZ) >= covStep) {
             lastCoverageX = focus.x;
             lastCoverageZ = focus.z;
             greaterBayWorld.setStreetCoverage(focus, !interiors.inside ? streamer : null);
             aerialBackdrop?.setStreetCoverage(focus, streamer);
           }
-          metroEntrances.update(focus.x, focus.z, cameraMode === "street" && !interiors.inside);
+          if (!driving || backgroundFrame % 4 === 0) {
+            metroEntrances.update(focus.x, focus.z, cameraMode === "street" && !interiors.inside);
+          }
         });
         // One game hour takes three real minutes. Keep the sun, ambient
         // audio and office shift on the same clock so work can progress
         // while the player remains inside the office.
-        timed("render", () => scene2.update(dt, droneCamFocus ?? focus, frameIntervalMs, interiors.inside, driving || !!passenger || frameCharacter.moving));
+        scene2.setRideCamera(rideCameraActive ? rideCamera : null);
+        timed("render", () => scene2.update(dt, droneCamFocus ?? focus, frameIntervalMs, interiors.inside, driving || !!passenger || !!escortPoseRef.current || !!flight.flightPosition || frameCharacter.moving, aircraftCameraDistance, builtChunks === 0));
         const prevSceneHour = sceneHour;
         sceneHour = scene2.getTimeOfDay();
         // Trigger midnight rollover for ANY forward wrap past 24:00 -> 00:00 (handles both normal speed and 144x time-lapse!)
@@ -7140,6 +7390,7 @@ export function World2App() {
         cancelAnimationFrame(raf);
         fullTileApplyGeneration++;
         if (fullTileApplyRaf) cancelAnimationFrame(fullTileApplyRaf);
+        aviationAndSports.dispose();
         character?.dispose();
         vehicle.dispose();
         traffic.dispose();
@@ -8684,6 +8935,7 @@ export function World2App() {
               </span>
               <button
                 type="button"
+                disabled={scenicSnap.cruisePhase !== "sailing" && scenicSnap.cruisePhase !== "anchored"}
                 onClick={() => {
                   const res = gameRef.current?.scenicAttractions?.toggleCruiseAnchor?.();
                   if (res) {
@@ -8729,11 +8981,11 @@ export function World2App() {
                   const ret = gameRef.current?.scenicAttractions?.stopRide();
                   if (ret) gameRef.current?.teleportTo?.(ret.x, ret.z);
                   setScenicSnap((s) => ({ ...s, rideMode: "none", entryPhase: "none", heldTicket: null }));
-                  setHud((h) => ({ ...h, toast: "⚓ 豪华游轮已抛锚靠岸并放下舷梯，平安下船！" }));
+                  setHud((h) => ({ ...h, toast: "已结束航程，返回登船码头。" }));
                 }}
                 style={{ padding: "4px 10px", borderRadius: 999, border: "none", background: "#0284c7", color: "#fff", fontWeight: 800, cursor: "pointer" }}
               >
-                🚪 抛锚靠岸下船
+                🚪 结束航程
               </button>
             </>
           )}
@@ -9173,6 +9425,10 @@ export function World2App() {
       avSnap.mode === "drone" ||
       avSnap.mode === "hot_air_balloon" ||
       avSnap.mode === "paraglider";
+        const position = avSnap.flightPosition;
+        const coordinates = position ? enuToLatLon(position.x, position.z, GBA_ORIGIN) : null;
+        const bearing = position ? (Math.round(180 - position.yaw * 180 / Math.PI) % 360 + 360) % 360 : 0;
+        const direction = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"][Math.round(bearing / 45) % 8];
         return (
           <div
             style={{
@@ -9182,6 +9438,10 @@ export function World2App() {
               transform: "translateX(-50%)",
               zIndex: 106,
               display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              maxWidth: "calc(100vw - 24px)",
+              width: "max-content",
               alignItems: "center",
               gap: 10,
               padding: "7px 14px",
@@ -9199,11 +9459,57 @@ export function World2App() {
             <span>
               {meta?.emoji} {meta?.name}
               {isFlight
-                ? ` · 海拔 ${avSnap.altitudeM}m · ${avSnap.speedKmh} km/h`
+                ? ` · 离地 ${avSnap.altitudeM} m · ${avSnap.speedKmh} km/h`
                 : avSnap.mode === "basketball" || avSnap.mode === "football"
                   ? ` · 比分 ${avSnap.score}:${avSnap.aiScore ?? 0}${avSnap.combo > 1 ? ` (x${avSnap.combo})` : ""}`
                   : ` · 得分 ${avSnap.score}${avSnap.combo > 1 ? ` (x${avSnap.combo})` : ""}`}
             </span>
+            {coordinates && (
+              <button
+                type="button"
+                aria-label="在地图查看飞行位置"
+                onClick={() => openAtlas("streets")}
+                style={{
+                  padding: "4px 10px", borderRadius: 999, border: "1px solid rgba(125,211,252,0.5)",
+                  background: "#1e293b", color: "#f8fafc", cursor: "pointer",
+                }}
+              >定位 · {direction} {bearing}° · {coordinates[0].toFixed(4)}, {coordinates[1].toFixed(4)}</button>
+            )}
+            {avSnap.mode === "helicopter" && <span>WASD · 周期变距杆</span>}
+            {avSnap.mode === "helicopter" && ([
+              ["yawLeft", "↶ 左脚蹬 · Q / ←"],
+              ["yawRight", "↷ 右脚蹬 · E / →"],
+            ] as const).map(([control, label]) => (
+              <button
+                key={control}
+                type="button"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  avKeysRef.current.add(control);
+                }}
+                onLostPointerCapture={() => avKeysRef.current.delete(control)}
+                style={{
+                  touchAction: "none", padding: "4px 10px", borderRadius: 999,
+                  border: "1px solid rgba(125,211,252,0.5)", background: "#1e293b",
+                  color: "#f8fafc", cursor: "pointer",
+                }}
+              >{label}</button>
+            ))}
+            {isFlight && (
+              <button
+                type="button"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  avKeysRef.current.add("ascend");
+                }}
+                onLostPointerCapture={() => avKeysRef.current.delete("ascend")}
+                style={{
+                  touchAction: "none", padding: "4px 10px", borderRadius: 999, border: "1px solid rgba(125,211,252,0.58)",
+                  background: "#075985", color: "#f8fafc", fontWeight: 800, cursor: "pointer",
+                }}
+              >↑ 上升 · 空格</button>
+            )}
+            {(!isFlight || avSnap.mode === "drone") && (
             <button
               type="button"
               onClick={() => {
@@ -9213,7 +9519,6 @@ export function World2App() {
                 if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
                 if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
                 if (res.restoreEnergy) game.needs.rest();
-                if (res.scored) sfx("chime");
                 setAvSnap(game.aviationAndSports.snapshot());
                 if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
               }}
@@ -9229,6 +9534,7 @@ export function World2App() {
             >
               {meta?.actionLabel ?? "执行动作 [空格]"}
             </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -9238,7 +9544,6 @@ export function World2App() {
                 if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
                 if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
                 if (res.restoreEnergy) game.needs.rest();
-                if (res.scored) sfx("chime");
                 setAvSnap(game.aviationAndSports.snapshot());
                 if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
               }}
@@ -9252,18 +9557,16 @@ export function World2App() {
                 cursor: "pointer",
               }}
             >
-              {meta?.secondaryActionLabel ?? "✨ 特技 [F]"}
+              {avSnap.mode === "drone" ? "短时加速" : meta?.secondaryActionLabel ?? "✨ 特技 [F]"}
             </button>
             {isFlight && (
               <button
                 type="button"
-                onClick={() => {
-                  const game = gameRef.current;
-                  if (!game?.aviationAndSports) return;
-                  const res = game.aviationAndSports.triggerDescend();
-                  setAvSnap(game.aviationAndSports.snapshot());
-                  if (res.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  avKeysRef.current.add("descend");
                 }}
+                onLostPointerCapture={() => avKeysRef.current.delete("descend")}
                 style={{
                   padding: "4px 10px",
                   borderRadius: 999,
@@ -9274,7 +9577,31 @@ export function World2App() {
                   cursor: "pointer",
                 }}
               >
-                ⬇️ 下降 [Shift]
+                ↓ 下降 · C
+              </button>
+            )}
+            {avSnap.mode === "airplane" && (
+              <button
+                type="button"
+                onClick={() => {
+                  const game = gameRef.current;
+                  const res = game?.aviationAndSports?.cycleAirlinerModel?.();
+                  if (res && game?.aviationAndSports) {
+                    setAvSnap(game.aviationAndSports.snapshot());
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }
+                }}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.28)",
+                  background: "rgba(30,41,59,0.85)",
+                  color: "#e0f2fe",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                }}
+              >
+                ✈️ {avSnap.airlinerModel === "a350" ? "空客 A350" : avSnap.airlinerModel === "a380" ? "空客 A380" : "波音 787"} ▾
               </button>
             )}
             {avSnap.mode === "drone" && (
@@ -9297,7 +9624,7 @@ export function World2App() {
                   cursor: "pointer",
                 }}
               >
-                {avSnap.droneCameraActive ? "👁️ 人物视角" : "📷 航拍视角"}
+                {avSnap.droneCameraActive ? "👁️ 人物视角" : "📷 云台视角"}
               </button>
             )}
             <button
@@ -9308,7 +9635,11 @@ export function World2App() {
                 const res = game.aviationAndSports.stop();
                 setAvSnap(game.aviationAndSports.snapshot());
                 if (res) {
-                  game.teleportTo?.(res.returnX, res.returnZ);
+                  if (res.landedAtFlightPos && travelRef.current) {
+                    travelRef.current(res.returnX, res.returnZ);
+                  } else {
+                    game.teleportTo?.(res.returnX, res.returnZ);
+                  }
                   setHud((h) => ({ ...h, toast: res.toast }));
                 }
               }}
@@ -9327,9 +9658,301 @@ export function World2App() {
           </div>
         );
       })()}
+      {avSnap.mode === "drone" && avSnap.droneTelemetry && (() => {
+        const dt = avSnap.droneTelemetry;
+        const maxRadarM = 160;
+        const clampedX = Math.max(-maxRadarM, Math.min(maxRadarM, dt.relX));
+        const clampedZ = Math.max(-maxRadarM, Math.min(maxRadarM, dt.relZ));
+        const dotX = 50 + (clampedX / maxRadarM) * 38;
+        const dotY = 50 + (clampedZ / maxRadarM) * 38;
+        const compassDirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+        const compassLabel = compassDirs[Math.round(dt.headingDeg / 45) % 8] ?? "N";
+        const mins = String(Math.floor(dt.flightTimeSec / 60)).padStart(2, "0");
+        const secs = String(dt.flightTimeSec % 60).padStart(2, "0");
+        const modeColor = dt.flightMode === "RTH" ? "#f59e0b" : dt.flightMode === "S-MODE" ? "#f43f5e" : "#22c55e";
+        const battColor = dt.batteryPct <= 20 ? "#ef4444" : dt.batteryPct <= 40 ? "#f59e0b" : "#4ade80";
+        const vSign = dt.vSpeedMps > 0.05 ? "+" : "";
+        const renderStick = (sx: number, sy: number, label: string) => (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+            <div
+              style={{
+                position: "relative",
+                width: 44,
+                height: 44,
+                borderRadius: "50%",
+                background: "radial-gradient(circle at 50% 45%, #1e293b 0%, #090d16 78%)",
+                border: "1.5px solid rgba(148,163,184,0.35)",
+                boxShadow: "inset 0 3px 8px rgba(0,0,0,0.8)",
+              }}
+            >
+              <div style={{ position: "absolute", left: "50%", top: 4, bottom: 4, width: 1, background: "rgba(148,163,184,0.16)" }} />
+              <div style={{ position: "absolute", top: "50%", left: 4, right: 4, height: 1, background: "rgba(148,163,184,0.16)" }} />
+              <div
+                style={{
+                  position: "absolute",
+                  left: `${50 + sx * 30}%`,
+                  top: `${50 - sy * 30}%`,
+                  width: 18,
+                  height: 18,
+                  transform: "translate(-50%,-50%)",
+                  borderRadius: "50%",
+                  background: "radial-gradient(circle at 35% 30%, #94a3b8 0%, #334155 58%, #0f172a 100%)",
+                  border: "1.5px solid rgba(226,232,240,0.65)",
+                  boxShadow: "0 3px 6px rgba(0,0,0,0.7)",
+                  transition: "left 60ms linear, top 60ms linear",
+                }}
+              />
+            </div>
+            <span style={{ fontSize: 9, color: "#94a3b8", fontWeight: 700, letterSpacing: 0.3 }}>{label}</span>
+          </div>
+        );
+        return (
+          <div
+            style={{
+              position: "fixed",
+              right: 16,
+              bottom: 76,
+              zIndex: 52,
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "10px 12px 10px 12px",
+              borderRadius: 24,
+              background: "linear-gradient(165deg, #27303f 0%, #151b26 55%, #0c1018 100%)",
+              border: "1.5px solid rgba(148,163,184,0.38)",
+              boxShadow: "0 18px 42px rgba(0,0,0,0.65), inset 0 1px 1px rgba(255,255,255,0.16)",
+              color: "#e2e8f0",
+              userSelect: "none",
+            }}
+          >
+            {renderStick(dt.stickL.x, dt.stickL.y, "油门/升降")}
+            {/* Center DJI RC Pro OLED Screen */}
+            <div
+              style={{
+                width: 248,
+                padding: "7px 9px",
+                borderRadius: 12,
+                background: "linear-gradient(180deg, #070d19 0%, #0b1324 100%)",
+                border: "1.5px solid rgba(56,189,248,0.45)",
+                boxShadow: "inset 0 0 16px rgba(14,165,233,0.12)",
+                fontSize: 10.5,
+              }}
+            >
+              {/* Top DJI Fly Status Bar */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4, paddingBottom: 5, borderBottom: "1px solid rgba(148,163,184,0.16)" }}>
+                <span style={{ padding: "1px 5px", borderRadius: 4, background: modeColor, color: "#020617", fontWeight: 900, fontSize: 9.5 }}>
+                  {dt.flightMode}
+                </span>
+                <span style={{ color: "#cbd5e1", fontSize: 9.5, fontFamily: "monospace" }}>🛰️{dt.satellites}</span>
+                <span style={{ display: "inline-flex", alignItems: "flex-end", gap: 1.5 }} title={`O3+ 图传信号 ${dt.signalDbm} dBm`}>
+                  {[1, 2, 3, 4, 5].map((bar) => (
+                    <span
+                      key={bar}
+                      style={{
+                        width: 2.5,
+                        height: 3 + bar * 1.8,
+                        borderRadius: 1,
+                        background: bar <= dt.signalBars ? "#38bdf8" : "rgba(148,163,184,0.25)",
+                      }}
+                    />
+                  ))}
+                  <span style={{ marginLeft: 3, fontSize: 9, color: "#94a3b8", fontFamily: "monospace" }}>O3+</span>
+                </span>
+                <span style={{ color: battColor, fontWeight: 800, fontSize: 9.5, fontFamily: "monospace" }}>
+                  🔋{dt.batteryPct}%·{dt.remainMin}m
+                </span>
+              </div>
+
+              {/* Middle Attitude / Radar + Telemetry Matrix */}
+              <div style={{ display: "flex", gap: 9, alignItems: "center", marginTop: 7 }}>
+                {/* Live Artificial Horizon + Home Radar */}
+                <div
+                  style={{
+                    position: "relative",
+                    width: 72,
+                    height: 72,
+                    borderRadius: "50%",
+                    border: "1.5px solid rgba(56,189,248,0.6)",
+                    overflow: "hidden",
+                    flexShrink: 0,
+                    background: "#0b1324",
+                  }}
+                  title={`姿态 俯仰 ${dt.pitchDeg}° / 横滚 ${dt.rollDeg}° · 返航点(黄) / 无人机(蓝)`}
+                >
+                  {/* Dynamic sky/earth horizon */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: -16,
+                      transform: `rotate(${-dt.rollDeg}deg) translateY(${dt.pitchDeg * 0.9}px)`,
+                      transition: "transform 80ms linear",
+                    }}
+                  >
+                    <div style={{ height: "50%", background: "rgba(14,165,233,0.26)" }} />
+                    <div style={{ height: 1, background: "rgba(56,189,248,0.85)" }} />
+                    <div style={{ height: "50%", background: "rgba(15,23,42,0.88)" }} />
+                  </div>
+                  {/* Radar rings */}
+                  <div style={{ position: "absolute", left: "50%", top: "50%", width: 40, height: 40, transform: "translate(-50%,-50%)", borderRadius: "50%", border: "1px dashed rgba(148,163,184,0.28)" }} />
+                  {/* Home point H */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: "50%",
+                      top: "50%",
+                      width: 11,
+                      height: 11,
+                      transform: "translate(-50%,-50%)",
+                      borderRadius: "50%",
+                      background: "#facc15",
+                      color: "#0f172a",
+                      fontSize: 8,
+                      fontWeight: 900,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    H
+                  </div>
+                  {/* Live Drone heading arrow */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: `${dotX}%`,
+                      top: `${dotY}%`,
+                      width: 0,
+                      height: 0,
+                      borderLeft: "4.5px solid transparent",
+                      borderRight: "4.5px solid transparent",
+                      borderBottom: "10px solid #38bdf8",
+                      transform: `translate(-50%,-50%) rotate(${dt.headingDeg}deg)`,
+                      filter: "drop-shadow(0 0 4px #38bdf8)",
+                    }}
+                  />
+                  <div style={{ position: "absolute", top: 2, left: "50%", transform: "translateX(-50%)", fontSize: 8, fontWeight: 800, color: "#94a3b8" }}>N</div>
+                </div>
+
+                {/* Live Flight Parameters Grid */}
+                <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 6px", fontFamily: "monospace" }}>
+                  <div>
+                    <div style={{ fontSize: 8.5, color: "#64748b" }}>高度 H</div>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: "#f8fafc" }}>{dt.altM.toFixed(1)}<span style={{ fontSize: 9, color: "#94a3b8" }}>m</span></div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 8.5, color: "#64748b" }}>距飞手 D</div>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: "#f8fafc" }}>{dt.distM}<span style={{ fontSize: 9, color: "#94a3b8" }}>m</span></div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 8.5, color: "#64748b" }}>水平 H.S</div>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: "#38bdf8" }}>{dt.hSpeedMps.toFixed(1)}<span style={{ fontSize: 8.5, color: "#94a3b8" }}>m/s</span></div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 8.5, color: "#64748b" }}>垂直 V.S</div>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: Math.abs(dt.vSpeedMps) > 0.2 ? "#fbbf24" : "#94a3b8" }}>
+                      {vSign}{dt.vSpeedMps.toFixed(1)}<span style={{ fontSize: 8.5 }}>m/s</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Sub-telemetry strip */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, paddingTop: 4, borderTop: "1px solid rgba(148,163,184,0.14)", fontSize: 9.5, color: "#94a3b8", fontFamily: "monospace" }}>
+                <span>HDG {String(dt.headingDeg).padStart(3, "0")}° {compassLabel}</span>
+                <span>云台 {dt.gimbalPitchDeg}°</span>
+                <span>{dt.batteryVolts.toFixed(1)}V</span>
+                <span style={{ color: "#4ade80" }}>● {mins}:{secs}</span>
+              </div>
+
+              {/* Bottom Controller Action Buttons */}
+              <div style={{ display: "flex", gap: 5, marginTop: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const game = gameRef.current;
+                    if (!game?.aviationAndSports) return;
+                    const res = game.aviationAndSports.toggleDroneCamera();
+                    setAvSnap(game.aviationAndSports.snapshot());
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: "4px 5px",
+                    borderRadius: 7,
+                    border: "1px solid rgba(56,189,248,0.45)",
+                    background: avSnap.droneCameraActive ? "rgba(14,165,233,0.22)" : "rgba(30,41,59,0.85)",
+                    color: "#e0f2fe",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {avSnap.droneCameraActive ? "📷 4K图传中" : "👁️ 飞手视角"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const game = gameRef.current;
+                    if (!game?.aviationAndSports) return;
+                    const res = game.aviationAndSports.triggerAction();
+                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (res.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                  }}
+                  style={{
+                    padding: "4px 8px",
+                    borderRadius: 7,
+                    border: "1px solid rgba(250,204,21,0.45)",
+                    background: "rgba(250,204,21,0.15)",
+                    color: "#fef08a",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  📸 快门
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const game = gameRef.current;
+                    if (!game?.aviationAndSports?.returnDroneHome) return;
+                    const res = game.aviationAndSports.returnDroneHome();
+                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (res.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                  }}
+                  style={{
+                    padding: "4px 8px",
+                    borderRadius: 7,
+                    border: `1px solid ${dt.flightMode === "RTH" ? "#f59e0b" : "rgba(148,163,184,0.35)"}`,
+                    background: dt.flightMode === "RTH" ? "rgba(245,158,11,0.28)" : "rgba(30,41,59,0.85)",
+                    color: dt.flightMode === "RTH" ? "#fde68a" : "#cbd5e1",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  🏠 返航
+                </button>
+              </div>
+            </div>
+            {renderStick(dt.stickR.x, dt.stickR.y, "俯仰/横滚")}
+          </div>
+        );
+      })()}
       {aviationModalOpen && (
         <AviationSportsModal
           activeMode={avSnap.mode}
+          onCruise={regionId === "sz" && avSnap.mode === "none" && scenicSnap.rideMode === "none" && !hud.inside ? () => {
+            const game = gameRef.current;
+            const scenic = game?.scenicAttractions;
+            if (!scenic || !game || scenic.snapshot().rideMode !== "none" || passengerActive.current) return;
+            if (game.vehicle?.driving) game.vehicle.exit();
+            const pier = scenic.getAttractionLocations().pier;
+            scenic.startRide("cruise", pier);
+            setScenicSnap(scenic.snapshot());
+            setAviationModalOpen(false);
+            setHud((current) => ({ ...current, toast: "已登上深圳湾游轮。用 WASD 在甲板上走动，或点击「进舱内」。" }));
+          } : undefined}
           onStart={(nextMode) => {
             const game = gameRef.current;
             if (!game?.aviationAndSports) return;
@@ -9374,7 +9997,11 @@ export function World2App() {
             const res = game.aviationAndSports.stop();
             setAvSnap(game.aviationAndSports.snapshot());
             if (res) {
-              game.teleportTo?.(res.returnX, res.returnZ);
+              if (res.landedAtFlightPos && travelRef.current) {
+                travelRef.current(res.returnX, res.returnZ);
+              } else {
+                game.teleportTo?.(res.returnX, res.returnZ);
+              }
               setHud((h) => ({ ...h, toast: res.toast }));
             }
           }}
@@ -10488,7 +11115,7 @@ export function World2App() {
           <output ref={atlasFpsRef} aria-label="地图帧率" aria-live="off" hidden={atlasView !== "aerial"}>— FPS</output>
           <button type="button" autoFocus onClick={closeAtlas}>返回街景 ×</button></header>
         {atlasView === "streets" ? <div className="world2-atlas-body">
-          <StreetDetailMap region={regionId} player={livePose} waypoint={waypoint} route={guide.path} onMark={setWaypoint} onTeleport={(target) => {
+          <StreetDetailMap region={regionId} player={avSnap.flightPosition ? { ...avSnap.flightPosition, yaw: avSnap.flightPosition.yaw + Math.PI } : livePose} waypoint={waypoint} route={guide.path} onMark={setWaypoint} onTeleport={(target) => {
             travelRef.current?.(target.x, target.z);
             setWaypoint(null);
             closeAtlas();

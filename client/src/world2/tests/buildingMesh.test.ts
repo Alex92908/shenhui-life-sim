@@ -84,6 +84,30 @@ for (const group of [left,right]) group.traverse(object=>{
   for(let i=0;i<positions.count;i++) assert.ok(Number.isFinite(positions.getX(i)) && Number.isFinite(positions.getY(i)) && Number.isFinite(positions.getZ(i)));
 });
 for (const group of [full,left,right]) disposeBuildings(group);
+const pilotBuilding = {
+  ...building, id: "hqxc-v4-14", kind: "residential", height: 18, levels: 6,
+  footprint: [[0, 0], [8, 0], [8, 4], [0, 4], [0, 0]],
+} satisfies SliceBuilding;
+const pilotCity = { buildings: [pilotBuilding] } as SliceCity;
+const pilot = buildBuildings(pilotCity, materials);
+const pilotWest = buildBuildings(pilotCity, materials, { clipRect: { minX: 0, maxX: 8, minZ: 0, maxZ: 2.3 } });
+const pilotEast = buildBuildings(pilotCity, materials, { clipRect: { minX: 0, maxX: 8, minZ: 2.3, maxZ: 4 } });
+const pilotOverview = buildBuildings(pilotCity, materials, { detail: "overview" });
+const opposite = buildBuildings({ buildings: [{ ...pilotBuilding, id: "hqxc-v4-9" }] } as SliceCity, materials);
+opposite.updateMatrixWorld(true);
+assert.ok(Math.abs(hit([opposite], new THREE.Vector3(-2, 1.5, 2.45), new THREE.Vector3(1, 0, 0))! - 2.24) < 0.002,
+  "the opposite shopfront recess faces the street from the other side");
+disposeBuildings(opposite);
+for (const group of [pilot, pilotWest, pilotEast, pilotOverview]) group.updateMatrixWorld(true);
+const windowRay = new THREE.Vector3(10, 4.5, 2.45);
+const direction = new THREE.Vector3(-1, 0, 0);
+for (const groups of [[pilot], [pilotWest, pilotEast]]) {
+  assert.ok(Math.abs(hit(groups, new THREE.Vector3(10, 1.5, 2.45), direction)! - 2.24) < 0.002, "the ground-floor shop window is recessed across chunk boundaries");
+  assert.ok(Math.abs(hit(groups, windowRay, direction)! - 2.24) < 0.002, "the sample facade has a closed, 24 cm recessed window");
+  assert.ok(Math.abs(hit(groups, new THREE.Vector3(10, 4.5, 0.3), direction)! - 2) < 0.002, "the pier remains on the mapped facade plane");
+}
+assert.ok(Math.abs(hit([pilotOverview], windowRay, direction)! - 2) < 0.002, "the distant shell keeps its inexpensive facade plane");
+for (const group of [pilot, pilotWest, pilotEast, pilotOverview]) disposeBuildings(group);
 material.dispose();
 assert.equal(selectGbaStorefrontKey({ ...building, id: "b489928265" }, { x: 0, z: 0 }), "b489928265", "pilot IDs keep exact asset");
 assert.equal(selectGbaStorefrontKey({ ...building, id: "hk-shop-1", kind: "commercial" }, { x: 21000, z: 27000 }) in GBA_STOREFRONT_CATALOG, true, "HK commercial buildings map to catalog style");

@@ -140,10 +140,9 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
   ): { points: Point[]; heights: number[]; widths: number[]; origHeights: number[] } => {
     const bothVary = Math.abs(effStart - clearance) > 0.05 && Math.abs(effEnd - clearance) > 0.05;
     const maxRampFrac = bothVary ? 0.48 : (effStart || effEnd ? 0.92 : 0.47);
-    const ramp = Math.min(foot ? Math.max(20, clearance / 0.14) : clearance / 0.065, length * maxRampFrac);
-    const heights: number[] = [];
-    const widths: number[] = [];
+    const defaultRamp = Math.min(foot ? Math.max(20, clearance / 0.14) : clearance / 0.065, length * maxRampFrac);
     const points: Point[] = [];
+    const distances: number[] = [];
     let along = 0;
     for (let i = 1; i < road.points.length; i++) {
       const a = road.points[i - 1]!, b = road.points[i]!;
@@ -152,23 +151,45 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
       const count = Math.ceil(span / 1.35);
       for (let j = i === 1 ? 0 : 1; j <= count; j++) {
         const t = j / count;
-        const distance = along + t * span;
         const pt: Point = j === 0 ? a : j === count ? b : [THREE.MathUtils.lerp(a[0], b[0], t), THREE.MathUtils.lerp(a[1], b[1], t)];
         points.push(pt);
-        const left = THREE.MathUtils.smoothstep(distance, 0, ramp);
-        const right = THREE.MathUtils.smoothstep(length - distance, 0, ramp);
-        let h = clearance + (effStart - clearance) * (1 - left) + (effEnd - clearance) * (1 - right);
-        // Only enforce full clearance on interior mid-span points (never snapping a 0m ground
-        // abutment back up into a floating cliff in mid-air!)
-        const awayFromFreeStart = effStart > 0 || distance > Math.min(12, ramp * 0.45);
-        const awayFromFreeEnd = effEnd > 0 || (length - distance) > Math.min(12, ramp * 0.45);
-        if (foot && h < tall && awayFromFreeStart && awayFromFreeEnd && isOverMotorRoad(pt[0], pt[1])) {
-          h = tall;
-        }
-        heights.push(h);
-        widths.push(bridgeWidth);
+        distances.push(along + t * span);
       }
       along += span;
+    }
+    // For pedestrian bridges crossing a motor road, shorten the ramp length smoothly so
+    // the deck reaches full clearance BEFORE entering the motor carriageway rather than
+    // hard-snapping mid-ramp into an unclimbable vertical cliff.
+    let rampStart = defaultRamp;
+    let rampEnd = defaultRamp;
+    if (foot && (effStart < tall - 0.1 || effEnd < tall - 0.1)) {
+      const minRamp = Math.max(8, tall / 0.65);
+      let firstRoadDist = Infinity;
+      let lastRoadDist = -Infinity;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i]!;
+        if (isOverMotorRoad(pt[0], pt[1])) {
+          const d = distances[i]!;
+          if (d < firstRoadDist) firstRoadDist = d;
+          if (d > lastRoadDist) lastRoadDist = d;
+        }
+      }
+      if (effStart < tall - 0.1 && firstRoadDist < rampStart && firstRoadDist > 4) {
+        rampStart = Math.max(minRamp, Math.min(rampStart, firstRoadDist));
+      }
+      if (effEnd < tall - 0.1 && (length - lastRoadDist) < rampEnd && (length - lastRoadDist) > 4) {
+        rampEnd = Math.max(minRamp, Math.min(rampEnd, length - lastRoadDist));
+      }
+    }
+    const heights: number[] = [];
+    const widths: number[] = [];
+    for (let i = 0; i < points.length; i++) {
+      const distance = distances[i]!;
+      const left = THREE.MathUtils.smoothstep(distance, 0, rampStart);
+      const right = THREE.MathUtils.smoothstep(length - distance, 0, rampEnd);
+      const h = clearance + (effStart - clearance) * (1 - left) + (effEnd - clearance) * (1 - right);
+      heights.push(h);
+      widths.push(bridgeWidth);
     }
     const origHeights = road.points.map((p) => {
       const idx = points.indexOf(p);
@@ -388,7 +409,8 @@ function insideApproach(approaches: Approach[], p: THREE.Vector3): boolean {
 function deckHeightOnProfile(profile: Profile, x: number, z: number, pad = 0.35): number | null {
   const { road, heights, widths } = profile;
   const pts = road.points;
-  let best: number | null = null;
+  let bestY: number | null = null;
+  let bestDistSq = Infinity;
   for (let i = 1; i < pts.length; i++) {
     const [ax, az] = pts[i - 1]!;
     const [bx, bz] = pts[i]!;
@@ -402,12 +424,19 @@ function deckHeightOnProfile(profile: Profile, x: number, z: number, pad = 0.35)
     const t = lenSq > 1e-6 ? THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / lenSq, 0, 1) : 0;
     const px = ax + t * dx, pz = az + t * dz;
     const segHalfW = (widths[i - 1]! + (widths[i]! - widths[i - 1]!) * t) / 2 + pad;
-    if ((x - px) ** 2 + (z - pz) ** 2 <= segHalfW * segHalfW) {
+    const distSq = (x - px) ** 2 + (z - pz) ** 2;
+    if (distSq <= segHalfW * segHalfW) {
       const y = ROAD_Y + heights[i - 1]! + (heights[i]! - heights[i - 1]!) * t;
-      if (best === null || y > best) best = y;
+      // Pick the closest segment to (x, z), NOT the highest segment within halfW
+      // (a wide 11m motorway ramp overlaps 4+ uphill segments; taking max y caused
+      // stair-stepped +35cm height spikes that jackhammered driving vehicles!).
+      if (bestY === null || distSq < bestDistSq - 1e-4 || (Math.abs(distSq - bestDistSq) <= 1e-4 && y > bestY)) {
+        bestDistSq = distSq;
+        bestY = y;
+      }
     }
   }
-  return best;
+  return bestY;
 }
 
 function overlapsOtherVehicleDeck(allProfiles: readonly Profile[] | undefined, selfId: string, x: number, y: number, z: number): boolean {
@@ -479,11 +508,13 @@ export function buildElevatedRoadGeometry(profile: Profile, allProfiles?: readon
     // Split long stair segments as well. The rail gap is local to the mouth
     // of the attached path, and must not erase the whole flight's railing.
     for (const [p, q] of [[a, b], [c, d]] as const) {
-      const count = Math.max(1, Math.ceil(p.distanceTo(q) / 0.43));
+      const count = Math.max(1, Math.ceil(p.distanceTo(q) / 0.85));
       for (let j = 0; j < count; j++) {
         const start = p.clone().lerp(q, j / count), end = p.clone().lerp(q, (j + 1) / count);
         const mid = start.clone().lerp(end, 0.5);
-        if (insideApproach(approaches, mid) || (!foot && overlapsOtherVehicleDeck(allProfiles, road.id, mid.x, mid.y, mid.z))) continue;
+        // Omit concrete bridge side parapets where a vehicle ramp merges down to ground grade (<0.55m)
+        // so the ramp edge wall never juts across an adjacent ground street lane and blocks traffic!
+        if (insideApproach(approaches, mid) || (!foot && (mid.y < ROAD_Y + 0.55 || overlapsOtherVehicleDeck(allProfiles, road.id, mid.x, mid.y, mid.z)))) continue;
         quad(buffers.rails, start, end, offset(end, railHeight), offset(start, railHeight));
         quad(buffers.railColliders, start, end, offset(end, railColliderHeight), offset(start, railColliderHeight));
       }
@@ -511,67 +542,148 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
   const guard = new THREE.MeshStandardMaterial({ color: 0x7c8789, metalness: 0.42, roughness: 0.55, side: THREE.DoubleSide });
   const white = new THREE.MeshStandardMaterial({ color: 0xe8e0c8, roughness: 0.85, side: THREE.DoubleSide });
   const pier = new THREE.BoxGeometry(1, 1, 1);
-  const live = new Map<string, { group: THREE.Group; bodies: Collider[]; profile: Profile; piers: Array<{ x: number; z: number }> }>();
+  type LiveEntry = {
+    bodies: Collider[];
+    profile: Profile;
+    deckBounds: THREE.Box2;
+    piers: Array<{ x: number; z: number; height: number }>;
+    asphaltPos: number[];
+    concretePos: number[];
+    paintPos: number[];
+    railMatrices: THREE.Matrix4[];
+  };
+  const live = new Map<string, LiveEntry>();
+  let mergedObjects: THREE.Object3D[] = [];
+  let meshDirty = false;
   let profiles: Profile[] = [];
-  let groundRoads: SliceRoad[] = [];
+  const supportCellSize = 64;
+  type GroundSegment = { ax: number; az: number; bx: number; bz: number; clearance: number };
+  const groundSegments = new Map<string, GroundSegment[]>();
+  const profileBounds = new Map<Profile, THREE.Box2>();
+  const supportCell = (x: number, z: number) => `${Math.floor(x / supportCellSize)},${Math.floor(z / supportCellSize)}`;
   let incoming: SliceRoad[] | null = initial;
   let queued: Profile[] = [];
   let last = "";
+  const clearMerged = () => {
+    for (const obj of mergedObjects) {
+      obj.removeFromParent();
+      if (obj instanceof THREE.InstancedMesh) obj.dispose();
+      else if (obj instanceof THREE.Mesh && obj.geometry !== pier) obj.geometry.dispose();
+    }
+    mergedObjects = [];
+  };
+  const rebuildMerged = () => {
+    clearMerged();
+    let asphaltLen = 0, concreteLen = 0, paintLen = 0, railCount = 0, pierCount = 0;
+    for (const item of live.values()) {
+      asphaltLen += item.asphaltPos.length;
+      concreteLen += item.concretePos.length;
+      paintLen += item.paintPos.length;
+      railCount += item.railMatrices.length;
+      pierCount += item.piers.length;
+    }
+    const buildMergedMesh = (totalLen: number, pick: (e: LiveEntry) => number[], material: THREE.Material, name: string) => {
+      if (totalLen === 0) return;
+      const arr = new Float32Array(totalLen);
+      let off = 0;
+      for (const item of live.values()) {
+        const src = pick(item);
+        if (!src.length) continue;
+        arr.set(src, off);
+        off += src.length;
+      }
+      const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(arr, 3));
+      geometry.computeVertexNormals();
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = name;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      root.add(mesh);
+      mergedObjects.push(mesh);
+    };
+    buildMergedMesh(asphaltLen, (e) => e.asphaltPos, asphalt, "elevated-asphalt-batch");
+    buildMergedMesh(concreteLen, (e) => e.concretePos, concrete, "elevated-concrete-batch");
+    buildMergedMesh(paintLen, (e) => e.paintPos, white, "elevated-paint-batch");
+    if (railCount > 0) {
+      const bars = new THREE.InstancedMesh(pier, guard, railCount);
+      bars.name = "elevated-rails-batch";
+      let idx = 0;
+      for (const item of live.values()) {
+        for (let i = 0; i < item.railMatrices.length; i++) bars.setMatrixAt(idx++, item.railMatrices[i]!);
+      }
+      bars.count = idx;
+      bars.castShadow = false;
+      bars.receiveShadow = false;
+      bars.matrixAutoUpdate = false;
+      bars.updateMatrix();
+      bars.instanceMatrix.needsUpdate = true;
+      root.add(bars);
+      mergedObjects.push(bars);
+    }
+    if (pierCount > 0) {
+      const pierInst = new THREE.InstancedMesh(pier, concrete, pierCount);
+      pierInst.name = "elevated-piers-batch";
+      const dummy = new THREE.Object3D();
+      let idx = 0;
+      for (const item of live.values()) {
+        for (let i = 0; i < item.piers.length; i++) {
+          const p = item.piers[i]!;
+          dummy.position.set(p.x, p.height / 2, p.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1.25, p.height, 1.25);
+          dummy.updateMatrix();
+          pierInst.setMatrixAt(idx++, dummy.matrix);
+        }
+      }
+      pierInst.count = idx;
+      pierInst.castShadow = false;
+      pierInst.receiveShadow = false;
+      pierInst.matrixAutoUpdate = false;
+      pierInst.updateMatrix();
+      pierInst.instanceMatrix.needsUpdate = true;
+      root.add(pierInst);
+      mergedObjects.push(pierInst);
+    }
+    meshDirty = false;
+  };
   const release = (id: string) => {
     const old = live.get(id);
     if (!old) return;
-    old.group.removeFromParent();
     for (const body of old.bodies) physics.world.removeCollider(body, true);
-    old.group.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (object instanceof THREE.InstancedMesh) object.dispose();
-      if (mesh.isMesh && mesh.geometry !== pier) mesh.geometry.dispose();
-    });
     live.delete(id);
+    meshDirty = true;
   };
-  const supportClearsGround = (point: Support, selfRoadId?: string) => {
-    for (const road of groundRoads) for (let i = 1; i < road.points.length; i++) {
-      const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
-      const clearance = widthOf(road) / 2 + sidewalkWidth(road.kind) + 1.05;
+  const supportClearsGround = (point: Support, peers: readonly Profile[]) => {
+    for (const { ax, az, bx, bz, clearance } of groundSegments.get(supportCell(point.x, point.z)) ?? []) {
       if (point.x < Math.min(ax, bx) - clearance || point.x > Math.max(ax, bx) + clearance ||
           point.z < Math.min(az, bz) - clearance || point.z > Math.max(az, bz) + clearance) continue;
       const dx = bx - ax, dz = bz - az;
       const t = THREE.MathUtils.clamp(((point.x - ax) * dx + (point.z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
       if ((point.x - ax - t * dx) ** 2 + (point.z - az - t * dz) ** 2 < clearance ** 2) return false;
     }
-    // Also ensure NO bridge pier ever pokes through or grazes ANY other elevated bridge deck!
-    for (const other of profiles) {
-      if (other.road.id === selfRoadId) continue;
-      const otherY = deckHeightOnProfile(other, point.x, point.z, 2.4);
-      if (otherY !== null) return false;
-    }
-    return true;
+    return peers.every((other) => deckHeightOnProfile(other, point.x, point.z, 2.4) === null);
   };
   function place(profile: Profile) {
-    const { road, stairs } = profile;
+    const { road } = profile;
     if (live.has(road.id)) release(road.id);
-    const buffers = buildElevatedRoadGeometry(profile, profiles);
-    const group = new THREE.Group();
-    group.name = `${stairs ? "stairs" : "bridge"}:${road.name ?? road.id}`;
-    const makeMesh = (data: number[], material: THREE.Material) => {
-      if (!data.length) return;
-      const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(data, 3));
-      geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.receiveShadow = true;
-      group.add(mesh);
-    };
-    makeMesh(buffers.deck, pedestrian(road) ? concrete : asphalt);
-    makeMesh(buffers.rim, concrete);
-    if (pedestrian(road) && buffers.rails.length) {
+    const bounds = profileBounds.get(profile)!;
+    const peers = profiles.filter((other) => other !== profile && bounds.intersectsBox(profileBounds.get(other)!));
+    const buffers = buildElevatedRoadGeometry(profile, peers);
+    const foot = pedestrian(road);
+    const asphaltPos = foot ? [] : buffers.deck;
+    const concretePos: number[] = [];
+    if (foot && buffers.deck.length) concretePos.push(...buffers.deck);
+    if (buffers.rim.length) concretePos.push(...buffers.rim);
+    const railMatrices: THREE.Matrix4[] = [];
+    if (foot && buffers.rails.length) {
       const pairCount = buffers.rails.length / 18;
-      const bars = new THREE.InstancedMesh(pier, guard, pairCount + Math.ceil(pairCount / 2));
       const bar = new THREE.Object3D();
       const up = new THREE.Vector3(0, 1, 0);
       const from = new THREE.Vector3();
       const to = new THREE.Vector3();
       const axis = new THREE.Vector3();
-      let count = 0;
       for (let i = 0; i < pairCount; i++) {
         const at = i * 18;
         from.fromArray(buffers.rails, at);
@@ -581,53 +693,60 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
         bar.scale.set(0.054, axis.length() + 0.025, 0.054);
         bar.quaternion.setFromUnitVectors(up, axis.normalize());
         bar.updateMatrix();
-        bars.setMatrixAt(count++, bar.matrix);
+        railMatrices.push(bar.matrix.clone());
         if (i % 2 !== 0) continue;
         bar.position.copy(from).addScaledVector(up, 0.46);
         bar.quaternion.identity();
         bar.scale.set(0.047, 0.92, 0.047);
         bar.updateMatrix();
-        bars.setMatrixAt(count++, bar.matrix);
+        railMatrices.push(bar.matrix.clone());
       }
-      bars.count = count;
-      bars.instanceMatrix.needsUpdate = true;
-      group.add(bars);
-    } else {
-      makeMesh(buffers.rails, concrete);
+    } else if (buffers.rails.length) {
+      concretePos.push(...buffers.rails);
     }
-    makeMesh(buffers.paint, white);
+    const paintPos = buffers.paint;
     const bodies: Collider[] = [];
     const addSurface = (data: number[], floor = false) => {
       if (!data.length) return;
+      // Weld shared vertices by millimeter key so adjacent 1.35m bridge quads actually
+      // share vertex indices — otherwise Rapier's FIX_INTERNAL_EDGES cannot detect internal
+      // seams and vehicles suffer violent 15-20Hz ghost-edge collisions driving up ramps!
+      const vertMap = new Map<string, number>();
+      const verts: number[] = [];
+      const indices = new Uint32Array(data.length / 3);
+      for (let i = 0, vIdx = 0; i < data.length; i += 3, vIdx++) {
+        const x = data[i]!, y = data[i + 1]!, z = data[i + 2]!;
+        const key = `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+        let idx = vertMap.get(key);
+        if (idx === undefined) {
+          idx = verts.length / 3;
+          vertMap.set(key, idx);
+          verts.push(x, y, z);
+        }
+        indices[vIdx] = idx;
+      }
       const body = physics.world.createCollider(
-        physics.rapier.ColliderDesc.trimesh(Float32Array.from(data), Uint32Array.from({ length: data.length / 3 }, (_, i) => i),
-          physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED).setFriction(0.8),
+        physics.rapier.ColliderDesc.trimesh(Float32Array.from(verts), indices,
+          physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED).setFriction(floor ? 0.12 : 0.8),
       );
       bodies.push(body);
       if (floor) physics.markWalkableSlope(body);
     };
     addSurface(buffers.floor, true);
     addSurface(buffers.railColliders);
-    const clearSupports = buffers.support.filter((s) => supportClearsGround(s, road.id));
-    const piers: Array<{ x: number; z: number }> = [];
-    if (clearSupports.length > 0) {
-      const pierInst = new THREE.InstancedMesh(pier, concrete, clearSupports.length);
-      const dummy = new THREE.Object3D();
-      clearSupports.forEach((support, idx) => {
-        piers.push({ x: support.x, z: support.z });
-        dummy.position.set(support.x, support.height / 2, support.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1.25, support.height, 1.25);
-        dummy.updateMatrix();
-        pierInst.setMatrixAt(idx, dummy.matrix);
-        bodies.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(0.625, support.height / 2, 0.625)
-          .setTranslation(support.x, support.height / 2, support.z)));
-      });
-      pierInst.instanceMatrix.needsUpdate = true;
-      group.add(pierInst);
+    const clearSupports = buffers.support.filter((s) => supportClearsGround(s, peers));
+    const piers: Array<{ x: number; z: number; height: number }> = [];
+    for (const support of clearSupports) {
+      piers.push({ x: support.x, z: support.z, height: support.height });
+      bodies.push(physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(0.625, support.height / 2, 0.625)
+        .setTranslation(support.x, support.height / 2, support.z)));
     }
-    root.add(group);
-    live.set(road.id, { group, bodies, profile, piers });
+    const deckBounds = new THREE.Box2();
+    const point = new THREE.Vector2();
+    for (const [x, z] of road.points) deckBounds.expandByPoint(point.set(x, z));
+    deckBounds.expandByScalar(Math.max(...profile.widths) / 2 + 0.35);
+    live.set(road.id, { bodies, profile, deckBounds, piers, asphaltPos, concretePos, paintPos, railMatrices });
+    meshDirty = true;
   }
   return {
     setRoads(next: SliceRoad[]) { incoming = next; },
@@ -657,7 +776,8 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       let best: number | null = null;
       let bestDy = Infinity;
       for (const item of live.values()) {
-        if (pedestrian(item.profile.road)) continue;
+        const { min, max } = item.deckBounds;
+        if (x < min.x || x > max.x || z < min.y || z > max.y || pedestrian(item.profile.road)) continue;
         const y = deckHeightOnProfile(item.profile, x, z, 0.35);
         if (y === null || y < 0.04) continue;
         if (currentFloorY !== undefined) {
@@ -712,7 +832,33 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       if (!visible) return;
       if (incoming) {
         profiles = planElevatedRoads(incoming);
-        groundRoads = incoming.filter((road) => (road.layer ?? 0) === 0 && !isElevatedRoad(road));
+        profileBounds.clear();
+        const point = new THREE.Vector2();
+        for (const profile of profiles) {
+          const bounds = new THREE.Box2();
+          for (const [px, pz] of profile.road.points) bounds.expandByPoint(point.set(px, pz));
+          profileBounds.set(profile, bounds.expandByScalar(Math.max(...profile.widths) / 2 + 2.4));
+        }
+        groundSegments.clear();
+        for (const road of profiles.length ? incoming : []) {
+          if ((road.layer ?? 0) !== 0 || isElevatedRoad(road)) continue;
+          const clearance = widthOf(road) / 2 + sidewalkWidth(road.kind) + 1.05;
+          for (let i = 1; i < road.points.length; i++) {
+            const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
+            if (!Number.isFinite(ax + az + bx + bz)) continue;
+            const segment = { ax, az, bx, bz, clearance };
+            const minX = Math.floor((Math.min(ax, bx) - clearance) / supportCellSize);
+            const maxX = Math.floor((Math.max(ax, bx) + clearance) / supportCellSize);
+            const minZ = Math.floor((Math.min(az, bz) - clearance) / supportCellSize);
+            const maxZ = Math.floor((Math.max(az, bz) + clearance) / supportCellSize);
+            for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+              const key = `${gx},${gz}`;
+              const bucket = groundSegments.get(key);
+              if (bucket) bucket.push(segment);
+              else groundSegments.set(key, [segment]);
+            }
+          }
+        }
         incoming = null;
         last = "";
       }
@@ -726,22 +872,26 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
             const d2 = (p[0] - x) ** 2 + (p[1] - z) ** 2;
             if (d2 < near) near = d2;
           }
-          return near < 420 ** 2 ? [{ profile, near }] : [];
-        }).sort((a, b) => a.near - b.near);
+          const maxR = pedestrian(profile.road) ? 240 : 320;
+          return near < maxR * maxR ? [{ profile, near }] : [];
+        }).sort((a, b) => a.near - b.near).slice(0, 80);
         const keep = new Set(nearby.map(({ profile }) => profile.road.id));
         for (const id of live.keys()) if (!keep.has(id)) release(id);
         queued = nearby.map(({ profile }) => profile).filter((profile) => live.get(profile.road.id)?.profile !== profile);
         last = cell;
       }
-      // Place up to 4 elevated spans per frame so multi-deck highway interchanges load seamlessly ahead.
-      for (let k = 0; k < 4; k++) {
+      // Keep the mesh and colliders for each span together, then batch the new spans.
+      const budgetStart = performance.now();
+      for (let k = 0; k < 6 && (k === 0 || performance.now() - budgetStart < 2.5); k++) {
         const next = queued.shift();
         if (!next) break;
         place(next);
       }
+      if (meshDirty) rebuildMerged();
     },
     dispose() {
       for (const id of live.keys()) release(id);
+      clearMerged();
       root.removeFromParent();
       asphalt.dispose(); concrete.dispose(); guard.dispose(); white.dispose(); pier.dispose();
     },

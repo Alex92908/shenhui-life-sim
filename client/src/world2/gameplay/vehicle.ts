@@ -41,6 +41,7 @@ export interface VehicleBodyLike {
   drive(steer: number, throttle: number, brake: boolean, boost?: boolean): void;
   consumeImpact?(): number;
   setParked?(parked: boolean): void;
+  setEnabled?(enabled: boolean): void;
   configure(spec: VehicleSpec): void;
   place(x: number, z: number, heading: number, floorY?: number): void;
   liftToFloor?(floorY: number): void;
@@ -133,7 +134,7 @@ const RIDE_TYPES: RideDef[] = [
   { name: "重机街跑摩托", url: "./models/world/vehicles/sport-motorcycle.glb", length: 2.15, spec: carSpec(0.86, 1.42, 2.15, 62, 8.2, 1.75) },
   { name: "踏板摩托", url: "./models/vehicles/vino-scooter-street.glb", length: 1.8, spec: carSpec(0.75, 1.25, 1.8, 48, 5.5, 1.6) },
   { name: "自行车", url: "./models/vehicles/city-bicycle.glb", length: 1.8, spec: carSpec(0.65, 1.55, 1.8, 22, 2.4, 1.7) },
-  { name: "电动车", url: "./models/vehicles/vino-scooter-street.glb", length: 1.76, spec: carSpec(0.74, 1.25, 1.76, 25, 3.1, 1.5) },
+  { name: "电动车", url: "./models/vehicles/vino-scooter-street.glb", length: 1.76, spec: carSpec(0.74, 1.25, 1.76, 38, 6.8, 1.85) },
   { name: "电助力自行车", url: "./models/vehicles/ebike.glb", length: 1.8, spec: carSpec(0.7, 1.5, 1.8, 25, 3.1, 1.5) },
   { name: "挖掘机", url: "./models/world/vehicles/tracked_excavator.glb", length: 4.6, spec: carSpec(2.4, 2.8, 4.6, 12, 2, 0.5) },
   { name: "推土机", url: "./models/world/vehicles/tracked_bulldozer.glb", length: 4.8, spec: carSpec(2.7, 2.2, 4.8, 10, 1.8, 0.45) },
@@ -209,6 +210,8 @@ export interface VehicleController {
   readonly vehicleName: string;
   readonly body: VehicleBodyLike;
   readonly carGroup: THREE.Group;
+  /** Smoothed camera focus point (damps bridge ramp triangle-seam vertical micro-jitter). */
+  cameraFocus?(): Vec3Like;
   readonly autopilot: boolean;
   setAutopilot(enabled: boolean): boolean;
   toggleAutopilot(): boolean;
@@ -831,6 +834,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let sparksTime = 0;
   opts.scene.add(group);
   let meshKind: VehicleController["meshKind"] = "loading";
+  let parkingCollisionPending = true;
   let disposed = false;
   let modelRoot: THREE.Object3D | null = null;
   let crankPivot: THREE.Group | null = null;
@@ -866,6 +870,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     meshKind = "loading";
     // Hide shadow & wipers/cockpit hardware until the GLB body finishes loading (zero floating wipers/shadow!)
     inner.visible = false;
+    body.setEnabled?.(false);
+    parkingCollisionPending = true;
     detachModel();
     crankPivot = null;
     bicycleFork = null;
@@ -1285,6 +1291,12 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     get vehicleName() { return RIDE_TYPES[selectedIndex]!.name; },
     get isWatercraft() { return Boolean(RIDE_TYPES[selectedIndex]!.watercraft); },
     get carGroup() { return group; },
+    cameraFocus() {
+      const p = body.renderPosition?.() ?? body.position();
+      const ride = RIDE_TYPES[selectedIndex]!;
+      const y = smoothedVisualY !== null ? smoothedVisualY + ride.spec.height * 0.5 : p.y;
+      return { x: p.x, y, z: p.z };
+    },
     get autopilot() { return autopilotActive; },
     setAutopilot(enabled: boolean) {
       if (!driving && enabled) return false;
@@ -1440,13 +1452,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       playCarHornSfx();
     },
     tryEnter() {
-      if (driving || meshKind === "loading") return false;
+      if (driving || meshKind === "loading" || !modelRoot) return false;
       if (controller.nearestDistance(opts.getPlayerPos()) > 4.5) return false;
       previousPosition.copy(body.position());
       driving = true;
       doorOpen = true;
       doorAutoCloseTimer = 0.85;
       playDoorLatchSfx(true);
+      body.setEnabled?.(true);
       body.setParked?.(false);
       wakeSound();
       riderMounted = (Boolean(mountPoint) || ["摩托车", "踏板摩托", "自行车", "电动车", "滑板车", "滑板", "轮滑"].includes(RIDE_TYPES[selectedIndex]!.name)) && Boolean(activeRider);
@@ -1477,6 +1490,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       syncMesh();
       previousPosition.copy(body.position());
       driving = true;
+      body.setEnabled?.(true);
       body.setParked?.(false);
       wakeSound();
       const ride = RIDE_TYPES[selectedIndex]!;
@@ -1522,6 +1536,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       autopilotActive = false;
       fsdCarpetGroup.visible = false;
       body.setParked?.(true);
+      if (!modelRoot) body.setEnabled?.(false);
       rideAudio.dispose();
       body.drive(0, 0, true);
       if (riderMounted && activeRider) {
@@ -1544,6 +1559,23 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return { ...exitPos };
     },
     update(dt: number) {
+      if (parkingCollisionPending && !driving && modelRoot && inner.visible) {
+        // A model may appear while someone is standing in the reserved parking space.
+        const parked = body.position();
+        const player = opts.getPlayerPos();
+        const spec = RIDE_TYPES[selectedIndex]!.spec;
+        const dx = player.x - parked.x;
+        const dz = player.z - parked.z;
+        const cos = Math.cos(body.heading());
+        const sin = Math.sin(body.heading());
+        const overlapsPlayer = Math.abs(player.y - parked.y) < 2 &&
+          Math.abs(dx * cos + dz * sin) < spec.length / 2 + 0.45 &&
+          Math.abs(-dx * sin + dz * cos) < spec.width / 2 + 0.45;
+        if (!overlapsPlayer) {
+          body.setEnabled?.(true);
+          parkingCollisionPending = false;
+        }
+      }
       const now = performance.now();
       const hour = opts.getTimeOfDay?.() ?? 12;
       const isNight = hour < 6.3 || hour >= 17.7;
@@ -2554,9 +2586,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       let postDeckY: number | null = null;
       if (!activeRide.watercraft) {
         postDeckY = opts.getDeckHeightAt?.(postPos.x, postPos.z, postFloorY) ?? null;
-        // Strictly flush with exact deck height under the vehicle center (NEVER lift above the ramp
-        // into mid-air, which caused 60Hz gravity-vs-lift bouncing!).
-        if (postDeckY !== null && postDeckY > postFloorY + 0.015 && postDeckY - postFloorY < 1.55) {
+        // Engage anti-tunnel lift only when truly sinking > 0.09 m below the deck (not 1.5 cm,
+        // which previously fought Rapier's contact solver every frame on sloped bridge ramps!).
+        if (postDeckY !== null && postDeckY > postFloorY + 0.09 && postDeckY - postFloorY < 1.55) {
           body.liftToFloor?.(postDeckY);
           postPos = body.position();
           postFloorY = postPos.y - activeRide.spec.height * 0.5;
@@ -2564,9 +2596,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       }
       const movingForward = throttle >= -0.05;
       // Only enforce ground-level water/pier/pole barriers when strictly on ground (NOT on any
-      // elevated bridge deck or lower bridge ramp!); on bridges/ramps, Rapier's 1.65m concrete
-      // guardrails keep the car safely on the deck and we NEVER snap an elevated/ramp car down to y = 0!
-      const onBridgeNow = postFloorY >= 0.18 || (postDeckY !== null && postDeckY >= 0.06 && Math.abs(postDeckY - postFloorY) < 1.55);
+      // elevated bridge deck or ramp entry!); also check 1.8m ahead so entering a ramp mouth
+      // never triggers a ground-level barrier rollback that kills speed from 48 -> 0 km/h.
+      const aheadDeckY = !activeRide.watercraft
+        ? (opts.getDeckHeightAt?.(postPos.x + Math.cos(postHeading) * 1.8, postPos.z + Math.sin(postHeading) * 1.8, postFloorY) ?? null)
+        : null;
+      const onBridgeNow = postFloorY >= 0.14 ||
+        (postDeckY !== null && postDeckY >= 0.02 && Math.abs(postDeckY - postFloorY) < 1.55) ||
+        (aheadDeckY !== null && aheadDeckY >= 0.04 && Math.abs(aheadDeckY - postFloorY) < 1.55);
       const hitWater = !onBridgeNow && movingForward && !activeRide.watercraft && opts.isWater?.(postPos.x, postPos.z);
       const hitBarrier = !onBridgeNow && movingForward && opts.isBlocked?.(postPos.x, postPos.z, Math.max(0.75, activeRide.spec.width * 0.44));
       // Recovery uses the previous local pose. A streamed move or vehicle relocation
@@ -2606,10 +2643,10 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         }
       }
       previousPosition.copy(group.position);
-      // Mountain & sloped terrain anti-sink guard: lift driving vehicles onto SRTM mountain/hill surfaces
-      // without killing horizontal speed, and compute natural slope pitch so bumpers never clip into slopes!
+      // Mountain, sloped terrain & elevated bridge ramp pitch + anti-sink guard:
+      // computes natural slope pitch on both hills and bridge decks so bumpers never clip!
       let terrainSlopePitch = 0;
-      if (opts.groundHeightAt && !RIDE_TYPES[selectedIndex]!.watercraft) {
+      if (!RIDE_TYPES[selectedIndex]!.watercraft) {
         const curPos = body.position();
         const curHeading = body.heading();
         const curSpec = RIDE_TYPES[selectedIndex]!.spec;
@@ -2617,16 +2654,27 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         const sinH = Math.sin(curHeading);
         const halfL = curSpec.length * 0.45;
         const halfW = curSpec.width * 0.45;
-        const centerH = opts.groundHeightAt(curPos.x, curPos.z);
-        const frontH = opts.groundHeightAt(curPos.x + halfL * cosH, curPos.z + halfL * sinH);
-        const rearH = opts.groundHeightAt(curPos.x - halfL * cosH, curPos.z - halfL * sinH);
-        const leftH = opts.groundHeightAt(curPos.x - halfW * sinH, curPos.z + halfW * cosH);
-        const rightH = opts.groundHeightAt(curPos.x + halfW * sinH, curPos.z - halfW * cosH);
-        const maxFloor = Math.max(centerH, frontH, rearH, leftH, rightH);
-        if (maxFloor > curPos.y - curSpec.height / 2 + 0.03) {
-          body.liftToFloor?.(maxFloor);
+        const curFloorY = curPos.y - curSpec.height * 0.5;
+        let frontDeck: number | null = null;
+        let rearDeck: number | null = null;
+        if (onBridgeNow && opts.getDeckHeightAt) {
+          frontDeck = opts.getDeckHeightAt(curPos.x + halfL * cosH, curPos.z + halfL * sinH, curFloorY);
+          rearDeck = opts.getDeckHeightAt(curPos.x - halfL * cosH, curPos.z - halfL * sinH, curFloorY);
         }
-        terrainSlopePitch = THREE.MathUtils.clamp(-Math.atan2(frontH - rearH, Math.max(1.2, halfL * 2)), -0.45, 0.45);
+        if (frontDeck !== null && rearDeck !== null && Math.abs(frontDeck - rearDeck) < 1.6) {
+          terrainSlopePitch = THREE.MathUtils.clamp(-Math.atan2(frontDeck - rearDeck, Math.max(1.2, halfL * 2)), -0.32, 0.32);
+        } else if (opts.groundHeightAt) {
+          const centerH = opts.groundHeightAt(curPos.x, curPos.z);
+          const frontH = opts.groundHeightAt(curPos.x + halfL * cosH, curPos.z + halfL * sinH);
+          const rearH = opts.groundHeightAt(curPos.x - halfL * cosH, curPos.z - halfL * sinH);
+          const leftH = opts.groundHeightAt(curPos.x - halfW * sinH, curPos.z + halfW * cosH);
+          const rightH = opts.groundHeightAt(curPos.x + halfW * sinH, curPos.z - halfW * cosH);
+          const maxFloor = Math.max(centerH, frontH, rearH, leftH, rightH);
+          if (maxFloor > curPos.y - curSpec.height / 2 + 0.06) {
+            body.liftToFloor?.(maxFloor);
+          }
+          terrainSlopePitch = THREE.MathUtils.clamp(-Math.atan2(frontH - rearH, Math.max(1.2, halfL * 2)), -0.45, 0.45);
+        }
       }
       syncMesh();
       // Dynamic spring-damper vehicle suspension: acceleration squat, braking nose-dive & cornering body roll!

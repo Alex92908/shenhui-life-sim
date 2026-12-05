@@ -9,6 +9,7 @@ interface AviationSportsModalProps {
   activeMode: AviationSportMode;
   onStart: (mode: Exclude<AviationSportMode, "none">) => void;
   onStop: () => void;
+  onCruise?: () => void;
   onClose: () => void;
 }
 
@@ -23,6 +24,7 @@ export function AviationSportsModal({
   activeMode,
   onStart,
   onStop,
+  onCruise,
   onClose,
 }: AviationSportsModalProps) {
   const [tab, setTab] = useState<AviationSportCategory>("aviation");
@@ -68,6 +70,10 @@ export function AviationSportsModal({
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
+            {onCruise && <button type="button" onClick={onCruise}
+              style={{ border: "1px solid #38bdf8", borderRadius: 9, padding: "6px 10px", color: "#fff", background: "#075985", cursor: "pointer" }}>
+              深圳湾游轮
+            </button>}
             {activeMode !== "none" && (
               <button
                 type="button"

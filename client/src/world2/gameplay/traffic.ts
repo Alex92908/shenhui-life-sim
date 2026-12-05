@@ -311,6 +311,7 @@ export function createTraffic(
       crankAngle: 0,
       lidar: null as THREE.Group | null,
       nightLights: null as THREE.Group | null,
+      tailLamps: [] as THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial>[],
       wheelRig: null as ReturnType<typeof createVehicleWheelRig> | null,
     };
     if (physics && collisionShape && (narrow || motorcycle)) {
@@ -331,7 +332,8 @@ export function createTraffic(
   const jacket = new THREE.MeshStandardMaterial({ color: 0x37475a, roughness: 0.98 });
   const lampLensGeo = new THREE.BoxGeometry(0.22, 0.11, 0.05);
   const headLampMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
-  const tailLampMat = new THREE.MeshBasicMaterial({ color: 0xff2418, toneMapped: false });
+  const tailLampMat = new THREE.MeshBasicMaterial({ color: 0x9e160d, toneMapped: false });
+  const brakeLampMat = new THREE.MeshBasicMaterial({ color: 0xff3826, toneMapped: false });
   const trafficBeamCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
   if (trafficBeamCanvas) {
     trafficBeamCanvas.width = 96;
@@ -400,8 +402,8 @@ export function createTraffic(
       gltf.scene.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh) return;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
         const tuneMaterial = (source: THREE.Material): THREE.Material => {
           if (!(source instanceof THREE.MeshStandardMaterial)) return source;
           const label = `${source.name} ${mesh.name}`.toLowerCase();
@@ -525,10 +527,12 @@ export function createTraffic(
           const tlL = new THREE.Mesh(lampLensGeo, tailLampMat);
           tlL.position.set(-halfW, lampY * 0.95, -halfL);
           lamps.add(tlL);
+          actor.tailLamps.push(tlL);
           if (!single) {
             const tlR = new THREE.Mesh(lampLensGeo, tailLampMat);
             tlR.position.set(halfW, lampY * 0.95, -halfL);
             lamps.add(tlR);
+            actor.tailLamps.push(tlR);
           }
           const cone = new THREE.Mesh(trafficBeamGeo, trafficBeamMat);
           cone.position.set(0, 0.042, halfL + 4.6);
@@ -676,7 +680,9 @@ export function createTraffic(
         const previousX = actor.group.position.x, previousZ = actor.group.position.z;
         const previousYaw = actor.group.rotation.y;
         const pose = pointOnRoute(actor.route, actor.distance, laneFor(actor.route, actor.cycle));
+        const previousSpeed = actor.currentSpeed;
         let targetSpeed = actor.speed;
+        let clearDistance = Infinity;
         const forwardX = Math.sin(pose.yaw), forwardZ = Math.cos(pose.yaw);
         for (const other of actors) {
           if (other === actor || !other.group.visible) continue;
@@ -685,25 +691,24 @@ export function createTraffic(
           const lateral = Math.abs(dx * forwardZ - dz * forwardX);
           const bumperGap = ahead - (MODEL_LENGTHS[actor.modelId] + MODEL_LENGTHS[other.modelId]) * 0.5;
           if (ahead > 0 && ahead < 24 && lateral < (actor.width + other.width) / 2 + 0.22) {
-            targetSpeed = Math.min(targetSpeed, Math.max(0, (bumperGap - 1.35) * 0.95));
+            clearDistance = Math.min(clearDistance, Math.max(0, bumperGap - 1.35));
           }
         }
         const upcoming = nextRoute.get(actor.route);
         const left = actor.route.length - actor.distance;
-        if (upcoming && left > MODEL_LENGTHS[actor.modelId] / 2 + 1.8 && left < 20) {
+        if (upcoming && left > 0 && left < 20) {
           const needed = MODEL_LENGTHS[actor.modelId] + 2.4;
           if (actors.some((other) => other !== actor && other.group.visible && other.route === upcoming &&
             other.distance - MODEL_LENGTHS[other.modelId] / 2 < needed &&
             Math.abs(laneFor(upcoming, actor.cycle) - laneFor(upcoming, other.cycle)) < (actor.width + other.width) / 2 + 0.2)) {
-            targetSpeed = Math.min(targetSpeed, Math.max(0, (left - MODEL_LENGTHS[actor.modelId] / 2 - 2.0) * 0.85));
+            clearDistance = Math.min(clearDistance, Math.max(0, left - MODEL_LENGTHS[actor.modelId] / 2 - 2));
           }
         }
         if (actor.distance >= actor.route.length - 0.001 && !nextRoute.get(actor.route)) {
           targetSpeed = 0;
           actor.stoppedAtEnd += dt;
-          // Unstick dead-end vehicles after 2.2s (even if visible) by smoothly
-          // turning around onto the reverse direction or nearest connected route.
-          if (actor.stoppedAtEnd > 2.2 && focus) {
+          // Recycle traffic at incomplete map connections once out of view.
+          if (actor.stoppedAtEnd > 2.2 && focus && !actor.group.visible) {
             const endPose = pointOnRoute(actor.route, actor.route.length, laneFor(actor.route, actor.cycle));
             const reverse = directions.find((r) => {
               if (r === actor.route || r.length < 15) return false;
@@ -733,22 +738,6 @@ export function createTraffic(
             }
             actor.stoppedAtEnd = 0;
           }
-        } else if (actor.currentSpeed < 0.15 && targetSpeed < 0.15) {
-          // Anti-gridlock watchdog: if two cars or a junction deadlock for > 4.5s,
-          // release the jam so traffic always flows like a living city.
-          actor.stoppedAtEnd += dt;
-          if (actor.stoppedAtEnd > 4.5) {
-            actor.stoppedAtEnd = 0;
-            const next = nextRoute.get(actor.route);
-            if (next) {
-              actor.route = next;
-              actor.distance = Math.min(next.length * 0.25, 8);
-              actor.currentSpeed = actor.speed * 0.6;
-            } else {
-              actor.distance = Math.min(actor.route.length, actor.distance + 6.5);
-              actor.currentSpeed = actor.speed * 0.6;
-            }
-          }
         } else {
           actor.stoppedAtEnd = 0;
         }
@@ -761,7 +750,10 @@ export function createTraffic(
           const axis = Math.abs(Math.cos(pose.yaw - signal.yaw)) >= Math.SQRT1_2 ? 0 : 1;
           const phase = elapsed % 12;
           const green = axis === 0 ? phase < 4.8 : phase >= 6 && phase < 10.8;
-          if (!green) targetSpeed = Math.min(targetSpeed, Math.max(0, (forward - 3.2) * 0.9));
+          if (!green) {
+            const stopOffset = MODEL_LENGTHS[actor.modelId] / 2 + 1;
+            clearDistance = Math.min(clearDistance, Math.max(0, forward - stopOffset));
+          }
         }
         // Yield to pedestrians occupying the vehicle's path. This covers
         // the player (or mounted player) plus the nearby simulated crowd;
@@ -782,9 +774,11 @@ export function createTraffic(
             targetSpeed = Math.min(targetSpeed, desired);
           }
         }
+        targetSpeed = Math.min(targetSpeed, clearDistance * 0.95);
         const maxDecel = yieldingToPerson ? actor.speed * dt * 4.8 : actor.speed * dt * 2.2;
         actor.currentSpeed += THREE.MathUtils.clamp(targetSpeed - actor.currentSpeed, -maxDecel, actor.speed * dt * 0.8);
-        let advance = actor.currentSpeed * dt;
+        let advance = Math.min(actor.currentSpeed * dt, clearDistance);
+        if (dt > 0) actor.currentSpeed = advance / dt;
         while (advance > 0 && actor.route) {
           const remaining = actor.route.length - actor.distance;
           if (advance < remaining) {
@@ -842,44 +836,12 @@ export function createTraffic(
           if (blocked) {
             actor.currentSpeed = 0;
             if (actor.collisionEnabled) {
-              const nearFocus = Boolean(focus && Math.hypot(actor.group.position.x - focus.x, actor.group.position.z - focus.z) < 7.5);
-              if (nearFocus) {
-                // Politely yield & hold position when the player or player's car is right ahead — never bulldoze or teleport through!
-                actor.stoppedAtEnd = 0;
-                actor.route = previousRoute;
-                actor.distance = previousDistance;
-                actor.turnFromYaw = previousTurn;
-                actor.connector.set(cx, cz);
-                const prevRoadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
-                actor.group.position.set(previousX, prevRoadY, previousZ);
-                actor.group.rotation.y = previousYaw;
-              } else {
-              actor.stoppedAtEnd += dt;
-              if (actor.stoppedAtEnd > 2.2) {
-                // Smoothly overtake/clear distant stalled AI obstacle instead of freezing forever
-                actor.stoppedAtEnd = 0;
-                const jumpDist = actor.distance + 7.5;
-                if (jumpDist < actor.route.length) {
-                  actor.distance = jumpDist;
-                  actor.currentSpeed = actor.speed * 0.55;
-                } else {
-                  const next = nextRoute.get(actor.route);
-                  if (next) {
-                    actor.route = next;
-                    actor.distance = Math.min(next.length * 0.25, 6);
-                    actor.currentSpeed = actor.speed * 0.55;
-                  }
-                }
-              } else {
-                actor.route = previousRoute;
-                actor.distance = previousDistance;
-                actor.turnFromYaw = previousTurn;
-                actor.connector.set(cx, cz);
-                const prevRoadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
-                actor.group.position.set(previousX, prevRoadY, previousZ);
-                actor.group.rotation.y = previousYaw;
-              }
-              }
+              actor.route = previousRoute;
+              actor.distance = previousDistance;
+              actor.turnFromYaw = previousTurn;
+              actor.connector.set(cx, cz);
+              actor.group.position.set(previousX, roadY, previousZ);
+              actor.group.rotation.y = previousYaw;
             } else {
               // A new actor must never appear inside the parked player car.
               // Move the pending spawn along the road and retry next frame.
@@ -900,6 +862,10 @@ export function createTraffic(
         }
         actor.group.visible = show;
         if (actor.nightLights) actor.nightLights.visible = show && isNight;
+        if (show && isNight) {
+          const braking = actor.currentSpeed < 0.35 || previousSpeed - actor.currentSpeed > dt * 0.8;
+          for (const lamp of actor.tailLamps) lamp.material = braking ? brakeLampMat : tailLampMat;
+        }
         const detailedDriver = actor.cabinDriver && show && distanceSquared < 35 ** 2;
         if (detailedDriver) attachTrafficRider(actor);
         if (actor.cabinDriver && actor.rider) actor.rider.group.visible = detailedDriver;
@@ -1142,7 +1108,7 @@ export function createTraffic(
       }
       for (const template of templates.values()) disposeModel(template);
       headGeometry.dispose(); jacketGeometry.dispose(); skin.dispose(); jacket.dispose();
-      lampLensGeo.dispose(); headLampMat.dispose(); tailLampMat.dispose();
+      lampLensGeo.dispose(); headLampMat.dispose(); tailLampMat.dispose(); brakeLampMat.dispose();
       trafficBeamGeo.dispose(); trafficBeamMat.dispose(); trafficBeamTex?.dispose();
     },
   };

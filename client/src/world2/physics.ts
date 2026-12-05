@@ -443,14 +443,27 @@ export function createPlayerCapsule(
         const scale = delta > maxDelta && delta > 0 ? maxDelta / delta : 1;
         const x = v.x + dx * scale, z = v.z + dz * scale;
         let y = v.y;
-        if (targetSpeed > 0.15 && v.y < 1.8) {
+        if (targetSpeed > 0.15 && v.y < 4.5) {
           const p = body.translation();
           const lead = PLAYER_RADIUS * 0.82 / targetSpeed;
-          const normal = w.slopeBelow({ x: p.x + desiredX * lead, y: p.y, z: p.z + desiredZ * lead }, GROUNDED_RAY_LENGTH + 0.07);
-          if (normal && normal.y > 0.61 && normal.y < 0.998) {
-            // Move tangent to an actual walkable ramp, so the capsule
-            // doesn't repeatedly drive into it horizontally and stall.
-            const rise = -(x * normal.x + z * normal.z) / normal.y;
+          const rayRange = GROUNDED_RAY_LENGTH + 0.24;
+          const leadNormal = w.slopeBelow({ x: p.x + desiredX * lead, y: p.y, z: p.z + desiredZ * lead }, rayRange);
+          const centerNormal = w.slopeBelow(p, rayRange);
+          // Pick the steeper valid walkable-slope normal (bent staircases can have a
+          // steeper inner triangle right ahead of the capsule while center is milder).
+          const isClimbable = (n: { x: number; y: number; z: number } | null): n is { x: number; y: number; z: number } =>
+            Boolean(n && n.y > 0.34 && n.y < 0.998);
+          const normal = isClimbable(leadNormal) && isClimbable(centerNormal)
+            ? (leadNormal.y < centerNormal.y ? leadNormal : centerNormal)
+            : isClimbable(leadNormal) ? leadNormal : isClimbable(centerNormal) ? centerNormal : null;
+          if (normal) {
+            // Move tangent to an actual walkable ramp/stair, so the capsule
+            // doesn't repeatedly drive into it horizontally and stall at bends.
+            const velRise = -(x * normal.x + z * normal.z) / normal.y;
+            const desiredRise = -(desiredX * normal.x + desiredZ * normal.z) / normal.y;
+            const maxRise = Math.min(4.2, Math.max(2.4, targetSpeed * 1.05));
+            const stallAssist = Math.hypot(x, z) < targetSpeed * 0.55 ? desiredRise * 0.72 : 0;
+            const rise = Math.min(maxRise, Math.max(velRise, stallAssist));
             if (rise > 0) y = Math.max(y, rise);
           }
         }
@@ -497,7 +510,10 @@ export function createPlayerCapsule(
       undefined,
       collider,
     );
-    return hit !== null;
+    if (hit !== null) return true;
+    // On steep staircases/ramps, the capsule's bottom hemisphere contacts the slope
+    // off-center so the vertical distance under center is halfHeight + radius/cos(θ).
+    return w.slopeBelow(p, GROUNDED_RAY_LENGTH + 0.16) !== null;
   }
 
   function move(dirX: number, dirZ: number, speed: number): void {
@@ -583,6 +599,7 @@ export interface VehicleBody {
   drive(steer: number, throttle: number, brake: boolean, boost?: boolean): void;
   consumeImpact(): number;
   setParked(parked: boolean): void;
+  setEnabled(enabled: boolean): void;
   configure(spec: VehicleSpec): void;
   place(x: number, z: number, heading: number, floorY?: number): void;
   /** Smoothly elevate the vehicle onto a ramp/bridge deck without zeroing forward speed. */
@@ -640,31 +657,54 @@ export function createVehicle(
   initialSpec: VehicleSpec = DEFAULT_VEHICLE_SPEC,
 ): VehicleBody {
   let spec = { ...initialSpec };
+  // Disable CCD on the 4.6m vehicle cuboid: a car moves <=0.4m/step (10x smaller than its
+  // length, so it cannot tunnel walls), whereas Rapier CCD clamps sub-frame TOI at every
+  // 1.35m concave bridge-ramp trimesh seam, causing severe 20-30Hz forward/vertical judder!
   const body = w.world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(x, spec.height / 2, z)
       .setRotation(headingToQuaternion(heading))
       .setLinearDamping(0)
-      .lockRotations()
-      .setCcdEnabled(true),
+      .lockRotations(),
   );
-  // Rounded bottom/front bevel (r ~0.18m) acts like real approach/departure angles so the car
-  // glides smoothly over 128m ground-tile seams, bridge ramp lips, and gentle SRTM grass hills
-  // instead of snagging like a sharp snowplow blade on invisible 2cm triangle edges!
-  const makeCollider = (s: VehicleSpec) => {
-    const r = Math.min(0.18, s.height * 0.22, s.width * 0.2, s.length * 0.15);
-    return RAPIER.ColliderDesc.roundCuboid(
-      Math.max(0.05, s.length / 2 - r),
-      Math.max(0.05, s.height / 2 - r),
-      Math.max(0.05, s.width / 2 - r),
-      r,
-    )
-      .setFriction(0.12)
-      .setRestitution(0)
-      .setDensity(Math.max(18, Math.min(160, 1180 / Math.max(0.15, s.width * s.height * s.length))));
+  // Compound vehicle collider (standard AAA arcade racing architecture):
+  // 1) Centered bottom wheel sphere rides ground & curved/concave bridge ramps at a single
+  //    smooth contact point — zero 1.35m trimesh facet snagging or 20Hz judder!
+  // 2) Raised full-length/width chassis roundCuboid handles building walls, concrete bridge
+  //    guardrails, and vehicle impacts while clearing steep concave bridge ramp angles.
+  const createVehicleColliders = (s: VehicleSpec) => {
+    const density = Math.max(18, Math.min(160, 1180 / Math.max(0.15, s.width * s.height * s.length)));
+    const wheelR = Math.max(0.18, Math.min(s.height * 0.5, s.width * 0.46, s.length * 0.46));
+    const wheelCol = w.world.createCollider(
+      RAPIER.ColliderDesc.ball(wheelR)
+        .setTranslation(0, -s.height * 0.5 + wheelR, 0)
+        .setFriction(0.06)
+        .setRestitution(0)
+        .setDensity(density * 0.45),
+      body,
+    );
+    const clear = Math.min(s.height * 0.36, Math.max(0.28, s.length * 0.095));
+    const bodyH = Math.max(0.24, s.height - clear);
+    const r = Math.min(0.16, bodyH * 0.25, s.width * 0.2, s.length * 0.15);
+    const isTwoWheeler = s.width < 0.95;
+    const chassisCol = w.world.createCollider(
+      RAPIER.ColliderDesc.roundCuboid(
+        Math.max(0.05, s.length / 2 - r),
+        Math.max(0.05, bodyH / 2 - r),
+        Math.max(0.05, s.width / 2 - r),
+        r,
+      )
+        .setTranslation(0, clear * 0.5, 0)
+        .setFriction(isTwoWheeler ? 0.03 : 0.12)
+        .setRestitution(0)
+        .setDensity(density * 0.55),
+      body,
+    );
+    w.markVehicleCollider(wheelCol);
+    w.markVehicleCollider(chassisCol);
+    return { wheelCol, chassisCol };
   };
-  let collider = w.world.createCollider(makeCollider(spec), body);
-  w.markVehicleCollider(collider);
+  let { wheelCol: wheelCollider, chassisCol: collider } = createVehicleColliders(spec);
 
   let currentHeading = heading;
   let previousRenderPosition = { x, y: spec.height / 2, z };
@@ -678,14 +718,15 @@ export function createVehicle(
   let boost = false;
   let parked = false;
   let impact = 0;
+  let smoothedSlopeVy = 0;
   let steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
 
   function configure(next: VehicleSpec): void {
     spec = { ...next };
     steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
     w.world.removeCollider(collider, true);
-    collider = w.world.createCollider(makeCollider(spec), body);
-    w.markVehicleCollider(collider);
+    w.world.removeCollider(wheelCollider, true);
+    ({ wheelCol: wheelCollider, chassisCol: collider } = createVehicleColliders(spec));
     const p = body.translation();
     body.setTranslation({ x: p.x, y: spec.height / 2, z: p.z }, true);
     speed = 0;
@@ -716,8 +757,13 @@ export function createVehicle(
     body.setTranslation({ x: p.x, y: targetY, z: p.z }, true);
     const v = body.linvel();
     if (v.y < 0) body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    // Keep previousRenderPosition close to targetY so interpolation never snaps downward on lift.
+    previousRenderPosition = {
+      x: previousRenderPosition.x,
+      y: Math.max(previousRenderPosition.y, targetY - 0.06),
+      z: previousRenderPosition.z,
+    };
     currentRenderPosition = { x: p.x, y: targetY, z: p.z };
-    previousRenderPosition = { x: previousRenderPosition.x, y: targetY, z: previousRenderPosition.z };
   }
 
   function forward(): { x: number; z: number } {
@@ -755,7 +801,43 @@ export function createVehicle(
       }
       const f = forward();
       const v = body.linvel();
-      body.setLinvel({ x: f.x * speed, y: v.y, z: f.z * speed }, true);
+      let vy = v.y;
+      // Move tangent to walkable bridge/terrain ramps so the horizontal rotation-locked
+      // vehicle collider glides smoothly without ramming into 1.35m ramp facets or bouncing.
+      if (Math.abs(speed) > 0.2) {
+        const p = body.translation();
+        const rayRange = spec.height * 0.5 + 0.75;
+        const leadDist = Math.sign(speed) * spec.length * 0.35;
+        const frontNormal = w.slopeBelow({ x: p.x + f.x * leadDist, y: p.y + 0.18, z: p.z + f.z * leadDist }, rayRange + 0.18);
+        const centerNormal = w.slopeBelow({ x: p.x, y: p.y + 0.18, z: p.z }, rayRange + 0.18);
+        const isRamp = (n: { x: number; y: number; z: number } | null): n is { x: number; y: number; z: number } =>
+          Boolean(n && n.y > 0.55 && n.y < 0.999);
+        const computeSlopeVy = (n: { x: number; y: number; z: number }) =>
+          -(f.x * speed * n.x + f.z * speed * n.z) / n.y;
+        const fValid = isRamp(frontNormal);
+        const cValid = isRamp(centerNormal);
+        if (fValid || cValid) {
+          const rawSlopeVy = fValid && cValid
+            ? (computeSlopeVy(frontNormal) + computeSlopeVy(centerNormal)) * 0.5
+            : computeSlopeVy((fValid ? frontNormal : centerNormal)!);
+          // Smooth target slope velocity across 1.35m trimesh facet seams
+          smoothedSlopeVy += (rawSlopeVy - smoothedSlopeVy) * Math.min(1, dt * 16);
+          if (smoothedSlopeVy > 0) {
+            vy = Math.min(8, smoothedSlopeVy);
+          } else {
+            vy = Math.max(v.y, smoothedSlopeVy - 0.15);
+          }
+          vy = Math.min(vy, Math.max(0, smoothedSlopeVy) + 0.22);
+        } else if (frontNormal || centerNormal) {
+          smoothedSlopeVy += (0 - smoothedSlopeVy) * Math.min(1, dt * 14);
+          if (vy > 0.22) vy = 0.22;
+        } else {
+          smoothedSlopeVy *= Math.max(0, 1 - dt * 10);
+        }
+      } else {
+        smoothedSlopeVy = 0;
+      }
+      body.setLinvel({ x: f.x * speed, y: vy, z: f.z * speed }, true);
       body.setRotation(headingToQuaternion(currentHeading), true);
     },
     postStep(): void {
@@ -823,6 +905,7 @@ export function createVehicle(
     configure,
     place,
     liftToFloor,
+    setEnabled(enabled) { body.setEnabled(enabled); },
     setParked(next) {
       if (next === parked) return;
       parked = next;

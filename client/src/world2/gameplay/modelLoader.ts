@@ -1,6 +1,7 @@
 import type { WebGLRenderer } from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 
 // Several licensed environment assets are Draco-compressed. Share one small
@@ -15,5 +16,5 @@ export function configureGLTFRenderer(renderer: WebGLRenderer): void {
 }
 
 export function createGLTFLoader(): GLTFLoader {
-  return new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2);
+  return new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
 }

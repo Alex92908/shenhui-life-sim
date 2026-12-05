@@ -229,7 +229,7 @@ export interface RoadIntersection {
  * Grade-separated geometry is ignored when OSM bridge/layer tags show that
  * the roads occupy different vertical levels.
  */
-export function findIntersections(roads: SliceRoad[]): RoadIntersection[] {
+export function findIntersections(roads: SliceRoad[], bounds?: BBox): RoadIntersection[] {
   const found = new Map<string, RoadIntersection>();
   // Crossing footways, cycleways and stairs do not create motor-traffic
   // junctions. Spatial bins keep dense city snapshots from degenerating
@@ -242,6 +242,13 @@ export function findIntersections(roads: SliceRoad[]): RoadIntersection[] {
     for (let i = 0; i + 1 < road.points.length; i++) {
       const a = road.points[i]!;
       const b = road.points[i + 1]!;
+      if (bounds) {
+        // Preserve the intersection tolerance on original segments at chunk edges.
+        const padX = Math.abs(b[0] - a[0]) * 0.005;
+        const padZ = Math.abs(b[1] - a[1]) * 0.005;
+        if (Math.max(a[0], b[0]) + padX < bounds.minX || Math.min(a[0], b[0]) - padX > bounds.maxX ||
+            Math.max(a[1], b[1]) + padZ < bounds.minZ || Math.min(a[1], b[1]) - padZ > bounds.maxZ) continue;
+      }
       const index = segments.push({ road, a, b }) - 1;
       const cx0 = Math.floor(Math.min(a[0], b[0]) / cellSize);
       const cx1 = Math.floor(Math.max(a[0], b[0]) / cellSize);
@@ -436,71 +443,6 @@ function ribbonGeometry(
   return geo;
 }
 
-/** Overlay realistic tire-wear tracks, tar micro-patches, and curb weathering
- * onto the shared road/sidewalk canvas so streets never look like flat plastic. */
-function overlayStreetWear(canvas: HTMLCanvasElement, kind: "asphalt" | "concrete"): void {
-  const ctx = canvas.getContext("2d");
-  if (!ctx || typeof ctx.createLinearGradient !== "function" || typeof ctx.ellipse !== "function") return;
-  const size = canvas.width;
-  if (kind === "asphalt") {
-    // Subtle twin tire-wear tracks (slightly darker, smoother rubber paths)
-    for (const trackX of [size * 0.26, size * 0.74]) {
-      const grad = ctx.createLinearGradient(trackX - size * 0.14, 0, trackX + size * 0.14, 0);
-      grad.addColorStop(0, "rgba(26, 28, 30, 0)");
-      grad.addColorStop(0.5, "rgba(22, 24, 26, 0.22)");
-      grad.addColorStop(1, "rgba(26, 28, 30, 0)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(trackX - size * 0.14, 0, size * 0.28, size);
-    }
-    // Subtle weathered tar-repair blotches & coarse aggregate speckles
-    let s = 0x51a7c3;
-    const rnd = () => {
-      s = (Math.imul(s ^ (s >>> 15), s | 1) + 0x6d2b79f5) | 0;
-      return ((s ^ (s >>> 14)) >>> 0) / 4294967296;
-    };
-    for (let k = 0; k < 14; k++) {
-      const px = rnd() * size;
-      const py = rnd() * size;
-      const rx = 10 + rnd() * 24;
-      const ry = 8 + rnd() * 22;
-      ctx.fillStyle = rnd() > 0.45 ? "rgba(28, 30, 32, 0.14)" : "rgba(210, 206, 198, 0.08)";
-      ctx.beginPath();
-      ctx.ellipse(px, py, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Fine dark bitumen crack lines (subtle, realistic)
-    ctx.strokeStyle = "rgba(18, 20, 22, 0.26)";
-    ctx.lineWidth = 1.2;
-    for (let c = 0; c < 3; c++) {
-      let cx = rnd() * size;
-      let cy = rnd() * size;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      for (let seg = 0; seg < 6; seg++) {
-        cx += (rnd() - 0.5) * 28;
-        cy += (rnd() - 0.5) * 28;
-        ctx.lineTo(cx, cy);
-      }
-      ctx.stroke();
-    }
-  } else {
-    // Sidewalk concrete: crisp paver joints + subtle curb edge weathering
-    ctx.strokeStyle = "rgba(74, 70, 62, 0.26)";
-    ctx.lineWidth = 1.5;
-    for (let p = 0; p < size; p += 64) {
-      ctx.beginPath();
-      ctx.moveTo(p, 0); ctx.lineTo(p, size);
-      ctx.moveTo(0, p); ctx.lineTo(size, p);
-      ctx.stroke();
-    }
-    const edgeGrad = ctx.createLinearGradient(0, 0, size * 0.16, 0);
-    edgeGrad.addColorStop(0, "rgba(55, 52, 46, 0.18)");
-    edgeGrad.addColorStop(1, "rgba(55, 52, 46, 0)");
-    ctx.fillStyle = edgeGrad;
-    ctx.fillRect(0, 0, size * 0.16, size);
-  }
-}
-
 /** Small deterministic tileable surface grain, generated locally at runtime. */
 function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
   const size = 256;
@@ -529,7 +471,6 @@ function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
   }
   context.putImageData(image, 0, 0);
   paintSurface(canvas, kind);
-  overlayStreetWear(canvas, kind);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
@@ -541,8 +482,8 @@ function surfaceTexture(kind: "asphalt" | "concrete"): THREE.CanvasTexture {
 // Two surface textures shared by live road materials. Their lifetime follows
 // material disposal, including empty/clipped-away chunks and cancelled builds.
 const roadDetailOptions = (kind: "asphalt" | "concrete") => kind === "asphalt"
-  ? { strength: 4.8, grain: 0.08, baseRoughness: 0.86, aoDepth: 0.42, seed: 0xa5f1 }
-  : { strength: 2.8, grain: 0.05, baseRoughness: 0.85, aoDepth: 0.52, seed: 0xc07c };
+  ? { strength: 2.4, grain: 0.04, baseRoughness: 0.86, aoDepth: 0.30, seed: 0xa5f1 }
+  : { strength: 2.0, grain: 0.035, baseRoughness: 0.85, aoDepth: 0.37, seed: 0xc07c };
 const roadSurfaces = new Map<string, { texture: THREE.CanvasTexture; detail: DetailMaps; refs: number; materials: Set<THREE.MeshStandardMaterial> }>();
 function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): THREE.MeshStandardMaterial {
   let entry = roadSurfaces.get(kind);
@@ -557,7 +498,6 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
     whenSurfaceReady(kind, () => {
       const canvas = heldEntry.texture.image as HTMLCanvasElement;
       if (!paintSurface(canvas, kind)) return;
-      overlayStreetWear(canvas, kind);
       heldEntry.texture.needsUpdate = true;
       const next = detailMapsFromCanvas(canvas, roadDetailOptions(kind));
       disposeDetailMaps(heldEntry.detail);
@@ -650,6 +590,26 @@ function clipGeometryToRect(geometry: THREE.BufferGeometry, rect: BBox): THREE.B
   const count = index?.count ?? position.count;
   for (let i = 0; i + 2 < count; i += 3) {
     const ids = index ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)] : [i, i + 1, i + 2];
+    const ax = position.getX(ids[0]!); const az = position.getZ(ids[0]!);
+    const bx = position.getX(ids[1]!); const bz = position.getZ(ids[1]!);
+    const cx = position.getX(ids[2]!); const cz = position.getZ(ids[2]!);
+    const minX = Math.min(ax, bx, cx); const maxX = Math.max(ax, bx, cx);
+    const minZ = Math.min(az, bz, cz); const maxZ = Math.max(az, bz, cz);
+    if (maxX < rect.minX || minX > rect.maxX || maxZ < rect.minZ || minZ > rect.maxZ) continue;
+    if (minX >= rect.minX && maxX <= rect.maxX && minZ >= rect.minZ && maxZ <= rect.maxZ) {
+      const ay = position.getY(ids[0]!); const by = position.getY(ids[1]!); const cy = position.getY(ids[2]!);
+      const ux = bx - ax; const uy = by - ay; const uz = bz - az;
+      const vx = cx - ax; const vy = cy - ay; const vz = cz - az;
+      if ((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2 + (ux * vy - uy * vx) ** 2 < 1e-12) continue;
+      for (const [name, attr] of attrs) {
+        const values = output.get(name)!;
+        for (const id of ids) {
+          const offset = id * attr.itemSize;
+          for (let component = 0; component < attr.itemSize; component++) values.push(attr.array[offset + component]!);
+        }
+      }
+      continue;
+    }
     let polygon = ids.map(read);
     polygon = clip(polygon, 0, rect.minX, true);
     polygon = clip(polygon, 0, rect.maxX, false);
@@ -769,7 +729,10 @@ export function buildRoads(
   // Reuse one topological pass for both junction markings and the zebra
   // crossings below. Markings stop at the junction apron instead of
   // continuing through the crossing as uninterrupted lane lines.
-  const intersections = fullDetail ? findIntersections(localRoads).filter((ix) => inBounds(ix.x, ix.z)) : [];
+  const intersections = fullDetail ? findIntersections(localRoads, clipRect ? {
+    minX: featureBounds.minX - roadMargin, maxX: featureBounds.maxX + roadMargin,
+    minZ: featureBounds.minZ - roadMargin, maxZ: featureBounds.maxZ + roadMargin,
+  } : undefined).filter((ix) => inBounds(ix.x, ix.z)) : [];
   const insideJunction = (road: SliceRoad, x: number, z: number, radius: number) =>
     intersections.some((ix) => ix.roadIds.includes(road.id) && Math.hypot(ix.x - x, ix.z - z) < radius);
 
@@ -1025,8 +988,8 @@ export function buildRoads(
     }
   }
 
-  const aMesh = mergedMesh(asphalt, roadSurfaceMaterial("asphalt", 0.94), clipRect);
-  const sMesh = mergedMesh(sidewalks, roadSurfaceMaterial("concrete", 1), clipRect);
+  const aMesh = asphalt.length ? mergedMesh(asphalt, roadSurfaceMaterial("asphalt", 0.94), clipRect) : null;
+  const sMesh = sidewalks.length ? mergedMesh(sidewalks, roadSurfaceMaterial("concrete", 1), clipRect) : null;
   const sidewalkJointMesh = mergedMesh(sidewalkJoints, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 1 }), clipRect);
   const cMesh = mergedMesh(curbs, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92 }), clipRect);
   const mMesh = mergedMesh(markings, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.6 }), clipRect);

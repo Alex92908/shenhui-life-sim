@@ -126,7 +126,7 @@ def is_excluded_building(b):
     for ex, ez, rx, rz in BESPOKE_EXCLUSIONS:
         if abs(cx - ex) < rx and abs(cz - ez) < rz:
             return True
-    # Exclude generic Pro Block boxes across ALL 4 rows of 华侨新村 (西堤一~四巷 + 1栋~13栋 up to 码头路!)
+    # Exclude generic Pro Block boxes across ALL 4 rows of 华侨新村 (西堤一至三巷 + 1栋~13栋 up to 码头路!)
     ds = (cx - (-8313.83)) * (-0.58034) + (cz - (-2750.73)) * 0.81437
     dt = (cx - (-8313.83)) * (-0.81437) + (cz - (-2750.73)) * (-0.58034)
     if -118.0 <= ds <= 440.0 and 3.0 <= dt <= 118.0:

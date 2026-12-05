@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import RAPIER from "@dimforge/rapier3d-compat";
-import { addBuildingColliders, addGroundPlane, addScenicTreeCollider, addScenicWallCollider, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
-import type { SliceCity, SliceBuilding } from "../cityData";
+import { addBuildingColliders, addGroundPlane, addScenicTreeCollider, addScenicWallCollider, addStreetLineColliders, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
+import { createEmptySliceCity, mergeFullCityTiles, type SliceCity, type SliceBuilding } from "../cityData";
 const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
 const base = city.buildings[0]!;
 const lShape: SliceBuilding = { ...base, height: 10, footprint: [[0,0],[8,0],[8,2],[2,2],[2,8],[0,8],[0,0]] };
@@ -92,3 +92,27 @@ console.log("PASS a car pressed against a wall does not yaw into it");
   } finally { world.dispose(); }
 }
 console.log("PASS scenic wall and tree camera collision, open gate and blocked walking");
+
+{
+  const fenceTile = {
+    ...createEmptySliceCity(),
+    streetLines: [{ id: "boundary-fence", osmId: 1, kind: "fence" as const,
+      points: [[-10, 0], [0, 0], [10, 0]] as [number, number][] }],
+  };
+  const gateTile = {
+    ...createEmptySliceCity(),
+    fixtures: [{ id: "lift-gate", osmId: 2, kind: "barrier", subkind: "lift_gate",
+      name: null, position: [0, 0] as [number, number] }],
+  };
+  const snapshot = mergeFullCityTiles(createEmptySliceCity(), [fenceTile, gateTile]);
+  const world = await createPhysicsWorld();
+  try {
+    addStreetLineColliders(world, snapshot.streetLines ?? []);
+    world.step(1 / 60);
+    const cast = (x: number) => world.world.castRay(new RAPIER.Ray({ x, y: 0.7, z: -3 }, { x: 0, y: 0, z: 1 }), 6, true);
+    assert.equal(cast(0), null, "the entrance stays clear across neighboring tile boundaries");
+    assert.equal(cast(2.9), null, "the opening preserves the mapped lift gate width");
+    assert.ok(cast(4), "the adjacent fence remains solid");
+  } finally { world.dispose(); }
+}
+console.log("PASS a gate in a neighboring tile opens the matching physical fence");

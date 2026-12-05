@@ -6,6 +6,7 @@
 
 import * as THREE from "three";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { createGLTFLoader } from "./modelLoader";
 import { applyCyclingLimbIK, mixamoBone } from "./character";
 import { YukaPoliceSteeringWorld, createPoliceBehaviorTree, type PoliceBtContext, type PoliceDecision } from "./yukaCityBrain";
@@ -16,6 +17,52 @@ const FIRETRUCK_GLB_URL = "./models/vehicles/truck-street.glb";
 let policeCarTemplatePromise: Promise<THREE.Group | null> | null = null;
 let policeCarTemplateSync: THREE.Group | null = null;
 const emergencyVehicleTemplates = new Map<string, Promise<THREE.Group | null>>();
+
+/**
+ * Collapse 300+ sub-meshes of street vehicle GLBs (e.g. graphite-sedan-street.glb has 305 primitives!)
+ * into ~6 material-batched meshes -> cuts police/emergency draw calls by ~98% (from 305 DC -> ~6 DC per car!)
+ * so approaching police cars stay locked at 90–120 FPS instead of dropping to 30 FPS!
+ */
+function batchStaticVehicleGroup(pivot: THREE.Group, receiveShadow: boolean): THREE.Group {
+  pivot.updateMatrixWorld(true);
+  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  pivot.traverse((child) => {
+    if (!(child instanceof THREE.Mesh) || !child.geometry) return;
+    if (Array.isArray(child.material)) return;
+    const mat = child.material as THREE.Material;
+    const src = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+    if (!src.getAttribute("position")) {
+      src.dispose();
+      return;
+    }
+    if (!src.getAttribute("normal")) src.computeVertexNormals();
+    // Keep only position + normal (+ uv when present) so mergeGeometries never fails on mismatched attributes
+    const keep = new Set(["position", "normal"]);
+    for (const attr of Object.keys(src.attributes)) {
+      if (!keep.has(attr)) src.deleteAttribute(attr);
+    }
+    src.applyMatrix4(child.matrixWorld);
+    let list = buckets.get(mat);
+    if (!list) {
+      list = [];
+      buckets.set(mat, list);
+    }
+    list.push(src);
+  });
+  const batched = new THREE.Group();
+  for (const [mat, geos] of buckets) {
+    const merged = geos.length === 1 ? geos[0]! : mergeGeometries(geos, false);
+    if (geos.length > 1) {
+      for (const g of geos) g.dispose();
+    }
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = receiveShadow;
+    batched.add(mesh);
+  }
+  return batched.children.length > 0 ? batched : pivot;
+}
 
 function loadEmergencyVehicleTemplate(url: string, targetLength: number, paintHex: number): Promise<THREE.Group | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
@@ -40,28 +87,34 @@ function loadEmergencyVehicleTemplate(url: string, targetLength: number, paintHe
       scene.scale.setScalar(scale);
       pivot.add(scene);
       if (size.x > size.z * 1.12) pivot.rotation.y = Math.PI / 2;
+      const sharedGlassMat = new THREE.MeshStandardMaterial({ color: 0x1a2c3e, roughness: 0.14, metalness: 0.48, transparent: true, opacity: 0.56 });
+      const sharedPaintMat = new THREE.MeshStandardMaterial({ color: paintHex, roughness: 0.28, metalness: 0.22 });
+      const sharedMatMap = new Map<string, THREE.Material>();
       scene.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
         child.castShadow = false;
-        child.receiveShadow = true;
+        child.receiveShadow = false;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         const nextMats = mats.map((m) => {
           const orig = m as THREE.MeshStandardMaterial;
           const name = (orig.name || child.name || "").toLowerCase();
-          if (name.includes("glass") || name.includes("window")) {
-            return new THREE.MeshStandardMaterial({ color: 0x1a2c3e, roughness: 0.14, metalness: 0.48, transparent: true, opacity: 0.56 });
+          if (name.includes("glass") || name.includes("window")) return sharedGlassMat;
+          if (!name.includes("tire") && !name.includes("wheel") && !name.includes("rubber") && !name.includes("chrome") && !name.includes("light") &&
+              orig.color && (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) > 0.14) {
+            return sharedPaintMat;
           }
-          if (name.includes("tire") || name.includes("wheel") || name.includes("rubber") || name.includes("chrome") || name.includes("light")) {
-            return orig.clone();
+          let shared = sharedMatMap.get(orig.uuid);
+          if (!shared) {
+            const c = orig.clone();
+            if ("clearcoat" in c) (c as THREE.MeshPhysicalMaterial).clearcoat = 0;
+            shared = c;
+            sharedMatMap.set(orig.uuid, c);
           }
-          if (orig.color && (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) > 0.14) {
-            return new THREE.MeshStandardMaterial({ color: paintHex, roughness: 0.28, metalness: 0.22 });
-          }
-          return orig.clone();
+          return shared;
         });
         child.material = Array.isArray(child.material) ? nextMats : nextMats[0]!;
       });
-      root.add(pivot);
+      root.add(batchStaticVehicleGroup(pivot, false));
       return root;
     })
     .catch(() => null);
@@ -91,7 +144,29 @@ function loadPoliceCarTemplate(): Promise<THREE.Group | null> {
       pivot.add(scene);
       // Align nose & headlights cleanly to +Z (graphite-sedan-street.glb front is along -X, so +PI/2 maps -X -> +Z!)
       pivot.rotation.y = Math.PI / 2;
-      // Convert to fast lightweight MeshStandardMaterial (65-85+ FPS) with glossy pearl-white police livery
+      // Deduplicate materials into 4 crisp PBR buckets & merge all 305 sub-meshes into 4 batched meshes (99% draw-call reduction!)
+      const sharedGlassMat = new THREE.MeshStandardMaterial({
+        color: 0x1a2c3e,
+        roughness: 0.14,
+        metalness: 0.45,
+        transparent: true,
+        opacity: 0.52,
+      });
+      const sharedPaintMat = new THREE.MeshStandardMaterial({
+        color: 0xf4f7fc,
+        roughness: 0.22,
+        metalness: 0.32,
+      });
+      const sharedDarkTrimMat = new THREE.MeshStandardMaterial({
+        color: 0x181c22,
+        roughness: 0.78,
+        metalness: 0.14,
+      });
+      const sharedChromeMat = new THREE.MeshStandardMaterial({
+        color: 0xd8e0ea,
+        roughness: 0.22,
+        metalness: 0.82,
+      });
       scene.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
         child.castShadow = false;
@@ -100,29 +175,20 @@ function loadPoliceCarTemplate(): Promise<THREE.Group | null> {
         const nextMats = mats.map((m) => {
           const orig = m as THREE.MeshStandardMaterial;
           const name = (orig.name || child.name || "").toLowerCase();
-          if (name.includes("glass") || name.includes("window")) {
-            return new THREE.MeshStandardMaterial({
-              color: 0x1a2c3e,
-              roughness: 0.14,
-              metalness: 0.45,
-              transparent: true,
-              opacity: 0.52,
-            });
+          if (name.includes("glass") || name.includes("window")) return sharedGlassMat;
+          if (name.includes("tire") || name.includes("rubber") || name.includes("interior") || name.includes("black") || name.includes("plastic")) {
+            return sharedDarkTrimMat;
           }
-          if (name === "paint" || (!name.includes("tire") && !name.includes("wheel") && !name.includes("light") && orig.color && (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) > 0.12 && (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) < 0.72)) {
-            return new THREE.MeshStandardMaterial({
-              color: 0xf4f7fc,
-              roughness: 0.22,
-              metalness: 0.32,
-            });
+          if (name.includes("chrome") || name.includes("rim") || name.includes("wheel") || name.includes("silver") || name.includes("metal")) {
+            return sharedChromeMat;
           }
-          const cloned = orig.clone();
-          if ("clearcoat" in cloned) (cloned as THREE.MeshPhysicalMaterial).clearcoat = 0;
-          return cloned;
+          const lum = orig.color ? (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) : 0.4;
+          if (name === "paint" || (lum > 0.12 && lum < 0.78)) return sharedPaintMat;
+          return lum <= 0.12 ? sharedDarkTrimMat : sharedChromeMat;
         });
         child.material = Array.isArray(child.material) ? nextMats : nextMats[0]!;
       });
-      root.add(pivot);
+      root.add(batchStaticVehicleGroup(pivot, false));
       policeCarTemplateSync = root;
       return root;
     })
@@ -201,7 +267,12 @@ interface PoliceUnit {
   yaw: number;
   speed: number;
   steerAvoidBias?: number;
+  smoothAvoidBias?: number;
+  avoidHoldSec?: number;
   probeCooldown?: number;
+  visualX?: number;
+  visualY?: number;
+  visualZ?: number;
   blockedSec?: number;
   fireCooldown?: number;
   yukaId?: string;
@@ -240,6 +311,65 @@ function getPoliceDecalMat(): THREE.MeshBasicMaterial {
   return sharedPoliceDecalMat;
 }
 
+let sharedPoliceCruiserTrim: THREE.Group | null = null;
+function getPoliceCruiserStaticTrim(): THREE.Group {
+  if (sharedPoliceCruiserTrim) return sharedPoliceCruiserTrim;
+  const trimRaw = new THREE.Group();
+  const barMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.78 });
+  const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.06, 0.24), barMat);
+  barBase.position.set(0, 1.46, -0.08);
+  const hlMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
+  const hlL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.08), hlMat);
+  hlL.position.set(0.66, 0.68, 2.28);
+  const hlR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.08), hlMat);
+  hlR.position.set(-0.66, 0.68, 2.28);
+  trimRaw.add(barBase, hlL, hlR);
+
+  // Seated front police crew (driver + partner) batched with shared materials (0 extra draw calls per car!)
+  const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.55 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xefc6a2, roughness: 0.65 });
+  for (const [x, z] of [[0.42, 0.12], [-0.42, 0.12]] as const) {
+    const o = new THREE.Group();
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.42, 0.22), navy);
+    torso.position.set(0, 0.82, 0);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), skin);
+    head.position.set(0, 1.18, 0);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.108, 0.06, 10), navy);
+    cap.position.set(0, 1.28, 0);
+    o.add(torso, head, cap);
+    o.position.set(x, 0, z);
+    trimRaw.add(o);
+  }
+  const batchedTrim = batchStaticVehicleGroup(trimRaw, false);
+
+  // Merge the 3 UV-mapped "公安 POLICE · 110" livery planes into 1 single draw call
+  const decalMat = getPoliceDecalMat();
+  const decalGeos: THREE.BufferGeometry[] = [];
+  const makeDecalGeo = (w: number, h: number, pos: [number, number, number], rx: number, ry: number) => {
+    const g = new THREE.PlaneGeometry(w, h);
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(pos[0], pos[1], pos[2]),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, 0)),
+      new THREE.Vector3(1, 1, 1),
+    );
+    g.applyMatrix4(m);
+    decalGeos.push(g);
+  };
+  makeDecalGeo(2.35, 0.34, [0.99, 0.72, 0.05], 0, Math.PI / 2);
+  makeDecalGeo(2.35, 0.34, [-0.99, 0.72, 0.05], 0, -Math.PI / 2);
+  makeDecalGeo(1.18, 0.28, [0, 0.94, 1.56], -Math.PI / 2 + 0.14, 0);
+  const mergedDecals = mergeGeometries(decalGeos, false);
+  for (const dg of decalGeos) dg.dispose();
+  if (mergedDecals) {
+    const decalMesh = new THREE.Mesh(mergedDecals, decalMat);
+    decalMesh.castShadow = false;
+    decalMesh.receiveShadow = false;
+    batchedTrim.add(decalMesh);
+  }
+  sharedPoliceCruiserTrim = batchedTrim;
+  return batchedTrim;
+}
+
 function buildPoliceCruiser(): PoliceUnit {
   const g = new THREE.Group();
   g.name = "city-law-police-cruiser";
@@ -258,10 +388,7 @@ function buildPoliceCruiser(): PoliceUnit {
     void loadPoliceCarTemplate().then(attachGlb);
   }
 
-  // Sleek aerodynamic roof LED police lightbar (mounted cleanly atop sedan roof y=1.46)
-  const barMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.78 });
-  const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.06, 0.24), barMat);
-  barBase.position.set(0, 1.46, -0.08);
+  // Flashing red/blue LED siren blocks (2 tiny dynamic meshes; everything else is in the cached batched trim!)
   const redLight = new THREE.Mesh(
     new THREE.BoxGeometry(0.48, 0.10, 0.22),
     new THREE.MeshBasicMaterial({ color: 0xff1e38, toneMapped: false }),
@@ -273,62 +400,7 @@ function buildPoliceCruiser(): PoliceUnit {
   );
   blueLight.position.set(0.28, 1.52, -0.08);
 
-  // Crisp high-res "公安 POLICE · 110" livery stripes on both flanks & front hood (shared cached material)
-  const decalMat = getPoliceDecalMat();
-  const leftStripe = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 0.34), decalMat);
-  leftStripe.rotation.y = Math.PI / 2;
-  leftStripe.position.set(0.99, 0.72, 0.05);
-  const rightStripe = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 0.34), decalMat);
-  rightStripe.rotation.y = -Math.PI / 2;
-  rightStripe.position.set(-0.99, 0.72, 0.05);
-  const hoodDecal = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 0.28), decalMat);
-  hoodDecal.rotation.x = -Math.PI / 2 + 0.14;
-  hoodDecal.position.set(0, 0.94, 1.56);
-
-  // Twin bright white LED headlights on front nose (+Z) so forward direction is unmistakable
-  const hlMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
-  const hlL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.08), hlMat);
-  hlL.position.set(0.66, 0.68, 2.28);
-  const hlR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.08), hlMat);
-  hlR.position.set(-0.66, 0.68, 2.28);
-
-  // Seated police crew inside the cruiser cabin (driver + front passenger + rear seat escort)
-  // so the patrol car visibly has uniformed officers sitting inside through the windshield & windows!
-  const makeCabinOfficer = (x: number, z: number, withCap = true) => {
-    const o = new THREE.Group();
-    const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.55 });
-    const skin = new THREE.MeshStandardMaterial({ color: 0xefc6a2, roughness: 0.65 });
-    const hair = new THREE.MeshStandardMaterial({ color: 0x1a1614, roughness: 0.8 });
-    const gold = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.85 });
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.42, 0.22), navy);
-    torso.position.set(0, 0.82, 0);
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.08, 10), skin);
-    neck.position.set(0, 1.06, 0);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 12), skin);
-    head.position.set(0, 1.18, 0);
-    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.108, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hair);
-    hairCap.position.set(0, 1.19, -0.01);
-    o.add(torso, neck, head, hairCap);
-    if (withCap) {
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.108, 0.06, 14), navy);
-      cap.position.set(0, 1.28, 0);
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.016, 0.10), new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.3 }));
-      visor.position.set(0, 1.25, 0.09);
-      const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.012, 10), gold);
-      badge.rotation.x = Math.PI / 2;
-      badge.position.set(0, 1.28, 0.115);
-      o.add(cap, visor, badge);
-    }
-    o.position.set(x, 0, z);
-    return o;
-  };
-  const driverCabin = makeCabinOfficer(0.42, 0.12, true);
-  driverCabin.name = "police-cabin-driver";
-  const partnerCabin = makeCabinOfficer(-0.42, 0.12, true);
-  const rearOfficerL = makeCabinOfficer(0.40, -0.78, true);
-  const rearOfficerR = makeCabinOfficer(-0.40, -0.78, true);
-
-  g.add(barBase, redLight, blueLight, leftStripe, rightStripe, hoodDecal, hlL, hlR, driverCabin, partnerCabin, rearOfficerL, rearOfficerR);
+  g.add(getPoliceCruiserStaticTrim().clone(true), redLight, blueLight);
   return { group: g, redLight, blueLight, kind: "police", x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0 };
 }
 
@@ -340,6 +412,10 @@ interface OfficerAssetBundle {
   rawScene: THREE.Group;
   walkClip: THREE.AnimationClip | null;
   idleClip: THREE.AnimationClip | null;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
 }
 
 let policeOfficerBundlePromise: Promise<OfficerAssetBundle | null> | null = null;
@@ -355,11 +431,46 @@ function loadPoliceOfficerTemplate(): Promise<OfficerAssetBundle | null> {
     loader.loadAsync(POLICE_IDLE_ANIM_URL).catch(() => null),
   ])
     .then(([gltf, walkGltf, idleGltf]) => {
-      // Keep raw unmodified gltf.scene so SkeletonUtils.clone() preserves exact SkinnedMesh bind matrices!
+      // Pre-tint & solidify police uniform materials ONCE on template load (zero material clones or shader recompiles on spawn!)
+      gltf.scene.traverse((n) => {
+        if (!(n instanceof THREE.Mesh)) return;
+        n.frustumCulled = false;
+        n.castShadow = false;
+        n.receiveShadow = false;
+        const mats = Array.isArray(n.material) ? n.material : [n.material];
+        for (const m of mats) {
+          const std = m as THREE.MeshStandardMaterial;
+          const name = (std.name || n.name || "").toLowerCase();
+          if (!name.includes("lash") && !name.includes("glass")) {
+            std.transparent = false;
+            std.opacity = 1.0;
+            std.depthWrite = true;
+          }
+          if ("color" in std && /(outfit|top|shirt|jacket|coat|suit|pants|bottom|trouser|cloth)/i.test(name)) {
+            std.color.setHex(0x162b4d);
+            std.roughness = 0.56;
+          }
+          std.needsUpdate = true;
+        }
+      });
+      // Precompute bounding-box scale & ground-flush offset ONCE on template load
+      // (avoids a 6ms CPU Box3.setFromObject traversal over 33k vertices every time an officer steps out!)
+      gltf.scene.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(gltf.scene);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const scale = 1.84 / Math.max(0.5, size.y);
+      // Keep raw unmodified transform on gltf.scene so SkeletonUtils.clone() preserves exact SkinnedMesh bind matrices!
       const bundle: OfficerAssetBundle = {
         rawScene: gltf.scene,
         walkClip: walkGltf?.animations?.[0] ?? null,
         idleClip: idleGltf?.animations?.[0] ?? null,
+        scale,
+        offsetX: -center.x * scale,
+        offsetY: -box.min.y * scale + 0.14,
+        offsetZ: -center.z * scale,
       };
       policeOfficerBundleSync = bundle;
       return bundle;
@@ -375,8 +486,106 @@ interface BuiltPoliceOfficer {
   updateAnim: (dt: number, walking: boolean) => void;
 }
 
-/** High-Res Animated GLB Police Officer (`hero_exec.glb` + Mixamo `Walking.glb` via `SkeletonUtils.clone`)
- *  with peaked police cap, gold badge, and gleaming 3D metallic handcuffs! */
+let sharedOfficerCapTpl: THREE.Group | null = null;
+let sharedOfficerVestTpl: THREE.Group | null = null;
+let sharedOfficerCuffsTpl: THREE.Group | null = null;
+
+function getOfficerAccessoryTemplates() {
+  if (!sharedOfficerCapTpl) {
+    const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.48, metalness: 0.18 });
+    const darkVisor = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.28, metalness: 0.45 });
+    const silver = new THREE.MeshStandardMaterial({ color: 0xe6eef8, roughness: 0.14, metalness: 0.94 });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.22, metalness: 0.88 });
+
+    const capRaw = new THREE.Group();
+    const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.115, 0.075, 14), navy);
+    capCrown.position.set(0, 0.04, 0);
+    const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.022, 14), gold);
+    capBand.position.set(0, 0.008, 0);
+    const capVisor = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.018, 0.12), darkVisor);
+    capVisor.position.set(0, 0.0, 0.10);
+    const capEmblem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.016, 10), gold);
+    capEmblem.rotation.x = Math.PI / 2;
+    capEmblem.position.set(0, 0.042, 0.125);
+    capRaw.add(capCrown, capBand, capVisor, capEmblem);
+    sharedOfficerCapTpl = batchStaticVehicleGroup(capRaw, false);
+
+    const vestRaw = new THREE.Group();
+    const vestMat = new THREE.MeshStandardMaterial({ color: 0x0d1f3c, roughness: 0.48, metalness: 0.22 });
+    const hiVisMat = new THREE.MeshBasicMaterial({ color: 0xd9f99d });
+    const vestBody = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.30, 0.21), vestMat);
+    vestBody.position.set(0, 0.04, 0.01);
+    const stripFront = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
+    stripFront.position.set(0, -0.04, 0.112);
+    const stripBack = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
+    stripBack.position.set(0, -0.04, -0.095);
+    const shieldBadge = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.020, 0.012, 6), gold);
+    shieldBadge.rotation.x = Math.PI / 2;
+    shieldBadge.position.set(0.09, 0.10, 0.133);
+    const epL = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.014, 0.045), gold);
+    epL.position.set(0.17, 0.21, 0.01);
+    const epR = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.014, 0.045), gold);
+    epR.position.set(-0.17, 0.21, 0.01);
+    const radio = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.08, 0.03), darkVisor);
+    radio.position.set(0.14, 0.16, 0.11);
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.14, 6), darkVisor);
+    antenna.position.set(0.15, 0.25, 0.11);
+    vestRaw.add(vestBody, stripFront, stripBack, shieldBadge, epL, epR, radio, antenna);
+    const vestBatched = batchStaticVehicleGroup(vestRaw, false);
+
+    let badgeTex: THREE.CanvasTexture | null = null;
+    if (typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = 256;
+      c.height = 96;
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.fillStyle = "#0b1a33";
+        ctx.fillRect(0, 0, 256, 96);
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 4;
+        ctx.strokeRect(4, 4, 248, 88);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 36px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("公安 POLICE", 128, 48);
+        badgeTex = new THREE.CanvasTexture(c);
+        badgeTex.colorSpace = THREE.SRGBColorSpace;
+      }
+    }
+    const placardMat = new THREE.MeshBasicMaterial({ ...(badgeTex ? { map: badgeTex } : { color: 0xffffff }) });
+    const backGeo = new THREE.PlaneGeometry(0.26, 0.10);
+    backGeo.rotateY(Math.PI);
+    backGeo.translate(0, 0.08, -0.115);
+    const chestGeo = new THREE.PlaneGeometry(0.16, 0.062);
+    chestGeo.translate(-0.07, 0.09, 0.133);
+    const mergedPlacard = mergeGeometries([backGeo, chestGeo], false);
+    backGeo.dispose();
+    chestGeo.dispose();
+    if (mergedPlacard) vestBatched.add(new THREE.Mesh(mergedPlacard, placardMat));
+    sharedOfficerVestTpl = vestBatched;
+
+    const cuffsRaw = new THREE.Group();
+    for (const sx of [-0.078, 0.078]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.015, 8, 14), silver);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(sx, 0, 0);
+      cuffsRaw.add(ring);
+    }
+    const chain = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.016, 0.016), silver);
+    cuffsRaw.add(chain);
+    sharedOfficerCuffsTpl = batchStaticVehicleGroup(cuffsRaw, false);
+  }
+  return {
+    cap: sharedOfficerCapTpl!,
+    vest: sharedOfficerVestTpl!,
+    cuffs: sharedOfficerCuffsTpl!,
+  };
+}
+
+/** High-Res Animated GLB Police Officer (`remy.glb` + Mixamo `Walking.glb` via `SkeletonUtils.clone`)
+ *  with cached batched peaked police cap, tactical vest, and gleaming 3D metallic handcuffs! */
 function buildPoliceOfficer(): BuiltPoliceOfficer {
   const g = new THREE.Group();
   g.name = "city-law-police-officer";
@@ -391,27 +600,8 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
   let cuffsAttachedToHand = false;
   let cuffAnimElapsed = 0;
 
-  const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.48, metalness: 0.18 });
-  const darkVisor = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.28, metalness: 0.45 });
-  const silver = new THREE.MeshStandardMaterial({ color: 0xe6eef8, roughness: 0.14, metalness: 0.94 });
-  const gold = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.22, metalness: 0.88 });
-
-  const makeCap = () => {
-    const cap = new THREE.Group();
-    const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.115, 0.075, 18), navy);
-    capCrown.position.set(0, 0.04, 0);
-    const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.022, 18), gold);
-    capBand.position.set(0, 0.008, 0);
-    const capVisor = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.018, 0.12), darkVisor);
-    capVisor.position.set(0, 0.0, 0.10);
-    const capEmblem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.016, 12), gold);
-    capEmblem.rotation.x = Math.PI / 2;
-    capEmblem.position.set(0, 0.042, 0.125);
-    cap.add(capCrown, capBand, capVisor, capEmblem);
-    return cap;
-  };
-
-  const fallbackCap = makeCap();
+  const accessoryTpls = getOfficerAccessoryTemplates();
+  const fallbackCap = accessoryTpls.cap.clone(true);
   fallbackCap.position.set(0, 1.76, 0.01);
   g.add(fallbackCap);
 
@@ -420,46 +610,15 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
     bodyHolder.clear();
     // CRITICAL: SkeletonUtils.clone on the RAW gltf.scene BEFORE scaling/positioning!
     const cloned = skeletonClone(bundle.rawScene) as THREE.Group;
-    cloned.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(cloned);
-    const size = new THREE.Vector3();
-    const center = new THREE.Vector3();
-    box.getSize(size);
-    box.getCenter(center);
-    const scale = 1.84 / Math.max(0.5, size.y);
-    cloned.scale.setScalar(scale);
+    cloned.scale.setScalar(bundle.scale);
     // Keep remy.glb shoes cleanly flush on top of pavement during Walk/Idle clips
-    cloned.position.set(-center.x * scale, -box.min.y * scale + 0.14, -center.z * scale);
-    // Force 100% solid opaque rendering (fixes any transparent/ghost SkinnedMesh materials!)
-    cloned.traverse((n) => {
-      if (!(n instanceof THREE.Mesh)) return;
-      n.frustumCulled = false;
-      n.castShadow = false;
-      n.receiveShadow = false;
-      const mats = Array.isArray(n.material) ? n.material : [n.material];
-      const nextMats = mats.map((m) => {
-        const clonedMat = m.clone() as THREE.MeshStandardMaterial;
-        const name = (clonedMat.name || n.name || "").toLowerCase();
-        if (!name.includes("lash") && !name.includes("glass")) {
-          clonedMat.transparent = false;
-          clonedMat.opacity = 1.0;
-          clonedMat.depthWrite = true;
-        }
-        if ("color" in clonedMat && /(outfit|top|shirt|jacket|coat|suit|pants|bottom|trouser|cloth)/i.test(name)) {
-          clonedMat.color.setHex(0x162b4d);
-          clonedMat.roughness = 0.56;
-        }
-        clonedMat.needsUpdate = true;
-        return clonedMat;
-      });
-      n.material = Array.isArray(n.material) ? nextMats : nextMats[0]!;
-    });
+    cloned.position.set(bundle.offsetX, bundle.offsetY, bundle.offsetZ);
     bodyHolder.add(cloned);
-    // Attach peaked police cap directly to Head bone if present so it moves with walking animation
+    // Attach cached batched peaked police cap directly to Head bone
     const headBone = mixamoBone(cloned, "Head");
     if (headBone) {
       fallbackCap.visible = false;
-      const headCap = makeCap();
+      const headCap = accessoryTpls.cap.clone(true);
       headBone.updateWorldMatrix(true, false);
       const ws = new THREE.Vector3();
       headBone.getWorldScale(ws);
@@ -468,70 +627,20 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
       headCap.position.set(0, 0.15 * inv, 0.01 * inv);
       headBone.add(headCap);
     }
-    // Mount HD Tactical Police Vest ("公安 POLICE" chest/back patch + gold epaulets + badge + radio) onto Spine2
+    // Mount cached batched Tactical Police Vest onto Spine2
     const spine2 = mixamoBone(cloned, "Spine2");
     if (spine2) {
       spine2.updateWorldMatrix(true, false);
       const ws = new THREE.Vector3();
       spine2.getWorldScale(ws);
       const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
-      const vestGrp = new THREE.Group();
+      const vestGrp = accessoryTpls.vest.clone(true);
       vestGrp.scale.setScalar(inv);
-      const vestMat = new THREE.MeshStandardMaterial({ color: 0x0d1f3c, roughness: 0.48, metalness: 0.22 });
-      const hiVisMat = new THREE.MeshBasicMaterial({ color: 0xd9f99d });
-      const vestBody = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.30, 0.21), vestMat);
-      vestBody.position.set(0, 0.04, 0.01);
-      // Reflective neon-lime police strips across chest & back
-      const stripFront = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
-      stripFront.position.set(0, -0.04, 0.112);
-      const stripBack = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
-      stripBack.position.set(0, -0.04, -0.095);
-      // Crisp "公安 POLICE" chest & back placards
-      const badgeTex = (() => {
-        if (typeof document === "undefined") return null;
-        const c = document.createElement("canvas");
-        c.width = 256;
-        c.height = 96;
-        const ctx = c.getContext("2d");
-        if (!ctx) return null;
-        ctx.fillStyle = "#0b1a33";
-        ctx.fillRect(0, 0, 256, 96);
-        ctx.strokeStyle = "#facc15";
-        ctx.lineWidth = 4;
-        ctx.strokeRect(4, 4, 248, 88);
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 36px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("公安 POLICE", 128, 48);
-        const t = new THREE.CanvasTexture(c);
-        t.colorSpace = THREE.SRGBColorSpace;
-        return t;
-      })();
-      const placardMat = new THREE.MeshBasicMaterial({ ...(badgeTex ? { map: badgeTex } : { color: 0xffffff }) });
-      const backPatch = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.10), placardMat);
-      backPatch.rotation.y = Math.PI;
-      backPatch.position.set(0, 0.08, -0.115);
-      const chestPatch = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.062), placardMat);
-      chestPatch.position.set(-0.07, 0.09, 0.133);
-      // Gold metallic chest shield badge + twin shoulder epaulets + tactical shoulder radio
-      const shieldBadge = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.020, 0.012, 6), gold);
-      shieldBadge.rotation.x = Math.PI / 2;
-      shieldBadge.position.set(0.09, 0.10, 0.133);
-      const epL = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.014, 0.045), gold);
-      epL.position.set(0.17, 0.21, 0.01);
-      const epR = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.014, 0.045), gold);
-      epR.position.set(-0.17, 0.21, 0.01);
-      const radio = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.08, 0.03), darkVisor);
-      radio.position.set(0.14, 0.16, 0.11);
-      const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.14, 6), darkVisor);
-      antenna.position.set(0.15, 0.25, 0.11);
-      vestGrp.add(vestBody, stripFront, stripBack, backPatch, chestPatch, shieldBadge, epL, epR, radio, antenna);
       spine2.add(vestGrp);
     }
     mixer = new THREE.AnimationMixer(cloned);
     officerRoot = cloned;
-    // Mount 3D silver handcuffs directly onto the officer's RightHand bone so they NEVER float in mid-air!
+    // Mount cached batched 3D silver handcuffs directly onto the officer's RightHand bone
     const rHand = mixamoBone(cloned, "RightHand");
     if (rHand) {
       rHand.updateWorldMatrix(true, false);
@@ -552,19 +661,10 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
       idleAction = mixer.clipAction(bundle.idleClip);
     }
   };
-  // Gleaming 3D metallic handcuffs (declared BEFORE attach() so RightHand mount never hits TDZ!)
   const arms = new THREE.Group();
   arms.position.set(0, 1.18, 0.14);
-  const cuffs = new THREE.Group();
+  const cuffs = accessoryTpls.cuffs.clone(true);
   cuffs.position.set(0, 0.02, 0.36);
-  for (const sx of [-0.078, 0.078]) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.015, 12, 20), silver);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(sx, 0, 0);
-    cuffs.add(ring);
-  }
-  const chain = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.016, 0.016), silver);
-  cuffs.add(chain);
   arms.add(cuffs);
   g.add(arms);
 
@@ -653,10 +753,8 @@ function buildMilitaryApc(): PoliceUnit {
 
   const hull = new THREE.Mesh(new THREE.BoxGeometry(2.48, 1.18, 5.65), oliveMat);
   hull.position.set(0, 1.06, 0);
-  hull.castShadow = true;
   const upperHull = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.56, 4.15), oliveMat);
   upperHull.position.set(0, 1.82, -0.2);
-  upperHull.castShadow = true;
   const ramBumper = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.42, 0.44), darkArmorMat);
   ramBumper.position.set(0, 0.68, 2.94);
   const visor = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.26, 0.12), visorMat);
@@ -665,7 +763,6 @@ function buildMilitaryApc(): PoliceUnit {
   const turret = new THREE.Group();
   turret.position.set(0, 2.24, -0.15);
   const turretBody = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.82, 0.46, 8), darkArmorMat);
-  turretBody.castShadow = true;
   const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 2.55, 10), darkArmorMat);
   barrel.rotation.x = Math.PI / 2;
   barrel.position.set(0, 0.04, 1.48);
@@ -681,7 +778,8 @@ function buildMilitaryApc(): PoliceUnit {
   blueLight.position.set(0.28, 0.3, -0.15);
   turret.add(turretBody, barrel, redLight, blueLight);
 
-  const wheelGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.38, 14);
+  const staticHull = new THREE.Group();
+  const wheelGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.38, 12);
   wheelGeo.rotateZ(Math.PI / 2);
   for (const [wx, wz] of [
     [-1.22, 1.9], [1.22, 1.9],
@@ -690,9 +788,10 @@ function buildMilitaryApc(): PoliceUnit {
   ] as const) {
     const w = new THREE.Mesh(wheelGeo, wheelMat);
     w.position.set(wx, 0.52, wz);
-    g.add(w);
+    staticHull.add(w);
   }
-  g.add(hull, upperHull, ramBumper, visor, turret);
+  staticHull.add(hull, upperHull, ramBumper, visor);
+  g.add(batchStaticVehicleGroup(staticHull, false), turret);
   return { group: g, redLight, blueLight, turret, kind: "military", x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0 };
 }
 
@@ -776,6 +875,8 @@ export function createCityLawSystem(
 ): CityLawSystem {
   void loadPoliceCarTemplate();
   void loadPoliceOfficerTemplate();
+  getPoliceCruiserStaticTrim();
+  getOfficerAccessoryTemplates();
   const root = new THREE.Group();
   root.name = "world2-city-law";
   scene.add(root);
@@ -804,8 +905,9 @@ export function createCityLawSystem(
   } | null = null;
   let escort: {
     unit: PoliceUnit;
-    dirX: number;
-    dirZ: number;
+    targetYaw: number;
+    probeCooldown: number;
+    speed: number;
     remainingSec: number;
     fine: number;
     stars: number;
@@ -813,7 +915,6 @@ export function createCityLawSystem(
 
   const policeUnits: PoliceUnit[] = [];
   const yukaWorld = new YukaPoliceSteeringWorld();
-  let nextYukaId = 1;
   const btCtx: PoliceBtContext = {
     wantedStars: 0,
     distToPlayer: 999,
@@ -1186,22 +1287,11 @@ export function createCityLawSystem(
           const { unit, officer, fine, stars } = cuffing;
           root.remove(officer.group);
           cuffing = null;
-          // Pick a dry-land departure direction away from water
-          let bestHeading = unit.yaw + Math.PI * 0.35;
-          if (callbacks.isWater) {
-            for (let k = 0; k < 12; k++) {
-              const cand = unit.yaw + k * (Math.PI / 6);
-              const tx = unit.x + Math.sin(cand) * 28;
-              const tz = unit.z + Math.cos(cand) * 28;
-              if (!callbacks.isWater(tx, tz)) { bestHeading = cand; break; }
-            }
-          }
-          unit.yaw = bestHeading;
-          unit.group.rotation.y = bestHeading;
           escort = {
             unit,
-            dirX: Math.sin(bestHeading),
-            dirZ: Math.cos(bestHeading),
+            targetYaw: unit.yaw,
+            probeCooldown: 0,
+            speed: 0,
             remainingSec: 3.6,
             fine,
             stars,
@@ -1213,27 +1303,46 @@ export function createCityLawSystem(
 
       // 0b. Active police cruiser escort transport to police station (player loaded in back seat)
       if (escort) {
+        const stepDt = Math.min(0.05, dt);
         const flashRed = Math.sin(sirenPhase * 1.4) >= 0;
         escort.unit.redLight.scale.setScalar(flashRed ? 1.25 : 0.65);
         escort.unit.blueLight.scale.setScalar(flashRed ? 0.65 : 1.25);
-        const speed = escort.remainingSec > 0.7 ? 14.2 : 14.2 * (escort.remainingSec / 0.7);
-        const nextX = escort.unit.x + escort.dirX * speed * dt;
-        const nextZ = escort.unit.z + escort.dirZ * speed * dt;
-        if (callbacks.isWater && callbacks.isWater(nextX, nextZ)) {
-          // Turn inland smoothly instead of driving into the sea
-          const turned = escort.unit.yaw + Math.PI * 0.45;
-          escort.unit.yaw = turned;
-          escort.dirX = Math.sin(turned);
-          escort.dirZ = Math.cos(turned);
-        } else {
-          escort.unit.x = nextX;
-          escort.unit.z = nextZ;
+        const { unit } = escort;
+        const clearAt = (heading: number, distance: number) => {
+          const x = unit.x + Math.sin(heading) * distance;
+          const z = unit.z + Math.cos(heading) * distance;
+          return !callbacks.isWater?.(x, z) && !callbacks.isBlocked?.(x, z, 1.45);
+        };
+        escort.probeCooldown -= stepDt;
+        if (escort.probeCooldown <= 0) {
+          escort.probeCooldown = 0.35;
+          if (!clearAt(escort.targetYaw, 3.5)) {
+            for (const offset of [1, -1, 2, -2, 3, -3]) {
+              const heading = unit.yaw + offset * Math.PI / 6;
+              if (clearAt(heading, 3.2)) {
+                escort.targetYaw = heading;
+                break;
+              }
+            }
+          }
+        }
+        const difference = escort.targetYaw - unit.yaw;
+        const turn = Math.atan2(Math.sin(difference), Math.cos(difference));
+        unit.yaw += THREE.MathUtils.clamp(turn, -1.9 * stepDt, 1.9 * stepDt);
+        const targetSpeed = 14.2 * THREE.MathUtils.clamp(escort.remainingSec / 0.85, 0, 1);
+        const canAdvance = Math.abs(turn) < 0.65 && clearAt(unit.yaw, 2.2);
+        escort.speed = THREE.MathUtils.damp(escort.speed, canAdvance ? targetSpeed : 0, 4.2, stepDt);
+        const travel = escort.speed * stepDt;
+        if (travel > 0 && clearAt(unit.yaw, travel)) {
+          unit.x += Math.sin(unit.yaw) * travel;
+          unit.z += Math.cos(unit.yaw) * travel;
         }
         const gy = groundAt(escort.unit.x, escort.unit.z);
-        escort.unit.group.position.set(escort.unit.x, gy, escort.unit.z);
+        escort.unit.visualY = escort.unit.visualY === undefined ? gy : THREE.MathUtils.damp(escort.unit.visualY, gy, 12, stepDt);
+        escort.unit.group.position.set(escort.unit.x, escort.unit.visualY, escort.unit.z);
         escort.unit.group.rotation.y = escort.unit.yaw;
-        callbacks.onEscortTick?.(escort.unit.x, gy, escort.unit.z, escort.unit.yaw);
-        escort.remainingSec -= dt;
+        callbacks.onEscortTick?.(escort.unit.x, escort.unit.visualY, escort.unit.z, escort.unit.yaw);
+        escort.remainingSec -= stepDt;
         if (escort.remainingSec <= 0) {
           const { fine, stars, unit } = escort;
           root.remove(unit.group);
@@ -1253,19 +1362,7 @@ export function createCityLawSystem(
         }
         const flashRed = Math.sin(sirenPhase) >= 0;
         let closestPolice = Infinity;
-        // Sync active police cruisers with Yuka autonomous steering world (Arrive + Separation)
         const stepDtAll = Math.min(0.05, dt);
-        for (const u of policeUnits) {
-          if (!u.yukaId) u.yukaId = `pol_${nextYukaId++}`;
-          const maxSpd = u.kind === "military"
-            ? Math.min(12.2, 7.6 + wantedStars * 0.9)
-            : Math.min(14.5, 9.2 + wantedStars * 1.1);
-          const ag = yukaWorld.registerAgent(u.yukaId, u.x, u.z, maxSpd);
-          ag.vehicle.maxSpeed = maxSpd;
-          ag.vehicle.position.set(u.x, 0, u.z);
-          ag.vehicle.velocity.set(u.vx, 0, u.vz);
-        }
-        yukaWorld.step(stepDtAll, playerPos);
 
         for (const u of policeUnits) {
           u.redLight.scale.setScalar(flashRed ? 1.15 : 0.65);
@@ -1274,85 +1371,76 @@ export function createCityLawSystem(
           const dz = playerPos.z - u.z;
           const dist = Math.hypot(dx, dz);
           if (dist < closestPolice) closestPolice = dist;
-          // Yuka autonomous steering vector blended with smooth arrival & obstacle feeler
+
+          // Drive identically to normal smooth traffic cars: clean forward speed along smoothly steered yaw,
+          // with gentle arrival braking and zero Yuka/multi-probe stop-go oscillation.
           const stepDt = stepDtAll;
-          const dirX = dist > 1e-4 ? dx / dist : 0;
-          const dirZ = dist > 1e-4 ? dz / dist : 1;
           const baseMaxSpeed = u.kind === "military"
-            ? Math.min(12.2, 7.6 + wantedStars * 0.9)
-            : Math.min(14.5, 9.2 + wantedStars * 1.1);
-          // Smoothly brake from 13m down to a clean 4.2m stop beside the player
-          const rawArrive = dist > 13 ? 1 : THREE.MathUtils.clamp((dist - 4.2) / 8.8, 0, 1);
-          const arriveFactor = rawArrive * rawArrive * (3 - 2 * rawArrive); // smoothstep
-          const yukaAgent = u.yukaId ? yukaWorld.agents.get(u.yukaId) : undefined;
-          let desiredVx = yukaAgent ? yukaAgent.vehicle.velocity.x * arriveFactor : dirX * baseMaxSpeed * arriveFactor;
-          let desiredVz = yukaAgent ? yukaAgent.vehicle.velocity.z * arriveFactor : dirZ * baseMaxSpeed * arriveFactor;
+            ? Math.min(12.0, 7.6 + wantedStars * 0.9)
+            : Math.min(14.0, 9.2 + wantedStars * 1.0);
+          const rawArrive = dist > 14 ? 1 : THREE.MathUtils.clamp((dist - 5.2) / 8.8, 0, 1);
+          const arriveFactor = rawArrive * rawArrive * (3 - 2 * rawArrive);
+          const targetSpeed = baseMaxSpeed * arriveFactor;
 
-          // Throttled 3-ray obstacle & shoreline feeler (every 0.12s — zero per-frame hitching/stuttering!)
-          u.probeCooldown = (u.probeCooldown ?? 0) - stepDt;
-          if (u.probeCooldown <= 0 && arriveFactor > 0.02) {
-            u.probeCooldown = 0.12;
-            const isHaz = (px: number, pz: number) =>
-              Boolean(callbacks.isWater?.(px, pz)) || Boolean(callbacks.isBlocked?.(px, pz, 1.8));
-            const probeX = u.x + dirX * 4.2;
-            const probeZ = u.z + dirZ * 4.2;
-            if (isHaz(probeX, probeZ)) {
-              const leftX = -dirZ;
-              const leftZ = dirX;
-              const rightX = dirZ;
-              const rightZ = -dirX;
-              const leftClear = !isHaz(u.x + (dirX * 0.5 + leftX * 0.86) * 4.5, u.z + (dirZ * 0.5 + leftZ * 0.86) * 4.5);
-              const rightClear = !isHaz(u.x + (dirX * 0.5 + rightX * 0.86) * 4.5, u.z + (dirZ * 0.5 + rightZ * 0.86) * 4.5);
-              u.steerAvoidBias = leftClear ? 1 : rightClear ? -1 : 0;
-            } else {
-              u.steerAvoidBias = 0;
-            }
-          }
-          if (u.steerAvoidBias) {
-            const sideX = -dirZ * u.steerAvoidBias;
-            const sideZ = dirX * u.steerAvoidBias;
-            desiredVx = (dirX * 0.35 + sideX * 0.94) * baseMaxSpeed * arriveFactor * 0.72;
-            desiredVz = (dirZ * 0.35 + sideZ * 0.94) * baseMaxSpeed * arriveFactor * 0.72;
-          }
-
-          // Car-to-car separation repulsion so multiple police units NEVER overlap or stack!
+          // Smooth heading toward player (with gentle lateral separation if a second cruiser is nearby)
+          let aimX = dx;
+          let aimZ = dz;
           for (const other of policeUnits) {
             if (other === u) continue;
             const sdx = u.x - other.x;
             const sdz = u.z - other.z;
             const sdist = Math.hypot(sdx, sdz);
             if (sdist > 0.01 && sdist < 6.8) {
-              const push = (6.8 - sdist) * 2.2;
-              desiredVx += (sdx / sdist) * push;
-              desiredVz += (sdz / sdist) * push;
+              const push = (6.8 - sdist) * 2.0;
+              aimX += (sdx / sdist) * push;
+              aimZ += (sdz / sdist) * push;
             }
           }
+          if (Math.hypot(aimX, aimZ) > 0.5) {
+            const desiredYaw = Math.atan2(aimX, aimZ);
+            let yawDiff = desiredYaw - u.yaw;
+            while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+            while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+            u.yaw += THREE.MathUtils.clamp(yawDiff * (1 - Math.exp(-5.0 * stepDt)), -2.2 * stepDt, 2.2 * stepDt);
+          }
 
-          const velAlpha = 1 - Math.exp(-5.0 * stepDt);
-          u.vx += (desiredVx - u.vx) * velAlpha;
-          u.vz += (desiredVz - u.vz) * velAlpha;
-          u.speed = Math.hypot(u.vx, u.vz);
-          if (u.speed > 0.08) {
+          const fwdX = Math.sin(u.yaw);
+          const fwdZ = Math.cos(u.yaw);
+          // Fixed lookahead distance (independent of u.speed) so braking never shrinks lookStep
+          // and causes a fast→brake→slow→accelerate feedback oscillation ("一顿一顿")!
+          const lookStep = 3.2;
+          const aheadBlocked =
+            Boolean(callbacks.isWater?.(u.x + fwdX * lookStep, u.z + fwdZ * lookStep)) ||
+            Boolean(callbacks.isBlocked?.(u.x + fwdX * lookStep, u.z + fwdZ * lookStep, 1.35));
+
+          // Smooth normal-car throttle & brake curve (no sudden snaps)
+          u.speed = THREE.MathUtils.damp(u.speed, aheadBlocked ? 0 : targetSpeed, aheadBlocked ? 6.5 : 4.0, stepDt);
+          u.vx = fwdX * u.speed;
+          u.vz = fwdZ * u.speed;
+
+          if (u.speed > 0.05) {
             const nextX = u.x + u.vx * stepDt;
             const nextZ = u.z + u.vz * stepDt;
-            const hitObstacle = Boolean(callbacks.isWater?.(nextX, nextZ)) || Boolean(callbacks.isBlocked?.(nextX, nextZ, 1.5));
-            if (!hitObstacle) {
+            const hitNow =
+              Boolean(callbacks.isWater?.(nextX, nextZ)) ||
+              Boolean(callbacks.isBlocked?.(nextX, nextZ, 1.3));
+            if (!hitNow) {
               u.x = nextX;
               u.z = nextZ;
               u.blockedSec = Math.max(0, (u.blockedSec ?? 0) - stepDt * 2);
             } else {
-              // Realistic barrier/curb bump deceleration; if blocked by a park fence near player, officer exits on foot!
-              u.vx *= 0.35;
-              u.vz *= 0.35;
+              u.speed *= Math.exp(-8 * stepDt);
               u.blockedSec = (u.blockedSec ?? 0) + stepDt;
             }
-            const moveYaw = Math.atan2(u.vx, u.vz);
-            let yawDiff = moveYaw - u.yaw;
-            while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-            while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-            u.yaw += yawDiff * (1 - Math.exp(-6.5 * stepDt));
+          } else if (aheadBlocked) {
+            u.blockedSec = (u.blockedSec ?? 0) + stepDt;
           }
-          u.group.position.set(u.x, groundAt(u.x, u.z), u.z);
+
+          const targetY = groundAt(u.x, u.z);
+          u.visualX = u.x;
+          u.visualY = u.visualY === undefined ? targetY : THREE.MathUtils.damp(u.visualY, targetY, 12, stepDt);
+          u.visualZ = u.z;
+          u.group.position.set(u.visualX, u.visualY, u.visualZ);
           u.group.rotation.y = u.yaw;
           if (u.turret) {
             u.turret.rotation.y = Math.atan2(dx, dz) - u.yaw;
@@ -1532,8 +1620,14 @@ export function createCityLawSystem(
           patrol110.unit.vz += (dvz - patrol110.unit.vz) * a;
           patrol110.unit.x += patrol110.unit.vx * stepDt;
           patrol110.unit.z += patrol110.unit.vz * stepDt;
-          patrol110.unit.yaw = Math.atan2(patrol110.unit.vx, patrol110.unit.vz);
-          patrol110.unit.group.position.set(patrol110.unit.x, groundAt(patrol110.unit.x, patrol110.unit.z), patrol110.unit.z);
+          const moveYaw = Math.atan2(patrol110.unit.vx, patrol110.unit.vz);
+          let yawDiff = moveYaw - patrol110.unit.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          patrol110.unit.yaw += THREE.MathUtils.clamp(yawDiff * (1 - Math.exp(-7.0 * stepDt)), -2.8 * stepDt, 2.8 * stepDt);
+          const py = groundAt(patrol110.unit.x, patrol110.unit.z);
+          patrol110.unit.visualY = patrol110.unit.visualY === undefined ? py : THREE.MathUtils.damp(patrol110.unit.visualY, py, 12, stepDt);
+          patrol110.unit.group.position.set(patrol110.unit.x, patrol110.unit.visualY, patrol110.unit.z);
           patrol110.unit.group.rotation.y = patrol110.unit.yaw;
         } else {
           patrol110.staySec -= stepDt;

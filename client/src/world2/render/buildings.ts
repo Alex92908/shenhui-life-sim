@@ -37,6 +37,7 @@
 // `enuFromLatLon`, `clipPolygonToRect`, `clipBuildingToRect`,
 // `footprintBBox`, `footprintArea`, `doorPositionFor`, `setbackFor`.
 import * as THREE from "three";
+import huaqiaoFacadePilot from "../data/huaqiaoFacadePilot.json";
 import { clipGeometry } from "./clipGeometry";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -725,6 +726,7 @@ export function createBuildingMaterials(
     }),
     sign: new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true }),
     dark: new THREE.MeshStandardMaterial({
+      vertexColors: true,
       color: 0xb8ad9c,
       map: podiumDiff ?? undefined,
       normalMap: podiumNor ?? undefined,
@@ -1186,6 +1188,59 @@ function scaleFootprint(
 
 /* ---- main build ---- */
 
+const huaqiaoFrontages = huaqiaoFacadePilot as Readonly<Partial<Record<string, { side: number; ground: GroundFrontage }>>>;
+type GroundFrontage = "shop" | "entry";
+type BuildingEdge = { a: [number, number]; b: [number, number] };
+
+/** Cut a bounded row of real window openings into the lower brickwork. */
+function pushRecessedWindowBand(
+  masonry: Bucket, glass: Bucket, { a, b }: BuildingEdge,
+  bottom: number, top: number, nrm: [number, number], color: number, ground?: GroundFrontage,
+): void {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const count = ground === "entry" ? 1 : Math.min(4, Math.max(1, Math.floor(length / (ground ? 3.4 : 2.6))));
+  const at = (d: number): [number, number] => [
+    a[0] + (b[0] - a[0]) * d / length, a[1] + (b[1] - a[1]) * d / length,
+  ];
+  const inner = ([x, z]: [number, number]): [number, number] => [x - nrm[0] * 0.24, z - nrm[1] * 0.24];
+  const tx = (b[0] - a[0]) / length;
+  const tz = (b[1] - a[1]) / length;
+  const uv = { u0: 0, u1: 0.5, v0: 0, v1: 0.5 };
+  const bay = length / count;
+  const halfWindow = Math.min(ground === "shop" ? 1.55 : ground ? 1.12 : 0.86, bay * (ground ? 0.41 : 0.29));
+  let previous = a;
+  for (let i = 0; i < count; i++) {
+    const distance = (i + 0.5) * bay;
+    const left = at(distance - halfWindow);
+    const right = at(distance + halfWindow);
+    const insetLeft = inner(left);
+    const insetRight = inner(right);
+    pushWall(masonry, previous, left, bottom, top, nrm, color);
+    pushWall(glass, insetLeft, insetRight, bottom, top, nrm, ground === "shop" ? 0x657578 : i % 3 === 0 ? 0x354854 : 0x25343d);
+    const point = ([x, z]: [number, number], y: number): [number, number, number] => [x, y, z];
+    pushQuad(masonry, point(left, bottom), point(insetLeft, bottom), point(insetLeft, top), point(left, top), [tx, 0, tz], uv, shade(color, 0.75));
+    pushQuad(masonry, point(insetRight, bottom), point(right, bottom), point(right, top), point(insetRight, top), [-tx, 0, -tz], uv, shade(color, 0.75));
+    pushQuad(masonry, point(left, bottom), point(right, bottom), point(insetRight, bottom), point(insetLeft, bottom), [0, 1, 0], uv, shade(color, 0.94));
+    pushQuad(masonry, point(insetLeft, top), point(insetRight, top), point(right, top), point(left, top), [0, -1, 0], uv, shade(color, 0.67));
+    const [x, z] = inner(at(distance));
+    pushBox(masonry, x + nrm[0] * 0.025, (top + bottom) / 2, z + nrm[1] * 0.025,
+      0.045, top - bottom, 0.045, 0xa8a298, tangentRy(tx, tz));
+    previous = right;
+  }
+  pushWall(masonry, previous, b, bottom, top, nrm, color);
+  if (ground) {
+    const [x, z] = at(length / 2);
+    const ry = tangentRy(tx, tz);
+    const canopyDepth = ground === "shop" ? 0.49 : 0.38;
+    const canopyWidth = ground === "shop" ? length - 0.55 : 2.8;
+    pushBox(masonry, x + nrm[0] * canopyDepth / 2, top + 0.13, z + nrm[1] * canopyDepth / 2,
+      canopyWidth, 0.13, canopyDepth, ground === "shop" ? 0x69766b : 0x8d8170, ry);
+    // Shallow threshold joins the existing pavement without narrowing the carriageway.
+    pushBox(masonry, x + nrm[0] * 0.28, 0.05, z + nrm[1] * 0.28,
+      canopyWidth, 0.12, 0.56, 0xa49784, ry);
+  }
+}
+
 export interface BuildBuildingsOpts {
   /** Map-only footprint/height massing, without street-level ornament. */
   detail?: "full" | "overview";
@@ -1217,6 +1272,8 @@ function buildTier(
   roofShape?: string | null,
   wallBottoms?: ReadonlyMap<number, number>,
   streetFrontage = false,
+  windowFrontage?: BuildingEdge,
+  groundFrontage?: GroundFrontage,
 ): void {
   // Footprints can contain hundreds of OSM vertices. Compute winding once
   // per tier; reducing the whole ring inside the edge loop made this O(n²)
@@ -1248,6 +1305,23 @@ function buildTier(
       pushQuad(buckets.matte, [sa[0], stoneTop, sa[1]], [sb[0], stoneTop, sb[1]], [end[0], stoneTop, end[1]], [start[0], stoneTop, start[1]],
         [0, 1, 0], { u0: 0, u1: 1, v0: 0, v1: 1 }, shade(color, 1.02));
     };
+    const bandBottom = GROUND_FLOOR_H + 0.70;
+    const bandTop = bandBottom + 1.25;
+    const recessed = windowFrontage?.a === a && windowFrontage.b === b
+      && length >= 4 && wallY < bandBottom && y1 > bandTop + 0.35;
+    const lowerTop = recessed ? bandBottom : y1;
+    if (recessed) {
+      pushRecessedWindowBand(buckets.matte, buckets.dark, { a, b }, bandBottom, bandTop, nrm, color);
+      wall(a, b, bandTop, y1);
+    }
+    if (recessed && groundFrontage) {
+      const base = groundFrontage === "entry" ? 0.11 : 0.36;
+      const head = groundFrontage === "entry" ? 2.55 : 2.75;
+      if (wallY < base) pushWall(buckets.matte, a, b, wallY, base, nrm, shade(color, 0.82));
+      pushRecessedWindowBand(buckets.matte, buckets.dark, { a, b }, base, head, nrm, color, groundFrontage);
+      pushWall(buckets.matte, a, b, head, lowerTop, nrm, color);
+      continue;
+    }
     if (doorGap && a === doorGap.a && b === doorGap.b && y0 === 0) {
       // Real door opening: split the wall around the portal (gap from the
       // ground to DOOR_H), lintel above the door.
@@ -1257,14 +1331,14 @@ function buildTier(
       const s0 = doorGap.at - doorGap.w / 2;
       const s1 = doorGap.at + doorGap.w / 2;
       const p = (s: number): [number, number] => [a[0] + ux * s, a[1] + uz * s];
-      if (s0 > 0.01) wall(a, p(s0), y0, y1);
-      if (s1 < len - 0.01) wall(p(s1), b, y0, y1);
+      if (s0 > 0.01) wall(a, p(s0), y0, lowerTop);
+      if (s1 < len - 0.01) wall(p(s1), b, y0, lowerTop);
       pushWallReveal(bucket, p(s0), y0, DOOR_H, nrm, [ux, uz], color);
       pushWallReveal(bucket, p(s1), y0, DOOR_H, nrm, [-ux, -uz], color);
       // Lintel over the doorway.
-      pushWallShell(bucket, p(s0), p(s1), DOOR_H, y1, nrm, color);
+      pushWallShell(bucket, p(s0), p(s1), DOOR_H, lowerTop, nrm, color);
     } else {
-      wall(a, b, wallY, y1);
+      wall(a, b, wallY, lowerTop);
     }
   }
   pushRoof(buckets.matte, footprint, y1, roofColor ?? shade(color, 0.82), roofShape);
@@ -1403,15 +1477,18 @@ export function buildBuildings(
       glass: 0x9ab8c5, curtain_wall: 0x9ab8c5, concrete: 0xb6b2a7,
       brick: 0xa9664f, stone: 0xb3aa98, wood: 0x987957, metal: 0x89999d,
     };
-    const baseColor = materialColor[mappedMaterial] ?? (isTower ? TOWER_PALETTE[towerStyle]! : KIND_COLOR[b.kind] ?? KIND_COLOR.other);
+    const pilot = huaqiaoFrontages[b.id];
+    const residential = pilot || b.kind === "residential";
+    const facadeKind = pilot ? "residential" : b.kind;
+    const baseColor = materialColor[mappedMaterial] ?? (isTower ? TOWER_PALETTE[towerStyle]! : KIND_COLOR[facadeKind] ?? KIND_COLOR.other);
     const color = isShangmeiTower ? 0x9fb9c5 : facadeTint(baseColor, b.id, towerStyle);
     const mappedRoofColor = parseMappedRoofColor(b.roofColor);
     // Some towers use curtain wall, others keep the office/residential
     // facade atlas. Vary the skyline profile per mapped building too.
     let bucket = mappedMaterial === "glass" || mappedMaterial === "curtain_wall" || isShangmeiTower || isChinaResourcesTower || (isTower && [0, 2, 5, 7].includes(towerStyle))
-      ? buckets.glassy : facadeBucket(buckets, b.kind);
+      ? buckets.glassy : facadeBucket(buckets, facadeKind);
     const facadeVariant = hashStr(b.id) % (materials.variantCount + 1);
-    const variantKey = b.kind + facadeVariant;
+    const variantKey = facadeKind + facadeVariant;
     if (bucket !== buckets.glassy && facadeVariant && materials.variants?.[variantKey]) {
       bucket = variantBuckets[variantKey] ??= [];
     }
@@ -1455,7 +1532,7 @@ export function buildBuildings(
     // after geometry, so signs and interaction points share the same side.
     let doorGap: { a: [number, number]; b: [number, number]; at: number; w: number; h: number } | undefined;
     let door: { x: number; z: number; nx: number; nz: number } | undefined;
-    if (propHere && height >= DOOR_H + 0.4) {
+    if (propHere && (!pilot || b.enterable) && height >= DOOR_H + 0.4) {
       const d = doorPositionFor({ ...b, footprint });
       door = d;
       // Project onto the facade rather than comparing edge midpoints.
@@ -1478,6 +1555,23 @@ export function buildBuildings(
       }
       if (bestEdge && bestEdge.at > DOOR_W / 2 + 0.5 && bestEdge.at < Math.hypot(bestEdge.b[0] - bestEdge.a[0], bestEdge.b[1] - bestEdge.a[1]) - DOOR_W / 2 - 0.5) {
         doorGap = { ...bestEdge, w: DOOR_W, h: DOOR_H };
+      }
+    }
+    let windowFrontage: BuildingEdge | undefined = residential && bucket !== buckets.glassy ? doorGap : undefined;
+    if (pilot) {
+      // Each sample facade faces the 二巷 centerline from its own side.
+      let bestFrontage = 0;
+      for (let i = 0; i < footprint.length; i++) {
+        const a = footprint[i]!;
+        const b = footprint[(i + 1) % footprint.length]!;
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (length < 4) continue;
+        const [nx, nz] = edgeOutward(a, b, c);
+        const facing = pilot.side * (nx * 0.81437 + nz * 0.58034);
+        if (facing > bestFrontage) {
+          bestFrontage = facing;
+          windowFrontage = { a, b };
+        }
       }
     }
     const authoredDoor = doorGap && door
@@ -1512,7 +1606,7 @@ export function buildBuildings(
       pushBox(buckets.matte, gx + gate.nz * 1.35, 1.7, gz - gate.nx * 1.35, 0.28, 3.4, 0.32, 0x6d5644, ry);
       pushBox(buckets.sign, gx, 3.35, gz, 3.1, 0.42, 0.22, 0x8e2e2e, ry);
     } else {
-      buildTier(buckets, bucket, footprint, 0, height, color, doorGap, mappedRoofColor ?? undefined, b.roofShape, coveredWalls.get(b.id), true);
+      buildTier(buckets, bucket, footprint, 0, height, color, doorGap, mappedRoofColor ?? undefined, b.roofShape, coveredWalls.get(b.id), true, windowFrontage, b.enterable ? undefined : pilot?.ground);
       // Parapet on the roof edge.
       for (let i = 0; i < footprint.length; i++) {
         if (b.roofShape && b.roofShape !== "flat") break;
@@ -1663,14 +1757,14 @@ export function buildBuildings(
         }
       }
 
-      // Residential balconies on +z-facing edges (south fronts), every 2nd floor.
-      if (b.kind === "residential") {
+      // Follow the modeled frontage where available, with bounded balcony geometry.
+      if (residential) {
         let made = 0;
         for (let i = 0; i < footprint.length && made < 6; i++) {
           const a = footprint[i]!;
           const p = footprint[(i + 1) % footprint.length]!;
           const nrm = edgeOutward(a, p, c);
-          if (nrm[1] <= 0.5) continue;
+          if (windowFrontage ? windowFrontage.a !== a : nrm[1] <= 0.5) continue;
           const len = Math.hypot(p[0] - a[0], p[1] - a[1]);
           if (len < 0.5) continue;
           const floors = Math.floor(height / FACADE_TILE);
@@ -1678,7 +1772,9 @@ export function buildBuildings(
             const y = f * FACADE_TILE + 0.4;
             const mx = (a[0] + p[0]) / 2 + nrm[0] * 0.55;
             const mz = (a[1] + p[1]) / 2 + nrm[1] * 0.55;
-            pushBox(buckets.matte, mx, y, mz, Math.min(len * 0.7, 3.2), 0.15, 1.1, shade(color, 0.85));
+            pushBox(buckets.matte, mx, y, mz, Math.min(len * 0.7, 3.2), 0.15, 1.1, shade(color, 0.85), tangentRy((p[0] - a[0]) / len, (p[1] - a[1]) / len));
+            pushBox(buckets.matte, mx + nrm[0] * 0.48, y + 0.52, mz + nrm[1] * 0.48,
+              Math.min(len * 0.7, 3.2), 0.76, 0.09, shade(color, 0.79), tangentRy((p[0] - a[0]) / len, (p[1] - a[1]) / len));
             made++;
           }
         }
@@ -1727,12 +1823,12 @@ export function buildBuildings(
         const tz = nx;
         const hw = DOOR_W / 2;
         if (b.enterable) {
-          pushQuad(buckets.dark, [bx - tx * hw, 0, bz - tz * hw], [bx + tx * hw, 0, bz + tz * hw], [bx + tx * hw, DOOR_H, bz + tz * hw], [bx - tx * hw, DOOR_H, bz - tz * hw], [nx, 0, nz], { u0: 0, u1: 1, v0: 0, v1: 1 }, null);
+          pushQuad(buckets.dark, [bx - tx * hw, 0, bz - tz * hw], [bx + tx * hw, 0, bz + tz * hw], [bx + tx * hw, DOOR_H, bz + tz * hw], [bx - tx * hw, DOOR_H, bz - tz * hw], [nx, 0, nz], { u0: 0, u1: 1, v0: 0, v1: 1 }, 0xffffff);
         }
         // Sides + top of the recess (dark).
-        pushQuad(buckets.dark, [x - tx * hw, 0, z - tz * hw], [bx - tx * hw, 0, bz - tz * hw], [bx - tx * hw, DOOR_H, bz - tz * hw], [x - tx * hw, DOOR_H, z - tz * hw], [-tx, 0, -tz], { u0: 0, u1: 1, v0: 0, v1: 1 }, null);
-        pushQuad(buckets.dark, [bx + tx * hw, 0, bz + tz * hw], [x + tx * hw, 0, z + tz * hw], [x + tx * hw, DOOR_H, z + tz * hw], [bx + tx * hw, DOOR_H, bz + tz * hw], [tx, 0, tz], { u0: 0, u1: 1, v0: 0, v1: 1 }, null);
-        pushQuad(buckets.dark, [x - tx * hw, DOOR_H, z - tz * hw], [x + tx * hw, DOOR_H, z + tz * hw], [bx + tx * hw, DOOR_H, bz + tz * hw], [bx - tx * hw, DOOR_H, bz - tz * hw], [0, -1, 0], { u0: 0, u1: 1, v0: 0, v1: 1 }, null);
+        pushQuad(buckets.dark, [x - tx * hw, 0, z - tz * hw], [bx - tx * hw, 0, bz - tz * hw], [bx - tx * hw, DOOR_H, bz - tz * hw], [x - tx * hw, DOOR_H, z - tz * hw], [-tx, 0, -tz], { u0: 0, u1: 1, v0: 0, v1: 1 }, 0xffffff);
+        pushQuad(buckets.dark, [bx + tx * hw, 0, bz + tz * hw], [x + tx * hw, 0, z + tz * hw], [x + tx * hw, DOOR_H, z + tz * hw], [bx + tx * hw, DOOR_H, bz + tz * hw], [tx, 0, tz], { u0: 0, u1: 1, v0: 0, v1: 1 }, 0xffffff);
+        pushQuad(buckets.dark, [x - tx * hw, DOOR_H, z - tz * hw], [x + tx * hw, DOOR_H, z + tz * hw], [bx + tx * hw, DOOR_H, bz + tz * hw], [bx - tx * hw, DOOR_H, bz - tz * hw], [0, -1, 0], { u0: 0, u1: 1, v0: 0, v1: 1 }, 0xffffff);
         // Sign board above the door (real geometry) + doorstep slab.
         const doorRy = tangentRy(tx, tz);
         if (!b.enterable) {
@@ -1759,7 +1855,7 @@ export function buildBuildings(
       // Give named landmarks a readable identity at street level. The plaque
       // is a single shared-atlas plane, merged with all other name plaques.
       const nameUv = materials.nameLabels.get(b.id);
-      const buildingName = nameUv ? buildingDisplayName(b) : null;
+      const buildingName = nameUv && !pilot ? buildingDisplayName(b) : null;
       if (nameUv && buildingName) {
         const edge = footprint.slice(0, -1).reduce<{ a: [number, number]; b: [number, number]; length: number } | null>((best, a, i, points) => {
           const p = points[(i + 1) % points.length]!;
