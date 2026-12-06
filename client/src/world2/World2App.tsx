@@ -1922,6 +1922,34 @@ export function World2App() {
         avKeysRef.current.add(ev.code);
         return;
       }
+      if (avSnap.mode === "helicopter" && ev.code === "KeyG" && !ev.repeat) {
+        const game = gameRef.current;
+        if (game?.aviationAndSports) {
+          const res = game.aviationAndSports.disembarkHelicopter?.();
+          if (res) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            setAvSnap(game.aviationAndSports.snapshot());
+            game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
+            setHud((h) => ({ ...h, toast: res.toast }));
+            return;
+          }
+        }
+      }
+      if (avSnap.mode === "none" && (ev.code === "KeyE" || ev.code === "KeyG") && !ev.repeat) {
+        const game = gameRef.current;
+        const p = game?.playerActor?.group.position;
+        if (game?.aviationAndSports && p && game.aviationAndSports.isNearParkedHelicopter?.(p.x, p.y, p.z, 6.5)) {
+          const res = game.aviationAndSports.boardParkedHelicopter?.();
+          if (res) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            setAvSnap(game.aviationAndSports.snapshot());
+            setHud((h) => ({ ...h, toast: res.toast }));
+            return;
+          }
+        }
+      }
       if (isFlight && (steeringKeys.has(ev.code) || ev.code === "Space" || ev.code === "KeyC" ||
           ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyF" ||
           (avSnap.mode === "helicopter" && (ev.code === "KeyQ" || ev.code === "KeyE")))) {
@@ -4606,10 +4634,46 @@ export function World2App() {
         (x, z) => Boolean(coastData && isCoastalWater(coastData, x, z)),
       );
       const scenicPhysicalWorld = createScenicPhysicalWorldSystem(scene, scene2.groundHeightAt);
+      const rooftopRaycaster = new THREE.Raycaster();
+      const rooftopMeshBox = new THREE.Box3();
+      const castGbaBuildingRay = (origin: THREE.Vector3, direction: THREE.Vector3, distance: number): number | null => {
+        let bestToi = w.castBuildingRay(origin, direction, distance);
+        // Downward rooftop probe: also raycast loaded GBA Pro-Blocks (352,987 buildings) & 100 Iconic Landmarks!
+        if (direction.y < -0.85) {
+          rooftopRaycaster.set(origin, direction);
+          rooftopRaycaster.near = 0.05;
+          rooftopRaycaster.far = bestToi !== null ? bestToi : distance;
+          const candidates: THREE.Object3D[] = [];
+          for (const rootName of ["world2-gba-pro-blocks", "gba-11city-landmarks"]) {
+            const grp = scene.getObjectByName(rootName);
+            if (!grp || !grp.visible) continue;
+            grp.traverse((obj) => {
+              if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.geometry) return;
+              if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+              if (!obj.geometry.boundingBox) return;
+              rooftopMeshBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
+              if (
+                origin.x >= rooftopMeshBox.min.x - 1.5 && origin.x <= rooftopMeshBox.max.x + 1.5 &&
+                origin.z >= rooftopMeshBox.min.z - 1.5 && origin.z <= rooftopMeshBox.max.z + 1.5 &&
+                rooftopMeshBox.max.y <= origin.y + 0.5 && rooftopMeshBox.max.y >= origin.y - distance
+              ) {
+                candidates.push(obj);
+              }
+            });
+          }
+          if (candidates.length > 0) {
+            const hits = rooftopRaycaster.intersectObjects(candidates, false);
+            if (hits.length > 0 && hits[0]!.distance <= distance) {
+              bestToi = bestToi === null ? hits[0]!.distance : Math.min(bestToi, hits[0]!.distance);
+            }
+          }
+        }
+        return bestToi;
+      };
       const aviationAndSports = createAviationAndSportsSystem(
         scene,
         scene2.groundHeightAt,
-        (origin, direction, distance) => w.castBuildingRay(origin, direction, distance),
+        castGbaBuildingRay,
         (origin, direction, distance, radius) => w.castSurfaceObstacleRay(origin, direction, distance, radius),
         w,
       );
@@ -10865,6 +10929,37 @@ export function World2App() {
                 ↓ 下降 · C
               </button>
             )}
+            {avSnap.mode === "helicopter" && avSnap.helicopterRoofBelowM !== undefined && !avSnap.helicopterLanded && (
+              <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(14,116,144,0.65)", border: "1px solid rgba(56,189,248,0.5)", color: "#e0f2fe", fontSize: 11.5, fontWeight: 800 }}>
+                🏢 楼顶距底 {avSnap.helicopterRoofBelowM}m（按 C 缓降）
+              </span>
+            )}
+            {avSnap.mode === "helicopter" && avSnap.helicopterLanded && (
+              <button
+                type="button"
+                onClick={() => {
+                  const game = gameRef.current;
+                  if (!game?.aviationAndSports) return;
+                  const res = game.aviationAndSports.disembarkHelicopter?.();
+                  if (res) {
+                    setAvSnap(game.aviationAndSports.snapshot());
+                    game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }
+                }}
+                style={{
+                  padding: "4px 11px",
+                  borderRadius: 999,
+                  border: "1px solid #4ade80",
+                  background: "rgba(22,163,74,0.88)",
+                  color: "#fff",
+                  fontWeight: 900,
+                  cursor: "pointer",
+                }}
+              >
+                🚪 停机下机 [G]
+              </button>
+            )}
             {avSnap.mode === "airplane" && (
               <button
                 type="button"
@@ -10943,6 +11038,42 @@ export function World2App() {
               🚪 结束
             </button>
           </div>
+        );
+      })()}
+      {avSnap.mode === "none" && avSnap.parkedHelicopter && (() => {
+        const p = gameRef.current?.playerActor?.group.position;
+        const near = p ? gameRef.current?.aviationAndSports?.isNearParkedHelicopter?.(p.x, p.y, p.z, 6.5) : false;
+        if (!near) return null;
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              const game = gameRef.current;
+              const res = game?.aviationAndSports?.boardParkedHelicopter?.();
+              if (res && game?.aviationAndSports) {
+                setAvSnap(game.aviationAndSports.snapshot());
+                setHud((h) => ({ ...h, toast: res.toast }));
+              }
+            }}
+            style={{
+              position: "fixed",
+              left: "50%",
+              bottom: 92,
+              transform: "translateX(-50%)",
+              zIndex: 55,
+              padding: "9px 20px",
+              borderRadius: 999,
+              border: "1.5px solid #facc15",
+              background: "rgba(15, 23, 42, 0.90)",
+              color: "#fef08a",
+              fontSize: 13.5,
+              fontWeight: 900,
+              cursor: "pointer",
+              boxShadow: "0 8px 24px rgba(0,0,0,0.48)",
+            }}
+          >
+            🚁 按 E 登上停泊直升机起飞
+          </button>
         );
       })()}
       {avSnap.mode === "drone" && avSnap.droneTelemetry && (() => {

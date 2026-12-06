@@ -423,6 +423,9 @@ export interface AviationSportSnapshot {
     nearGatherPrompt: string;
     harpoonState: "ready" | "flying" | "reeling";
   };
+  helicopterLanded?: boolean;
+  helicopterRoofBelowM?: number;
+  parkedHelicopter?: { x: number; y: number; z: number; yaw: number; roofY?: number } | null;
   campTableItems?: Array<{ slotIdx: number; foodId: string; label: string; energy: number; mood: number }>;
   lastEventText: string;
 }
@@ -485,6 +488,9 @@ export interface AviationAndSportsSystem {
   triggerDescend(): { toast: string };
   toggleDroneCamera(): { active: boolean; toast: string };
   returnDroneHome?(): { active: boolean; toast: string };
+  disembarkHelicopter?(): { returnX: number; returnZ: number; returnFloorY?: number; toast: string } | null;
+  boardParkedHelicopter?(): { spawnX: number; spawnZ: number; toast: string } | null;
+  isNearParkedHelicopter?(x: number, y: number, z: number, maxDist?: number): boolean;
   cycleAirlinerModel?(): { model: "b787" | "a350" | "a380"; toast: string };
   /** Returns the rigid child seatSocket (Ferris-Wheel-grade motion binding, ZERO 1-frame jitter!). */
   updateFishingLine(actor: THREE.Object3D | null | undefined): void;
@@ -697,6 +703,22 @@ export function createAviationAndSportsSystem(
   let helicopterCeiling = 220;
   let helicopterSkidOffset = -0.10;
   let helicopterRoofContact: number | undefined;
+  let helicopterRoofBelowM: number | undefined;
+  let parkedHelicopter: { x: number; y: number; z: number; yaw: number; roofY?: number } | null = null;
+  let parkedHeliRoofCollider: ReturnType<PhysicsWorld["world"]["createCollider"]> | null = null;
+  const clearParkedHeliRoofCollider = () => {
+    if (parkedHeliRoofCollider && physics) {
+      try { physics.world.removeCollider(parkedHeliRoofCollider, true); } catch { /* ignore */ }
+    }
+    parkedHeliRoofCollider = null;
+  };
+  const ensureParkedHeliRoofSlab = (x: number, roofY: number, z: number) => {
+    clearParkedHeliRoofCollider();
+    if (!physics || roofY <= groundHeightAt(x, z) + 1.2) return;
+    parkedHeliRoofCollider = physics.world.createCollider(
+      physics.rapier.ColliderDesc.cuboid(14, 0.45, 14).setTranslation(x, roofY - 0.45, z),
+    );
+  };
   const heliGroup = new THREE.Group();
   heliGroup.visible = false;
   root.add(heliGroup);
@@ -4918,7 +4940,13 @@ export function createAviationAndSportsSystem(
     clearPortableGoal();
     footballHold = 0;
     airplaneGroup.visible = false;
-    heliGroup.visible = false;
+    if (mode === "none" && parkedHelicopter) {
+      heliGroup.visible = true;
+      heliGroup.position.set(parkedHelicopter.x, parkedHelicopter.y, parkedHelicopter.z);
+      heliGroup.rotation.set(0, parkedHelicopter.yaw, 0, "YXZ");
+    } else {
+      heliGroup.visible = false;
+    }
     evtolGroup.visible = false;
     droneGroup.visible = false;
     droneControllerGroup.visible = false;
@@ -5506,6 +5534,38 @@ export function createAviationAndSportsSystem(
         prev === "paraglider";
       const landX = keepCurrentPos && Number.isFinite(craftPos.x) ? craftPos.x : returnAnchor.x;
       const landZ = keepCurrentPos && Number.isFinite(craftPos.z) ? craftPos.z : returnAnchor.z;
+      if (prev === "helicopter") {
+        const landedOnRoof = helicopterRoofContact !== undefined;
+        const landedOnGround = craftAltOffset <= 0.65;
+        if (landedOnRoof || landedOnGround) {
+          const floorY = helicopterRoofContact ?? groundHeightAt(landX, landZ);
+          parkedHelicopter = {
+            x: landX,
+            y: craftPos.y,
+            z: landZ,
+            yaw: craftYaw,
+            roofY: landedOnRoof ? helicopterRoofContact : undefined,
+          };
+          heliGroup.visible = true;
+          heliGroup.position.set(parkedHelicopter.x, parkedHelicopter.y, parkedHelicopter.z);
+          heliGroup.rotation.set(0, parkedHelicopter.yaw, 0, "YXZ");
+          if (landedOnRoof && helicopterRoofContact !== undefined) {
+            ensureParkedHeliRoofSlab(landX, helicopterRoofContact, landZ);
+          }
+          // Step cleanly beside the cabin door when disembarking
+          const exitX = landX + Math.cos(craftYaw) * 2.8;
+          const exitZ = landZ - Math.sin(craftYaw) * 2.8;
+          return {
+            returnX: exitX,
+            returnZ: exitZ,
+            landedAtFlightPos: true,
+            returnFloorY: landedOnRoof ? helicopterRoofContact : floorY,
+            toast: landedOnRoof
+              ? `🚁 直升机已停稳在 ${Math.round(floorY)}m 楼顶！你可以自由在天台走动，走近机身按 E 可重新上机起飞！`
+              : `🚁 直升机已停稳！你可以自由下机走动，走近机身按 E 可重新登机起飞！`,
+          };
+        }
+      }
       return {
         returnX: landX,
         returnZ: landZ,
@@ -5515,6 +5575,52 @@ export function createAviationAndSportsSystem(
           ? `🛬 已安全降落并结束「${label}」${score > 0 ? `（本次得分 ${score}）` : ""}！`
           : `✅ 已结束「${label}」${score > 0 ? `（本次得分 ${score}）` : ""}，回到街头！`,
       };
+    },
+
+    disembarkHelicopter() {
+      if (mode !== "helicopter") return null;
+      const onRoof = helicopterRoofContact !== undefined;
+      const onGround = craftAltOffset <= 1.2;
+      if (!onRoof && !onGround) {
+        return null;
+      }
+      const res = this.stop();
+      return res ? { returnX: res.returnX, returnZ: res.returnZ, returnFloorY: res.returnFloorY, toast: res.toast } : null;
+    },
+
+    boardParkedHelicopter() {
+      if (!parkedHelicopter) return null;
+      const p = parkedHelicopter;
+      parkedHelicopter = null;
+      clearParkedHeliRoofCollider();
+      hideAllVisuals();
+      mode = "helicopter";
+      const gy = groundHeightAt(p.x, p.z);
+      craftPos.set(p.x, p.y, p.z);
+      craftYaw = p.yaw;
+      craftAltOffset = Math.max(0.1, p.y - gy);
+      helicopterCeiling = Math.max(220, craftAltOffset + 80);
+      helicopterVelocity.set(0, 0);
+      helicopterClimbMps = 0;
+      helicopterRoofContact = p.roofY;
+      craftSpeedMps = 0;
+      flightPitch = 0;
+      flightRoll = 0;
+      heliGroup.visible = true;
+      heliGroup.position.copy(craftPos);
+      heliGroup.rotation.set(0, craftYaw, 0, "YXZ");
+      loadFlightVisual("helicopter");
+      spawnVfxBurst(craftPos.x, craftPos.y + 1.5, craftPos.z, 0xef4444, 14, 5, 1.5, 0xfacc15);
+      lastEventText = "🚁 已重新登上直升机！按空格拉升起飞，WASD 悬停平移，C 下降降落！";
+      return { spawnX: p.x, spawnZ: p.z, toast: lastEventText };
+    },
+
+    isNearParkedHelicopter(x: number, y: number, z: number, maxDist = 6.0) {
+      if (mode !== "none" || !parkedHelicopter) return false;
+      const dx = x - parkedHelicopter.x;
+      const dy = y - (parkedHelicopter.roofY ?? parkedHelicopter.y);
+      const dz = z - parkedHelicopter.z;
+      return dx * dx + dz * dz <= maxDist * maxDist && Math.abs(dy) <= 4.5;
     },
 
     toggleDroneCamera() {
@@ -6401,6 +6507,7 @@ export function createAviationAndSportsSystem(
         // Solid building collision for all aircraft & flying cars (airliner, helicopter, eVTOL, balloon, paraglider)
         // so they NEVER clip through skyscrapers or sink through rooftops!
         helicopterRoofContact = undefined;
+        helicopterRoofBelowM = undefined;
         if (!isSurface && castBuildingRay) {
           const craftRadius =
             mode === "airplane" ? 11.5
@@ -6432,20 +6539,24 @@ export function createAviationAndSportsSystem(
               craftSpeedMps = 0;
             }
           }
-          // Roof clearance check: prevent aircraft from descending inside a building mass
-          const probeTopY = isHelicopter ? Math.max(craftPos.y + 1, nextY + 1) : Math.max(nextY + 45, groundBelow + 180);
+          // Roof clearance & touchdown check: probe straight downward against Rapier + GBA Pro-Blocks + 100 Landmarks!
+          const probeTopY = isHelicopter ? Math.max(craftPos.y + 2.5, nextY + 2.5) : Math.max(nextY + 45, groundBelow + 180);
           const roofDist = castBuildingRay(droneNextPosition.set(nextX, probeTopY, nextZ), down, probeTopY - groundBelow);
           if (roofDist !== null) {
             const roofY = probeTopY - roofDist;
+            if (isHelicopter && roofY > groundBelow + 1.5) {
+              helicopterRoofBelowM = Math.max(0, Math.round((nextY - roofY) * 10) / 10);
+            }
             const roofMargin = mode === "airplane" ? 8.5 : isHelicopter ? helicopterSkidOffset : 0.35;
-            if (nextY <= roofY + roofMargin + 0.002 && (craftPos.y >= roofY - 1.5 || !evtolOnGround)) {
+            if (nextY <= roofY + roofMargin + 0.08 && (craftPos.y >= roofY - 2.0 || !evtolOnGround)) {
               nextY = roofY + roofMargin;
               craftAltOffset = Math.max(craftAltOffset, nextY - groundHeightAt(nextX, nextZ));
-              if (isHelicopter && helicopterClimbMps <= 0) {
+              if (isHelicopter && helicopterClimbMps <= 0.15) {
                 craftAltOffset = nextY - groundHeightAt(nextX, nextZ);
-                helicopterCeiling = Math.max(helicopterCeiling, craftAltOffset + 60);
+                helicopterCeiling = Math.max(helicopterCeiling, craftAltOffset + 80);
                 helicopterClimbMps = 0;
-                if (craftSpeedMps < 0.8) helicopterRoofContact = roofY;
+                helicopterVelocity.multiplyScalar(Math.max(0, 1 - dt * 6));
+                if (craftSpeedMps < 2.8) helicopterRoofContact = roofY;
               }
             }
           }
@@ -8065,6 +8176,11 @@ export function createAviationAndSportsSystem(
             harpoonState: spearState,
           },
         } : {}),
+        ...(mode === "helicopter" ? {
+          helicopterLanded: helicopterRoofContact !== undefined || craftAltOffset <= 0.85,
+          helicopterRoofBelowM,
+        } : {}),
+        ...(parkedHelicopter ? { parkedHelicopter: { ...parkedHelicopter } } : {}),
         ...(mode === "camping" ? { campTableItems: camp.getTableItems() } : {}),
         lastEventText,
       };
@@ -8111,6 +8227,7 @@ export function createAviationAndSportsSystem(
     },
 
     dispose() {
+      clearParkedHeliRoofCollider();
       camp.clear();
       clearPortableGoal();
       disposed = true;
