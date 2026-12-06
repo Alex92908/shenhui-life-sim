@@ -10,7 +10,7 @@
  *     directly to the character's live `RightHand` bone so props move naturally with every animation.
  */
 import * as THREE from "three";
-import { applyCyclingLimbIK, mixamoBone, type CharacterActor } from "./character";
+import { applyCyclingLimbIK, mixamoBone, rotateBoneToward, type CharacterActor } from "./character";
 import type { SportRigState } from "../render/aviationAndSports";
 
 export interface MountedActorState {
@@ -123,6 +123,22 @@ function objectPointToActor(
   return actorGroup.worldToLocal(out.copy(_sportWorld));
 }
 
+function levelFootOnDeck(
+  socket: THREE.Object3D,
+  actorGroup: THREE.Object3D,
+  side: "Left" | "Right",
+  toeX: number,
+  toeY: number,
+  toeZ: number,
+): void {
+  const foot = mixamoBone(actorGroup, `${side}Foot`);
+  const toe = mixamoBone(actorGroup, `${side}ToeBase`);
+  if (!foot || !toe) return;
+  _sportWorld.set(toeX, toeY, toeZ);
+  socket.localToWorld(_sportWorld);
+  rotateBoneToward(actorGroup, foot, toe, _sportWorld);
+}
+
 /**
  * Full-body real-sport 2-bone IK + spine/head posing for all 6 mounted action sports:
  *   - `coastal_cycling`: butt on saddle, torso forward, hands gripping handlebars, feet pumping rotating pedals
@@ -160,6 +176,14 @@ export function updateSportRiderPose(
   let headPitch = 0;
   let headYaw = 0;
 
+  const skateSpeed = Math.abs(rig.speedMps);
+  const skateCruiseT = mode === "skateboard"
+    ? (rig.trickTimer > 0 ? 1 : THREE.MathUtils.smoothstep(skateSpeed, 4.8, 7.2))
+    : 0;
+  const skatePushT = mode === "skateboard"
+    ? (1 - skateCruiseT) * THREE.MathUtils.smoothstep(skateSpeed, 0.25, 1.4)
+    : 0;
+
   if (mode === "coastal_cycling") {
     hipY = 0.99;
     hipZ = -0.28;
@@ -167,21 +191,25 @@ export function updateSportRiderPose(
     spine1Pitch = 0.16;
     headPitch = -0.32;
   } else if (mode === "skateboard") {
-    stanceYaw = 1.15;
-    hipY = 0.96;
-    spinePitch = 0.16;
-    headYaw = -0.88;
+    // 3-stage skateboard stance: stopped (right foot on ground) -> pushing -> fast sideways carving
+    stanceYaw = -0.58 + (-1.12 - -0.58) * skateCruiseT;
+    hipY = 0.95 + 0.08 * skateCruiseT;
+    spinePitch = 0.10 + 0.08 * skatePushT + 0.04 * skateCruiseT;
+    headYaw = 0.46 + (0.90 - 0.46) * skateCruiseT;
   } else if (mode === "roller_skates") {
-    hipY = 0.94;
-    hipZ = -0.04;
-    spinePitch = 0.26;
-    spine1Pitch = 0.10;
-    headPitch = -0.20;
+    const glideBlend = moving ? Math.min(1, 0.35 + speedNorm * 0.65) : 0;
+    hipY = 0.98 - glideBlend * 0.04;
+    hipZ = -0.05;
+    spinePitch = 0.12 + glideBlend * 0.18;
+    spine1Pitch = 0.05 + glideBlend * 0.07;
+    spineYaw = -rig.strideZ * 1.15;
+    headPitch = -(0.10 + glideBlend * 0.14);
   } else if (mode === "surfing") {
-    stanceYaw = 1.18;
-    hipY = 0.88;
-    spinePitch = 0.22;
-    headYaw = -0.92;
+    // Regular surf stance: chest faces right (-X) so Left hip/shoulder are at nose (+Z) and Right at tail (-Z)
+    stanceYaw = -1.18;
+    hipY = 0.96;
+    spinePitch = 0.20;
+    headYaw = 0.96;
   } else if (mode === "kayak") {
     hipY = 0.28;
     hipZ = -0.08;
@@ -238,42 +266,90 @@ export function updateSportRiderPose(
     applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
       socketPointToActor(socket, group, -0.135, ry, rz, _sportContact), _sportPole.set(-0.18, 0.72, 0.55));
   } else if (mode === "skateboard") {
-    // Feet planted squarely on skateboard grip tape (deck top y=0.162 -> ankle y=0.252)
-    const pushKick = moving && rig.trickTimer <= 0 ? Math.max(0, Math.sin(rig.elapsed * 4.5)) * 0.04 : 0;
+    // Left foot stays planted on front grip tape, rotating smoothly from forward push angle to sideways carving angle
     applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
-      socketPointToActor(socket, group, 0, 0.252, 0.20, _sportContact), _sportPole.set(0.22, 0.55, 0.48));
+      socketPointToActor(socket, group, 0.01, 0.288, 0.19, _sportContact), _sportPole.set(0.18, 0.58, 0.55));
+    levelFootOnDeck(
+      socket,
+      group,
+      "Left",
+      -0.07 + (-0.14 - -0.07) * skateCruiseT,
+      0.21,
+      0.31 + (0.24 - 0.31) * skateCruiseT,
+    );
+    // Right foot: 1) planted flat on ground beside board when stopped, 2) rhythmic push-off cycle at low/mid speed,
+    // 3) steps smoothly onto rear grip tape when cruising fast or doing Ollie tricks!
+    const pushPhase = rig.elapsed * 4.8;
+    const pushSwingZ = -0.09 + Math.cos(pushPhase) * 0.25;
+    const pushLiftY = Math.max(0, Math.sin(pushPhase)) * 0.13;
+    const offX = -0.26 + 0.01 * skatePushT;
+    const offY = 0.128 + skatePushT * pushLiftY;
+    const offZ = -0.06 * (1 - skatePushT) + pushSwingZ * skatePushT;
+    const rFootX = offX + (0.01 - offX) * skateCruiseT;
+    const rFootY = offY + (0.288 - offY) * skateCruiseT;
+    const rFootZ = offZ + (-0.20 - offZ) * skateCruiseT;
     applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
-      socketPointToActor(socket, group, 0, 0.252 + pushKick, -0.20, _sportContact), _sportPole.set(-0.22, 0.55, 0.48));
-    // Outstretched skater balance arms swaying dynamically with carving roll
-    const sway = Math.sin(rig.elapsed * 3.4) * (0.04 + speedNorm * 0.05) + rig.roll * 0.28;
+      socketPointToActor(socket, group, rFootX, rFootY, rFootZ, _sportContact), _sportPole.set(-0.18, 0.56, 0.55));
+    const offToeX = offX - 0.03;
+    const offToeY = offY - 0.078;
+    const offToeZ = offZ + 0.13;
+    levelFootOnDeck(
+      socket,
+      group,
+      "Right",
+      offToeX + (-0.15 - offToeX) * skateCruiseT,
+      offToeY + (0.21 - offToeY) * skateCruiseT,
+      offToeZ + (-0.20 - offToeZ) * skateCruiseT,
+    );
+    // Relaxed bent-elbow balance arms: gentle counter-swing while pushing, carving balance when cruising
+    const sway = Math.sin(rig.elapsed * 3.4) * (0.03 + speedNorm * 0.045) + rig.roll * 0.22;
+    const pushArm = Math.cos(pushPhase) * 0.16 * skatePushT;
     applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-      socketPointToActor(socket, group, 0.32, 1.24 + sway, 0.44, _sportContact), _sportPole.set(0.42, 0.92, -0.12));
+      socketPointToActor(socket, group, -0.14 - 0.04 * skateCruiseT, 1.04 + 0.09 * skateCruiseT + sway, 0.28 + 0.06 * skateCruiseT + pushArm, _sportContact),
+      _sportPole.set(0.36, 0.90, -0.20));
     applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-      socketPointToActor(socket, group, -0.30, 1.20 - sway, -0.40, _sportContact), _sportPole.set(-0.42, 0.92, -0.12));
+      socketPointToActor(socket, group, -0.30 + 0.18 * skateCruiseT, 1.00 + 0.09 * skateCruiseT - sway, -0.12 - 0.20 * skateCruiseT - pushArm, _sportContact),
+      _sportPole.set(-0.36, 0.90, -0.20));
   } else if (mode === "roller_skates") {
-    // Feet locked directly inside the left (+0.095) and right (-0.095) striding inline skate boots!
+    // Feet locked cleanly inside the left (+0.095) and right (-0.095) inline boot ankle cuffs & leveled flat!
+    const leftAnkleZ = -0.015 + rig.strideZ;
+    const rightAnkleZ = -0.015 - rig.strideZ;
     applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
-      socketPointToActor(socket, group, 0.095, 0.20, 0.03 + rig.strideZ, _sportContact), _sportPole.set(0.16, 0.58, 0.58));
+      socketPointToActor(socket, group, 0.095, 0.215, leftAnkleZ, _sportContact), _sportPole.set(0.14, 0.58, 0.58));
     applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
-      socketPointToActor(socket, group, -0.095, 0.20, 0.03 - rig.strideZ, _sportContact), _sportPole.set(-0.16, 0.58, 0.58));
-    // Speed-skating opposite arm swing
-    const armSwing = rig.strideZ * 2.1;
+      socketPointToActor(socket, group, -0.095, 0.215, rightAnkleZ, _sportContact), _sportPole.set(-0.14, 0.58, 0.58));
+    levelFootOnDeck(socket, group, "Left", 0.095, 0.155, leftAnkleZ + 0.13);
+    levelFootOnDeck(socket, group, "Right", -0.095, 0.155, rightAnkleZ + 0.13);
+    // Fluid athletic inline-skating arm swing: relaxed at sides when idle, natural pendulum arc when gliding
+    const idleBob = Math.sin(rig.elapsed * 2.1) * 0.016;
+    const swing = rig.strideZ / 0.12; // -1..+1 smooth stride phase (0 when idle)
+    const swingMag = moving ? Math.min(1, 0.45 + speedNorm * 0.55) : 0;
+    const lPhase = -swing * swingMag; // Left arm swings opposite to left leg
+    const rPhase = swing * swingMag;  // Right arm swings opposite to right leg
+    const lx = 0.23 - Math.max(0, lPhase) * 0.07 + Math.max(0, -lPhase) * 0.05;
+    const ly = 0.89 + idleBob + Math.max(0, lPhase) * 0.15 - Math.max(0, -lPhase) * 0.04;
+    const lz = 0.05 + lPhase * 0.30;
+    const rx = -(0.23 - Math.max(0, rPhase) * 0.07 + Math.max(0, -rPhase) * 0.05);
+    const ry = 0.89 - idleBob + Math.max(0, rPhase) * 0.15 - Math.max(0, -rPhase) * 0.04;
+    const rz = 0.05 + rPhase * 0.30;
     applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-      socketPointToActor(socket, group, 0.34, 1.06 + Math.abs(armSwing) * 0.14, 0.22 - armSwing, _sportContact), _sportPole.set(0.48, 0.92, -0.25));
+      socketPointToActor(socket, group, lx, ly, lz, _sportContact), _sportPole.set(0.32, 0.84, -0.28));
     applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-      socketPointToActor(socket, group, -0.34, 1.06 + Math.abs(armSwing) * 0.14, 0.22 + armSwing, _sportContact), _sportPole.set(-0.48, 0.92, -0.25));
+      socketPointToActor(socket, group, rx, ry, rz, _sportContact), _sportPole.set(-0.32, 0.84, -0.28));
   } else if (mode === "surfing") {
-    // Wide sideways surf stance planted flat on the fiberglass deck (deck top y=0.155 -> ankle y=0.245)
+    // Wide sideways surf stance planted flat ON TOP of the fiberglass deck (deck top y=0.155 -> ankle y=0.280)
     applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
-      socketPointToActor(socket, group, 0, 0.245, 0.34, _sportContact), _sportPole.set(0.24, 0.50, 0.50));
+      socketPointToActor(socket, group, 0.01, 0.280, 0.34, _sportContact), _sportPole.set(0.20, 0.54, 0.55));
     applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
-      socketPointToActor(socket, group, 0, 0.245, -0.34, _sportContact), _sportPole.set(-0.24, 0.50, 0.50));
-    // Wide outstretched surfer balance arms
-    const waveSway = Math.sin(rig.elapsed * 3.0) * 0.06 + rig.roll * 0.35;
+      socketPointToActor(socket, group, 0.01, 0.280, -0.34, _sportContact), _sportPole.set(-0.20, 0.54, 0.55));
+    levelFootOnDeck(socket, group, "Left", -0.14, 0.205, 0.38);
+    levelFootOnDeck(socket, group, "Right", -0.15, 0.205, -0.34);
+    // Relaxed bent-elbow surfer balance arms on the chest (-X) side
+    const waveSway = Math.sin(rig.elapsed * 3.0) * 0.05 + rig.roll * 0.28;
     applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-      socketPointToActor(socket, group, 0.38, 1.18 + waveSway, 0.50, _sportContact), _sportPole.set(0.45, 0.85, -0.15));
+      socketPointToActor(socket, group, -0.22, 1.12 + waveSway, 0.42, _sportContact), _sportPole.set(0.38, 0.88, -0.20));
     applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-      socketPointToActor(socket, group, -0.36, 1.14 - waveSway, -0.46, _sportContact), _sportPole.set(-0.45, 0.85, -0.15));
+      socketPointToActor(socket, group, -0.14, 1.08 - waveSway, -0.38, _sportContact), _sportPole.set(-0.38, 0.88, -0.20));
   } else if (mode === "kayak") {
     // Legs braced forward inside the kayak hull
     applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
@@ -289,19 +365,30 @@ export function updateSportRiderPose(
         objectPointToActor(rig.paddle, group, -0.34, 0, 0, _sportContact), _sportPole.set(-0.48, 0.62, -0.05));
     }
   } else if (mode === "skiing") {
-    // Feet locked directly inside the left (+0.14) and right (-0.14) alpine ski boots clipped to the skis
+    // Feet locked cleanly inside the left (+0.14) and right (-0.14) alpine ski boots & leveled flat
     applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
-      socketPointToActor(socket, group, 0.14, 0.19, 0.01, _sportContact), _sportPole.set(0.18, 0.54, 0.60));
+      socketPointToActor(socket, group, 0.14, 0.20, -0.035, _sportContact), _sportPole.set(0.16, 0.54, 0.62));
     applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
-      socketPointToActor(socket, group, -0.14, 0.19, 0.01, _sportContact), _sportPole.set(-0.18, 0.54, 0.60));
-    // Both hands locked directly onto the left & right ski pole grips!
+      socketPointToActor(socket, group, -0.14, 0.20, -0.035, _sportContact), _sportPole.set(-0.16, 0.54, 0.62));
+    levelFootOnDeck(socket, group, "Left", 0.14, 0.125, 0.10);
+    levelFootOnDeck(socket, group, "Right", -0.14, 0.125, 0.10);
+    // Both hands locked onto the center of the orange ski pole grips with elbows tucked down along the ribs (no chicken-wing flare!)
     if (rig.skiPoles.length >= 2) {
       rig.skiPoles[0]!.updateWorldMatrix(true, false);
       rig.skiPoles[1]!.updateWorldMatrix(true, false);
       applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-        objectPointToActor(rig.skiPoles[0]!, group, 0, 0, 0, _sportContact), _sportPole.set(-0.46, 0.85, -0.16));
+        objectPointToActor(rig.skiPoles[0]!, group, 0, -0.025, 0, _sportContact), _sportPole.set(-0.22, 0.72, -0.08));
       applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-        objectPointToActor(rig.skiPoles[1]!, group, 0, 0, 0, _sportContact), _sportPole.set(0.46, 0.85, -0.16));
+        objectPointToActor(rig.skiPoles[1]!, group, 0, -0.025, 0, _sportContact), _sportPole.set(0.22, 0.72, -0.08));
+      for (const [side, poleObj] of [["Right", rig.skiPoles[0]!], ["Left", rig.skiPoles[1]!]] as const) {
+        const hand = mixamoBone(group, `${side}Hand`);
+        const knuckle = mixamoBone(group, `${side}HandMiddle1`);
+        if (hand && knuckle) {
+          _sportWorld.set(0, -0.06, 0.045);
+          poleObj.localToWorld(_sportWorld);
+          rotateBoneToward(group, hand, knuckle, _sportWorld);
+        }
+      }
     }
   }
 }

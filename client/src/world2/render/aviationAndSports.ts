@@ -1,5 +1,9 @@
+import { createFootballGoal, FOOTBALL_RADIUS, PORTABLE_GOAL } from "./footballGoal";
+import type { PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { applyCyclingLimbIK, mixamoBone } from "../gameplay/character";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import {
   createBobberAndHook,
@@ -377,6 +381,8 @@ export interface AviationSportUpdateResult {
   overridePlayerPos?: { x: number; y: number; z: number; yaw: number };
   droneCamPos?: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number };
   sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast";
+  /** Normalized 0..1 progress of the current active sports swing/shot/kick for phase-locked 2-bone IK. */
+  sportsActionT?: number;
   toast?: string;
   rewardMood?: number;
   rewardYuan?: number;
@@ -432,6 +438,13 @@ export function createAviationAndSportsSystem(
   scene: THREE.Scene,
   groundHeightAt: (x: number, z: number) => number,
   castBuildingRay?: (origin: THREE.Vector3, direction: THREE.Vector3, distance: number) => number | null,
+  castSurfaceObstacleRay?: (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    distance: number,
+    radius?: number,
+  ) => { toi: number; normal: { x: number; y: number; z: number } } | null,
+  physics?: PhysicsWorld,
 ): AviationAndSportsSystem {
   const root = new THREE.Group();
   root.name = "world2-aviation-and-sports";
@@ -1547,15 +1560,15 @@ export function createAviationAndSportsSystem(
   for (const rx of [-0.095, 0.095]) {
     const bootGrp = new THREE.Group();
     bootGrp.position.set(rx, 0, 0.03);
-    // Generous fitted hardshell inline boot enveloping the sneaker cleanly
-    const bootShell = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.19, 8, 14), skateBootMat);
+    // Generous fitted hardshell inline boot enveloping any hero sneaker cleanly (zero clipping)
+    const bootShell = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.21, 8, 14), skateBootMat);
     bootShell.rotation.x = Math.PI / 2;
-    bootShell.scale.set(1.02, 1.0, 0.96);
-    bootShell.position.set(0, 0.145, 0.02);
-    const ankleCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.18, 14), skateBootMat);
-    ankleCuff.position.set(0, 0.23, -0.055);
-    const buckle = new THREE.Mesh(new THREE.CylinderGeometry(0.074, 0.074, 0.034, 14), skateStrapMat);
-    buckle.position.set(0, 0.27, -0.055);
+    bootShell.scale.set(1.06, 1.0, 1.04);
+    bootShell.position.set(0, 0.155, 0.035);
+    const ankleCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.084, 0.19, 14), skateBootMat);
+    ankleCuff.position.set(0, 0.235, -0.045);
+    const buckle = new THREE.Mesh(new THREE.CylinderGeometry(0.086, 0.086, 0.034, 14), skateStrapMat);
+    buckle.position.set(0, 0.275, -0.045);
     const frame = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.042, 0.36), engineMetal);
     frame.position.set(0, 0.078, 0.01);
     bootGrp.add(bootShell, ankleCuff, buckle, frame);
@@ -1708,7 +1721,7 @@ export function createAviationAndSportsSystem(
   bNet.position.set(0, 2.82, -6.10);
   bPortableCourt.add(bCourt, bPaint, bThreeArc, bStanchionPad, bPole, bBoom, bBoard, bShooterSq, bRim, bNet);
 
-  const bBall = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 16), new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.52 }));
+  const bBall = new THREE.Mesh(new THREE.SphereGeometry(FOOTBALL_RADIUS, 18, 16), new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.52 }));
   bBall.position.set(0, 1.1, 2.0);
   // Real 3D humanoid opponent NPCs (lazy-loaded remy.glb — ZERO low-poly capsule pills!)
   const bDefender = new THREE.Group();
@@ -1776,35 +1789,146 @@ export function createAviationAndSportsSystem(
     }
   }
   const fBall = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 18, 16),
+    new THREE.SphereGeometry(FOOTBALL_RADIUS, 18, 16),
     new THREE.MeshStandardMaterial({ map: soccerBallTex, color: 0xffffff, roughness: 0.36 }),
   );
   fBall.position.set(0, 0.16, 2.0);
   const fDefender = new THREE.Group();
   fDefender.position.set(-2.2, 0, -3.4);
   fballGroup.add(fPortablePitch, keeper, fBall, fDefender);
-  const activeGoalLocal = new THREE.Vector3(0, 0, -8.4);
+
+  type SportsNpcRole = "bball_def" | "football_def" | "keeper" | "pingpong" | "badminton";
+  interface SportsNpcRig {
+    role: SportsNpcRole;
+    root: THREE.Group;
+    model: THREE.Group;
+    mixer: THREE.AnimationMixer;
+    idleAction?: THREE.AnimationAction;
+    walkAction?: THREE.AnimationAction;
+    activeClip: "idle" | "walk";
+    swingTimer: number;
+    jumpTimer: number;
+    diveTimer: number;
+    diveDir: number;
+    prevX: number;
+    prevZ: number;
+  }
+  const sportsNpcRigs = new Map<SportsNpcRole, SportsNpcRig>();
+  const _npcIkTarget = new THREE.Vector3();
+  const _npcIkPole = new THREE.Vector3();
+  const _playerHandWorld = new THREE.Vector3();
+
+  // Live realistic rally & shot state for the 4 ball sports
+  let rallyDir: "idle_serve" | "to_opponent" | "to_player" = "idle_serve";
+  let rallyHits = 0;
+  let rallyPower = false;
+  let rallyCurveSign = 1;
+  let lastPlayerYaw = Math.PI;
+  let lastPlayerMoveX = 0;
+  let sportsActionTimer = 0;
+  let sportsActionDuration = 0.55;
+  let pendingBallEventToast = "";
+  let pendingBallRewardYuan = 0;
+  let footballGoal = createFootballGoal(new THREE.Vector3(0, 0, -8.5), 0, PORTABLE_GOAL);
+  let portableGoalColliders: ReturnType<typeof footballGoal.addColliders> = [];
+  let shotHitTargetX = 0;
+  let shotIsOnTarget = false;
+  let keeperCaught = false;
+  let footballHold = 0;
+  const shotFrom = new THREE.Vector3();
+  const shotTo = new THREE.Vector3();
+  const keeperLocal = new THREE.Vector3();
+  const clearPortableGoal = () => {
+    if (physics) for (const collider of portableGoalColliders) physics.world.removeCollider(collider, true);
+    portableGoalColliders = [];
+  };
+  const footballAimX = (from: THREE.Vector3, yaw: number) => {
+    const start = footballGoal.toLocal(shotFrom.copy(from));
+    const next = footballGoal.toLocal(shotTo.copy(from).add(new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))));
+    const dz = next.z - start.z;
+    return start.z > 0 && dz < -0.001 ? start.x - (next.x - start.x) * start.z / dz : null;
+  };
+  const footballMouthLimit = () => footballGoal.halfWidth - footballGoal.postRadius - FOOTBALL_RADIUS;
+  const startFootballShot = (targetX: number | null, power: boolean) => {
+    ballFlightT = 0;
+    footballHold = 0;
+    shotIsOnTarget = false;
+    keeperCaught = false;
+    ballPowerShot = power;
+    shotHitTargetX = targetX ?? 0;
+    rallyCurveSign = shotHitTargetX < 0 ? 1 : -1;
+    ballStart.copy(fBall.position);
+    if (power) ballStart.y = 1.32;
+    if (targetX === null) {
+      ballEnd.copy(ballStart).add(new THREE.Vector3(Math.sin(lastPlayerYaw) * 9, 0, Math.cos(lastPlayerYaw) * 9));
+    } else {
+      const start = footballGoal.toLocal(shotFrom.copy(ballStart));
+      const depth = footballGoal.depth + 0.1;
+      const x = targetX + (targetX - start.x) * depth / Math.max(0.5, start.z);
+      ballEnd.copy(footballGoal.toWorld(shotTo.set(x, power ? 1.7 : 0.95, -depth)));
+      const keeperRig = sportsNpcRigs.get("keeper");
+      if (keeperRig) {
+        keeperRig.diveDir = targetX >= footballGoal.toLocal(keeperLocal.copy(keeper.position)).x ? -1 : 1;
+        keeperRig.diveTimer = 0.78;
+      }
+    }
+  };
+  // 3D Landing-Zone Ring (for Ping-Pong / Badminton receiving) & Ground Aim Arrow (for Football / Basketball alignment)
+  const rallyRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false });
+  const rallyTargetRing = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.28, 24), rallyRingMat);
+  rallyTargetRing.rotation.x = -Math.PI / 2;
+  rallyTargetRing.visible = false;
+  courtGroup.add(rallyTargetRing);
+  const aimArrowGroup = new THREE.Group();
+  const aimArrowMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false });
+  const aimShaft = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 1.8), aimArrowMat);
+  aimShaft.rotation.x = -Math.PI / 2;
+  aimShaft.position.set(0, 0.09, 1.15);
+  const aimTip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 3), aimArrowMat);
+  aimTip.rotation.x = Math.PI / 2;
+  aimTip.position.set(0, 0.09, 2.2);
+  aimArrowGroup.add(aimShaft, aimTip);
+  aimArrowGroup.visible = false;
+  courtGroup.add(aimArrowGroup);
 
   let sportsNpcLoaded = false;
   const ensureSportsHumanNpcs = () => {
     if (sportsNpcLoaded || typeof window === "undefined") return;
     sportsNpcLoaded = true;
-    void createGLTFLoader().loadAsync("./models/world/people/remy.glb").then(({ scene: base }) => {
+    const loader = createGLTFLoader();
+    void Promise.all([
+      loader.loadAsync("./models/characters/remy.glb"),
+      loader.loadAsync("./models/characters/anims/Standing_Idle.glb").catch(() => null),
+      loader.loadAsync("./models/characters/anims/Walking.glb").catch(() => null),
+    ]).then(([gltf, idleGltf, walkGltf]) => {
       if (disposed) return;
+      const base = gltf.scene;
+      // NEVER play remy.glb's own embedded `mixamo.com` clip (it bends the torso/head wildly!) —
+      // use the clean Mixamo Standing_Idle.glb & Walking.glb clips just like cityLaw.ts & npcs.ts!
+      const idleClip = idleGltf?.animations?.[0] ?? null;
+      const walkClip = walkGltf?.animations?.[0] ?? null;
       const box = new THREE.Box3().setFromObject(base);
       const h = Math.max(0.5, box.max.y - box.min.y);
       const normScale = 1.78 / h;
-      const attachHuman = (target: THREE.Group, jerseyHex: number) => {
-        const clone = base.clone(true);
+      const attachHuman = (
+        role: SportsNpcRole,
+        target: THREE.Group,
+        jerseyHex: number,
+        handProp?: THREE.Object3D,
+      ) => {
+        // Use SkeletonUtils.clone so every opponent gets an independent, fully-skinned animated skeleton!
+        const clone = cloneSkinned(base) as THREE.Group;
         clone.scale.setScalar(normScale);
         clone.position.y = -box.min.y * normScale;
         clone.traverse((n) => {
           if (!(n instanceof THREE.Mesh)) return;
+          n.castShadow = false;
+          n.receiveShadow = true;
           const mats = Array.isArray(n.material) ? n.material : [n.material];
           const next = mats.map((m) => {
             const c = m.clone() as THREE.MeshStandardMaterial;
             const mn = (c.name || n.name || "").toLowerCase();
-            if (mn.includes("top") || mn.includes("shirt") || mn.includes("torso") || mn.includes("body") || mn.includes("jacket")) {
+            if (mn.includes("top") || mn.includes("shirt") || mn.includes("torso") || mn.includes("jacket") || mn.includes("sweater")) {
               c.color?.setHex(jerseyHex);
             }
             return c;
@@ -1812,13 +1936,164 @@ export function createAviationAndSportsSystem(
           n.material = Array.isArray(n.material) ? next : next[0]!;
         });
         target.add(clone);
+        // Bind opponent paddle/racket directly onto their live RightHand bone (never floating in mid-air!)
+        if (handProp) {
+          const rightHand = mixamoBone(clone, "RightHand");
+          if (rightHand) {
+            rightHand.updateWorldMatrix(true, false);
+            const ws = new THREE.Vector3();
+            rightHand.getWorldScale(ws);
+            const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
+            handProp.removeFromParent();
+            handProp.position.set(0, 0.04 * inv, 0.02 * inv);
+            handProp.rotation.set(0.35, 0, 0);
+            handProp.scale.setScalar(inv);
+            rightHand.add(handProp);
+          }
+        }
+        const mixer = new THREE.AnimationMixer(clone);
+        let idleAction: THREE.AnimationAction | undefined;
+        let walkAction: THREE.AnimationAction | undefined;
+        if (idleClip) {
+          idleAction = mixer.clipAction(idleClip);
+          idleAction.play();
+        }
+        if (walkClip && walkClip !== idleClip) {
+          walkAction = mixer.clipAction(walkClip);
+          walkAction.setEffectiveWeight(0);
+          walkAction.play();
+        }
+        // Sample idle pose ONCE and ground the live skinned feet flush on top of the court/turf (y = 0.05)
+        // so Standing_Idle.glb's Hips track NEVER sinks the NPC knee-deep into the pitch!
+        mixer.update(0.02);
+        target.updateMatrixWorld(true);
+        const lToe = mixamoBone(clone, "LeftToeBase") ?? mixamoBone(clone, "LeftFoot");
+        const rToe = mixamoBone(clone, "RightToeBase") ?? mixamoBone(clone, "RightFoot");
+        if (lToe && rToe) {
+          const rootY = target.getWorldPosition(new THREE.Vector3()).y;
+          const minFootY = Math.min(
+            lToe.getWorldPosition(new THREE.Vector3()).y,
+            rToe.getWorldPosition(new THREE.Vector3()).y,
+          );
+          const soleThickness = mixamoBone(clone, "LeftToeBase") ? 0.045 : 0.11;
+          clone.position.y += (rootY + 0.05) - (minFootY - soleThickness);
+        } else {
+          clone.position.y += 0.58;
+        }
+        sportsNpcRigs.set(role, {
+          role,
+          root: target,
+          model: clone,
+          mixer,
+          idleAction,
+          walkAction,
+          activeClip: "idle",
+          swingTimer: 0,
+          jumpTimer: 0,
+          diveTimer: 0,
+          diveDir: 1,
+          prevX: target.position.x,
+          prevZ: target.position.z,
+        });
       };
-      attachHuman(bDefender, 0xdc2626);
-      attachHuman(fDefender, 0x2563eb);
-      attachHuman(keeper, 0xeab308);
-      attachHuman(ppOpponent, 0xe11d48);
-      attachHuman(badmOpponent, 0x10b981);
+      attachHuman("bball_def", bDefender, 0xdc2626);
+      attachHuman("football_def", fDefender, 0x2563eb);
+      attachHuman("keeper", keeper, 0xeab308);
+      attachHuman("pingpong", ppOpponent, 0xe11d48, oppPaddle);
+      attachHuman("badminton", badmOpponent, 0x10b981, oppRacket);
     }).catch(() => {});
+  };
+
+  const updateSportsNpcRig = (role: SportsNpcRole, dt: number) => {
+    const rig = sportsNpcRigs.get(role);
+    if (!rig) return;
+    const speed = dt > 1e-4 ? Math.hypot(rig.root.position.x - rig.prevX, rig.root.position.z - rig.prevZ) / dt : 0;
+    rig.prevX = rig.root.position.x;
+    rig.prevZ = rig.root.position.z;
+    const wantWalk = speed > 0.35 && rig.diveTimer <= 0 && rig.jumpTimer <= 0;
+    if (rig.walkAction && rig.idleAction) {
+      if (wantWalk && rig.activeClip !== "walk") {
+        rig.activeClip = "walk";
+        rig.walkAction.setEffectiveWeight(1);
+        rig.walkAction.reset().crossFadeFrom(rig.idleAction, 0.16, false).play();
+      } else if (!wantWalk && rig.activeClip !== "idle") {
+        rig.activeClip = "idle";
+        rig.idleAction.setEffectiveWeight(1);
+        rig.idleAction.reset().crossFadeFrom(rig.walkAction, 0.18, false).play();
+      }
+      if (wantWalk) rig.walkAction.timeScale = THREE.MathUtils.clamp(speed / 2.2, 0.7, 1.8);
+    }
+    rig.mixer.update(dt);
+
+    // Procedural real-sport skeletal overlays on top of live remy.glb animation
+    // Use `rig.root` (meter scale = 1.0) for 2-bone IK targets, and absolute `=` on spine (never `+=`!)
+    const { root: npcRoot, model } = rig;
+    const spine = mixamoBone(npcRoot, "Spine");
+    if (rig.jumpTimer > 0) rig.jumpTimer = Math.max(0, rig.jumpTimer - dt);
+    if (rig.swingTimer > 0) rig.swingTimer = Math.max(0, rig.swingTimer - dt);
+    if (rig.diveTimer > 0) rig.diveTimer = Math.max(0, rig.diveTimer - dt);
+
+    if (role === "bball_def") {
+      // Defensive crouch + arms up; leaps high with both hands raised to contest jump shots!
+      const jumpP = rig.jumpTimer > 0 ? Math.sin((1 - rig.jumpTimer / 0.65) * Math.PI) : 0;
+      npcRoot.position.y = jumpP * 0.68;
+      if (spine) { spine.rotation.x = 0.16 - jumpP * 0.16; spine.rotation.y = 0; }
+      const handY = 1.28 + jumpP * 0.78;
+      applyCyclingLimbIK(npcRoot, "Left", "Arm", "ForeArm", "Hand", 1, _npcIkTarget.set(0.32, handY, 0.34), _npcIkPole.set(0.45, 0.95, 0.05));
+      applyCyclingLimbIK(npcRoot, "Right", "Arm", "ForeArm", "Hand", -1, _npcIkTarget.set(-0.32, handY, 0.34), _npcIkPole.set(-0.45, 0.95, 0.05));
+    } else if (role === "keeper") {
+      // Goalkeeper ready crouch -> full horizontal diving save!
+      if (rig.diveTimer > 0) {
+        const dp = Math.sin((1 - rig.diveTimer / 0.78) * Math.PI);
+        model.rotation.z = rig.diveDir * dp * 1.18;
+        npcRoot.position.y = dp * 0.42;
+        if (spine) { spine.rotation.x = 0.08; spine.rotation.y = 0; }
+        applyCyclingLimbIK(npcRoot, "Left", "Arm", "ForeArm", "Hand", 1, _npcIkTarget.set(0.16, 1.98, 0.24), _npcIkPole.set(0.38, 1.4, 0.1));
+        applyCyclingLimbIK(npcRoot, "Right", "Arm", "ForeArm", "Hand", -1, _npcIkTarget.set(-0.16, 1.98, 0.24), _npcIkPole.set(-0.38, 1.4, 0.1));
+      } else {
+        model.rotation.z *= Math.exp(-8 * dt);
+        npcRoot.position.y = 0;
+        if (spine) { spine.rotation.x = 0.22; spine.rotation.y = 0; }
+        applyCyclingLimbIK(npcRoot, "Left", "Arm", "ForeArm", "Hand", 1, _npcIkTarget.set(0.38, 1.02, 0.36), _npcIkPole.set(0.48, 0.85, -0.05));
+        applyCyclingLimbIK(npcRoot, "Right", "Arm", "ForeArm", "Hand", -1, _npcIkTarget.set(-0.38, 1.02, 0.36), _npcIkPole.set(-0.48, 0.85, -0.05));
+      }
+    } else if (role === "pingpong") {
+      const st = rig.swingTimer > 0 ? 1 - rig.swingTimer / 0.42 : 0;
+      const whip = st > 0 ? Math.sin(st * Math.PI) : 0;
+      if (spine) {
+        spine.rotation.x = 0.18;
+        spine.rotation.y = st > 0 ? (st - 0.4) * 0.72 : 0;
+      }
+      applyCyclingLimbIK(
+        npcRoot,
+        "Right",
+        "Arm",
+        "ForeArm",
+        "Hand",
+        -1,
+        _npcIkTarget.set(-0.28 + whip * 0.38, 0.98 + whip * 0.24, 0.32 + whip * 0.20),
+        _npcIkPole.set(-0.42, 0.86, -0.14),
+      );
+      applyCyclingLimbIK(npcRoot, "Left", "Arm", "ForeArm", "Hand", 1, _npcIkTarget.set(0.28, 0.98, 0.26), _npcIkPole.set(0.38, 0.86, -0.12));
+    } else if (role === "badminton") {
+      const st = rig.swingTimer > 0 ? 1 - rig.swingTimer / 0.48 : 0;
+      const whip = st > 0 ? Math.sin(st * Math.PI) : 0;
+      if (spine) {
+        spine.rotation.x = 0.10;
+        spine.rotation.y = st > 0 ? (st - 0.38) * 0.75 : 0;
+      }
+      applyCyclingLimbIK(
+        npcRoot,
+        "Right",
+        "Arm",
+        "ForeArm",
+        "Hand",
+        -1,
+        _npcIkTarget.set(-0.26 + whip * 0.34, 1.20 + (st < 0.45 ? whip * 0.74 : (1 - st) * 0.28), 0.34 + whip * 0.16),
+        _npcIkPole.set(-0.42, 1.15, -0.14),
+      );
+      applyCyclingLimbIK(npcRoot, "Left", "Arm", "ForeArm", "Hand", 1, _npcIkTarget.set(0.30, 1.12, 0.26), _npcIkPole.set(0.42, 0.95, -0.12));
+    }
   };
 
   // Authentic ITTF competition ping-pong table standing directly on real ground (NO fake red floor slab!)
@@ -1871,11 +2146,22 @@ export function createAviationAndSportsSystem(
   ppNetTape.position.set(0, 0.94, 0);
   const ppBall = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
   ppBall.position.set(0, 0.98, 0.5);
-  // Real 3D humanoid opponent (remy.glb) holding a red paddle on the far side of the table!
+  // Real 3D humanoid opponent (remy.glb) holding a red paddle bound to RightHand bone!
   const ppOpponent = new THREE.Group();
   ppOpponent.position.set(0, 0, -1.95);
-  const oppPaddle = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.014, 16), new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.45 }));
-  oppPaddle.rotation.x = Math.PI / 2;
+  const oppPaddle = new THREE.Group();
+  const oppPaddleHandle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.014, 0.016, 0.11, 10),
+    new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.6 }),
+  );
+  oppPaddleHandle.position.y = 0.05;
+  const oppPaddleBlade = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.085, 0.085, 0.014, 16),
+    new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.45 }),
+  );
+  oppPaddleBlade.rotation.x = Math.PI / 2;
+  oppPaddleBlade.position.y = 0.17;
+  oppPaddle.add(oppPaddleHandle, oppPaddleBlade);
   oppPaddle.position.set(-0.34, 1.05, 0.36);
   ppOpponent.add(oppPaddle);
   ppGroup.add(ppTop, ppCenterLine, ppNet, ppNetTape, ppBall, ppOpponent);
@@ -1925,56 +2211,112 @@ export function createAviationAndSportsSystem(
   // ---------------------------------------------------------------------------
   // 7. 🏕️ Grounded Real-World Outdoor Props (ZERO fake floor slabs, ZERO fake NPCs!)
   // ---------------------------------------------------------------------------
-  // 7a. Glamping Canvas Dome Tent + Natural Stone Campfire Ring (directly on real grass!)
+  // 7a. Glamping Canvas Dome Tent + Timber Camp Furniture + Stone BBQ Campfire (HD PBR)
   const campGroup = new THREE.Group();
   campGroup.visible = false;
   courtGroup.add(campGroup);
-  // Real curved glamping dome tent with fiberglass arch poles & warm interior glow
+  const canvasMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.78, side: THREE.DoubleSide });
+  const tentTrimMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.72 });
   const tentDome = new THREE.Mesh(
-    new THREE.SphereGeometry(2.1, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
-    new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.78, side: THREE.DoubleSide }),
+    new THREE.SphereGeometry(2.2, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    canvasMat,
   );
-  tentDome.scale.set(1.15, 0.92, 1.35);
+  tentDome.scale.set(1.15, 0.94, 1.35);
   tentDome.position.set(-3.4, 0.02, -2.6);
+  // External crossed fiberglass tent ribs & brass lantern hanging at entrance
+  const tentRibMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.45, roughness: 0.35 });
+  for (const ry of [0.35, -0.35]) {
+    const rib = new THREE.Mesh(new THREE.TorusGeometry(2.22, 0.028, 8, 28, Math.PI), tentRibMat);
+    rib.scale.set(1.15, 0.94, 1.35);
+    rib.rotation.y = ry;
+    rib.position.set(-3.4, 0.04, -2.6);
+    campGroup.add(rib);
+  }
   const tentDoor = new THREE.Mesh(
-    new THREE.CircleGeometry(0.85, 16, 0, Math.PI),
+    new THREE.CircleGeometry(0.88, 20, 0, Math.PI),
     new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }),
   );
-  tentDoor.position.set(-3.4, 0.05, 0.16);
-  // Natural stone ring + crossed firewood logs + warm campfire flame
+  tentDoor.position.set(-3.4, 0.05, 0.28);
+  const tentLantern = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.08, 0.09, 0.22, 12),
+    new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xf59e0b, emissiveIntensity: 1.4, roughness: 0.2 }),
+  );
+  tentLantern.position.set(-3.4, 1.55, 0.36);
+  // Folding wooden camp table & 2 camp chairs beside the fire
+  const campWoodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.68 });
+  const campTableTop = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.05, 0.68), campWoodMat);
+  campTableTop.position.set(2.2, 0.56, -1.6);
+  const campTableLegL = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.56, 8), tentRibMat);
+  campTableLegL.position.set(1.75, 0.28, -1.6);
+  const campTableLegR = campTableLegL.clone();
+  campTableLegR.position.x = 2.65;
+  campGroup.add(tentLantern, campTableTop, campTableLegL, campTableLegR);
+  for (const cx of [-1.85, 1.85]) {
+    const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.05, 0.52), tentTrimMat);
+    chairSeat.position.set(cx, 0.42, 0.15);
+    const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.52, 0.05), tentTrimMat);
+    chairBack.position.set(cx, 0.68, 0.38);
+    chairBack.rotation.x = -0.18;
+    campGroup.add(chairSeat, chairBack);
+  }
+  // Natural stone ring + glowing charcoal ember bed + BBQ grill grate + crossed logs + flame
   const stoneRingMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.92 });
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2;
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 1), stoneRingMat);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19, 1), stoneRingMat);
     rock.scale.set(1.2, 0.65, 1.0);
-    rock.position.set(Math.cos(a) * 0.72, 0.10, -1.6 + Math.sin(a) * 0.72);
+    rock.position.set(Math.cos(a) * 0.76, 0.10, -1.6 + Math.sin(a) * 0.76);
     campGroup.add(rock);
   }
+  const emberBed = new THREE.Mesh(
+    new THREE.CircleGeometry(0.62, 18),
+    new THREE.MeshStandardMaterial({ color: 0x7c2d12, emissive: 0xea580c, emissiveIntensity: 0.95, roughness: 0.85 }),
+  );
+  emberBed.rotation.x = -Math.PI / 2;
+  emberBed.position.set(0, 0.04, -1.6);
+  const grillRing = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.018, 8, 24), engineMetal);
+  grillRing.rotation.x = Math.PI / 2;
+  grillRing.position.set(0, 0.42, -1.6);
+  campGroup.add(emberBed, grillRing);
   const logMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.92 });
-  for (let i = 0; i < 4; i++) {
-    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.85, 8), logMat);
+  for (let i = 0; i < 5; i++) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.88, 10), logMat);
     log.rotation.z = Math.PI / 2.3;
-    log.rotation.y = (i / 4) * Math.PI;
+    log.rotation.y = (i / 5) * Math.PI;
     log.position.set(0, 0.18, -1.6);
     campGroup.add(log);
   }
-  const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.38, 1.05, 12), new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.86 }));
+  const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.36, 1.02, 16), new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.84 }));
   flameOuter.position.set(0, 0.62, -1.6);
-  const flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.68, 10), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+  const flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.68, 14), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
   flameInner.position.set(0, 0.48, -1.6);
-  const campLight = new THREE.PointLight(0xfb923c, 2.8, 18);
+  const campLight = new THREE.PointLight(0xfb923c, 3.0, 20);
   campLight.position.set(0, 1.4, -1.6);
   campGroup.add(tentDome, tentDoor, flameOuter, flameInner, campLight);
 
-  // 7b. Real Shoreline Fishing Gear (cooler fish box 鱼箱, landing net 抄网, bobber+hook 浮漂鱼钩, taut line 鱼线 & circling 3D fish!)
+  // 7b. Real Shoreline Wooden Pier + Fishing Gear (cooler box, landing net, bobber+hook, taut line & HD Koi fish)
   const fishGroup = new THREE.Group();
   fishGroup.visible = false;
   courtGroup.add(fishGroup);
+  const pierWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.82 });
+  const pierPostMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.88 });
+  for (let i = 0; i < 9; i++) {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.08, 0.28), pierWoodMat);
+    plank.position.set(0, 0.04, 2.5 - i * 0.34);
+    fishGroup.add(plank);
+  }
+  for (const px of [-1.45, 1.45]) {
+    for (const pz of [-0.15, 2.35]) {
+      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.10, 0.62, 12), pierPostMat);
+      bollard.position.set(px, 0.31, pz);
+      fishGroup.add(bollard);
+    }
+  }
   const fishCooler = createFishingCoolerBox();
-  fishCooler.position.set(0.95, 0.0, 1.55);
+  fishCooler.position.set(0.95, 0.08, 1.55);
   fishCooler.rotation.y = -0.35;
   const fishNet = createLandingNet();
-  fishNet.position.set(-0.98, 0.0, 1.45);
+  fishNet.position.set(-0.98, 0.08, 1.45);
   fishNet.rotation.set(0.24, 0.42, 0.16);
   const bobber = createBobberAndHook();
   bobber.position.set(0, 0.12, -3.2);
@@ -1993,26 +2335,42 @@ export function createAviationAndSportsSystem(
   }
   fishGroup.add(fishCooler, fishNet, bobber, wildFishingLine.line, wildFish);
 
-  // 7c. Real Mountain Trail Marker Signpost (NO floating staircase or floating cone roof!)
+  // 7c. Real Wutong Mountain Carved Granite Trail Steps + Timber Trailhead Arch
   const hikeGroup = new THREE.Group();
   hikeGroup.visible = false;
   courtGroup.add(hikeGroup);
-  const trailPost = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 2.1, 10), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }));
-  trailPost.position.set(1.8, 1.05, -2.2);
-  const trailSign = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.22, 0.05), new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.6 }));
-  trailSign.position.set(2.15, 1.78, -2.2);
+  const graniteMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.86 });
+  for (let s = 0; s < 8; s++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 0.65), graniteMat);
+    step.position.set(0, 0.08 + s * 0.11, -1.2 - s * 0.72);
+    hikeGroup.add(step);
+  }
+  const trailWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.82 });
+  for (const sx of [-1.45, 1.45]) {
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 2.65, 12), trailWoodMat);
+    pillar.position.set(sx, 1.32, -1.1);
+    hikeGroup.add(pillar);
+  }
+  const archBeam = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.24, 0.20), trailWoodMat);
+  archBeam.position.set(0, 2.55, -1.1);
+  const trailSign = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.34, 0.08), new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.55 }));
+  trailSign.position.set(0, 2.55, -0.98);
   const sunHalo = new THREE.Object3D();
-  hikeGroup.add(trailPost, trailSign, sunHalo);
+  hikeGroup.add(archBeam, trailSign, sunHalo);
 
-  // 7d. Real Greenway Stainless Milestone Post (NO fake brown road box or giant purple arch!)
+  // 7d. Real Greenway Stainless Milestone Pillar + Timber Rest Bench
   const expGroup = new THREE.Group();
   expGroup.visible = false;
   courtGroup.add(expGroup);
-  const milePillar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.55, 14), engineMetal);
+  const milePillar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.55, 16), engineMetal);
   milePillar.position.set(1.9, 0.78, -2.5);
-  const mileCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.16, 14), new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669, emissiveIntensity: 0.35 }));
+  const mileCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.16, 16), new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669, emissiveIntensity: 0.4 }));
   mileCap.position.set(1.9, 1.62, -2.5);
-  expGroup.add(milePillar, mileCap);
+  const benchSeat = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.08, 0.48), trailWoodMat);
+  benchSeat.position.set(-2.2, 0.46, -2.2);
+  const benchBack = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.42, 0.06), trailWoodMat);
+  benchBack.position.set(-2.2, 0.72, -2.44);
+  expGroup.add(milePillar, mileCap, benchSeat, benchBack);
 
   // 7e. Real Outdoor Archery Range (Olympic straw bullseye targets on wooden tripods — NO fake meadow box or box animals!)
   const huntGroup = new THREE.Group();
@@ -2565,7 +2923,7 @@ export function createAviationAndSportsSystem(
   kayakBackrest.position.set(0, 0.44, -0.18);
   // Double-bladed carbon kayak paddle with drip rings & sculpted asymmetric spoon blades
   const kayakPaddle = new THREE.Group();
-  kayakPaddle.position.set(0, 0.78, 0.34);
+  kayakPaddle.position.set(0, 0.56, 0.34);
   const paddleShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 2.18, 12), engineMetal);
   paddleShaft.rotation.z = Math.PI / 2;
   const bladeColorMat = new THREE.MeshPhysicalMaterial({ color: 0xf97316, roughness: 0.2, metalness: 0.08, clearcoat: 0.85 });
@@ -2660,50 +3018,83 @@ export function createAviationAndSportsSystem(
   const bikeWheelR = makeRoadWheel(-0.74);
   bikeGroup.add(saddle, bikeCrankGroup, bikeBar, bikeWheelF, bikeWheelR, bikeSeatSocket);
 
-  // 8e. 🎸 Beach Bonfire Music Festival Stage (Neon Equalizer Bars + Glowstick Crowd)
+  // 8e. 🎸 Beach Bonfire Music Festival Stage (Metallic Truss Rig + Spotlights + PA Speakers + Live Crowd)
   const concertGroup = new THREE.Group();
   concertGroup.visible = false;
   courtGroup.add(concertGroup);
-  const stageDeck = new THREE.Mesh(new THREE.BoxGeometry(12, 0.12, 8), new THREE.MeshStandardMaterial({ color: 0x1e1b4b, roughness: 0.4 }));
-  stageDeck.position.set(0, 0.06, -3.5);
-  const stageArch = new THREE.Mesh(
-    new THREE.TorusGeometry(5.6, 0.24, 10, 28, Math.PI),
-    new THREE.MeshBasicMaterial({ color: 0xec4899 }),
+  const stageDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(11.6, 0.45, 6.8),
+    new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.45, metalness: 0.25 }),
   );
-  stageArch.position.set(0, 0.12, -5.8);
+  stageDeck.position.set(0, 0.225, -4.6);
+  const trussMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.78, roughness: 0.26 });
+  for (const tx of [-5.4, 5.4]) {
+    for (const tz of [-1.5, -7.6]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 5.4, 10), trussMat);
+      col.position.set(tx, 2.7, tz);
+      concertGroup.add(col);
+    }
+    // Dual PA line-array speaker towers flanking stage
+    const paBox = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.4, 0.75), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6 }));
+    paBox.position.set(tx * 0.92, 1.65, -2.2);
+    concertGroup.add(paBox);
+  }
+  const topTruss = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.26, 0.26), trussMat);
+  topTruss.position.set(0, 5.2, -1.6);
+  const backTruss = topTruss.clone();
+  backTruss.position.z = -7.5;
+  const stageArch = new THREE.Mesh(
+    new THREE.TorusGeometry(5.2, 0.16, 12, 32, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0xec4899, emissive: 0xec4899, emissiveIntensity: 0.95, roughness: 0.2 }),
+  );
+  stageArch.position.set(0, 0.45, -7.2);
+  const stageSpotMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false });
+  const stageSpots: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const beam = new THREE.Mesh(new THREE.ConeGeometry(1.5, 5.4, 14, 1, true), stageSpotMat);
+    beam.position.set(-3.3 + i * 2.2, 2.6, -2.2);
+    beam.rotation.x = 0.24;
+    concertGroup.add(beam);
+    stageSpots.push(beam);
+  }
   const eqBars: THREE.Mesh[] = [];
   const eqColors = [0xec4899, 0xa855f7, 0x38bdf8, 0xfacc15, 0x22c55e];
   for (let i = 0; i < 5; i++) {
     const bar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.75, 2.0, 0.35),
-      new THREE.MeshBasicMaterial({ color: eqColors[i]! }),
+      new THREE.BoxGeometry(0.75, 2.0, 0.22),
+      new THREE.MeshStandardMaterial({ color: eqColors[i]!, emissive: eqColors[i]!, emissiveIntensity: 0.85, roughness: 0.25 }),
     );
-    bar.position.set((i - 2) * 1.4, 1.2, -5.8);
+    bar.position.set((i - 2) * 1.4, 1.45, -7.2);
     concertGroup.add(bar);
     eqBars.push(bar);
   }
-  concertGroup.add(stageDeck, stageArch);
+  concertGroup.add(stageDeck, topTruss, backTruss, stageArch);
 
-  // 8f. 🤿 Dapeng Coral Reef Scuba Diving (Real Underwater Sea Turtle — NO fake turquoise floor slab!)
+  // 8f. 🤿 Dapeng Coral Reef Scuba Diving (Articulated Sea Turtle + Branching Corals + Swaying Kelp + Caustics)
   const scubaGroup = new THREE.Group();
   scubaGroup.visible = false;
   courtGroup.add(scubaGroup);
   const seaTurtle = new THREE.Group();
-  const turtleShell = new THREE.Mesh(new THREE.SphereGeometry(0.76, 18, 12), new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.42 }));
+  const turtleShell = new THREE.Mesh(
+    new THREE.SphereGeometry(0.76, 24, 16),
+    new THREE.MeshPhysicalMaterial({ color: 0x15803d, roughness: 0.28, clearcoat: 0.65 }),
+  );
   turtleShell.scale.set(1.08, 0.38, 1.32);
-  const turtleRim = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.06, 8, 24), new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.55 }));
+  const turtleRim = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.06, 10, 28), new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.45 }));
   turtleRim.rotation.x = Math.PI / 2;
   turtleRim.scale.set(1.06, 1.28, 1);
-  const turtleSkinMat = new THREE.MeshStandardMaterial({ color: 0x4ade80, roughness: 0.55 });
-  const turtleHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), turtleSkinMat);
+  const turtleSkinMat = new THREE.MeshPhysicalMaterial({ color: 0x4ade80, roughness: 0.42, clearcoat: 0.35 });
+  const turtleHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), turtleSkinMat);
   turtleHead.scale.set(0.85, 0.72, 1.15);
   turtleHead.position.set(0, -0.02, 1.14);
+  const turtleFrontFlippers: THREE.Mesh[] = [];
   for (const side of [-1, 1] as const) {
-    const frontFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 8), turtleSkinMat);
+    const frontFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 10), turtleSkinMat);
     frontFlipper.scale.set(1.55, 0.16, 0.52);
     frontFlipper.position.set(side * 1.05, -0.06, 0.35);
     frontFlipper.rotation.y = side * -0.38;
-    const rearFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), turtleSkinMat);
+    turtleFrontFlippers.push(frontFlipper);
+    const rearFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 8), turtleSkinMat);
     rearFlipper.scale.set(1.15, 0.14, 0.65);
     rearFlipper.position.set(side * 0.56, -0.08, -0.92);
     rearFlipper.rotation.y = side * 0.45;
@@ -2712,6 +3103,155 @@ export function createAviationAndSportsSystem(
   seaTurtle.add(turtleShell, turtleRim, turtleHead);
   seaTurtle.position.set(0, 1.8, -3.5);
   scubaGroup.add(seaTurtle);
+  // Vibrant branching coral reef clusters & swaying kelp fronds on seabed
+  const coralColors = [0xf43f5e, 0xf97316, 0xa855f7, 0x06b6d4, 0xec4899, 0xfacc15];
+  for (let c = 0; c < 6; c++) {
+    const ang = (c / 6) * Math.PI * 2 + 0.4;
+    const rad = 2.6 + (c % 2) * 1.4;
+    const coralMat = new THREE.MeshStandardMaterial({ color: coralColors[c]!, roughness: 0.62 });
+    const coral = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42 + (c % 3) * 0.14, 1), coralMat);
+    coral.scale.set(1.2, 0.75 + (c % 2) * 0.5, 1.1);
+    coral.position.set(Math.cos(ang) * rad, 0.26, -2.2 + Math.sin(ang) * rad);
+    scubaGroup.add(coral);
+  }
+  const kelpFronds: THREE.Mesh[] = [];
+  const kelpMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.55, side: THREE.DoubleSide });
+  for (let k = 0; k < 8; k++) {
+    const ka = (k / 8) * Math.PI * 2;
+    const kr = 3.2 + (k % 3) * 0.9;
+    const kelp = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.07, 1.9 + (k % 3) * 0.5, 6), kelpMat);
+    kelp.position.set(Math.cos(ka) * kr, 0.95, -2.2 + Math.sin(ka) * kr);
+    scubaGroup.add(kelp);
+    kelpFronds.push(kelp);
+  }
+
+  // Lazy-loaded HD GLB outdoor scenery, wildlife & cheering concert crowd (browser-only, zero startup cost)
+  const outdoorLoaded = new Set<string>();
+  const outdoorMixers: THREE.AnimationMixer[] = [];
+  const ensureOutdoorHdAssets = (kind: string) => {
+    if (typeof window === "undefined" || outdoorLoaded.has(kind)) return;
+    outdoorLoaded.add(kind);
+    const loader = createGLTFLoader();
+    const placeGlb = (
+      url: string,
+      parent: THREE.Group,
+      placements: Array<{ x: number; y: number; z: number; h: number; ry?: number; animate?: boolean }>,
+    ) => {
+      void loader.loadAsync(url).then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.2, box.max.y - box.min.y);
+        for (const p of placements) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          const sc = p.h / rawH;
+          clone.scale.setScalar(sc);
+          clone.position.set(p.x, p.y - box.min.y * sc, p.z);
+          if (p.ry !== undefined) clone.rotation.y = p.ry;
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) {
+              n.castShadow = false;
+              n.receiveShadow = true;
+            }
+          });
+          parent.add(clone);
+          if (p.animate && gltf.animations && gltf.animations.length > 0) {
+            const mx = new THREE.AnimationMixer(clone);
+            mx.clipAction(gltf.animations[0]!).play();
+            outdoorMixers.push(mx);
+          }
+        }
+      }).catch(() => {});
+    };
+
+    if (kind === "camping") {
+      placeGlb("./models/world/vegetation/old_olive_tree.glb", campGroup, [
+        { x: -6.2, y: 0, z: -4.8, h: 5.4, ry: 0.4 },
+        { x: 5.8, y: 0, z: -4.2, h: 4.8, ry: 2.1 },
+      ]);
+      placeGlb("./models/world/vegetation/roadside-shrub.glb", campGroup, [
+        { x: -5.2, y: 0, z: 0.5, h: 1.0, ry: 0.8 },
+        { x: 4.5, y: 0, z: -0.4, h: 0.9, ry: 1.9 },
+      ]);
+    } else if (kind === "wild_fishing") {
+      placeGlb("./models/world/animals/Koi.glb", fishGroup, [
+        { x: -0.9, y: -0.08, z: -3.2, h: 0.28, ry: 0.8, animate: true },
+        { x: 0.8, y: -0.10, z: -3.9, h: 0.32, ry: -1.2, animate: true },
+      ]);
+      placeGlb("./models/world/animals/Duck.glb", fishGroup, [
+        { x: -2.4, y: 0.02, z: -3.4, h: 0.45, ry: 0.9, animate: true },
+      ]);
+    } else if (kind === "wild_hiking" || kind === "expedition") {
+      const grp = kind === "wild_hiking" ? hikeGroup : expGroup;
+      placeGlb("./models/world/vegetation/old_olive_tree.glb", grp, [
+        { x: -4.2, y: 0, z: -3.8, h: 5.2, ry: 0.7 },
+        { x: 4.4, y: 0, z: -5.2, h: 5.6, ry: 2.4 },
+      ]);
+      placeGlb("./models/world/vegetation/roadside-shrub.glb", grp, [
+        { x: -2.8, y: 0, z: -1.8, h: 0.95, ry: 0.3 },
+        { x: 2.9, y: 0, z: -3.0, h: 1.05, ry: 1.7 },
+      ]);
+    } else if (kind === "hunting") {
+      placeGlb("./models/world/animals/Deer.glb", huntGroup, [
+        { x: -4.8, y: 0, z: -9.5, h: 1.55, ry: 0.65, animate: true },
+      ]);
+      placeGlb("./models/world/animals/Stag.glb", huntGroup, [
+        { x: 4.9, y: 0, z: -11.5, h: 1.85, ry: -0.8, animate: true },
+      ]);
+      placeGlb("./models/world/vegetation/gba-banyan.glb", huntGroup, [
+        { x: -7.5, y: 0, z: -8.5, h: 7.2, ry: 0.5 },
+        { x: 7.8, y: 0, z: -9.8, h: 6.8, ry: 2.2 },
+      ]);
+    } else if (kind === "beach_concert") {
+      // Load 4 real cheering remy.glb festival fans facing the stage
+      void Promise.all([
+        loader.loadAsync("./models/characters/remy.glb"),
+        loader.loadAsync("./models/characters/anims/Cheering.glb").catch(() => null),
+        loader.loadAsync("./models/characters/anims/Clapping.glb").catch(() => null),
+      ]).then(([gltf, cheerGltf, clapGltf]) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const sc = 1.74 / Math.max(0.5, box.max.y - box.min.y);
+        const clips = [cheerGltf?.animations?.[0], clapGltf?.animations?.[0]].filter(Boolean) as THREE.AnimationClip[];
+        const fanSpots = [
+          { x: -3.2, z: 2.4, col: 0xec4899 },
+          { x: -1.6, z: 3.6, col: 0x38bdf8 },
+          { x: 1.8, z: 3.4, col: 0xfacc15 },
+          { x: 3.4, z: 2.2, col: 0xa855f7 },
+        ];
+        for (let i = 0; i < fanSpots.length; i++) {
+          const fs = fanSpots[i]!;
+          const fan = cloneSkinned(gltf.scene) as THREE.Group;
+          fan.scale.setScalar(sc);
+          fan.position.set(fs.x, -box.min.y * sc, fs.z);
+          fan.rotation.y = Math.PI + (fs.x > 0 ? -0.25 : 0.25);
+          fan.traverse((n) => {
+            if (!(n instanceof THREE.Mesh)) return;
+            n.castShadow = false;
+            const mats = Array.isArray(n.material) ? n.material : [n.material];
+            n.material = mats.map((m) => {
+              const c = m.clone() as THREE.MeshStandardMaterial;
+              if ((c.name || n.name || "").toLowerCase().includes("top")) c.color?.setHex(fs.col);
+              return c;
+            });
+          });
+          concertGroup.add(fan);
+          if (clips.length > 0) {
+            const mx = new THREE.AnimationMixer(fan);
+            const act = mx.clipAction(clips[i % clips.length]!);
+            act.time = i * 0.4;
+            act.play();
+            outdoorMixers.push(mx);
+          }
+        }
+      }).catch(() => {});
+    } else if (kind === "scuba_diving") {
+      placeGlb("./models/world/animals/Koi.glb", scubaGroup, [
+        { x: -2.2, y: 1.3, z: -2.8, h: 0.32, ry: 0.4, animate: true },
+        { x: 2.4, y: 1.6, z: -3.4, h: 0.28, ry: -0.7, animate: true },
+        { x: 0.5, y: 0.9, z: -1.8, h: 0.26, ry: 1.4, animate: true },
+      ]);
+    }
+  };
 
   // 8g. ⛷️ Alpine Powder Skiing (Carving Skis Above Snow + Alpine Ski Boots + Hand-Aligned Poles)
   const skiGroup = new THREE.Group();
@@ -2734,17 +3274,17 @@ export function createAviationAndSportsSystem(
     tip.rotation.x = -0.46;
     const binding = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.048, 0.36), engineMetal);
     binding.position.set(sx, 0.052, -0.02);
-    // Chunky alpine ski boot clipped into the binding over the skier's shoe
-    const skiBoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.18, 6, 12), skiBootMat);
+    // Chunky alpine ski boot clipped into the binding cleanly enveloping any hero sneaker
+    const skiBoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.084, 0.21, 6, 12), skiBootMat);
     skiBoot.rotation.x = Math.PI / 2;
-    skiBoot.position.set(sx, 0.115, 0.02);
-    const skiCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.072, 0.22, 12), skiBootMat);
-    skiCuff.position.set(sx, 0.21, -0.04);
+    skiBoot.position.set(sx, 0.125, 0.035);
+    const skiCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.085, 0.23, 12), skiBootMat);
+    skiCuff.position.set(sx, 0.215, -0.045);
     skiCuff.rotation.x = 0.18;
-    // Ski pole pivoted at the hand grip (x=±0.32, y=0.92, z=0.22) with attached snow basket!
+    // Ski pole pivoted at the hand grip (x=±0.28, y=0.92, z=0.36) angled cleanly back & slightly out
     const poleGrp = new THREE.Group();
-    poleGrp.position.set(sx * 2.25, 0.92, 0.22);
-    poleGrp.rotation.x = 0.38;
+    poleGrp.position.set(sx * 2.0, 0.92, 0.36);
+    poleGrp.rotation.set(0.44, 0, sx > 0 ? 0.12 : -0.12);
     const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.016, 0.14, 8), skiStripeMat);
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 1.12, 8), engineMetal);
     shaft.position.y = -0.58;
@@ -2787,10 +3327,14 @@ export function createAviationAndSportsSystem(
   let ballFlightT = -1;
   let ballWillScore = false;
   let ballPowerShot = false;
+  let lastPrimaryActionElapsed = -99;
+  let lastSecondaryActionElapsed = -99;
   const ballStart = new THREE.Vector3();
   const ballEnd = new THREE.Vector3();
 
   const hideAllVisuals = () => {
+    clearPortableGoal();
+    footballHold = 0;
     airplaneGroup.visible = false;
     heliGroup.visible = false;
     evtolGroup.visible = false;
@@ -2805,6 +3349,8 @@ export function createAviationAndSportsSystem(
     fballGroup.visible = false;
     ppGroup.visible = false;
     badmGroup.visible = false;
+    rallyTargetRing.visible = false;
+    aimArrowGroup.visible = false;
     campGroup.visible = false;
     fishGroup.visible = false;
     hikeGroup.visible = false;
@@ -2831,6 +3377,14 @@ export function createAviationAndSportsSystem(
       trickTimer = 0;
       trickType = "none";
       ballFlightT = -1;
+      lastPrimaryActionElapsed = -99;
+      lastSecondaryActionElapsed = -99;
+      rallyDir = "idle_serve";
+      rallyHits = 0;
+      rallyPower = false;
+      sportsActionTimer = 0;
+      pendingBallEventToast = "";
+      pendingBallRewardYuan = 0;
       boostTimer = 0;
       baitBonus = false;
       eagleEyeTimer = 0;
@@ -2967,12 +3521,16 @@ export function createAviationAndSportsSystem(
       if (nextMode === "skateboard") {
         skateGroup.visible = true;
         craftPos.set(origin.x, gy, origin.z);
+        skateGroup.position.copy(craftPos);
+        skateGroup.rotation.set(0, craftYaw, 0);
         lastEventText = "🛹 已踏上 3D 枫木长板！空格豚跳尖翻，F 极速冲刺火花！";
         return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
       }
       if (nextMode === "roller_skates") {
         rollerGroup.visible = true;
         craftPos.set(origin.x, gy, origin.z);
+        rollerGroup.position.copy(craftPos);
+        rollerGroup.rotation.set(0, craftYaw, 0);
         lastEventText = "🛼 已换上霓虹轮滑鞋！空格 360° 旋转，F 霓虹加速！";
         return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
       }
@@ -3026,30 +3584,37 @@ export function createAviationAndSportsSystem(
       if (nextMode === "football") {
         fballGroup.visible = true;
         ensureSportsHumanNpcs();
+        fBall.position.set(0, 0.15, 0);
         // Reuse any existing real city park soccer goal within 45 m (never spawn a duplicate green box!)
-        let nearestGoal: { x: number; y: number; z: number } | null = null;
+        let nearestGoal: THREE.Object3D | undefined;
         let bestD2 = 45 * 45;
         scene.traverse((obj) => {
-          if (obj.name === "park-soccer-goal" && obj.userData?.goalPos) {
-            const gp = obj.userData.goalPos as { x: number; y: number; z: number };
-            const d2 = (gp.x - origin.x) ** 2 + (gp.z - origin.z) ** 2;
-            if (d2 < bestD2) {
-              bestD2 = d2;
-              nearestGoal = gp;
-            }
+          if (obj.name !== "park-soccer-goal" || !obj.userData.goalDimensions) return;
+          const gp = obj.getWorldPosition(new THREE.Vector3());
+          const d2 = (gp.x - origin.x) ** 2 + (gp.z - origin.z) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            nearestGoal = obj;
           }
         });
         if (nearestGoal) {
-          const gp = nearestGoal as { x: number; y: number; z: number };
+          const gp = nearestGoal.getWorldPosition(new THREE.Vector3());
+          const yaw = Math.atan2(nearestGoal.matrixWorld.elements[8], nearestGoal.matrixWorld.elements[10]);
           fPortablePitch.visible = false;
-          activeGoalLocal.set(gp.x - courtAnchor.x, 0, gp.z - courtAnchor.z);
-          keeper.position.set(activeGoalLocal.x, 0, activeGoalLocal.z * 0.92);
-          fDefender.position.set(activeGoalLocal.x * 0.55, 0, activeGoalLocal.z * 0.55);
+          const mouth = gp.sub(new THREE.Vector3(courtAnchor.x, courtAnchor.y, courtAnchor.z));
+          footballGoal = createFootballGoal(mouth, yaw, nearestGoal.userData.goalDimensions);
+          footballGoal.toWorld(keeper.position.set(0, 0, 0.65));
+          footballGoal.toWorld(fDefender.position.set(0, 0, 4));
           lastEventText = "⚽ 已使用公园真实足球场开踢！空格「弧线射门」，F 键「倒挂金钩」！";
           return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
         }
         fPortablePitch.visible = true;
-        activeGoalLocal.set(0, 0, -8.4);
+        footballGoal = createFootballGoal(new THREE.Vector3(0, 0, -8.5), 0, PORTABLE_GOAL);
+        if (physics) {
+          portableGoalColliders = createFootballGoal(
+            new THREE.Vector3(origin.x, gy, origin.z - 8.5), 0, PORTABLE_GOAL,
+          ).addColliders(physics);
+        }
         keeper.position.set(0, 0, -7.8);
         fDefender.position.set(-2.2, 0, -3.4);
         lastEventText = "⚽ 已站上 3D 绿茵点球点！空格「弧线射门」，F 键「倒挂金钩」！";
@@ -3069,37 +3634,44 @@ export function createAviationAndSportsSystem(
       }
       if (nextMode === "camping") {
         campGroup.visible = true;
+        ensureOutdoorHdAssets("camping");
         spawnVfxBurst(origin.x, gy + 1.0, origin.z - 1.5, 0xf97316, 16, 4.5, -2.5, 0xf59e0b);
-        lastEventText = "🏕️ 3D 营地与篝火已生起！空格「添柴烤串」，F 键「放飞孔明灯」！";
+        lastEventText = "🏕️ 已抵达杨梅坑山海露营地！空格「添柴烤串」，F 键「放飞孔明灯」！";
         return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
       }
       if (nextMode === "wild_fishing") {
         fishGroup.visible = true;
-        lastEventText = "🎣 已抵达山野溪畔钓台！空格「抛竿/提竿」，F 键「打窝诱鱼」！";
-        return { spawnX: origin.x, spawnZ: origin.z + 2.5, toast: lastEventText };
+        ensureOutdoorHdAssets("wild_fishing");
+        lastEventText = "🎣 已抵达深圳湾滨海木栈道钓台！空格「抛竿/提竿」，F 键「打窝诱鱼」！";
+        return { spawnX: origin.x, spawnZ: origin.z + 1.8, toast: lastEventText };
       }
       if (nextMode === "wild_hiking") {
         hikeGroup.visible = true;
-        lastEventText = "🏔️ 已抵达户外登山步道起点！空格「冲刺登顶」，F 键「山顶打卡」！";
-        return { spawnX: origin.x, spawnZ: origin.z + 3.0, toast: lastEventText };
+        ensureOutdoorHdAssets("wild_hiking");
+        lastEventText = "🏔️ 已抵达梧桐山登山石阶步道起点！空格「冲刺登顶」，F 键「山顶打卡」！";
+        return { spawnX: origin.x, spawnZ: origin.z + 2.4, toast: lastEventText };
       }
       if (nextMode === "expedition") {
         expGroup.visible = true;
-        lastEventText = "🎒 湾区跨城远行已启程！空格「徒步推进」，F 键「信号弹休整」！";
-        return { spawnX: origin.x, spawnZ: origin.z + 3.0, toast: lastEventText };
+        ensureOutdoorHdAssets("expedition");
+        lastEventText = "🎒 已抵达莲花山生态绿道远行起点！空格「徒步推进」，F 键「信号弹休整」！";
+        return { spawnX: origin.x, spawnZ: origin.z + 2.6, toast: lastEventText };
       }
       if (nextMode === "hunting") {
         huntGroup.visible = true;
-        lastEventText = "🏹 已进入丛林狩猎靶场！空格「拉弓射箭」，F 键「鹰眼锁定」！";
+        ensureOutdoorHdAssets("hunting");
+        lastEventText = "🏹 已抵达仙湖山林射箭靶场！空格「拉弓射箭」，F 键「鹰眼锁定」！";
         return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
       }
       if (nextMode === "beach_concert") {
         concertGroup.visible = true;
+        ensureOutdoorHdAssets("beach_concert");
         spawnVfxBurst(origin.x, gy + 2.5, origin.z - 4.0, 0xec4899, 20, 6, 3, 0xa855f7);
-        lastEventText = "🎸 海滨篝火音乐节霓虹舞台已点亮！空格「弹唱金曲」，F 键「荧光棒合唱」！";
-        return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
+        lastEventText = "🎸 已抵达小梅沙海滨篝火音乐节舞台！空格「弹唱金曲」，F 键「荧光棒合唱」！";
+        return { spawnX: origin.x, spawnZ: origin.z + 2.2, toast: lastEventText };
       }
       scubaGroup.visible = true;
+      ensureOutdoorHdAssets("scuba_diving");
       spawnVfxBurst(origin.x, gy + 1.2, origin.z - 2.0, 0x38bdf8, 20, 4.5, -2.5, 0x06b6d4);
       lastEventText = "🤿 已潜入大鹏珊瑚礁海底秘境！空格「深潜探礁」，F 键「水下拍海龟」！";
       return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
@@ -3212,6 +3784,15 @@ export function createAviationAndSportsSystem(
     },
 
     triggerAction() {
+      if (mode === "none") return { toast: "" };
+      if (elapsed - lastPrimaryActionElapsed < 0.45) return { toast: "" };
+      if (
+        (mode === "skateboard" || mode === "roller_skates" || mode === "surfing" || mode === "skiing") &&
+        trickTimer > 0.08
+      ) {
+        return { toast: "" };
+      }
+      lastPrimaryActionElapsed = elapsed;
       if (mode === "airplane" || mode === "helicopter" || mode === "flying_car" || mode === "hot_air_balloon" || mode === "paraglider") {
         craftAltOffset = Math.min(mode === "helicopter" ? helicopterCeiling : 180, craftAltOffset + 14);
         score += 10;
@@ -3234,6 +3815,8 @@ export function createAviationAndSportsSystem(
         return { toast: `🚴 摇车破风高速冲刺！绿道疾驰 +30 分 (Combo x${combo})`, scored: true, rewardMood: 8 };
       }
       if (mode === "beach_concert") {
+        sportsActionDuration = 0.72;
+        sportsActionTimer = sportsActionDuration;
         combo += 1;
         score += 35;
         playSportActionSfx("guitar_chord");
@@ -3241,6 +3824,8 @@ export function createAviationAndSportsSystem(
         return { toast: `🎸 吉他弹唱粤语金曲《海阔天空》！霓虹音浪炸裂 +¥30！`, scored: true, rewardYuan: 30, rewardMood: 15 };
       }
       if (mode === "scuba_diving") {
+        sportsActionDuration = 0.78;
+        sportsActionTimer = sportsActionDuration;
         combo += 1;
         score += 40;
         playSportActionSfx("splash");
@@ -3293,6 +3878,8 @@ export function createAviationAndSportsSystem(
 
       // Outdoor Wilderness Primary Actions
       if (mode === "camping") {
+        sportsActionDuration = 0.76;
+        sportsActionTimer = sportsActionDuration;
         combo += 1;
         score += 20;
         playSportActionSfx("campfire");
@@ -3306,6 +3893,8 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "wild_fishing") {
+        sportsActionDuration = 0.82;
+        sportsActionTimer = sportsActionDuration;
         playSportActionSfx("splash");
         ballFlightT = 0;
         ballStart.set(0, 0.2, -3.6);
@@ -3326,6 +3915,8 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "wild_hiking") {
+        sportsActionDuration = 0.72;
+        sportsActionTimer = sportsActionDuration;
         hikeStepPct = Math.min(100, hikeStepPct + 35);
         combo += 1;
         score += 30;
@@ -3340,6 +3931,8 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "expedition") {
+        sportsActionDuration = 0.72;
+        sportsActionTimer = sportsActionDuration;
         trekKm += 5;
         combo += 1;
         score += 35;
@@ -3352,6 +3945,8 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "hunting") {
+        sportsActionDuration = 0.78;
+        sportsActionTimer = sportsActionDuration;
         playSportActionSfx("bow_twang");
         ballFlightT = 0;
         const target = preyTargets[combo % preyTargets.length]!;
@@ -3374,61 +3969,154 @@ export function createAviationAndSportsSystem(
       }
 
       // Ball Sports Primary Shots
-      playSportActionSfx("ball_hit");
-      ballFlightT = 0;
-      ballPowerShot = false;
-      ballWillScore = Math.random() < 0.8;
       if (mode === "basketball") {
-        ballStart.set(lastBallPlayerLocal.x, 2.15, lastBallPlayerLocal.z);
+        // Real basketball: you MUST face the hoop & shake the remy.glb defender; your actual facing angle determines trajectory!
+        if (ballFlightT >= 0 || sportsActionTimer > 0.12) return { toast: "🏀 篮球正在空中飞行，盯紧篮筐！" };
+        playSportActionSfx("ball_hit");
+        const dxRim = activeRimLocal.x - lastBallPlayerLocal.x;
+        const dzRim = activeRimLocal.z - lastBallPlayerLocal.z;
+        const distToRim = Math.hypot(dxRim, dzRim);
+        const rimAngle = Math.atan2(dxRim, dzRim);
+        const angleErr = Math.atan2(Math.sin(lastPlayerYaw - rimAngle), Math.cos(lastPlayerYaw - rimAngle));
+        const absErrDeg = Math.abs(angleErr) * (180 / Math.PI);
+        const isThree = distToRim >= 6.0;
+        const defDist = Math.hypot(bDefender.position.x - lastBallPlayerLocal.x, bDefender.position.z - lastBallPlayerLocal.z);
+        const contested = defDist < 1.85;
+        const defRig = sportsNpcRigs.get("bball_def");
+        if (defRig) defRig.jumpTimer = 0.65;
+        // Real directional accuracy: aligned within 22 deg -> true swish (unless tightly contested), off-angle -> physically misses to that side!
+        const lateralMiss = absErrDeg <= 22 ? 0 : Math.sign(angleErr) * Math.min(2.6, (absErrDeg - 18) * 0.045);
+        const contestMiss = contested && Math.random() < 0.45 ? (Math.random() < 0.5 ? -0.48 : 0.48) : 0;
+        const totalOffset = lateralMiss !== 0 ? lateralMiss : contestMiss;
+        ballWillScore = Math.abs(totalOffset) < 0.24 && distToRim <= 12.5;
+        ballFlightT = 0;
+        ballPowerShot = false;
+        sportsActionDuration = 0.78;
+        sportsActionTimer = sportsActionDuration;
+        ballStart.set(lastBallPlayerLocal.x, 2.08, lastBallPlayerLocal.z);
+        // Aimed off-direction shot flies where the player is actually facing
+        const perpX = Math.cos(rimAngle);
+        const perpZ = -Math.sin(rimAngle);
         ballEnd.set(
-          activeRimLocal.x + (ballWillScore ? 0 : (Math.random() < 0.5 ? -0.48 : 0.48)),
+          activeRimLocal.x + perpX * totalOffset,
           activeRimLocal.y,
-          activeRimLocal.z,
+          activeRimLocal.z + perpZ * totalOffset,
         );
         if (ballWillScore) {
+          const pts = isThree ? 3 : 2;
           combo += 1;
-          score += 3;
-          spawnVfxBurst(courtAnchor.x + activeRimLocal.x, courtAnchor.y + activeRimLocal.y, courtAnchor.z + activeRimLocal.z, 0xfacc15, 20, 6.5, 7, 0xf97316);
-          return { toast: `🏀 刷网空心三分命中！金色礼花绽放 +3 分（连进 ${combo} 球，+¥15）`, scored: true, rewardYuan: 15, rewardMood: 8 };
+          score += pts;
+          pendingBallRewardYuan = isThree ? 18 : 12;
+          pendingBallEventToast = isThree
+            ? `🏀 精准瞄筐三分空心刷网！+${pts} 分（距离 ${distToRim.toFixed(1)}m，连进 ${combo} 球，+¥18）`
+            : `🏀 精准中投空心命中！+${pts} 分（距离 ${distToRim.toFixed(1)}m，连进 ${combo} 球，+¥12）`;
+          return { toast: isThree ? "🏀 正面瞄筐起跳三分！" : "🏀 瞄准篮筐急停跳投！", scored: true, rewardYuan: pendingBallRewardYuan, rewardMood: 8 };
         }
         combo = 0;
         aiScore += 2;
-        return { toast: `🏀 对手紧逼防守弹筐打铁！对手反击得分（当前比分 ${score}:${aiScore}）` };
+        pendingBallEventToast = absErrDeg > 22
+          ? `🏀 朝向偏了 ${Math.round(absErrDeg)}° 投偏了！请面向篮筐对准绿色箭头再投（比分 ${score}:${aiScore}）`
+          : `🏀 防守贴脸干扰弹筐打铁！用 A/D 晃开对手再投（比分 ${score}:${aiScore}）`;
+        return { toast: absErrDeg > 22 ? "🏀 没对准篮筐，球偏了出去…" : "🏀 防守扑防干扰，球砸向篮筐…" };
       }
       if (mode === "football") {
-        const cornerX = Math.random() < 0.5 ? -2.2 : 2.2;
-        ballStart.set(lastBallPlayerLocal.x, 0.22, lastBallPlayerLocal.z);
-        ballEnd.set(activeGoalLocal.x + (ballWillScore ? cornerX : 0), ballWillScore ? 1.85 : 1.1, activeGoalLocal.z);
-        if (ballWillScore) {
-          combo += 1;
-          score += 1;
-          spawnVfxBurst(courtAnchor.x + activeGoalLocal.x + cornerX, courtAnchor.y + 1.8, courtAnchor.z + activeGoalLocal.z, 0x22c55e, 24, 7.5, 6, 0xfacc15);
-          return { toast: `⚽ 香蕉弧线世界波直挂死角！GOAL！（比分 ${score}:${aiScore}，+¥20）`, scored: true, rewardYuan: 20, rewardMood: 10 };
-        }
-        combo = 0;
-        aiScore += 1;
-        return { toast: `🧤 被门将飞身扑出！对手反击破门（当前比分 ${score}:${aiScore}）` };
+        // Real football: kicks strictly along player's ACTUAL facing direction into the goal; live keeper dives to intercept!
+        if (footballHold > 0) return { toast: "" };
+        if (ballFlightT >= 0 || sportsActionTimer > 0.12) return { toast: "⚽ 足球正在飞向球门！" };
+        playSportActionSfx("ball_hit");
+        const targetX = footballAimX(fBall.position, lastPlayerYaw);
+        startFootballShot(targetX, false);
+        sportsActionDuration = 0.62;
+        sportsActionTimer = sportsActionDuration;
+        return { toast: "⚽ 大力弧线抽射！" };
       }
       if (mode === "pingpong") {
-        ballStart.set(0, 1.05, 1.35);
-        ballEnd.set((Math.random() - 0.5) * 1.1, 0.92, -1.25);
-        combo += 1;
-        score += 1;
-        spawnVfxBurst(courtAnchor.x, courtAnchor.y + 1.1, courtAnchor.z - 1.2, 0xfde047, 14, 5, 6, 0x3b82f6);
-        return { toast: `🏓 正手直线爆冲制胜分！比分 ${score}（连胜 ${combo} 球，+¥10）`, scored: true, rewardYuan: 10, rewardMood: 6 };
+        if (sportsActionTimer > 0.12) return { toast: "" };
+        if (rallyDir === "idle_serve") {
+          playSportActionSfx("ball_hit");
+          sportsActionDuration = 0.44;
+          sportsActionTimer = sportsActionDuration;
+          rallyDir = "to_opponent";
+          rallyHits = 1;
+          rallyPower = true;
+          ballFlightT = 0;
+          ballStart.set(THREE.MathUtils.clamp(lastBallPlayerLocal.x, -0.75, 0.75), 0.96, 1.32);
+          const aimSide = Math.abs(lastPlayerMoveX) > 0.1 ? lastPlayerMoveX * 0.64 : (-ppOpponent.position.x * 0.85);
+          ballEnd.set(THREE.MathUtils.clamp(aimSide, -0.68, 0.68), 0.92, -1.28);
+          return { toast: "🏓 干脆发球爆冲！盯住台面光圈，按 A/D 移位接回球！" };
+        }
+        if (rallyDir === "to_player") {
+          const reachX = Math.abs(lastBallPlayerLocal.x - ballEnd.x);
+          if (ballFlightT < 0.40) {
+            return { toast: "🏓 挥拍太早了！等台面光圈变绿（球过网弹台）再击球！" };
+          }
+          if (reachX > 0.88) {
+            return { toast: `🏓 站位偏了 ${reachX.toFixed(1)}m 没够到！快按 A/D 站到光圈前接球！` };
+          }
+          playSportActionSfx("ball_hit");
+          sportsActionDuration = 0.44;
+          sportsActionTimer = sportsActionDuration;
+          rallyDir = "to_opponent";
+          rallyHits += 1;
+          rallyPower = true;
+          ballStart.copy(ppBall.position);
+          const aimSide = Math.abs(lastPlayerMoveX) > 0.1
+            ? lastPlayerMoveX * 0.66
+            : (ppOpponent.position.x > 0 ? -0.60 : 0.60);
+          ballEnd.set(THREE.MathUtils.clamp(aimSide, -0.68, 0.68), 0.90, -1.30);
+          ballFlightT = 0;
+          spawnVfxBurst(courtAnchor.x + ballStart.x, courtAnchor.y + ballStart.y, courtAnchor.z + ballStart.z, 0xfde047, 10, 4.5, 5, 0x3b82f6);
+          return { toast: `🏓 精准到位爆冲回击！（已对拉 ${rallyHits} 拍）` };
+        }
+        return { toast: "🏓 球已过网飞向对手，准备接回球！" };
       }
       if (mode === "badminton") {
-        ballStart.set(0, 2.4, 2.8);
-        ballEnd.set((Math.random() - 0.5) * 3.8, 0.25, -4.6);
-        combo += 1;
-        score += 1;
-        spawnVfxBurst(courtAnchor.x, courtAnchor.y + 0.5, courtAnchor.z - 4.5, 0x34d399, 16, 6, 7, 0x10b981);
-        return { toast: `🏸 起跳重杀直线钉地板！得分 ${score}（连杀 ${combo} 球，+¥12）`, scored: true, rewardYuan: 12, rewardMood: 7 };
+        if (sportsActionTimer > 0.12) return { toast: "" };
+        if (rallyDir === "idle_serve") {
+          playSportActionSfx("ball_hit");
+          sportsActionDuration = 0.52;
+          sportsActionTimer = sportsActionDuration;
+          rallyDir = "to_opponent";
+          rallyHits = 1;
+          rallyPower = true;
+          ballFlightT = 0;
+          ballStart.set(THREE.MathUtils.clamp(lastBallPlayerLocal.x, -2.5, 2.5), 2.15, 3.2);
+          const aimSide = Math.abs(lastPlayerMoveX) > 0.1 ? lastPlayerMoveX * 2.4 : (-badmOpponent.position.x * 0.75);
+          ballEnd.set(THREE.MathUtils.clamp(aimSide, -2.6, 2.6), 1.45, -4.4);
+          return { toast: "🏸 高远发球过网！跑向地面光圈准备接球反杀！" };
+        }
+        if (rallyDir === "to_player") {
+          const reach = Math.hypot(lastBallPlayerLocal.x - ballEnd.x, lastBallPlayerLocal.z - ballEnd.z);
+          if (ballFlightT < 0.42) {
+            return { toast: "🏸 起跳太早了！等落点光圈变绿再起跳重杀！" };
+          }
+          if (reach > 1.75) {
+            return { toast: `🏸 离落点光圈还有 ${reach.toFixed(1)}m！快用 WASD 跑进圈内接球！` };
+          }
+          playSportActionSfx("ball_hit");
+          sportsActionDuration = 0.52;
+          sportsActionTimer = sportsActionDuration;
+          rallyDir = "to_opponent";
+          rallyHits += 1;
+          rallyPower = true;
+          ballStart.copy(shuttle.position);
+          const aimSide = Math.abs(lastPlayerMoveX) > 0.1
+            ? lastPlayerMoveX * 2.5
+            : (badmOpponent.position.x > 0 ? -2.3 : 2.3);
+          ballEnd.set(THREE.MathUtils.clamp(aimSide, -2.7, 2.7), 0.35, -4.8);
+          ballFlightT = 0;
+          spawnVfxBurst(courtAnchor.x + ballStart.x, courtAnchor.y + ballStart.y, courtAnchor.z + ballStart.z, 0x34d399, 12, 5.5, 6, 0x10b981);
+          return { toast: `🏸 精准跑位起跳重杀！（已对拉 ${rallyHits} 拍）` };
+        }
+        return { toast: "🏸 羽球飞向对方半场，准备下一拍！" };
       }
       return { toast: "" };
     },
 
     triggerSecondaryAction() {
+      if (mode === "none") return { toast: "" };
+      if (elapsed - lastSecondaryActionElapsed < 0.45) return { toast: "" };
+      lastSecondaryActionElapsed = elapsed;
       boostTimer = 2.2;
       if (mode === "airplane" || mode === "helicopter" || mode === "flying_car" || mode === "hot_air_balloon" || mode === "paraglider") {
         const boostTarget = mode === "airplane" ? 165 : mode === "flying_car" ? 88 : mode === "helicopter" ? 78 : mode === "hot_air_balloon" ? 12 : 42;
@@ -3494,33 +4182,72 @@ export function createAviationAndSportsSystem(
         return { toast: mode === "skiing" ? `❄️ 粉雪极速速降切雪飘逸！+35 分 (Combo x${combo})` : `🔥 极速氮气冲刺特效爆发！+35 分 (Combo x${combo})`, scored: true, rewardMood: 8 };
       }
       if (mode === "basketball" || mode === "football" || mode === "pingpong" || mode === "badminton") {
-        ballFlightT = 0;
-        ballPowerShot = true;
-        ballWillScore = true;
-        combo += 2;
-        score += mode === "basketball" ? 2 : 2;
         if (mode === "basketball") {
-          ballStart.set(lastBallPlayerLocal.x, 2.45, lastBallPlayerLocal.z);
+          if (ballFlightT >= 0) return { toast: "🏀 篮球正在空中飞行！" };
+          const distToRim = Math.hypot(activeRimLocal.x - lastBallPlayerLocal.x, activeRimLocal.z - lastBallPlayerLocal.z);
+          if (distToRim > 5.0) {
+            return { toast: `🏀 离篮筐还有 ${distToRim.toFixed(1)}m，先带球冲进禁区（<5m）再按 F 暴扣！` };
+          }
+          playSportActionSfx("ball_hit");
+          const defRig = sportsNpcRigs.get("bball_def");
+          if (defRig) defRig.jumpTimer = 0.65;
+          ballFlightT = 0;
+          ballPowerShot = true;
+          ballWillScore = true;
+          sportsActionDuration = 0.72;
+          sportsActionTimer = sportsActionDuration;
+          combo += 1;
+          score += 2;
+          ballStart.set(lastBallPlayerLocal.x, 2.42, lastBallPlayerLocal.z);
           ballEnd.set(activeRimLocal.x, activeRimLocal.y, activeRimLocal.z);
-          spawnVfxBurst(courtAnchor.x + activeRimLocal.x, courtAnchor.y + activeRimLocal.y, courtAnchor.z + activeRimLocal.z, 0xf97316, 28, 8.5, 6, 0xef4444);
-          return { toast: `🔥 腾空烈焰战斧暴扣！震碎全场 +2 分 +¥25！`, scored: true, rewardYuan: 25, rewardMood: 14 };
+          pendingBallEventToast = `🔥 突破禁区腾空战斧暴扣！+2 分 +¥25（连进 ${combo} 球）`;
+          return { toast: "🔥 腾空起飞战斧暴扣！", scored: true, rewardYuan: 25, rewardMood: 14 };
         }
         if (mode === "football") {
-          ballStart.set(lastBallPlayerLocal.x, 1.35, lastBallPlayerLocal.z);
-          ballEnd.set(activeGoalLocal.x + 2.1, 2.05, activeGoalLocal.z);
-          spawnVfxBurst(courtAnchor.x + activeGoalLocal.x + 2.1, courtAnchor.y + 2.05, courtAnchor.z + activeGoalLocal.z, 0xfacc15, 28, 9, 6, 0x22c55e);
-          return { toast: `⚡ 惊天倒挂金钩破门！全场沸腾 +2 分 +¥35！`, scored: true, rewardYuan: 35, rewardMood: 16 };
+          if (footballHold > 0) return { toast: "" };
+          if (ballFlightT >= 0) return { toast: "⚽ 足球正在飞向球门！" };
+          playSportActionSfx("ball_hit");
+          const keeperX = footballGoal.toLocal(keeperLocal.copy(keeper.position)).x;
+          startFootballShot(Math.min(2.45, footballMouthLimit() * 0.72) * (keeperX >= 0 ? -1 : 1), true);
+          sportsActionDuration = 0.74;
+          sportsActionTimer = sportsActionDuration;
+          return { toast: "⚡ 腾空倒挂金钩凌空抽射！" };
         }
         if (mode === "pingpong") {
-          ballStart.set(0, 1.1, 1.35);
-          ballEnd.set(-0.6, 0.9, -1.25);
-          spawnVfxBurst(courtAnchor.x - 0.6, courtAnchor.y + 1.1, courtAnchor.z - 1.2, 0x38bdf8, 18, 6, 5, 0x2563eb);
-          return { toast: `🌀 超级弧圈侧旋球直接得分！+2 分 +¥18！`, scored: true, rewardYuan: 18, rewardMood: 10 };
+          if (rallyDir === "idle_serve" || (rallyDir === "to_player" && ballFlightT >= 0.30)) {
+            playSportActionSfx("ball_hit");
+            sportsActionDuration = 0.44;
+            sportsActionTimer = sportsActionDuration;
+            const wasInFlight = rallyDir === "to_player" && ballFlightT >= 0;
+            rallyDir = "to_opponent";
+            rallyHits += 1;
+            rallyPower = true;
+            ballStart.copy(wasInFlight ? ppBall.position : new THREE.Vector3(THREE.MathUtils.clamp(lastBallPlayerLocal.x, -0.75, 0.75), 0.96, 1.32));
+            const targetX = ppOpponent.position.x >= 0 ? -0.66 : 0.66;
+            ballEnd.set(targetX, 0.90, -1.26);
+            ballFlightT = 0;
+            spawnVfxBurst(courtAnchor.x + ballStart.x, courtAnchor.y + ballStart.y, courtAnchor.z + ballStart.z, 0x38bdf8, 12, 5, 5, 0x2563eb);
+            return { toast: `🌀 正手大角度侧旋弧圈球！（已对拉 ${rallyHits} 拍）` };
+          }
+          return { toast: "🏓 等来球过网后再拉弧圈！" };
         }
-        ballStart.set(0, 1.8, 1.8);
-        ballEnd.set(0.4, 0.2, -1.6);
-        spawnVfxBurst(courtAnchor.x + 0.4, courtAnchor.y + 0.5, courtAnchor.z - 1.6, 0x34d399, 18, 5, 6, 0x10b981);
-        return { toast: `🎯 极限网前滚网小球绝杀！+2 分 +¥18！`, scored: true, rewardYuan: 18, rewardMood: 10 };
+        // Badminton net drop shot
+        if (rallyDir === "idle_serve" || (rallyDir === "to_player" && ballFlightT >= 0.32)) {
+          playSportActionSfx("ball_hit");
+          sportsActionDuration = 0.48;
+          sportsActionTimer = sportsActionDuration;
+          const wasInFlight = rallyDir === "to_player" && ballFlightT >= 0;
+          rallyDir = "to_opponent";
+          rallyHits += 1;
+          rallyPower = false;
+          ballStart.copy(wasInFlight ? shuttle.position : new THREE.Vector3(THREE.MathUtils.clamp(lastBallPlayerLocal.x, -2.5, 2.5), 1.9, 2.8));
+          const targetX = badmOpponent.position.x >= 0 ? -2.1 : 2.1;
+          ballEnd.set(targetX, 0.25, -1.65);
+          ballFlightT = 0;
+          spawnVfxBurst(courtAnchor.x + ballStart.x, courtAnchor.y + ballStart.y, courtAnchor.z + ballStart.z, 0x34d399, 12, 4.5, 6, 0x10b981);
+          return { toast: `🎯 轻巧网前搓放小球！（已对拉 ${rallyHits} 拍）` };
+        }
+        return { toast: "🏸 等羽球过网后再放网前小球！" };
       }
       if (mode === "camping") {
         score += 40;
@@ -3733,6 +4460,72 @@ export function createAviationAndSportsSystem(
             ? groundBelow
             : groundBelow + craftAltOffset + (isHelicopter ? 0 : Math.sin(elapsed * 1.8) * 0.14);
 
+        // Solid volumetric obstacle collision for ALL 6 surface action sports (cycling, skateboard, roller skates,
+        // surfing, kayak, skiing) so riders NEVER clip through thin tree trunks, poles, cars, buildings, or fences!
+        if (isSurface && (castSurfaceObstacleRay || castBuildingRay)) {
+          const dx = nextX - craftPos.x;
+          const dz = nextZ - craftPos.z;
+          const travel = Math.hypot(dx, dz);
+          if (travel > 0.0005) {
+            const dirX = dx / travel;
+            const dirZ = dz / travel;
+            const sweepRadius =
+              mode === "coastal_cycling" ? 0.52
+              : mode === "kayak" || mode === "surfing" ? 0.72
+              : 0.44;
+            const forwardPad =
+              mode === "coastal_cycling" ? 0.45
+              : mode === "kayak" || mode === "surfing" ? 0.48
+              : 0.18;
+            // Center above ground so the swept sphere clears flat ground while catching trunks (0..1.66m), cars & fences
+            const rayY = groundBelow + sweepRadius + 0.32;
+            const maxDist = travel + forwardPad;
+            let bestHit: { toi: number; nx: number; nz: number } | null = null;
+            droneNextPosition.set(craftPos.x, rayY, craftPos.z);
+            droneTravelDirection.set(dirX, 0, dirZ);
+            if (castSurfaceObstacleRay) {
+              const hit = castSurfaceObstacleRay(droneNextPosition, droneTravelDirection, maxDist, sweepRadius);
+              if (hit) bestHit = { toi: hit.toi, nx: hit.normal.x, nz: hit.normal.z };
+            } else if (castBuildingRay) {
+              const toi = castBuildingRay(droneNextPosition, droneTravelDirection, maxDist + sweepRadius);
+              if (toi !== null) bestHit = { toi, nx: -dirX, nz: -dirZ };
+            }
+            if (bestHit) {
+              // Attempt smooth tangent wall-slide along the obstacle; stop cleanly if cornered
+              const nLen = Math.hypot(bestHit.nx, bestHit.nz);
+              let slid = false;
+              if (nLen > 0.2) {
+                const nx = bestHit.nx / nLen;
+                const nz = bestHit.nz / nLen;
+                const into = dx * nx + dz * nz;
+                if (into < 0) {
+                  const slideX = dx - nx * into;
+                  const slideZ = dz - nz * into;
+                  const slideDist = Math.hypot(slideX, slideZ);
+                  if (slideDist > 0.001) {
+                    droneNextPosition.set(craftPos.x, rayY, craftPos.z);
+                    droneTravelDirection.set(slideX / slideDist, 0, slideZ / slideDist);
+                    const slideBlocked = castSurfaceObstacleRay
+                      ? castSurfaceObstacleRay(droneNextPosition, droneTravelDirection, slideDist + forwardPad, sweepRadius) !== null
+                      : castBuildingRay!(droneNextPosition, droneTravelDirection, slideDist + forwardPad + sweepRadius) !== null;
+                    if (!slideBlocked) {
+                      nextX = craftPos.x + slideX;
+                      nextZ = craftPos.z + slideZ;
+                      craftSpeedMps *= 0.86;
+                      slid = true;
+                    }
+                  }
+                }
+              }
+              if (!slid) {
+                nextX = craftPos.x;
+                nextZ = craftPos.z;
+                craftSpeedMps *= 0.2;
+              }
+            }
+          }
+        }
+
         // Solid building collision for all aircraft & flying cars (airliner, helicopter, eVTOL, balloon, paraglider)
         // so they NEVER clip through skyscrapers or sink through rooftops!
         helicopterRoofContact = undefined;
@@ -3860,16 +4653,19 @@ export function createAviationAndSportsSystem(
           kayakGroup.position.copy(craftPos);
           kayakGroup.rotation.set(0, craftYaw + (trickTimer > 0 ? (1 - trickTimer / 0.75) * Math.PI * 2 : 0), flightRoll);
           const paddling = Math.abs(craftSpeedMps) > 0.45;
-          const paddleFreq = paddling ? (boostTimer > 0 ? 8.2 : 5.2) : 1.5;
+          const paddleFreq = paddling ? (boostTimer > 0 ? 7.6 : 4.8) : 1.4;
           const phase = elapsed * paddleFreq;
-          // Realistic alternating figure-8 sea-kayak stroke: dip left blade & sweep back, then dip right blade & sweep back
+          // Realistic alternating sea-kayak stroke: dip blade deeply below waterline (rz ±0.74 rad)
+          // and sweep front-to-back underwater, then lift cleanly for recovery!
+          const dip = Math.cos(phase);
+          const sweep = Math.sin(phase);
           kayakPaddle.position.set(
-            Math.sin(phase) * (paddling ? 0.10 : 0.02),
-            0.76 + Math.abs(Math.sin(phase)) * (paddling ? 0.05 : 0.01),
-            0.34 + Math.cos(phase * 2) * (paddling ? 0.06 : 0.01),
+            -dip * (paddling ? 0.14 : 0.03),
+            (paddling ? 0.54 : 0.56) - Math.abs(dip) * (paddling ? 0.05 : 0.01),
+            0.34 + Math.cos(phase * 2) * (paddling ? 0.05 : 0.01),
           );
-          kayakPaddle.rotation.y = Math.sin(phase) * (paddling ? 0.62 : 0.14);
-          kayakPaddle.rotation.z = Math.cos(phase) * (paddling ? 0.42 : 0.06);
+          kayakPaddle.rotation.y = -sweep * (paddling ? 0.58 : 0.12);
+          kayakPaddle.rotation.z = dip * (paddling ? 0.74 : 0.22);
           surfWaveGroup.position.set(craftPos.x, groundBelow, craftPos.z);
           surfWaveGroup.rotation.y = craftYaw;
           wakeMat.opacity = Math.min(0.62, 0.16 + Math.abs(craftSpeedMps) * 0.045);
@@ -3899,9 +4695,16 @@ export function createAviationAndSportsSystem(
           skiGroup.position.copy(craftPos);
           const carveSway = Math.abs(craftSpeedMps) > 0.6 ? Math.sin(elapsed * 4.4) * 0.12 : 0;
           skiGroup.rotation.set(0, craftYaw + trickSpin, flightRoll + carveSway);
-          const polePush = Math.abs(craftSpeedMps) > 0.6 ? Math.sin(elapsed * 5.5) * 0.28 : 0;
+          const poleSwing = Math.abs(craftSpeedMps) > 0.6 ? Math.sin(elapsed * 4.4) : 0;
           for (let i = 0; i < skiPoleGroups.length; i++) {
-            skiPoleGroups[i]!.rotation.x = 0.38 + (i === 0 ? polePush : -polePush * 0.5);
+            const sideSign = i === 0 ? -1 : 1;
+            const phase = sideSign * poleSwing;
+            skiPoleGroups[i]!.position.set(
+              sideSign * 0.28,
+              0.92 + Math.max(0, phase) * 0.05,
+              0.36 + phase * 0.08,
+            );
+            skiPoleGroups[i]!.rotation.set(0.44 - phase * 0.22, 0, sideSign * 0.12);
           }
         } else {
           bikeGroup.position.copy(craftPos);
@@ -4055,138 +4858,365 @@ export function createAviationAndSportsSystem(
         for (let i = 0; i < eqBars.length; i++) {
           const h = 0.7 + Math.abs(Math.sin(elapsed * (4.2 + i * 1.1) + i)) * 2.4;
           eqBars[i]!.scale.set(1, h, 1);
-          eqBars[i]!.position.y = h;
+          eqBars[i]!.position.y = 0.45 + h;
+        }
+        for (let i = 0; i < stageSpots.length; i++) {
+          stageSpots[i]!.rotation.z = Math.sin(elapsed * 1.6 + i * 1.3) * 0.28;
         }
       } else if (mode === "scuba_diving") {
         const ang = elapsed * 0.55;
         seaTurtle.position.set(Math.cos(ang) * 4.5, 2.2 + Math.sin(elapsed * 1.6) * 0.45, -2.0 + Math.sin(ang) * 4.5);
         seaTurtle.rotation.y = -ang;
+        const flap = Math.sin(elapsed * 3.4) * 0.38;
+        if (turtleFrontFlippers[0]) turtleFrontFlippers[0].rotation.z = flap;
+        if (turtleFrontFlippers[1]) turtleFrontFlippers[1].rotation.z = -flap;
+        for (let k = 0; k < kelpFronds.length; k++) {
+          kelpFronds[k]!.rotation.z = Math.sin(elapsed * 1.8 + k * 0.9) * 0.16;
+        }
+      }
+      for (let i = 0; i < outdoorMixers.length; i++) {
+        outdoorMixers[i]!.update(dt);
       }
 
       // 5. Ball Sports & Projectiles (Basketball, Football, Ping-Pong, Badminton, Wild Fish, Arrow)
+      if (actorGroup) lastPlayerYaw = actorGroup.rotation.y;
+      lastPlayerMoveX = input.moveX;
+      if (sportsActionTimer > 0) sportsActionTimer = Math.max(0, sportsActionTimer - dt);
+      const actionT = sportsActionTimer > 0 ? THREE.MathUtils.clamp(1 - sportsActionTimer / Math.max(0.05, sportsActionDuration), 0, 1) : 0;
+      let frameToast: string | undefined;
+      let frameRewardYuan: number | undefined;
+      let frameRewardMood: number | undefined;
+      rallyTargetRing.visible = false;
+      aimArrowGroup.visible = false;
+
       if (mode === "basketball") {
         lastBallPlayerLocal.set(playerPos.x - courtAnchor.x, 0, playerPos.z - courtAnchor.z);
-        const defBaseX = activeRimLocal.x * 0.65;
-        const defBaseZ = activeRimLocal.z * 0.65;
-        bDefender.position.x = defBaseX + Math.sin(elapsed * 2.1) * 1.8;
-        bDefender.position.z = defBaseZ;
-        bDefender.position.y = Math.abs(Math.sin(elapsed * 4.2)) * 0.22;
+        // Real human defender actively tracks between player & rim (shake them with WASD!)
+        const targetDefX = THREE.MathUtils.lerp(activeRimLocal.x, lastBallPlayerLocal.x, 0.58);
+        const targetDefZ = THREE.MathUtils.lerp(activeRimLocal.z, lastBallPlayerLocal.z, 0.55);
+        bDefender.position.x = THREE.MathUtils.damp(bDefender.position.x, targetDefX, 2.3, dt);
+        bDefender.position.z = THREE.MathUtils.damp(bDefender.position.z, targetDefZ, 2.3, dt);
         bDefender.lookAt(playerPos.x, courtAnchor.y, playerPos.z);
+        updateSportsNpcRig("bball_def", dt);
+        if (ballFlightT < 0) {
+          const rimAng = Math.atan2(activeRimLocal.x - lastBallPlayerLocal.x, activeRimLocal.z - lastBallPlayerLocal.z);
+          const angErr = Math.abs(Math.atan2(Math.sin(lastPlayerYaw - rimAng), Math.cos(lastPlayerYaw - rimAng)));
+          aimArrowGroup.visible = true;
+          aimArrowGroup.position.set(lastBallPlayerLocal.x, 0.04, lastBallPlayerLocal.z);
+          aimArrowGroup.rotation.y = lastPlayerYaw;
+          aimArrowMat.color.setHex(angErr <= 0.38 ? 0x22c55e : 0xf59e0b);
+        }
       }
       if (mode === "football") {
         lastBallPlayerLocal.set(playerPos.x - courtAnchor.x, 0, playerPos.z - courtAnchor.z);
-        keeper.position.x = activeGoalLocal.x + Math.sin(elapsed * 2.4) * 2.0;
-        keeper.position.z = activeGoalLocal.z * 0.92;
+        const keeperRig = sportsNpcRigs.get("keeper");
+        const keeperLimit = footballMouthLimit() - 0.25;
+        const desiredKeeperX = keeperRig && keeperRig.diveTimer > 0
+          ? THREE.MathUtils.clamp(shotHitTargetX, -keeperLimit, keeperLimit)
+          : Math.sin(elapsed * 2.1) * Math.min(1.9, keeperLimit);
+        footballGoal.toLocal(keeperLocal.copy(keeper.position));
+        const keeperX = THREE.MathUtils.damp(keeperLocal.x, desiredKeeperX, keeperRig && keeperRig.diveTimer > 0 ? 5.2 : 3.0, dt);
+        footballGoal.toWorld(keeper.position.set(keeperX, 0, 0.65));
         keeper.lookAt(playerPos.x, courtAnchor.y, playerPos.z);
-        fDefender.position.x = activeGoalLocal.x * 0.55 - Math.cos(elapsed * 1.8) * 2.6;
-        fDefender.position.z = activeGoalLocal.z * 0.55;
+        footballGoal.toWorld(fDefender.position.set(Math.cos(elapsed * 1.6) * 2.4, 0, 4));
         fDefender.lookAt(playerPos.x, courtAnchor.y, playerPos.z);
+        updateSportsNpcRig("keeper", dt);
+        updateSportsNpcRig("football_def", dt);
+        if (ballFlightT < 0) {
+          const targetX = footballAimX(lastBallPlayerLocal, lastPlayerYaw);
+          const onGoal = targetX !== null && Math.abs(targetX) <= footballMouthLimit();
+          aimArrowGroup.visible = true;
+          aimArrowGroup.position.set(lastBallPlayerLocal.x, 0.04, lastBallPlayerLocal.z);
+          aimArrowGroup.rotation.y = lastPlayerYaw;
+          aimArrowMat.color.setHex(onGoal ? 0x22c55e : 0xf59e0b);
+        }
       }
       if (mode === "pingpong") {
-        ppOpponent.position.x = Math.sin(elapsed * 3.2) * 0.65;
+        lastBallPlayerLocal.set(playerPos.x - courtAnchor.x, 0, playerPos.z - courtAnchor.z);
+        const oppTargetX = rallyDir === "to_opponent"
+          ? THREE.MathUtils.clamp(ballEnd.x, -0.78, 0.78)
+          : Math.sin(elapsed * 1.7) * 0.35;
+        ppOpponent.position.x = THREE.MathUtils.damp(ppOpponent.position.x, oppTargetX, rallyPower ? 3.8 : 5.2, dt);
         ppOpponent.lookAt(playerPos.x, courtAnchor.y, playerPos.z);
+        updateSportsNpcRig("pingpong", dt);
+        if (rallyDir === "to_player" && ballFlightT >= 0) {
+          const inReach = Math.abs(lastBallPlayerLocal.x - ballEnd.x) <= 0.88 && ballFlightT >= 0.40;
+          rallyTargetRing.visible = true;
+          rallyTargetRing.scale.setScalar(0.85);
+          rallyTargetRing.position.set(ballEnd.x, 0.795, ballEnd.z * 0.75);
+          rallyRingMat.color.setHex(inReach ? 0x22c55e : 0xfacc15);
+        }
       }
       if (mode === "badminton") {
-        badmOpponent.position.x = Math.sin(elapsed * 2.2) * 1.65;
+        lastBallPlayerLocal.set(playerPos.x - courtAnchor.x, 0, playerPos.z - courtAnchor.z);
+        const oppTargetX = rallyDir === "to_opponent"
+          ? THREE.MathUtils.clamp(ballEnd.x, -2.7, 2.7)
+          : Math.sin(elapsed * 1.3) * 0.9;
+        const oppTargetZ = rallyDir === "to_opponent"
+          ? THREE.MathUtils.clamp(ballEnd.z - 0.35, -5.8, -1.5)
+          : -4.2;
+        badmOpponent.position.x = THREE.MathUtils.damp(badmOpponent.position.x, oppTargetX, rallyPower ? 2.4 : 3.4, dt);
+        badmOpponent.position.z = THREE.MathUtils.damp(badmOpponent.position.z, oppTargetZ, 2.8, dt);
         badmOpponent.lookAt(playerPos.x, courtAnchor.y, playerPos.z);
+        updateSportsNpcRig("badminton", dt);
+        if (rallyDir === "to_player" && ballFlightT >= 0) {
+          const inReach = Math.hypot(lastBallPlayerLocal.x - ballEnd.x, lastBallPlayerLocal.z - ballEnd.z) <= 1.75 && ballFlightT >= 0.42;
+          rallyTargetRing.visible = true;
+          rallyTargetRing.scale.setScalar(2.6);
+          rallyTargetRing.position.set(ballEnd.x, 0.06, ballEnd.z);
+          rallyRingMat.color.setHex(inReach ? 0x22c55e : 0xfacc15);
+        }
       }
 
       if (ballFlightT >= 0) {
-        ballFlightT += dt * (mode === "pingpong" || mode === "hunting" ? 1.85 : 1.15);
+        const flightSpeed =
+          mode === "pingpong" ? (rallyPower ? 1.55 : 1.18)
+          : mode === "badminton" ? (rallyPower ? 1.25 : 0.88)
+          : mode === "hunting" ? 1.85
+          : 1.15;
+        const prevT = ballFlightT;
+        ballFlightT += dt * flightSpeed;
+        if (mode === "football") {
+          const t = Math.min(1, ballFlightT);
+          const arc = Math.sin(t * Math.PI);
+          const from = footballGoal.toLocal(shotFrom.copy(prevT === 0 ? ballStart : fBall.position));
+          const to = footballGoal.toLocal(shotTo.copy(ballStart).lerp(ballEnd, t));
+          to.x += arc * 0.65 * rallyCurveSign;
+          to.y += arc * (ballPowerShot ? 0.50 : 1.15);
+          const hit = footballGoal.sweep(from, to);
+          // Count a goal only after the entire ball passes the open mouth.
+          const line = -FOOTBALL_RADIUS;
+          if (from.z > line && to.z <= line && (line - from.z) / (to.z - from.z) <= hit) {
+            const crossing = (line - from.z) / (to.z - from.z);
+            const x = THREE.MathUtils.lerp(from.x, to.x, crossing);
+            const y = THREE.MathUtils.lerp(from.y, to.y, crossing);
+            if (Math.abs(x) <= footballMouthLimit() && y >= FOOTBALL_RADIUS && y <= footballGoal.height - footballGoal.postRadius - FOOTBALL_RADIUS) {
+              const keeperX = footballGoal.toLocal(keeperLocal.copy(keeper.position)).x;
+              keeperCaught = Math.abs(keeperX - x) < 0.92;
+              shotIsOnTarget = true;
+              if (keeperCaught) {
+                to.lerpVectors(from, to, crossing);
+                ballFlightT = 1;
+              }
+            }
+          }
+          if (hit < 1 && !keeperCaught) {
+            to.lerpVectors(from, to, Math.max(0, hit - 0.001));
+            ballFlightT = 1;
+          }
+          fBall.position.copy(footballGoal.toWorld(to));
+          fBall.rotation.z += dt * 16;
+        }
         if (ballFlightT >= 1) {
-          ballFlightT = -1;
-          wildFish.visible = false;
-          arrowMesh.visible = false;
+          if (mode === "basketball") {
+            ballFlightT = -1;
+            if (pendingBallEventToast) {
+              frameToast = pendingBallEventToast;
+              pendingBallEventToast = "";
+            }
+            if (ballWillScore) {
+              spawnVfxBurst(courtAnchor.x + ballEnd.x, courtAnchor.y + ballEnd.y, courtAnchor.z + ballEnd.z, 0xfacc15, 22, 6.8, 7, 0xf97316);
+            }
+          } else if (mode === "football") {
+            ballFlightT = -1;
+            footballHold = 0.7;
+            if (shotIsOnTarget && !keeperCaught) {
+              combo += 1;
+              score += ballPowerShot ? 2 : 1;
+              frameRewardYuan = ballPowerShot ? 35 : 20;
+              frameRewardMood = ballPowerShot ? 16 : 10;
+              frameToast = ballPowerShot
+                ? `⚡ 倒挂金钩破门！GOAL！（比分 ${score}:${aiScore}，+¥35）`
+                : `⚽ 精准兜射直挂死角破门！GOAL！（比分 ${score}:${aiScore}，+¥20）`;
+              spawnVfxBurst(courtAnchor.x + fBall.position.x, courtAnchor.y + fBall.position.y, courtAnchor.z + fBall.position.z, 0x22c55e, 26, 7.5, 6, 0xfacc15);
+            } else if (keeperCaught) {
+              combo = 0;
+              aiScore += 1;
+              frameToast = `🧤 门将鱼跃扑救将球挡出！瞄准另一侧空角再射（比分 ${score}:${aiScore}）`;
+            } else {
+              combo = 0;
+              frameToast = `⚽ 射偏出界了！调整身体朝向让绿色瞄准箭头对准球门再踢！`;
+            }
+          } else if (mode === "pingpong" || mode === "badminton") {
+            const isPP = mode === "pingpong";
+            if (rallyDir === "to_opponent") {
+              const oppPos = isPP ? ppOpponent.position : badmOpponent.position;
+              const oppReach = isPP
+                ? Math.abs(oppPos.x - ballEnd.x)
+                : Math.hypot(oppPos.x - ballEnd.x, oppPos.z - ballEnd.z);
+              const maxOppReach = isPP ? (rallyPower ? 0.56 : 0.72) : (rallyPower ? 1.35 : 1.75);
+              if (oppReach <= maxOppReach && rallyHits < 7) {
+                // Real AI opponent swings their RightHand paddle/racket and sends a return!
+                const oppRig = sportsNpcRigs.get(isPP ? "pingpong" : "badminton");
+                if (oppRig) oppRig.swingTimer = isPP ? 0.42 : 0.48;
+                rallyDir = "to_player";
+                rallyPower = false;
+                ballStart.copy(ballEnd);
+                if (isPP) {
+                  ballEnd.set(THREE.MathUtils.clamp((Math.random() - 0.5) * 1.25, -0.66, 0.66), 0.94, 1.32);
+                } else {
+                  ballEnd.set(THREE.MathUtils.clamp((Math.random() - 0.5) * 4.4, -2.5, 2.5), 1.45, 2.4 + Math.random() * 2.2);
+                }
+                ballFlightT = 0;
+              } else {
+                // Player hit an unreachable winner!
+                rallyDir = "idle_serve";
+                ballFlightT = -1;
+                combo += 1;
+                score += 1;
+                frameRewardYuan = isPP ? 12 : 14;
+                frameRewardMood = 8;
+                frameToast = isPP
+                  ? `🏓 精彩制胜分（${rallyHits} 拍对拉拿下）！比分 ${score}:${aiScore}（+¥12）`
+                  : `🏸 漂亮杀球得分（${rallyHits} 拍拉吊拿下）！比分 ${score}:${aiScore}（+¥14）`;
+                spawnVfxBurst(courtAnchor.x + ballEnd.x, courtAnchor.y + ballEnd.y, courtAnchor.z + ballEnd.z, isPP ? 0xfde047 : 0x34d399, 18, 5.5, 6, 0x3b82f6);
+              }
+            } else if (rallyDir === "to_player") {
+              // Player missed the incoming return -> AI scores!
+              rallyDir = "idle_serve";
+              ballFlightT = -1;
+              combo = 0;
+              aiScore += 1;
+              frameToast = isPP
+                ? `🏓 没来得及接住回球，对手得分！（比分 ${score}:${aiScore}，按空格重新发球）`
+                : `🏸 羽球落地未接到，对手得分！（比分 ${score}:${aiScore}，按空格重新发球）`;
+            } else {
+              ballFlightT = -1;
+            }
+          } else {
+            ballFlightT = -1;
+            wildFish.visible = false;
+            arrowMesh.visible = false;
+          }
         } else {
           const t = ballFlightT;
           const bx = ballStart.x + (ballEnd.x - ballStart.x) * t;
           const bz = ballStart.z + (ballEnd.z - ballStart.z) * t;
-          const peakH = mode === "basketball" ? (ballPowerShot ? 1.4 : 3.2) : mode === "badminton" ? 3.6 : mode === "wild_fishing" ? 2.8 : mode === "hunting" ? 1.2 : mode === "football" ? 1.6 : 0.75;
-          const by = ballStart.y + (ballEnd.y - ballStart.y) * t + Math.sin(t * Math.PI) * peakH;
           if (mode === "basketball") {
+            const peakH = ballPowerShot ? 1.35 : 3.1;
+            // On a swish, dip cleanly through the hoop net on the last 15% of flight
+            const swishDip = ballWillScore && t > 0.85 ? -((t - 0.85) / 0.15) * 0.72 : 0;
+            const by = ballStart.y + (ballEnd.y - ballStart.y) * t + Math.sin(t * Math.PI) * peakH + swishDip;
             bBall.position.set(bx, by, bz);
-            bBall.rotation.x += dt * 12;
-          } else if (mode === "football") {
-            const curveX = Math.sin(t * Math.PI) * 1.1;
-            fBall.position.set(bx + curveX, by, bz);
-            fBall.rotation.z += dt * 14;
+            bBall.rotation.x += dt * 14;
           } else if (mode === "pingpong") {
+            // Authentic ping-pong trajectory: arcs cleanly over net (y=0.94) and bounces on receiving table at t=0.68!
+            const tableY = 0.805;
+            const by = t < 0.68
+              ? THREE.MathUtils.lerp(ballStart.y, tableY, t / 0.68) + Math.sin((t / 0.68) * Math.PI) * (rallyPower ? 0.34 : 0.46)
+              : THREE.MathUtils.lerp(tableY, ballEnd.y, (t - 0.68) / 0.32) + Math.sin(((t - 0.68) / 0.32) * Math.PI) * 0.14;
             ppBall.position.set(bx, by, bz);
           } else if (mode === "badminton") {
+            const peakH = rallyPower ? 1.85 : 3.2;
+            const by = ballStart.y + (ballEnd.y - ballStart.y) * t + Math.sin(t * Math.PI) * peakH;
             shuttle.position.set(bx, by, bz);
-            shuttle.rotation.x = Math.PI * 0.35 + t * 1.4;
+            shuttle.rotation.x = Math.PI * 0.32 + t * 1.45;
           } else if (mode === "wild_fishing") {
+            const by = ballStart.y + (ballEnd.y - ballStart.y) * t + Math.sin(t * Math.PI) * 2.8;
             wildFish.visible = true;
             wildFish.position.set(bx, by, bz);
             wildFish.rotation.z = t * Math.PI * 2;
           } else if (mode === "hunting") {
+            const by = ballStart.y + (ballEnd.y - ballStart.y) * t + Math.sin(t * Math.PI) * 1.2;
             arrowMesh.visible = true;
             arrowMesh.position.set(bx, by, bz);
           }
         }
       } else {
         if (mode === "basketball") {
-          // Bounce basketball right beneath the player's dribbling right hand!
-          const pYaw = actorGroup ? actorGroup.rotation.y : 0;
-          const handOffX = Math.cos(pYaw) * -0.34 + Math.sin(pYaw) * 0.36;
-          const handOffZ = -Math.sin(pYaw) * -0.34 + Math.cos(pYaw) * 0.36;
-          bBall.position.set(
-            lastBallPlayerLocal.x + handOffX,
-            0.16 + Math.abs(Math.sin(elapsed * 6.2)) * 0.78,
-            lastBallPlayerLocal.z + handOffZ,
-          );
+          // Bounce basketball directly beneath the player's LIVE RightHand bone world position!
+          const rHand = actorGroup ? mixamoBone(actorGroup, "RightHand") : undefined;
+          const bouncePhase = Math.abs(Math.sin(elapsed * 6.2));
+          if (rHand) {
+            rHand.getWorldPosition(_playerHandWorld);
+            const handLocalX = _playerHandWorld.x - courtAnchor.x;
+            const handLocalZ = _playerHandWorld.z - courtAnchor.z;
+            const handLocalY = Math.max(0.45, _playerHandWorld.y - courtAnchor.y - 0.12);
+            bBall.position.set(handLocalX, 0.15 + bouncePhase * (handLocalY - 0.15), handLocalZ);
+          } else {
+            const pYaw = actorGroup ? actorGroup.rotation.y : 0;
+            const handOffX = Math.cos(pYaw) * -0.30 + Math.sin(pYaw) * 0.34;
+            const handOffZ = -Math.sin(pYaw) * -0.30 + Math.cos(pYaw) * 0.34;
+            bBall.position.set(lastBallPlayerLocal.x + handOffX, 0.15 + bouncePhase * 0.75, lastBallPlayerLocal.z + handOffZ);
+          }
+          bBall.rotation.x += dt * 4;
         } else if (mode === "football") {
-          // Place soccer ball right at the player's front kicking foot!
-          const pYaw = actorGroup ? actorGroup.rotation.y : 0;
-          fBall.position.set(
-            lastBallPlayerLocal.x + Math.sin(pYaw) * 0.45,
-            0.15,
-            lastBallPlayerLocal.z + Math.cos(pYaw) * 0.45,
-          );
+          footballHold = Math.max(0, footballHold - dt);
+          if (footballHold === 0) {
+            // Place soccer ball cleanly in front of the player's right kicking foot!
+            const pYaw = actorGroup ? actorGroup.rotation.y : 0;
+            fBall.position.set(
+              lastBallPlayerLocal.x + Math.sin(pYaw) * 0.48 - Math.cos(pYaw) * 0.12,
+              0.15,
+              lastBallPlayerLocal.z + Math.cos(pYaw) * 0.48 + Math.sin(pYaw) * 0.12,
+            );
+            const from = footballGoal.toLocal(shotFrom.set(lastBallPlayerLocal.x, 0.15, lastBallPlayerLocal.z));
+            const to = footballGoal.toLocal(shotTo.copy(fBall.position));
+            fBall.position.copy(footballGoal.toWorld(to.lerpVectors(from, to, footballGoal.sweep(from, to))));
+          }
         } else if (mode === "pingpong") {
-          const r = Math.sin(elapsed * 4.2);
-          ppBall.position.set(Math.sin(elapsed * 2.1) * 0.45, 0.92 + Math.abs(Math.cos(elapsed * 4.2)) * 0.42, r * 1.15);
+          // Ball held ready on player's side awaiting serve ([Space] or [F])
+          ppBall.position.set(THREE.MathUtils.clamp(lastBallPlayerLocal.x, -0.68, 0.68), 0.96 + Math.sin(elapsed * 4.0) * 0.04, 1.32);
         } else if (mode === "badminton") {
-          const r = Math.sin(elapsed * 2.2);
-          shuttle.position.set(Math.sin(elapsed * 1.3) * 1.2, 1.6 + Math.abs(Math.cos(elapsed * 2.2)) * 2.2, r * 3.8);
+          // Shuttle held ready on player's side awaiting serve ([Space] or [F])
+          shuttle.position.set(THREE.MathUtils.clamp(lastBallPlayerLocal.x, -2.4, 2.4), 1.35 + Math.sin(elapsed * 3.5) * 0.05, 3.1);
         }
       }
 
       if (mode === "basketball") {
+        const dribbleBounce = Math.abs(Math.sin(elapsed * 6.2));
         return {
-          sportsPose: ballFlightT >= 0 ? (ballPowerShot ? "bball_dunk" : "bball_shoot") : "bball_dribble",
+          sportsPose: sportsActionTimer > 0 ? (ballPowerShot ? "bball_dunk" : "bball_shoot") : "bball_dribble",
+          sportsActionT: sportsActionTimer > 0 ? actionT : dribbleBounce,
+          toast: frameToast,
+          rewardYuan: frameRewardYuan,
+          rewardMood: frameRewardMood,
         };
       }
-      if (mode === "football" && ballFlightT >= 0 && ballFlightT < 0.42) {
+      if (mode === "football") {
         return {
-          sportsPose: ballPowerShot ? "football_bicycle" : "football_kick",
+          sportsPose: sportsActionTimer > 0 ? (ballPowerShot ? "football_bicycle" : "football_kick") : "none",
+          sportsActionT: actionT,
+          toast: frameToast,
+          rewardYuan: frameRewardYuan,
+          rewardMood: frameRewardMood,
         };
       }
       if (mode === "pingpong") {
         return {
-          sportsPose: ballFlightT >= 0 && ballFlightT < 0.45 ? "pp_swing" : "pp_ready",
+          sportsPose: sportsActionTimer > 0 ? "pp_swing" : "pp_ready",
+          sportsActionT: actionT,
+          toast: frameToast,
+          rewardYuan: frameRewardYuan,
+          rewardMood: frameRewardMood,
         };
       }
       if (mode === "badminton") {
         return {
-          sportsPose: ballFlightT >= 0 && ballFlightT < 0.48 ? "badm_smash" : "badm_ready",
+          sportsPose: sportsActionTimer > 0 ? "badm_smash" : "badm_ready",
+          sportsActionT: actionT,
+          toast: frameToast,
+          rewardYuan: frameRewardYuan,
+          rewardMood: frameRewardMood,
         };
       }
       if (mode === "wild_fishing") {
-        return { sportsPose: ballFlightT >= 0 && ballFlightT < 0.5 ? "fishing_cast" : "fishing_hold" };
+        return {
+          sportsPose: sportsActionTimer > 0 || (ballFlightT >= 0 && ballFlightT < 0.5) ? "fishing_cast" : "fishing_hold",
+          sportsActionT: actionT,
+        };
       }
       if (mode === "hunting") {
-        playSportActionSfx("bow_twang");
-        return { sportsPose: "archery_draw" };
+        return { sportsPose: "archery_draw", sportsActionT: actionT };
       }
       if (mode === "beach_concert") {
-        return { sportsPose: "guitar_play" };
+        return { sportsPose: "guitar_play", sportsActionT: actionT };
       }
       if (mode === "wild_hiking" || mode === "expedition") {
-        return { sportsPose: "hiking_pole" };
+        return { sportsPose: "hiking_pole", sportsActionT: actionT };
       }
       if (mode === "camping") {
-        return { sportsPose: "camp_roast" };
+        return { sportsPose: "camp_roast", sportsActionT: actionT };
       }
       return {};
     },
@@ -4245,6 +5275,7 @@ export function createAviationAndSportsSystem(
     },
 
     dispose() {
+      clearPortableGoal();
       disposed = true;
       stopFlightAudio();
       if (propBlurTex) {

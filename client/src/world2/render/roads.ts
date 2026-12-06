@@ -1036,11 +1036,11 @@ export function buildRoads(
 
   const aMesh = asphalt.length ? mergedMesh(asphalt, roadSurfaceMaterial("asphalt", 0.94), clipRect) : null;
   const sMesh = sidewalks.length ? mergedMesh(sidewalks, roadSurfaceMaterial("concrete", 1), clipRect) : null;
-  const sidewalkJointMesh = mergedMesh(sidewalkJoints, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 1 }), clipRect);
+  const sidewalkJointMesh = mergedMesh(sidewalkJoints, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 1, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }), clipRect);
   const cMesh = mergedMesh(curbs, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92 }), clipRect);
-  const mMesh = mergedMesh(markings, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.6 }), clipRect);
+  const mMesh = mergedMesh(markings, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }), clipRect);
   const rampMesh = mergedMesh(ramps, new THREE.MeshStandardMaterial({ color: 0xb9b7ae, roughness: 0.95, side: THREE.DoubleSide }), clipRect);
-  const tactileMesh = mergedMesh(tactilePaving, new THREE.MeshStandardMaterial({ color: 0xc7b891, roughness: 0.95, side: THREE.DoubleSide }), clipRect);
+  const tactileMesh = mergedMesh(tactilePaving, new THREE.MeshStandardMaterial({ color: 0xc7b891, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }), clipRect);
   if (tactileBumpPositions.length > 0) {
     const geometry = new THREE.SphereGeometry(0.035, 6, 4);
     const material = new THREE.MeshStandardMaterial({ color: 0xc7b891, roughness: 0.95 });

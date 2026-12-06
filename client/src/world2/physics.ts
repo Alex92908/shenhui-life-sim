@@ -85,6 +85,13 @@ export interface PhysicsWorld {
   dispatchVehicleImpact(collider: RAPIER.Collider, direction: { x: number; z: number }, speed: number): boolean;
   /** Nearest hit distance against building colliders only, or null. */
   castBuildingRay(origin: { x: number; y: number; z: number }, direction: { x: number; y: number; z: number }, maxToi: number): number | null;
+  /** Nearest solid obstacle hit (buildings, vehicles, trees, fences, walls, piers) via volumetric sphere sweep. */
+  castSurfaceObstacleRay(
+    origin: { x: number; y: number; z: number },
+    direction: { x: number; y: number; z: number },
+    maxToi: number,
+    radius?: number,
+  ): { toi: number; normal: { x: number; y: number; z: number } } | null;
   /** Fractional remainder for rendering between fixed physics snapshots. */
   interpolationAlpha(): number;
   step(dt: number): void;
@@ -157,6 +164,39 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     return hit?.timeOfImpact ?? null;
   }
 
+  const identityRot = { x: 0, y: 0, z: 0, w: 1 };
+  function castSurfaceObstacleRay(
+    origin: { x: number; y: number; z: number },
+    direction: { x: number; y: number; z: number },
+    maxToi: number,
+    radius = 0.45,
+  ): { toi: number; normal: { x: number; y: number; z: number } } | null {
+    if (disposed || !(maxToi > 0)) return null;
+    const shape = new RAPIER.Ball(Math.max(0.15, radius));
+    const hit = world.castShape(
+      origin,
+      identityRot,
+      direction,
+      shape,
+      0.02,
+      maxToi,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (collider) =>
+        !walkableSlopes.has(collider) &&
+        !collider.isSensor() &&
+        collider.shapeType() !== RAPIER.ShapeType.Capsule,
+    );
+    if (!hit || Math.abs(hit.normal1.y) > 0.72) return null;
+    return {
+      toi: hit.time_of_impact,
+      normal: { x: hit.normal1.x, y: hit.normal1.y, z: hit.normal1.z },
+    };
+  }
+
   return {
     rapier: RAPIER,
     world,
@@ -188,6 +228,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
       return hit;
     },
     castBuildingRay,
+    castSurfaceObstacleRay,
     interpolationAlpha: () => Math.max(0, Math.min(1, accumulator / FIXED_DT)),
     step,
     dispose,

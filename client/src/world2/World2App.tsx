@@ -1774,6 +1774,7 @@ export function World2App() {
       }
       if (ev.code === "Space") {
         ev.preventDefault();
+        ev.stopImmediatePropagation();
         if (!ev.repeat) {
           const game = gameRef.current;
           if (!game?.aviationAndSports) return;
@@ -1784,17 +1785,21 @@ export function World2App() {
           setAvSnap(game.aviationAndSports.snapshot());
           if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
         }
-      } else if (ev.code === "KeyF" && !ev.repeat) {
-        const game = gameRef.current;
-        if (!game?.aviationAndSports) return;
-        const res = avSnap.mode === "drone"
-          ? game.aviationAndSports.triggerAction()
-          : game.aviationAndSports.triggerSecondaryAction();
-        if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
-        if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
-        if (res.restoreEnergy) game.needs.rest();
-        setAvSnap(game.aviationAndSports.snapshot());
-        if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
+      } else if (ev.code === "KeyF") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) {
+          const game = gameRef.current;
+          if (!game?.aviationAndSports) return;
+          const res = avSnap.mode === "drone"
+            ? game.aviationAndSports.triggerAction()
+            : game.aviationAndSports.triggerSecondaryAction();
+          if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+          if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+          if (res.restoreEnergy) game.needs.rest();
+          setAvSnap(game.aviationAndSports.snapshot());
+          if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
+        }
       }
     };
     const onUp = (ev: KeyboardEvent) => { avKeysRef.current.delete(ev.code); };
@@ -4443,8 +4448,13 @@ export function World2App() {
         (x, z) => Boolean(coastData && isCoastalWater(coastData, x, z)),
       );
       const scenicPhysicalWorld = createScenicPhysicalWorldSystem(scene, scene2.groundHeightAt);
-      const aviationAndSports = createAviationAndSportsSystem(scene, scene2.groundHeightAt,
-        (origin, direction, distance) => w.castBuildingRay(origin, direction, distance));
+      const aviationAndSports = createAviationAndSportsSystem(
+        scene,
+        scene2.groundHeightAt,
+        (origin, direction, distance) => w.castBuildingRay(origin, direction, distance),
+        (origin, direction, distance, radius) => w.castSurfaceObstacleRay(origin, direction, distance, radius),
+        w,
+      );
       const ticketBoothBounds = scenicAttractions.ticketBoothBounds;
       for (const { bounds } of ticketBoothBounds) {
         const half = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
@@ -6848,6 +6858,7 @@ export function World2App() {
             let avSeatSocket: THREE.Object3D | null = null;
             let avMountYaw: number | null = null;
             let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" = "none";
+            let avSportsActionT = 0;
             if (avSnapNow.mode !== "none") {
               const keys = avKeysRef.current;
               const helicopter = avSnapNow.mode === "helicopter";
@@ -6876,6 +6887,10 @@ export function World2App() {
               const avRes = aviationAndSports.update(dt, fullDetailFocus, actor?.group, input);
               avSeatSocket = aviationAndSports.getMountSeatSocket();
               avSportsPose = avRes.sportsPose ?? "none";
+              avSportsActionT = avRes.sportsActionT ?? 0;
+              if (avRes.rewardYuan) ledger.credit(avRes.rewardYuan);
+              if (avRes.rewardMood) needs.enjoy(0, avRes.rewardMood);
+              if (avRes.toast) setHud((h) => ({ ...h, money: ledger.money, mood: needs.mood, toast: avRes.toast! }));
               if (avRes.overridePlayerPos) {
                 avMountYaw = avRes.overridePlayerPos.yaw;
                 if (avSnapNow.mode === "airplane" || avSnapNow.mode === "helicopter" || avSnapNow.mode === "flying_car" || avSnapNow.mode === "hot_air_balloon") {
@@ -6902,7 +6917,7 @@ export function World2App() {
                 : scSnapNow.fishingPhase !== "idle"
                   ? "fishing_hold"
                   : "none";
-            actor?.setSportsPose?.(avSportsPose !== "none" ? avSportsPose : scenicFishingPose);
+            actor?.setSportsPose?.(avSportsPose !== "none" ? avSportsPose : scenicFishingPose, avSportsActionT);
             if (curScenicMode === "swimming" && scRes.swimPose && scRes.swimPose !== "none") {
               // Suppress Mixamo running/walking knee-bend clip while swimming so the procedural
               // swimming stroke skeleton animation drives arms & straight kicking legs cleanly!
@@ -7026,6 +7041,10 @@ export function World2App() {
                 (!isAvMount && ((curScenicMode === "cruise" && !isCruiseCabin) || curScenicMode === "fireworks"));
               const mountChanged = !scenicMountState || scenicMountState.socket !== activeSeatSocket;
               if (mountChanged) {
+                if (character?.getStance?.() !== "stand") {
+                  character?.setStance?.("stand");
+                  setPlayerStance("stand");
+                }
                 if (scenicMountState) unmountActorFromSocket(scenicMountState, scene);
                 scenicMountState = mountActorToSocket(actor, activeSeatSocket, {
                   pose: isStandingDeck ? "idle" : "sit",
@@ -7054,7 +7073,7 @@ export function World2App() {
                     pilotPoseTime = 0;
                   }
                 } else if (isActiveSportMount) {
-                  const rigState = aviationSports.getSportRigState?.();
+                  const rigState = aviationAndSports.getSportRigState?.();
                   if (rigState) {
                     const rider = actor;
                     timed("sportRiderIK", () => updateSportRiderPose(rider, rigState, dt));
@@ -7539,7 +7558,7 @@ export function World2App() {
           lastPhaseMs = { ...phaseMaxMs };
           for (const key of Object.keys(phaseMaxMs)) delete phaseMaxMs[key];
           const chunkStats = streamer?.stats();
-          const frameStats = scene2.stats();
+          const frameStats = scene2.stats(perfHud.element.style.display !== "none");
           if (streetFpsRef.current) streetFpsRef.current.value = Math.round(frameStats.fps) + " FPS";
           if (atlasFpsRef.current) atlasFpsRef.current.value = Math.round(frameStats.fps) + " FPS";
           perfHud.sample({
@@ -9754,7 +9773,8 @@ export function World2App() {
             {(!isFlight || avSnap.mode === "drone") && (
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                e.currentTarget.blur();
                 const game = gameRef.current;
                 if (!game?.aviationAndSports) return;
                 const res = game.aviationAndSports.triggerAction();
@@ -9779,7 +9799,8 @@ export function World2App() {
             )}
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                e.currentTarget.blur();
                 const game = gameRef.current;
                 if (!game?.aviationAndSports) return;
                 const res = game.aviationAndSports.triggerSecondaryAction();
@@ -10135,7 +10156,8 @@ export function World2App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.currentTarget.blur();
                     const game = gameRef.current;
                     if (!game?.aviationAndSports) return;
                     const res = game.aviationAndSports.triggerAction();
@@ -10202,14 +10224,32 @@ export function World2App() {
             if (!game?.aviationAndSports) return;
             if (game.vehicle?.driving) game.vehicle.exit();
             const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
-            const coastalSurfEnu =
+            // Route outdoor, coastal, mountain & snow activities to their REAL Greater Bay Area outdoor venues!
+            const outdoorSpotId =
               nextMode === "surfing" || nextMode === "kayak" || nextMode === "scuba_diving"
-                ? getScenicSpotEnu("sz_dameisha_swim")
-                : null;
+                ? "sz_dameisha_swim"
+                : nextMode === "beach_concert"
+                  ? "sz_xiaomeisha_beach"
+                  : nextMode === "camping"
+                    ? "sz_yangmeikeng"
+                    : nextMode === "wild_fishing" || nextMode === "coastal_cycling"
+                      ? "sz_bay_fishing"
+                      : nextMode === "wild_hiking" || nextMode === "paraglider"
+                        ? "sz_wutong_sunrise"
+                        : nextMode === "expedition"
+                          ? "sz_lianhuashan"
+                          : nextMode === "hunting"
+                            ? "sz_fairy_lake"
+                            : nextMode === "skiing"
+                              ? "gz_sunac_snow"
+                              : null;
+            const outdoorSpotEnu = outdoorSpotId ? getScenicSpotEnu(outdoorSpotId) : null;
             const needsCourtClearance =
               nextMode === "surfing" ||
               nextMode === "kayak" ||
               nextMode === "skiing" ||
+              nextMode === "coastal_cycling" ||
+              nextMode === "paraglider" ||
               nextMode === "basketball" ||
               nextMode === "football" ||
               nextMode === "pingpong" ||
@@ -10221,13 +10261,18 @@ export function World2App() {
               nextMode === "hunting" ||
               nextMode === "beach_concert" ||
               nextMode === "scuba_diving";
-            const baseOrigin = coastalSurfEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
+            const baseOrigin = outdoorSpotEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
             const origin = needsCourtClearance
               ? (game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin)
               : baseOrigin;
             const res = game.aviationAndSports.start(nextMode, origin);
             if (needsCourtClearance) {
-              game.teleportTo?.(res.spawnX, res.spawnZ);
+              const jumpDist = Math.hypot(res.spawnX - pos.x, res.spawnZ - pos.z);
+              if (jumpDist > 180 && travelRef.current) {
+                travelRef.current(res.spawnX, res.spawnZ);
+              } else {
+                game.teleportTo?.(res.spawnX, res.spawnZ);
+              }
               game.scene?.setYaw(0, true);
               game.playerActor?.setFacing(Math.PI);
             }

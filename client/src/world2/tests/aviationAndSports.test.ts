@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import { addBuildingColliders, createPhysicsWorld } from "../physics";
+import { createFootballGoal, PORTABLE_GOAL } from "../render/footballGoal";
+import { addBuildingColliders, addGroundPlane, createPhysicsWorld, createPlayerCapsule } from "../physics";
 import {
   AVIATION_SPORT_CATALOG,
   createAviationAndSportsSystem,
@@ -67,3 +68,34 @@ assert.ok(Math.abs((rooftop.stop()?.returnFloorY ?? 0) - roofHeight) < 0.001,
 rooftop.dispose();
 world.dispose();
 console.log("PASS helicopter touchdown and roof-height exit on a Rapier building collider");
+
+// Shot segments can cross an entire panel during one frame.
+const goal = createFootballGoal(new THREE.Vector3(11, 0, 23), Math.PI / 2, PORTABLE_GOAL);
+const local = (x: number, y: number, z: number) =>
+  goal.toLocal(goal.toWorld(new THREE.Vector3(x, y, z)));
+assert.equal(goal.sweep(local(0, 1, 1), local(0, 1, -0.5)), 1, "goal mouth stays open");
+assert.ok(goal.sweep(local(0, 1, 1), local(0, 1, -6)) < 1, "back net catches a fast shot");
+assert.ok(goal.sweep(local(6, 1, -1), local(0, 1, -1)) < 1, "side net blocks an outside shot");
+assert.ok(goal.sweep(local(0, 5, -1), local(0, 1, -1)) < 1, "roof net blocks a descending shot");
+assert.ok(goal.sweep(local(3.6, 1, 1), local(3.6, 1, -0.5)) < 1, "front post blocks the ball");
+
+const pitchWorld = await createPhysicsWorld();
+addGroundPlane(pitchWorld, 50);
+const pitch = createAviationAndSportsSystem(new THREE.Scene(), () => 0, undefined, undefined, pitchWorld);
+pitch.start("football", { x: 0, z: 0 });
+const walker = createPlayerCapsule(pitchWorld, 0, -7);
+const walkTowardNet = () => {
+  for (let i = 0; i < 180; i++) {
+    walker.move(0, -1, 4);
+    pitchWorld.step(1 / 60);
+  }
+};
+walkTowardNet();
+assert.ok(walker.position().z < -8.5, "player can enter via the goal mouth");
+assert.ok(walker.position().z > -10.3, "back net stops the walking player");
+pitch.stop();
+walkTowardNet();
+assert.ok(walker.position().z < -10.5, "temporary net collider is removed when football ends");
+pitch.dispose();
+pitchWorld.dispose();
+console.log("PASS football goal mouth, ball sweeps, player collision, and portable goal cleanup");

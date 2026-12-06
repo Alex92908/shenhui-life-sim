@@ -658,8 +658,8 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
   scene.add(root);
   const asphalt = new THREE.MeshStandardMaterial({ color: 0x3b414a, roughness: 0.92, side: THREE.DoubleSide });
   const concrete = new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.86, side: THREE.DoubleSide });
-  const guard = new THREE.MeshStandardMaterial({ color: 0x7c8789, metalness: 0.42, roughness: 0.55, side: THREE.DoubleSide });
-  const white = new THREE.MeshStandardMaterial({ color: 0xf6f7f8, roughness: 0.78, side: THREE.DoubleSide });
+  const guard = new THREE.MeshStandardMaterial({ color: 0x7c8789, metalness: 0.42, roughness: 0.55 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xf6f7f8, roughness: 0.78 });
   const planterLeafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.04 });
   const planterBloomMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.04 });
   const pier = new THREE.BoxGeometry(1, 1, 1);
@@ -698,7 +698,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     return out;
   };
   const makeOrganicLobe = (rx: number, ry: number, rz: number, ox: number, oy: number, oz: number, seed: number) => {
-    const g = new THREE.IcosahedronGeometry(1, 1);
+    const g = new THREE.IcosahedronGeometry(1, 0);
     const p = g.getAttribute("position") as THREE.BufferAttribute;
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
@@ -711,19 +711,41 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
   troughGeo.translate(0, -0.08, 0);
   const bougainvilleaLeafGeo = mergeColoredParts([
     { geo: troughGeo, color: new THREE.Color(0x363d45) },
-    { geo: makeOrganicLobe(0.24, 0.18, 0.28, 0, 0.09, -0.32, 1.1), color: new THREE.Color(0x285e30) },
-    { geo: makeOrganicLobe(0.26, 0.21, 0.30, 0.03, 0.11, -0.10, 2.3), color: new THREE.Color(0x326f39) },
-    { geo: makeOrganicLobe(0.25, 0.20, 0.30, -0.02, 0.10, 0.14, 3.7), color: new THREE.Color(0x2b6532) },
-    { geo: makeOrganicLobe(0.23, 0.17, 0.27, 0.01, 0.08, 0.34, 4.9), color: new THREE.Color(0x36763d) },
+    { geo: makeOrganicLobe(0.25, 0.19, 0.30, 0, 0.09, -0.28, 1.1), color: new THREE.Color(0x285e30) },
+    { geo: makeOrganicLobe(0.27, 0.21, 0.32, 0.02, 0.11, 0.01, 2.3), color: new THREE.Color(0x326f39) },
+    { geo: makeOrganicLobe(0.24, 0.18, 0.29, -0.01, 0.09, 0.29, 3.7), color: new THREE.Color(0x2b6532) },
   ]);
   const bougainvilleaBloomGeo = mergeColoredParts([
-    { geo: makeOrganicLobe(0.15, 0.11, 0.16, 0.08, 0.20, -0.34, 1.4), color: new THREE.Color(0xd91c63) },
-    { geo: makeOrganicLobe(0.14, 0.10, 0.15, -0.09, 0.18, -0.22, 2.1), color: new THREE.Color(0xec3378) },
-    { geo: makeOrganicLobe(0.16, 0.12, 0.17, 0.04, 0.24, -0.06, 3.2), color: new THREE.Color(0xc81557) },
-    { geo: makeOrganicLobe(0.15, 0.11, 0.16, -0.08, 0.22, 0.08, 4.4), color: new THREE.Color(0xf04182) },
-    { geo: makeOrganicLobe(0.16, 0.12, 0.16, 0.10, 0.19, 0.22, 5.6), color: new THREE.Color(0xd91c63) },
-    { geo: makeOrganicLobe(0.14, 0.10, 0.15, -0.04, 0.20, 0.35, 6.8), color: new THREE.Color(0xe62970) },
+    { geo: makeOrganicLobe(0.16, 0.11, 0.17, 0.07, 0.20, -0.28, 1.4), color: new THREE.Color(0xd91c63) },
+    { geo: makeOrganicLobe(0.17, 0.12, 0.18, -0.05, 0.23, -0.05, 3.2), color: new THREE.Color(0xec3378) },
+    { geo: makeOrganicLobe(0.16, 0.12, 0.17, 0.08, 0.21, 0.14, 5.6), color: new THREE.Color(0xc81557) },
+    { geo: makeOrganicLobe(0.15, 0.10, 0.16, -0.04, 0.20, 0.32, 6.8), color: new THREE.Color(0xf04182) },
   ]);
+  const PLANTER_CULL_RADIUS_M = 260;
+  const PLANTER_CULL_R2 = PLANTER_CULL_RADIUS_M * PLANTER_CULL_RADIUS_M;
+  const PLANTER_MAX_INSTANCES = 1200;
+  const planterLeafInst = new THREE.InstancedMesh(bougainvilleaLeafGeo, planterLeafMat, PLANTER_MAX_INSTANCES);
+  planterLeafInst.name = "elevated-bougainvillea-foliage-batch";
+  planterLeafInst.count = 0;
+  planterLeafInst.visible = false;
+  planterLeafInst.castShadow = false;
+  planterLeafInst.receiveShadow = false;
+  planterLeafInst.frustumCulled = false;
+  planterLeafInst.matrixAutoUpdate = false;
+  planterLeafInst.updateMatrix();
+  root.add(planterLeafInst);
+  const planterBloomInst = new THREE.InstancedMesh(bougainvilleaBloomGeo, planterBloomMat, PLANTER_MAX_INSTANCES);
+  planterBloomInst.name = "elevated-bougainvillea-blooms-batch";
+  planterBloomInst.count = 0;
+  planterBloomInst.visible = false;
+  planterBloomInst.castShadow = false;
+  planterBloomInst.receiveShadow = false;
+  planterBloomInst.frustumCulled = false;
+  planterBloomInst.matrixAutoUpdate = false;
+  planterBloomInst.updateMatrix();
+  root.add(planterBloomInst);
+  let lastFocusX = 0;
+  let lastFocusZ = 0;
   type LiveEntry = {
     bodies: Collider[];
     profile: Profile;
@@ -733,8 +755,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     concretePos: number[];
     paintPos: number[];
     railMatrices: THREE.Matrix4[];
-    leafMatrices: THREE.Matrix4[];
-    bloomMatrices: THREE.Matrix4[];
+    planterMatrices: THREE.Matrix4[];
   };
   const live = new Map<string, LiveEntry>();
   let mergedObjects: THREE.Object3D[] = [];
@@ -756,17 +777,39 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     }
     mergedObjects = [];
   };
+  const syncPlanters = (fx: number, fz: number) => {
+    let idx = 0;
+    for (const item of live.values()) {
+      const list = item.planterMatrices;
+      for (let i = 0; i < list.length && idx < PLANTER_MAX_INSTANCES; i++) {
+        const m = list[i]!;
+        const dx = m.elements[12]! - fx;
+        const dz = m.elements[14]! - fz;
+        if (dx * dx + dz * dz > PLANTER_CULL_R2) continue;
+        planterLeafInst.setMatrixAt(idx, m);
+        planterBloomInst.setMatrixAt(idx, m);
+        idx++;
+      }
+      if (idx >= PLANTER_MAX_INSTANCES) break;
+    }
+    planterLeafInst.count = idx;
+    planterBloomInst.count = idx;
+    planterLeafInst.visible = idx > 0;
+    planterBloomInst.visible = idx > 0;
+    if (idx > 0) {
+      planterLeafInst.instanceMatrix.needsUpdate = true;
+      planterBloomInst.instanceMatrix.needsUpdate = true;
+    }
+  };
   const rebuildMerged = () => {
     clearMerged();
-    let asphaltLen = 0, concreteLen = 0, paintLen = 0, railCount = 0, pierCount = 0, leafCount = 0, bloomCount = 0;
+    let asphaltLen = 0, concreteLen = 0, paintLen = 0, railCount = 0, pierCount = 0;
     for (const item of live.values()) {
       asphaltLen += item.asphaltPos.length;
       concreteLen += item.concretePos.length;
       paintLen += item.paintPos.length;
       railCount += item.railMatrices.length;
       pierCount += item.piers.length;
-      leafCount += item.leafMatrices.length;
-      bloomCount += item.bloomMatrices.length;
     }
     const buildMergedMesh = (totalLen: number, pick: (e: LiveEntry) => number[], material: THREE.Material, name: string) => {
       if (totalLen === 0) return;
@@ -832,26 +875,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
       root.add(pierInst);
       mergedObjects.push(pierInst);
     }
-    const buildInstBatch = (count: number, pick: (e: LiveEntry) => THREE.Matrix4[], geo: THREE.BufferGeometry, mat: THREE.Material, name: string) => {
-      if (count <= 0) return;
-      const inst = new THREE.InstancedMesh(geo, mat, count);
-      inst.name = name;
-      let idx = 0;
-      for (const item of live.values()) {
-        const list = pick(item);
-        for (let i = 0; i < list.length; i++) inst.setMatrixAt(idx++, list[i]!);
-      }
-      inst.count = idx;
-      inst.castShadow = false;
-      inst.receiveShadow = false;
-      inst.matrixAutoUpdate = false;
-      inst.updateMatrix();
-      inst.instanceMatrix.needsUpdate = true;
-      root.add(inst);
-      mergedObjects.push(inst);
-    };
-    buildInstBatch(leafCount, (e) => e.leafMatrices, bougainvilleaLeafGeo, planterLeafMat, "elevated-bougainvillea-foliage-batch");
-    buildInstBatch(bloomCount, (e) => e.bloomMatrices, bougainvilleaBloomGeo, planterBloomMat, "elevated-bougainvillea-blooms-batch");
+    syncPlanters(lastFocusX, lastFocusZ);
     meshDirty = false;
   };
   const release = (id: string) => {
@@ -892,8 +916,8 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     const asphaltPos = foot ? buffers.ramp : buffers.deck;
     const concretePos = foot ? buffers.deck.concat(buffers.rim) : buffers.rim.concat(buffers.rails);
     const railMatrices: THREE.Matrix4[] = [];
-    const leafMatrices: THREE.Matrix4[] = [];
-    const bloomMatrices: THREE.Matrix4[] = [];
+    const planterMatrices: THREE.Matrix4[] = [];
+    const planterStride = foot ? 5 : 9;
     if (buffers.rails.length) {
       const pairCount = buffers.rails.length / 18;
       const bar = new THREE.Object3D();
@@ -922,7 +946,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
           }
         }
         // Iconic Shenzhen overpass & viaduct organic bougainvillea planters (三角梅花槽) on elevated spans (y > 3.6m)
-        if (!profile.stairs && from.y > ROAD_Y + 3.6 && i % 3 === 0 && segLen > 0.35) {
+        if (!profile.stairs && from.y > ROAD_Y + 3.6 && i % planterStride === 0 && segLen > 0.35) {
           const yaw = Math.atan2(to.x - from.x, to.z - from.z);
           const planterY = foot ? from.y + 0.88 : from.y + 1.08;
           const spanScale = Math.min(2.0, segLen * 2.1);
@@ -930,8 +954,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
           bar.rotation.set(0, yaw, 0);
           bar.scale.set(1.05, 1.05, spanScale);
           bar.updateMatrix();
-          leafMatrices.push(bar.matrix.clone());
-          bloomMatrices.push(bar.matrix.clone());
+          planterMatrices.push(bar.matrix.clone());
         }
       }
     }
@@ -976,7 +999,7 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
     const point = new THREE.Vector2();
     for (const [x, z] of road.points) deckBounds.expandByPoint(point.set(x, z));
     deckBounds.expandByScalar(profile.widths.reduce((max, width) => Math.max(max, width), 0) / 2 + 0.35);
-    live.set(road.id, { bodies, profile, deckBounds, piers, asphaltPos, concretePos, paintPos, railMatrices, leafMatrices, bloomMatrices });
+    live.set(road.id, { bodies, profile, deckBounds, piers, asphaltPos, concretePos, paintPos, railMatrices, planterMatrices });
     meshDirty = true;
   }
   return {
@@ -1094,7 +1117,11 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
         last = "";
       }
       const cell = `${Math.floor(x / 28)},${Math.floor(z / 28)}`;
+      let cellChanged = false;
       if (cell !== last) {
+        lastFocusX = x;
+        lastFocusZ = z;
+        cellChanged = true;
         const nearby = profiles.flatMap((profile) => {
           const pts = profile.road.points;
           let near = Infinity;
@@ -1119,10 +1146,15 @@ export function createElevatedRoads(scene: THREE.Scene, physics: PhysicsWorld, i
         place(next);
       }
       if (meshDirty) rebuildMerged();
+      else if (cellChanged) syncPlanters(x, z);
     },
     dispose() {
       for (const id of live.keys()) release(id);
       clearMerged();
+      planterLeafInst.removeFromParent();
+      planterLeafInst.dispose();
+      planterBloomInst.removeFromParent();
+      planterBloomInst.dispose();
       root.removeFromParent();
       asphalt.dispose(); concrete.dispose(); guard.dispose(); white.dispose(); planterLeafMat.dispose(); planterBloomMat.dispose(); pier.dispose(); bougainvilleaLeafGeo.dispose(); bougainvilleaBloomGeo.dispose();
     },

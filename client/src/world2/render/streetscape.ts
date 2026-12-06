@@ -1,3 +1,4 @@
+import { createFootballGoal } from "./footballGoal";
 import * as THREE from "three";
 import { ShapeUtils } from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
@@ -209,10 +210,10 @@ export function createStreamedStreetBarriers(
         add(kind, cx, height * 0.82, cz, length, isRail ? 0.11 : 0.09, 0.09, yaw);
         if (!isRail) {
           add(kind, cx, 0.25, cz, length, 0.055, 0.055, yaw);
-          const intervals = Math.ceil(length / 0.21);
+          const intervals = Math.ceil(length / 0.38);
           for (let bar = 0; bar < intervals; bar++) {
             const t = (bar + 0.5) / intervals;
-            add(kind, ax + dx * t, 0.77, az + dz * t, 0.025, 1.24, 0.035, yaw);
+            add(kind, ax + dx * t, 0.77, az + dz * t, 0.032, 1.24, 0.038, yaw);
           }
         }
       }
@@ -800,6 +801,9 @@ export function createStreetscape(
             topNet.rotation.x = Math.PI / 2;
             topNet.position.set(0, goalH, -goalDepth / 2);
             goalGroup.add(crossbar, backNet, topNet);
+            const dimensions = { halfWidth: goalWidth / 2, height: goalH, depth: goalDepth, postRadius: 0.055 };
+            goalGroup.userData.goalDimensions = dimensions;
+            if (physics) ownedColliders.push(...createFootballGoal(mouthCenter, goalGroup.rotation.y, dimensions).addColliders(physics));
             root.add(goalGroup);
           }
         } else if (area.sport === "basketball") {

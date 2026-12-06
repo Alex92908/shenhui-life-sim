@@ -1363,11 +1363,11 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       punchCounter++;
       tickSeq++;
 
-      // Collect up to the 4 closest 2km×2km cells (3 in ultra-dense HK Kowloon cells with >=1,400 buildings/tile
-      // to keep a rich multi-block skyline while trimming redundant far-side geometry).
+      // Collect up to the 4 closest 2km×2km cells (3 in dense CBD cells with >=900 buildings/tile
+      // to keep a rich 12 km² multi-block skyline while trimming redundant far-diagonal geometry).
       const activeKeys = new Set<string>();
       const centerMeta = metaByCell.get(`${cx}_${cz}`);
-      const MAX_VISIBLE_BLOCKS = centerMeta && centerMeta.region === "hk" && centerMeta.buildingCount >= 1400 ? 3 : 4;
+      const MAX_VISIBLE_BLOCKS = centerMeta && centerMeta.buildingCount >= 900 ? 3 : 4;
       const candidates: Array<{ k: string; meta: ProBlockMeta; distSq: number }> = [];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {

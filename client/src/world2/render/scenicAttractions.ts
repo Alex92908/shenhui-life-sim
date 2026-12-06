@@ -1511,7 +1511,7 @@ export function createScenicAttractionsSystem(
       }
       model.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
-        child.castShadow = true;
+        child.castShadow = false;
         child.receiveShadow = true;
       });
       radarBar = model.getObjectByName("RadarScanner") ?? radarBar;
@@ -2160,9 +2160,12 @@ export function createScenicAttractionsSystem(
         mountainGroup.visible && (hikePeakName.includes("大佛") || hikePeakName.includes("昂坪"));
       bungeeTowerGroup.visible =
         rideMode === "bungee" || Math.hypot(activeBungeeOrigin.x - playerPos.x, activeBungeeOrigin.z - playerPos.z) < 480;
-      cruiseGroup.visible =
-        rideMode === "cruise" || Math.hypot(cruiseGroup.position.x - playerPos.x, cruiseGroup.position.z - playerPos.z) < 520;
-      if (cruiseGroup.visible) loadCruiseModel();
+      const distCruise = Math.hypot(cruiseGroup.position.x - playerPos.x, cruiseGroup.position.z - playerPos.z);
+      cruiseGroup.visible = rideMode === "cruise" || distCruise < 320;
+      if (cruiseGroup.visible) {
+        loadCruiseModel();
+        cruiseCabinGroup.visible = rideMode === "cruise" || distCruise < 45;
+      }
       disneyGroup.visible =
         rideMode === "disneyland" || (entryPhase !== "none" && activePlaza === disneyPlaza) || Math.hypot(disneyOrigin.x - playerPos.x, disneyOrigin.z - playerPos.z) < 520;
       if (disneyGroup.visible) {
