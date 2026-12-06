@@ -103,6 +103,8 @@ function traceInvalidGeometryBounds(scene: THREE.Scene): void {
   };
 }
 
+export type GraphicsQualityPreset = "performance" | "balanced" | "high" | "ultra";
+
 export interface World2Scene {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -124,6 +126,8 @@ export interface World2Scene {
   getConsoleUltraMode?(): boolean;
   setBloomStrength?(strength: number): void;
   getBloomStrength?(): number;
+  setQualityPreset?(preset: GraphicsQualityPreset): void;
+  getQualityPreset?(): GraphicsQualityPreset;
   /** Third-person camera distance in metres, clamped to keep the player readable. */
   setStreetCameraDistance(distance: number): void;
   getStreetCameraDistance(): number;
@@ -153,6 +157,8 @@ export interface World2Scene {
   /** Rapier broadphase query for the third-person camera spring arm. */
   setBuildingRaycast(query: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number) => number | null) | null): void;
   /** Install the matching Rapier surface when the asynchronous near DEM arrives. */
+  setUnderwater(active: boolean): void;
+  setCameraGroundHeightAt(sample: (x: number, z: number) => number): void;
   setTerrainColliderSink(sink: ((positions: Float32Array, indices: Uint32Array) => void) | null): void;
   updateStreetGround(focus: { x: number; z: number }, city: SliceCity): void;
   groundHeightAt(x: number, z: number): number;
@@ -174,10 +180,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // Keep default pixel ratio capped at 1.0 (<=1.65M px) so Retina / 4K displays stay locked at 100–120 FPS
   // instead of burning 2x fragment-shader fillrate at 1.35x; Ultra mode still enables full native Retina DPR.
   const deviceRatio = window.devicePixelRatio || 1;
-  const PR_LADDER = [0.75, 0.85, 1.0].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, 1.0)));
-  const maxRenderPixels = compactViewport ? 1_250_000 : 1_650_000;
+  const PR_LADDER = [0.75, 0.85, 1.0, 1.25].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, 1.25)));
+  const maxRenderPixels = compactViewport ? 1_250_000 : 1_850_000;
   let prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
   while (prIndex > 0 && container.clientWidth * container.clientHeight * PR_LADDER[prIndex]! ** 2 > maxRenderPixels) prIndex--;
+  let qualityPreset: GraphicsQualityPreset = compactViewport ? "balanced" : "high";
   let prCheckFrames = 0;
   let prCooldown = 0;
   let highRefreshSamples = 0;
@@ -188,7 +195,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let warmupFrames = 0;
   let prevOrbitYaw = 0;
   let prevOrbitPitch = 0;
-  renderer.setPixelRatio(PR_LADDER[prIndex]!);
+  renderer.setPixelRatio(qualityPreset === "high" ? Math.min(deviceRatio, 1.5) : PR_LADDER[prIndex]!);
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   // Blender 5 / Filmic AgX preserves rich highlight color (sunsets, neon, car clearcoat)
@@ -211,21 +218,29 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     STREET_CAMERA_FAR,
   );
 
-  // PC / Console Next-Gen Post-Processing Pipeline (HDR UnrealBloom + OutputPass)
-  // Bridges the gap between browser WebGL and native PS5/PC rendering!
+  // PC / Console Next-Gen Post-Processing Pipeline (4x MSAA HalfFloat HDR UnrealBloom + OutputPass)
+  // Bridges the gap between browser WebGL and native PS5/PC rendering with zero aliasing/bloom firefly flicker!
   let consoleUltraMode = false;
-  let bloomStrength = 0.42;
+  let bloomStrength = 0.22;
   let composer: EffectComposer | null = null;
   let bloomPass: UnrealBloomPass | null = null;
   const ensureComposer = () => {
     if (composer) return composer;
-    composer = new EffectComposer(renderer);
+    const rt = new THREE.WebGLRenderTarget(
+      Math.max(1, container.clientWidth),
+      Math.max(1, container.clientHeight),
+      {
+        type: THREE.HalfFloatType,
+        samples: renderer.capabilities.isWebGL2 ? 4 : 0,
+      },
+    );
+    composer = new EffectComposer(renderer, rt);
     composer.addPass(new RenderPass(scene, camera));
     bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight)),
       bloomStrength,
-      0.55,
-      0.78,
+      0.42,
+      1.05,
     );
     composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
@@ -381,7 +396,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   if (moonHaloTex) moonHaloTex.colorSpace = THREE.SRGBColorSpace;
   const moonDisc = new THREE.Mesh(
     new THREE.CircleGeometry(24, 28),
-    new THREE.MeshBasicMaterial({ color: 0xfffdf2, fog: false, transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false }),
+    new THREE.MeshBasicMaterial({ color: 0xfffdf2, fog: false, transparent: true, opacity: 0, depthWrite: false, depthTest: true, toneMapped: false }),
   );
   moonDisc.renderOrder = -0.4;
   const moonHalo = new THREE.Mesh(
@@ -392,7 +407,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       transparent: true,
       opacity: 0,
       depthWrite: false,
-      depthTest: false,
+      depthTest: true,
       blending: THREE.AdditiveBlending,
     }),
   );
@@ -435,7 +450,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     opacity: 0,
     fog: false,
     depthWrite: false,
-    depthTest: false,
+    depthTest: true,
     toneMapped: false,
   });
   const stars = new THREE.Points(starGeo, starMat);
@@ -551,6 +566,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // to the scene: the player explicitly wants an unobscured city view.
   // Subtle aerial perspective haze blends distant skyline towers into the horizon
   // just like real coastal Greater Bay Area atmospheric scattering (0 draw-call cost).
+  const underwaterColor = new THREE.Color(0x236477);
+  const underwaterFog = new THREE.FogExp2(underwaterColor, 0.12);
+  let underwater = false;
+  let aboveWaterBackground = new THREE.Color(0xb6d5ee);
   const aerialFog = new THREE.FogExp2(0xc4ddf4, 0.00022);
   scene.fog = aerialFog;
   // Keep the ground and the unlit side of the player readable at night.
@@ -571,15 +590,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   sun.shadow.camera.bottom = -SHADOW_HALF_EXTENT;
   sun.shadow.camera.near = 1;
   sun.shadow.camera.far = 300;
-  // A small positive depth bias prevents shadow acne on mapped facade planes;
-  // softer PCF radius avoids harsh knife-edge shadow bands across plazas.
-  sun.shadow.bias = 0.00012;
+  // Negative depth bias + normalBias eliminates shadow acne shimmering on ground & character meshes.
+  sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.045;
   sun.shadow.radius = 5.5;
   scene.add(sun);
   scene.add(sun.target);
 
-  // One plane under the whole city. The playable streets are still the Nanshan tile.
+  // Local 4,800 m street-mode ground plane (snapped in 24 m tile steps around the player so UV values stay
+  // tiny ~0..100 even 65 km away in Dapeng/Guangzhou/HK — completely eliminating GPU UV shimmer/flicker!).
+  // Scales up in overview map mode to cover the full 300 km Greater Bay Area.
+  const STREET_GROUND_TILE_M = 24;
+  const STREET_GROUND_M = 4_800;
   const groundW = Math.max(CITY_GROUND_M, REGION_GROUND_M);
   const groundD = groundW;
   const groundCx = 0;
@@ -657,8 +679,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   groundTexture.colorSpace = THREE.SRGBColorSpace;
   groundTexture.wrapS = THREE.MirroredRepeatWrapping;
   groundTexture.wrapT = THREE.MirroredRepeatWrapping;
-  groundTexture.repeat.set(Math.max(1, groundW / 24), Math.max(1, groundD / 24));
-  groundTexture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  groundTexture.repeat.set(STREET_GROUND_M / STREET_GROUND_TILE_M, STREET_GROUND_M / STREET_GROUND_TILE_M);
+  groundTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const groundMaterial = new THREE.MeshStandardMaterial({
     color: 0xd0d2d4,
     map: groundTexture,
@@ -669,7 +691,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     polygonOffsetFactor: 4,
     polygonOffsetUnits: 8,
   });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundW, groundD, 24, 24), groundMaterial);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(STREET_GROUND_M, STREET_GROUND_M, 24, 24), groundMaterial);
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(groundCx, -0.05, groundCz);
   ground.receiveShadow = true;
@@ -677,6 +699,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // Leave the ground at the street datum until DEM data arrives, preserving
   // a correct visual fallback if the browser cannot decode/fetch the raster.
   // The terrain mesh then owns the visible surface and the plane drops below it.
+  let cameraGroundHeightAt: ((x: number, z: number) => number) | undefined;
   let terrainMesh: SrtmTerrain | null = null;
   let terrainColliderSink: ((positions: Float32Array, indices: Uint32Array) => void) | null = null;
   let streetRelief: ReturnType<typeof createStreetRelief> | null = null;
@@ -884,7 +907,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     streetRelief?.mesh.traverse((object) => object.layers.set(mode === "map" ? 1 : 0));
     // Keep the fallback ground plane 5 cm below street datum so OSM grass/parks
     // and roads never z-fight with the 360 km base quad on a 24-bit depth buffer.
+    const mapGroundScale = mode === "map" ? Math.max(1, groundW / STREET_GROUND_M) : 1;
+    ground.scale.set(mapGroundScale, mapGroundScale, 1);
     ground.position.y = mode === "map" && terrainMesh ? -0.8 : -0.05;
+    if (mode === "map") {
+      ground.position.x = groundCx;
+      ground.position.z = groundCz;
+    }
   };
   const applyTimeOfDay = () => {
     const solarPhase = ((timeOfDay - 6) / 12) * Math.PI;
@@ -935,13 +964,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     skyColorAttr.needsUpdate = true;
     (sky.material as THREE.MeshBasicMaterial).color.setRGB(1, 1, 1);
 
-    scene.background = curHorizon.clone();
+    aboveWaterBackground = curHorizon;
+    scene.background = underwater ? underwaterColor : aboveWaterBackground;
     terrainMesh?.setAtmosphere?.(daylight, twilight, curHorizon);
     fog.color.copy(rainEnabled ? new THREE.Color(0x8795a2) : curHorizon);
     aerialFog.color.copy(rainEnabled ? new THREE.Color(0x8d9fab) : curHorizon);
     // Ultra-crisp clear coastal air so skyline towers and avenues read with vivid sunlit contrast
     aerialFog.density = mode === "map" ? 0.00006 : rainEnabled ? 0.0012 : 0.00014 + twilight * 0.00012 + night * 0.00016;
-    scene.fog = mode === "map" && mapTilt < 0.2 ? null : aerialFog;
+    scene.fog = underwater ? underwaterFog : mode === "map" && mapTilt < 0.2 ? null : aerialFog;
 
     // Warm-Key / Cool-Shadow photographic balance:
     // Crisp sky-blue shadow fill against bright warm sunlight so rooftops & facades pop with 3D depth.
@@ -953,10 +983,12 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     if (daylight > 0.08) {
       sun.intensity = 0.48 + daylight * 3.18;
       sun.color.set(0xff8e4a).lerp(new THREE.Color(0xfff5e4), THREE.MathUtils.smoothstep(daylight, 0.18, 0.72));
+      sun.castShadow = mode === "street";
     } else {
-      // GTA 6 crisp coastal moonlight + warm urban street bounce so roads, cars & facades stay vivid at night
+      // Crisp coastal moonlight without low-horizon 1024px shadow-map banding across beaches & ground
       sun.intensity = 0.64;
       sun.color.set(0x9ac0f5);
+      sun.castShadow = false;
     }
     // Calibrated HDRI reflections so glass curtain walls reflect bright blue sky without washing out shadows
     scene.environmentIntensity = 0.18 + daylight * (rainEnabled ? 0.28 : 0.44) + twilight * 0.16;
@@ -1121,7 +1153,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         if (on120HzCadence) highRefresh = ++highRefreshSamples >= 12;
       }
       if (prCooldown > 0) prCooldown--;
-      if (!consoleUltraMode && ++prCheckFrames >= 72 && frameMs.length >= 48 && prCooldown === 0) {
+      if (qualityPreset === "balanced" && !consoleUltraMode && ++prCheckFrames >= 72 && frameMs.length >= 48 && prCooldown === 0) {
         prCheckFrames = 0;
         const recent = frameMs.slice(-48).sort((a, b) => a - b);
         const p50 = recent[Math.floor(recent.length * 0.50)]!;
@@ -1143,6 +1175,15 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
             composer.setPixelRatio(renderer.getPixelRatio());
             composer.setSize(container.clientWidth, container.clientHeight);
           }
+        }
+      }
+      if (mode === "street") {
+        // Snap local ground plane in exact 24m texture-tile increments so textures never swim or lose UV precision!
+        const snapX = Math.round(focus.x / STREET_GROUND_TILE_M) * STREET_GROUND_TILE_M;
+        const snapZ = Math.round(focus.z / STREET_GROUND_TILE_M) * STREET_GROUND_TILE_M;
+        if (ground.position.x !== snapX || ground.position.z !== snapZ) {
+          ground.position.x = snapX;
+          ground.position.z = snapZ;
         }
       }
       const fy = focus.y ?? 0;
@@ -1214,6 +1255,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       moonDisc.lookAt(skyCenterX, 0, skyCenterZ);
       const mountedCamera = passengerCamera ?? (mode === "street" ? rideCamera : null);
       if (mountedCamera) {
+        if (Math.abs(camera.near - 0.24) > 0.01) {
+          camera.near = 0.24;
+          camera.updateProjectionMatrix();
+        }
         camera.position.lerp(mountedCamera.view, 1 - Math.exp(-clampedDt * 12));
         camera.lookAt(mountedCamera.target);
       } else if (photoLook && mode === "street") {
@@ -1299,10 +1344,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           const rightX = cameraRayDirection.z;
           const rightZ = -cameraRayDirection.x;
           for (const [ox, oy, oz] of [
-            [rightX * 0.50, 0, rightZ * 0.50],
-            [-rightX * 0.50, 0, -rightZ * 0.50],
-            [0, 0.28, 0],
-            [0, -0.24, 0],
+            [rightX * 0.68, 0, rightZ * 0.68],
+            [-rightX * 0.68, 0, -rightZ * 0.68],
+            [0, 0.32, 0],
+            [0, -0.26, 0],
           ] as const) {
             const whiskerOrigin = new THREE.Vector3(smoothLookTarget.x + ox, smoothLookTarget.y + oy, smoothLookTarget.z + oz);
             const wHit = buildingRaycast(whiskerOrigin, cameraRayDirection, rayLength);
@@ -1315,7 +1360,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         const hitDistance = cachedBuildingHit;
         const obstruction = hitDistance !== null && Number.isFinite(hitDistance) && hitDistance < rayLength;
-        const desiredDist = obstruction ? Math.max(0.18, hitDistance - 0.64) : rayLength;
+        const desiredDist = obstruction ? Math.max(0.18, hitDistance - 0.78) : rayLength;
         // Apply the nearest camera obstruction this frame and ease out after it clears.
         if (snapStreetCamera || desiredDist < smoothCamDist) {
           smoothCamDist = desiredDist;
@@ -1327,12 +1372,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           // Keep the street camera & its near-plane frustum strictly above the SRTM mountain
           // hillside at the camera's own XZ so orbiting uphill never clips under single-sided terrain!
           const r = 0.65;
+          const sampleGround = cameraGroundHeightAt ?? api.groundHeightAt;
           const terrainAtCam = Math.max(
-            api.groundHeightAt(camTarget.x, camTarget.z),
-            api.groundHeightAt(camTarget.x + r, camTarget.z),
-            api.groundHeightAt(camTarget.x - r, camTarget.z),
-            api.groundHeightAt(camTarget.x, camTarget.z + r),
-            api.groundHeightAt(camTarget.x, camTarget.z - r),
+            sampleGround(camTarget.x, camTarget.z),
+            sampleGround(camTarget.x + r, camTarget.z),
+            sampleGround(camTarget.x - r, camTarget.z),
+            sampleGround(camTarget.x, camTarget.z + r),
+            sampleGround(camTarget.x, camTarget.z - r),
           );
           if (camTarget.y < terrainAtCam + 0.75) {
             camTarget.y = terrainAtCam + 0.75;
@@ -1568,25 +1614,54 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     },
     getRoadWetness: () => roadWetness,
     setConsoleUltraMode(enabled: boolean): void {
-      consoleUltraMode = Boolean(enabled);
-      if (consoleUltraMode) {
-        prIndex = PR_LADDER.length - 1;
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 2, 2));
+      this.setQualityPreset?.(enabled ? "ultra" : "high");
+    },
+    getConsoleUltraMode: () => consoleUltraMode,
+    setQualityPreset(preset: GraphicsQualityPreset): void {
+      qualityPreset = preset;
+      const dpr = window.devicePixelRatio || 1;
+      if (preset === "performance") {
+        consoleUltraMode = false;
+        prIndex = 0;
+        renderer.shadowMap.enabled = false;
+        renderer.setPixelRatio(0.85);
         renderer.setSize(container.clientWidth, container.clientHeight);
-        renderer.toneMappingExposure = 1.24;
+        renderer.toneMappingExposure = 0.96;
+      } else if (preset === "balanced") {
+        consoleUltraMode = false;
+        prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.setPixelRatio(PR_LADDER[prIndex]!);
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.toneMappingExposure = 0.98;
+      } else if (preset === "high") {
+        consoleUltraMode = false;
+        prIndex = PR_LADDER.length - 1;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.setPixelRatio(Math.min(dpr, 1.5));
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.toneMappingExposure = 1.02;
+      } else {
+        consoleUltraMode = true;
+        prIndex = PR_LADDER.length - 1;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.setPixelRatio(Math.min(dpr, 2.0));
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.toneMappingExposure = 1.16;
         const comp = ensureComposer();
         comp.setPixelRatio(renderer.getPixelRatio());
         comp.setSize(container.clientWidth, container.clientHeight);
         if (bloomPass) bloomPass.strength = bloomStrength;
-      } else {
-        prIndex = PR_LADDER.length - 1;
-        while (prIndex > 1 && container.clientWidth * container.clientHeight * PR_LADDER[prIndex]! ** 2 > maxRenderPixels) prIndex--;
-        renderer.setPixelRatio(PR_LADDER[prIndex]!);
-        renderer.setSize(container.clientWidth, container.clientHeight);
-        renderer.toneMappingExposure = 1.18;
+      }
+      if (composer && !consoleUltraMode) {
+        composer.setPixelRatio(renderer.getPixelRatio());
+        composer.setSize(container.clientWidth, container.clientHeight);
       }
     },
-    getConsoleUltraMode: () => consoleUltraMode,
+    getQualityPreset: () => qualityPreset,
     setBloomStrength(strength: number): void {
       bloomStrength = THREE.MathUtils.clamp(strength, 0, 1.8);
       if (bloomPass) bloomPass.strength = bloomStrength;
@@ -1688,6 +1763,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     },
     setBuildingRaycast(query): void {
       buildingRaycast = query;
+    },
+    setUnderwater(active): void {
+      const enabled = active && mode === "street";
+      if (underwater === enabled) return;
+      underwater = enabled;
+      scene.fog = enabled ? underwaterFog : mode === "map" && mapTilt < 0.2 ? null : aerialFog;
+      scene.background = enabled ? underwaterColor : aboveWaterBackground;
+      sky.visible = !enabled;
+      ground.visible = !enabled;
+    },
+    setCameraGroundHeightAt(sample): void {
+      cameraGroundHeightAt = sample;
     },
     setTerrainColliderSink(sink): void {
       terrainColliderSink = sink;

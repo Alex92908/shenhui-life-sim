@@ -180,28 +180,141 @@ export function createBobberAndHook(): THREE.Group {
   const hookBend = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 6, 12, Math.PI * 1.15), hookMat);
   hookBend.position.set(0.025, -0.62, 0);
   hookBend.rotation.z = Math.PI * 0.95;
-  g.add(topHalf, botHalf, antenna, leader, hookShank, hookBend);
+  // 3D curved shrimp/worm bait mounted directly on the J-hook (toggled by baiting phase!)
+  const hookBait = new THREE.Mesh(
+    new THREE.TorusGeometry(0.022, 0.011, 8, 12, Math.PI * 1.25),
+    new THREE.MeshStandardMaterial({ color: 0xfb7185, emissive: 0x881337, emissiveIntensity: 0.2, roughness: 0.42 }),
+  );
+  hookBait.name = "hook-bait";
+  hookBait.position.set(0.026, -0.635, 0);
+  hookBait.rotation.z = Math.PI * 0.85;
+  hookBait.visible = false;
+  g.add(topHalf, botHalf, antenna, leader, hookShank, hookBend, hookBait);
   return g;
 }
 
-/** Dynamic taut fishing line mesh connecting rod tip -> bobber/hook in local group space. */
-export function createFishingLine(): { line: THREE.Line; setEndpoints: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => void } {
+/** Adjustable stainless-steel telescopic fishing rod rest / cannon stand (炮台鱼竿支架). */
+export function createRodStand(): THREE.Group {
+  const g = new THREE.Group();
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.78, roughness: 0.24 });
+  const darkAlloy = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.42 });
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.72 });
+
+  // Pier clamp base + vertical post + locking wingnut
+  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.10, 0.11), darkAlloy);
+  clamp.position.y = 0.05;
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.52, 12), steelMat);
+  post.position.y = 0.30;
+  const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.045, 12), darkAlloy);
+  knob.rotation.z = Math.PI / 2;
+  knob.position.set(0.038, 0.52, 0);
+
+  // Angled telescopic support arm pointing out over the water (-Z)
+  const armGroup = new THREE.Group();
+  armGroup.position.set(0, 0.53, 0);
+  armGroup.rotation.x = -0.22; // slight upward angle toward water
+  const armTube = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1.05, 12), steelMat);
+  armTube.rotation.x = Math.PI / 2;
+  armTube.position.z = -0.34;
+  // Front rubberized V-fork cradle for the rod blank
+  const forkBase = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.05, 10), darkAlloy);
+  forkBase.position.set(0, 0.02, -0.84);
+  for (const side of [-1, 1] as const) {
+    const prong = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.010, 0.095, 8), rubberMat);
+    prong.position.set(side * 0.034, 0.072, -0.84);
+    prong.rotation.z = -side * 0.48;
+    armGroup.add(prong);
+  }
+  // Rear U-rest cup for the rod butt
+  const rearCup = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.008, 8, 14, Math.PI), rubberMat);
+  rearCup.rotation.z = Math.PI;
+  rearCup.position.set(0, 0.035, 0.16);
+  armGroup.add(armTube, forkBase, rearCup);
+
+  g.add(clamp, post, knob, armGroup);
+  return g;
+}
+
+/** Multi-ring collapsible mesh keepnet hanging from the pier into the water (下水鱼护). */
+export function createKeepnet(): { group: THREE.Group; addCaughtFish: (color?: number) => void; clearFish: () => void } {
+  const group = new THREE.Group();
+  const ringMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.65, roughness: 0.3 });
+  const bracketMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.5, roughness: 0.45 });
+  const netMat = new THREE.MeshStandardMaterial({
+    color: 0x0f766e,
+    roughness: 0.85,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+  });
+
+  // Dock clamp + top opening hoop above water
+  const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.09, 0.14), bracketMat);
+  bracket.position.set(0, 0.04, 0.18);
+  group.add(bracket);
+
+  const ringCount = 5;
+  for (let i = 0; i < ringCount; i++) {
+    const r = i === 0 ? 0.24 : 0.22 - i * 0.012;
+    const y = 0.08 - i * 0.24;
+    const hoop = new THREE.Mesh(new THREE.TorusGeometry(r, 0.011, 8, 20), ringMat);
+    hoop.rotation.x = Math.PI / 2;
+    hoop.position.set(0, y, -0.10);
+    group.add(hoop);
+  }
+  const meshBody = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.17, 0.98, 16, 6, true), netMat);
+  meshBody.position.set(0, -0.40, -0.10);
+  group.add(meshBody);
+
+  const storedFishGroup = new THREE.Group();
+  storedFishGroup.position.set(0, -0.62, -0.10);
+  group.add(storedFishGroup);
+  const storedFish: THREE.Object3D[] = [];
+
+  return {
+    group,
+    addCaughtFish(color = 0xf59e0b) {
+      if (storedFish.length >= 6) return;
+      const mini = createRealisticFish(color, 0xfde047, 0.42);
+      const idx = storedFish.length;
+      const ang = idx * 1.15;
+      mini.group.position.set(Math.cos(ang) * 0.07, -0.05 + (idx % 3) * 0.09, Math.sin(ang) * 0.07);
+      mini.group.rotation.y = ang + Math.PI / 2;
+      storedFishGroup.add(mini.group);
+      storedFish.push(mini.group);
+    },
+    clearFish() {
+      for (const f of storedFish) storedFishGroup.remove(f);
+      storedFish.length = 0;
+    },
+  };
+}
+
+/** Dynamic curved fishing line mesh connecting rod tip -> bobber/hook in local group space. */
+export function createFishingLine(): {
+  line: THREE.Line;
+  setEndpoints: (ax: number, ay: number, az: number, bx: number, by: number, bz: number, sag?: number) => void;
+} {
+  const segs = 12;
   const geo = new THREE.BufferGeometry();
-  const pos = new Float32Array(3 * 3); // 3 vertices for subtle natural catenary sag
+  const pos = new Float32Array((segs + 1) * 3);
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   const line = new THREE.Line(
     geo,
-    new THREE.LineBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.82 }),
+    new THREE.LineBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.88 }),
   );
   line.frustumCulled = false;
   return {
     line,
-    setEndpoints(ax, ay, az, bx, by, bz) {
-      pos[0] = ax; pos[1] = ay; pos[2] = az;
-      pos[3] = (ax + bx) * 0.5;
-      pos[4] = (ay + by) * 0.5 - 0.18; // subtle natural line curve
-      pos[5] = (az + bz) * 0.5;
-      pos[6] = bx; pos[7] = by; pos[8] = bz;
+    setEndpoints(ax, ay, az, bx, by, bz, sag = 0.16) {
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const drop = 4 * t * (1 - t) * sag;
+        pos[i * 3] = ax + (bx - ax) * t;
+        pos[i * 3 + 1] = ay + (by - ay) * t - drop;
+        pos[i * 3 + 2] = az + (bz - az) * t;
+      }
       (geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     },
   };

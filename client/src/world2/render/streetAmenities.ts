@@ -227,6 +227,34 @@ export function createStreetAmenities(
         isClearOfGrid(motorGrid, px, pz, pad);
       const isClearOfElevatedBridges = (px: number, pz: number, pad = 2.6): boolean =>
         isClearOfGrid(elevatedGrid, px, pz, pad);
+      const nearestMotorSeg = (px: number, pz: number) => {
+        const bucket = motorGrid.get(`${Math.floor(px / ROAD_CELL)},${Math.floor(pz / ROAD_CELL)}`);
+        if (!bucket) return null;
+        let best: { seg: MotorSeg; projX: number; projZ: number; distSq: number } | null = null;
+        for (let i = 0; i < bucket.length; i++) {
+          const s = bucket[i]!;
+          const dx = s.bx - s.ax, dz = s.bz - s.az;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / l2, 0, 1) : 0;
+          const projX = s.ax + dx * t, projZ = s.az + dz * t;
+          const distSq = (px - projX) ** 2 + (pz - projZ) ** 2;
+          if (!best || distSq < best.distSq) best = { seg: s, projX, projZ, distSq };
+        }
+        return best;
+      };
+      const gatePostsClear = (gx: number, gz: number, gyaw: number, gw: number, lift: boolean) => {
+        const rightX = Math.cos(gyaw), rightZ = -Math.sin(gyaw);
+        const col = lift ? 0.29 : gw > 4 ? 0.64 : 0.39;
+        const offset = gw / 2 + col / 2;
+        for (const side of [-1, 1]) {
+          const postX = gx + rightX * offset * side;
+          const postZ = gz + rightZ * offset * side;
+          if (!isClearOfAllMotorRoads(postX, postZ, col / 2 + 0.30) || !isClearOfElevatedBridges(postX, postZ, 2.2)) {
+            return false;
+          }
+        }
+        return true;
+      };
       for (const fixture of city.fixtures ?? []) {
         if (fixture.kind === "street_lamp") {
           const point = { ...placement.pose(fixture), height: 7 };
@@ -234,8 +262,22 @@ export function createStreetAmenities(
           append(occupancy, point);
           if (!baseLamps.has(fixture.id)) append(nextLamps, point);
         } else if (fixture.kind === "barrier" && (fixture.subkind === "gate" || fixture.subkind === "lift_gate")) {
+          const lift = fixture.subkind === "lift_gate";
           const pose = placement.pose(fixture);
-          append(nextGates, { ...pose, width: Math.min(11, pose.width), lift: fixture.subkind === "lift_gate", name: entranceName(fixture) });
+          let gx = pose.x, gz = pose.z, gyaw = pose.yaw, gw = Math.min(11, pose.width);
+          // Never allow either gate pillar (e.g. coastal seawall gates like "5号海堤口") to stand
+          // inside a drivable motor lane: re-center & widen to straddle both curbs, or skip if curved/blocked.
+          if (!gatePostsClear(gx, gz, gyaw, gw, lift)) {
+            const near = nearestMotorSeg(gx, gz);
+            if (near && near.distSq < (near.seg.halfW + 3.8) ** 2) {
+              gx = near.projX;
+              gz = near.projZ;
+              gyaw = Math.atan2(near.seg.bx - near.seg.ax, near.seg.bz - near.seg.az);
+              gw = Math.min(14, near.seg.halfW * 2 + 1.5);
+            }
+          }
+          if (!gatePostsClear(gx, gz, gyaw, gw, lift)) { yield; continue; }
+          append(nextGates, { x: gx, z: gz, yaw: gyaw, width: gw, lift, name: entranceName(fixture) });
         } else if (fixture.kind === "bus_stop") {
           const pose = placement.busStop(fixture, crossings);
           if (!pose) { yield; continue; }
@@ -290,31 +332,48 @@ export function createStreetAmenities(
 
   function addLabel(entry: StreetLabel) {
     const canvas = document.createElement("canvas");
-    canvas.width = 512; canvas.height = 104;
+    canvas.width = 1024;
+    canvas.height = 256;
     const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = entry.gateWidth ? "#434c43" : "#175562";
-    ctx.fillRect(0, 0, 512, 104);
-    ctx.fillStyle = "#f5fcfa";
-    ctx.font = "700 55px system-ui, sans-serif";
+    ctx.fillStyle = entry.gateWidth ? "#27352e" : "#15515e";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = entry.gateWidth ? "#d8e3dc" : "#cbe9f0";
+    ctx.lineWidth = 8;
+    ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = '800 128px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(entry.name, 256, 53, 470);
+    ctx.fillText(entry.name, canvas.width / 2, canvas.height / 2 + 4, canvas.width - 88);
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
-    const material = new THREE.MeshBasicMaterial({ map, toneMapped: false });
+    map.anisotropy = 16;
+    map.minFilter = THREE.LinearMipmapLinearFilter;
+    map.magFilter = THREE.LinearFilter;
+    const material = new THREE.MeshBasicMaterial({
+      map,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
     const label = entry.gateWidth ? new THREE.Mesh(labelPlane, material) : new THREE.Sprite(new THREE.SpriteMaterial({ map, toneMapped: false }));
     if (entry.gateWidth) {
       const opposite = new THREE.Mesh(labelPlane, material);
       opposite.rotation.y = Math.PI;
-      opposite.position.z = entry.gateWidth > 4 ? -0.66 : -0.42;
+      opposite.position.z = entry.gateWidth > 4 ? -0.80 : -0.56;
       label.add(opposite);
     } else material.dispose();
     label.name = `${entry.gateWidth ? "大门" : "公交站牌"} · ${entry.name}`;
-    const offset = entry.gateWidth ? (entry.gateWidth > 4 ? 0.33 : 0.21) : 0;
-    const height = entry.gateWidth ? (entry.gateWidth > 4 ? 4.57 : 2.87) : 2.93;
+    // Stand 8 cm proud of the 0.32 m beam face and hang cleanly below the top trim cap (zero Z-fighting!)
+    const offset = entry.gateWidth ? (entry.gateWidth > 4 ? 0.40 : 0.28) : 0;
+    const height = entry.gateWidth ? (entry.gateWidth > 4 ? 4.38 : 2.74) : 2.93;
     label.position.set(entry.x - Math.sin(entry.yaw) * offset, groundHeight(entry.x, entry.z) + height, entry.z - Math.cos(entry.yaw) * offset);
     label.rotation.y = entry.yaw + (entry.gateWidth ? Math.PI : 0);
-    label.scale.set(entry.gateWidth ? Math.min(entry.gateWidth, 3.2) : 2.65, entry.gateWidth ? 0.25 : 0.54, 1);
+    // Exact 4:1 aspect ratio matching the 1024×256 Retina canvas (zero horizontal squishing/blur!)
+    const boardW = entry.gateWidth ? Math.min(entry.gateWidth * 0.56, 2.40) : 2.65;
+    const boardH = entry.gateWidth ? boardW * 0.25 : 0.66;
+    label.scale.set(boardW, boardH, 1);
     root.add(label);
     streetLabels.set(entry, label);
   }

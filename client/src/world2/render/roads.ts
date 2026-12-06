@@ -426,12 +426,14 @@ function ribbonGeometry(
   const nrm = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) nrm[i * 3 + 1] = 1;
   geo.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
-  // World-space UVs keep the asphalt/concrete grain at a believable meter
-  // scale on every road width and prevent one stretched texture per ribbon.
+  // Local-origin UVs snapped to 3.2m tile grid keep asphalt/concrete grain crisp
+  // and prevent Float32 UV precision shimmer at far-from-origin regions (x = 63,000m).
+  const uvOriginX = Math.round((points[0]?.[0] ?? 0) / 3.2) * 3.2;
+  const uvOriginZ = Math.round((points[0]?.[1] ?? 0) / 3.2) * 3.2;
   const uv = new Float32Array(count * 2);
   for (let i = 0; i < count; i++) {
-    uv[i * 2] = positions[i * 3]! / 3.2;
-    uv[i * 2 + 1] = positions[i * 3 + 2]! / 3.2;
+    uv[i * 2] = (positions[i * 3]! - uvOriginX) / 3.2;
+    uv[i * 2 + 1] = (positions[i * 3 + 2]! - uvOriginZ) / 3.2;
   }
   geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   const col = new Float32Array(count * 3);
@@ -678,7 +680,18 @@ function mergedMesh(
       return null;
     }
   }
+  merged.computeBoundingBox();
+  const box = merged.boundingBox;
+  const ox = box ? Math.round((box.min.x + box.max.x) * 0.5) : 0;
+  const oz = box ? Math.round((box.min.z + box.max.z) * 0.5) : 0;
+  if (ox !== 0 || oz !== 0) {
+    merged.translate(-ox, 0, -oz);
+  }
   const mesh = new THREE.Mesh(merged, mat);
+  if (ox !== 0 || oz !== 0) {
+    mesh.position.set(ox, 0, oz);
+    mesh.updateMatrix();
+  }
   mesh.matrixAutoUpdate = false;
   return mesh;
 }

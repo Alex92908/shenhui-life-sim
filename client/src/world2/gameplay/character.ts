@@ -1,3 +1,4 @@
+import { fitScubaUnderlayer } from "./scubaSuit";
 // Bay Area Life 2.0 — Stage 1 slice: character rig + third-person controller.
 //
 // SEAM — the files this module was designed to sit next to do not exist
@@ -67,7 +68,7 @@ export const VARIANT_DEFS: Record<CharacterVariant, VariantDef> = {
   michelle: { url: `${CHARACTER_DIR}/michelle.glb`, scale: MIXAMO_SCALE, mixamo: true },
   remy: { url: `${CHARACTER_DIR}/remy.glb`, scale: MIXAMO_SCALE, mixamo: true },
   hero_exec: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
-  npc_boss: { url: `${CHARACTER_DIR}/npc_boss.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  npc_boss: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
   athletic_man: { url: `${CHARACTER_DIR}/athletic_man.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
   quaternius: {
     url: `${CHARACTER_DIR}/quaternius-casual-female-locomotion.glb`,
@@ -151,6 +152,9 @@ export interface CharacterActor {
   triggerWeaponAction?(kind: "fire" | "melee"): void;
   /** Play a real Mixamo upper-body gesture (wave/cheer/clap/greet/text/look) over locomotion. */
   playGesture?(gesture: UpperGestureId, loop?: boolean): void;
+  /** Lie flat on back (e.g. beach, grass, or tucked under the camping tent duvet; `inBed` removes shoes & eyewear and parks the exact shoes at `shoeSpot`). */
+  setLyingDown?(active: boolean, opts?: { inBed?: boolean; shoeSpot?: { x: number; y: number; z: number; yaw?: number } }): void;
+  isLyingDown?(): boolean;
   stopGesture?(): void;
   /** Drop a held gesture and return to idle. */
   stopGesture?(): void;
@@ -164,10 +168,13 @@ export interface CharacterActor {
   /** Physical prone/crawl posture (lying flat on ground to crawl under low obstacles). */
   setProne?(active: boolean): void;
   /** Switch into resort swimwear/wetsuit, remove headphones/street gear, and attach swim goggles. */
-  setSwimwear?(active: boolean): void;
+  setSwimwear?(active: boolean, scuba?: boolean): void;
+  alignScubaFeetToFloor?(floorY: number): void;
+  setScubaGear?(active: boolean, motion?: { effort: number; pitch: number; roll: number; grounded?: boolean }): void;
   /** Real procedural swimming stroke skeleton animation (overrides running clip in water). */
   setSwimPose?(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke"): void;
-  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast", actionT?: number): void;
+  updateTrekkingPole?(groundHeightAt: (x: number, z: number) => number, moving: boolean): void;
+  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
   /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
   setSlopeGrade?(slopeDeg: number): void;
   /** Align the character's pelvis/hips flush onto a bench/chair seat surface (world Y in metres). */
@@ -677,6 +684,46 @@ function createGlbActor(
     // silky smooth with zero skinned shadow-map stalls.
     const vertCount = (m.geometry as THREE.BufferGeometry | undefined)?.getAttribute("position")?.count ?? 0;
     m.castShadow = !isAthleticMesh && !(m instanceof THREE.SkinnedMesh && vertCount > 6000);
+    // Keep all SkinnedMeshes exempt from static bind-pose frustum culling AND compute bone matrices
+    // in mesh-local Float64 space so far-from-origin regions (e.g. Dapeng/Yangmeikeng at x=63,000m)
+    // NEVER suffer GPU Float32 (+63000 - 63000) skin-vertex quantization flicker on ANY submesh!
+    if (m instanceof THREE.SkinnedMesh) {
+      m.frustumCulled = false;
+      const skel = m.skeleton;
+      if (skel) {
+        if (!(skel as { __float64LocalPatched?: boolean }).__float64LocalPatched) {
+          (skel as { __float64LocalPatched?: boolean }).__float64LocalPatched = true;
+          const ownerMesh = m;
+          const invMeshMat = new THREE.Matrix4();
+          const localBoneMat = new THREE.Matrix4();
+          const offsetMat = new THREE.Matrix4();
+          const bindOrig = ownerMesh.bindMatrix.clone();
+          const origUpdate = skel.update.bind(skel);
+          skel.update = function patchedLocalUpdate() {
+            const bones = this.bones;
+            const boneInverses = this.boneInverses;
+            const boneMatrices = this.boneMatrices;
+            const boneTexture = this.boneTexture;
+            if (!bones.length || !boneMatrices) { origUpdate(); return; }
+            invMeshMat.copy(ownerMesh.matrixWorld).invert();
+            for (let i = 0; i < bones.length; i++) {
+              const bone = bones[i];
+              if (!bone) continue;
+              localBoneMat.multiplyMatrices(invMeshMat, bone.matrixWorld);
+              offsetMat.multiplyMatrices(localBoneMat, boneInverses[i]!);
+              offsetMat.multiply(bindOrig);
+              offsetMat.toArray(boneMatrices, i * 16);
+            }
+            if (boneTexture) boneTexture.needsUpdate = true;
+          };
+        }
+        // Apply DetachedBindMode + identity bindMatrix to EVERY SkinnedMesh sharing this skeleton
+        // (previously only the first mesh got it, leaving the skin/body submesh in AttachedBindMode!).
+        m.bindMode = THREE.DetachedBindMode;
+        m.bindMatrix.identity();
+        m.bindMatrixInverse.identity();
+      }
+    }
     const recolor = (material: THREE.Material) => {
       let clone = materialClones.get(material);
       if (!clone) {
@@ -821,24 +868,123 @@ function createGlbActor(
   let landSquashTimer = 0;
   let landSquashStrength = 0;
   let dodgeRollTimer = 0;
-  const usesStrippedMixamoBones = !model.getObjectByName("mixamorig:Hips");
   let activeMocapAction: THREE.AnimationAction | null = null;
   let gestureTimer = 0;
   let gestureSerial = 0;
+  let lyingDown = false;
+  let lyingInBed = false;
+  let lieBlend = 0;
+  const bedRemovedGear = new Map<{ visible: boolean }, boolean>();
+  let parkedBedShoes: THREE.Group | null = null;
+  const syncBedGear = (remove: boolean, shoeSpot?: { x: number; y: number; z: number; yaw?: number }) => {
+    if (remove) {
+      if (bedRemovedGear.size === 0) {
+        const bedGearRe = /(?:footwear|sneaker|shoes?|boots?|glasses|sunglass|headphone|eyewear)/i;
+        const shoeOnlyRe = /(?:footwear|sneaker|shoes?|boots?)/i;
+        const shoeMeshes: THREE.Mesh[] = [];
+        group.traverse((node) => {
+          if (
+            node.name === "hero-identity-props" ||
+            node.name === "hero-identity-gear" ||
+            node.name === "npc-identity-accessories"
+          ) {
+            if (!bedRemovedGear.has(node)) {
+              bedRemovedGear.set(node, node.visible);
+              node.visible = false;
+            }
+            return;
+          }
+          if (!(node instanceof THREE.Mesh)) return;
+          const mats = Array.isArray(node.material) ? node.material : [node.material];
+          const isShoe = shoeOnlyRe.test(node.name) || mats.some((m) => shoeOnlyRe.test(m.name));
+          const match = isShoe || bedGearRe.test(node.name) || mats.some((m) => bedGearRe.test(m.name));
+          if (match && !bedRemovedGear.has(node)) {
+            if (isShoe && node.visible) shoeMeshes.push(node);
+            bedRemovedGear.set(node, node.visible);
+            node.visible = false;
+          }
+        });
+        // Clone the player's OWN exact PBR sneaker mesh(es) in bind pose and park them flat on the rug beside the bed!
+        if (shoeSpot && shoeMeshes.length > 0 && group.parent) {
+          if (parkedBedShoes) { parkedBedShoes.removeFromParent(); parkedBedShoes = null; }
+          const wrapper = new THREE.Group();
+          wrapper.name = "actor-bedside-shoes";
+          const inner = new THREE.Group();
+          const ws = new THREE.Vector3();
+          for (const sm of shoeMeshes) {
+            // Static Mesh (not SkinnedMesh) renders the exact bind-pose sneakers with identical PBR textures & laces!
+            const copy = new THREE.Mesh(sm.geometry, sm.material);
+            sm.getWorldScale(ws);
+            copy.scale.copy(ws);
+            copy.castShadow = false;
+            copy.receiveShadow = true;
+            inner.add(copy);
+          }
+          inner.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(inner);
+          if (!box.isEmpty()) {
+            const cx = (box.min.x + box.max.x) * 0.5;
+            const cz = (box.min.z + box.max.z) * 0.5;
+            inner.position.set(-cx, -box.min.y, -cz);
+          }
+          wrapper.add(inner);
+          wrapper.position.set(shoeSpot.x, shoeSpot.y, shoeSpot.z);
+          wrapper.rotation.y = shoeSpot.yaw ?? 0;
+          group.parent.add(wrapper);
+          parkedBedShoes = wrapper;
+        }
+      }
+    } else {
+      if (bedRemovedGear.size > 0) {
+        for (const [obj, vis] of bedRemovedGear) obj.visible = vis;
+        bedRemovedGear.clear();
+      }
+      if (parkedBedShoes) {
+        parkedBedShoes.removeFromParent();
+        parkedBedShoes = null;
+      }
+    }
+  };
+  let groundSitBlend = 0;
   let phoneProp: THREE.Object3D | null = null;
   let selfieHold: ReturnType<typeof createSelfieHold> | null = null;
   let weaponPosture: WeaponPosture = "none";
   let targetDuckAmount = 0;
   let targetProne = false;
   let swimwearActive = false;
+  let scubaSuit = false;
+  let scubaGearActive = false;
+  const scubaStreetwear = new Map<{ visible: boolean }, boolean>();
+  let scubaEffort = 0;
+  let scubaGrounded = false;
+  let scubaNeoprene: THREE.MeshStandardMaterial | undefined;
+  const scubaLinings: { mesh: THREE.SkinnedMesh; street: THREE.BufferGeometry; suit: THREE.BufferGeometry; skin: THREE.Material }[] = [];
+  const scubaSuitPanels: { start: THREE.Object3D; end: THREE.Object3D; mesh: THREE.Mesh }[] = [];
+  const sleeveStart = new THREE.Vector3();
+  const sleeveEnd = new THREE.Vector3();
+  const sleeveAxis = new THREE.Vector3(0, 1, 0);
+  const scubaParts: THREE.Group[] = [];
+  const scubaFins: THREE.Group[] = [];
+  const scubaFinBounds = new THREE.Box3();
+  const propForward = new THREE.Vector3();
+  const propDirection = new THREE.Vector3();
+  const arrowAxis = new THREE.Vector3(0, 1, 0);
+  const propWorldQ = new THREE.Quaternion();
+  const propParentQ = new THREE.Quaternion();
   let swimPoseMode: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
-  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" = "none";
+  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
   let sportsActionT = 0;
   const _spTarget = new THREE.Vector3();
   const _spPole = new THREE.Vector3();
   let sportsPhase = 0;
+  const trekkingGrip = new THREE.Vector3();
+  const trekkingTip = new THREE.Vector3();
+  const trekkingDown = new THREE.Vector3(0, -1, 0);
   let sportsHandProp: THREE.Object3D | null = null;
-  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" = "none";
+  let sportsBackQuiver: THREE.Object3D | null = null;
+  let cachedReelCrank: THREE.Object3D | null = null;
+  let cachedReelKnob: THREE.Object3D | null = null;
+  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" = "none";
   let swimPhase = 0;
   let swimGogglesGroup: THREE.Group | null = null;
   const savedSwimColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
@@ -870,6 +1016,27 @@ function createGlbActor(
     "mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot",
   ];
   const bikePoseBones = bikePoseNames.map((name) => mixamoBone(group, name));
+  const guitarPalm = new THREE.Vector3();
+  const guitarWrist = new THREE.Vector3();
+  const guitarFingerTarget = new THREE.Vector3();
+  const guitarAcross = new THREE.Vector3();
+  const guitarUp = new THREE.Vector3();
+  const guitarNormal = new THREE.Vector3();
+  const guitarBasis = new THREE.Matrix4();
+  const guitarFrom = new THREE.Quaternion();
+  const guitarTo = new THREE.Quaternion();
+  const guitarBasisRotation = (across: THREE.Vector3, along: THREE.Vector3, result: THREE.Quaternion) => {
+    along.normalize();
+    across.addScaledVector(along, -across.dot(along)).normalize();
+    guitarNormal.crossVectors(across, along).normalize();
+    return result.setFromRotationMatrix(guitarBasis.makeBasis(across, along, guitarNormal));
+  };
+  const guitarDigits = (["Left", "Right"] as const).flatMap((side) =>
+    (["Thumb", "Index", "Middle", "Ring", "Pinky"] as const).flatMap((digit) =>
+      [1, 2, 3].flatMap((joint) => {
+        const bone = mixamoBone(group, `${side}Hand${digit}${joint}`);
+        return bone ? [{ bone, side, digit, joint, restX: bone.rotation.x }] : [];
+      })));
   const bikeFingerBones: Array<{ bone: THREE.Object3D; angle: number }> = [];
   for (const side of ["Left", "Right"]) {
     for (const finger of ["Index", "Middle", "Ring", "Pinky"]) {
@@ -972,7 +1139,31 @@ function createGlbActor(
     setSwimPose(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke") {
       swimPoseMode = pose;
     },
-    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast", actionT = 0) {
+    updateTrekkingPole(groundHeightAt, moving) {
+      const pole = sportsHandProp;
+      if (sportsHandPropKind !== "trek_pole" || !pole?.parent) return;
+      pole.getWorldPosition(trekkingGrip);
+      const phase = moving ? sportsPhase : 0;
+      const lift = Math.max(0, -Math.sin(phase)) * 0.18;
+      const stride = moving ? Math.cos(phase) * 0.20 : 0;
+      const yaw = group.rotation.y;
+      trekkingTip.set(
+        trekkingGrip.x + Math.sin(yaw) * stride - Math.cos(yaw) * 0.12,
+        0,
+        trekkingGrip.z + Math.cos(yaw) * stride + Math.sin(yaw) * 0.12,
+      );
+      trekkingTip.y = groundHeightAt(trekkingTip.x, trekkingTip.z) + lift;
+      if (!Number.isFinite(trekkingTip.y)) trekkingTip.y = group.position.y + lift;
+      pole.parent.worldToLocal(trekkingTip).sub(pole.position);
+      const length = trekkingTip.length();
+      if (length < 1e-5) return;
+      pole.quaternion.setFromUnitVectors(trekkingDown, trekkingTip.divideScalar(length));
+      pole.scale.y = length / 1.14;
+    },
+    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
+      if (sportsPoseMode === "guitar_play" && pose !== "guitar_play") {
+        for (const { bone, restX } of guitarDigits) bone.rotation.x = restX;
+      }
       sportsPoseMode = pose;
       sportsActionT = actionT;
       const wantProp: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" =
@@ -980,7 +1171,7 @@ function createGlbActor(
           ? "paddle"
           : pose === "badm_ready" || pose === "badm_smash"
             ? "racket"
-            : pose === "fishing_hold" || pose === "fishing_cast"
+            : pose === "fishing_hold" || pose === "fishing_cast" || pose === "fishing_bait" || pose === "fishing_fight" || pose === "fishing_net" || pose === "fishing_keepnet"
               ? "rod"
               : pose === "archery_draw"
                 ? "bow"
@@ -988,18 +1179,31 @@ function createGlbActor(
                   ? "guitar"
                   : pose === "hiking_pole"
                     ? "trek_pole"
-                    : pose === "camp_roast"
+                    : pose === "camp_roast" || pose === "camp_eat"
                       ? "skewer"
-                      : "none";
+                      : pose === "camp_eat_steak"
+                        ? "food_steak"
+                        : pose === "camp_eat_oyster"
+                          ? "food_oyster"
+                          : pose === "camp_eat_wing"
+                            ? "food_wing"
+                            : pose === "camp_eat_corn"
+                              ? "food_corn"
+                              : pose === "camp_drink_beer"
+                                ? "food_beer"
+                                : "none";
       if (wantProp !== sportsHandPropKind) {
         if (sportsHandProp) {
           sportsHandProp.removeFromParent();
           sportsHandProp = null;
         }
+        if (sportsBackQuiver) {
+          sportsBackQuiver.removeFromParent();
+          sportsBackQuiver = null;
+        }
         sportsHandPropKind = wantProp;
         if (wantProp !== "none") {
-          const boneName = wantProp === "bow" ? "LeftHand" : wantProp === "guitar" ? "Spine2" : "RightHand";
-          const handBone = mixamoBone(group, boneName);
+          const handBone = wantProp === "guitar" ? group : mixamoBone(group, wantProp === "bow" ? "LeftHand" : "RightHand");
           if (handBone) {
             handBone.updateWorldMatrix(true, false);
             const ws = new THREE.Vector3();
@@ -1046,28 +1250,111 @@ function createGlbActor(
               strings.position.y = 0.53;
               prop.add(grip, shaft, rim, strings);
             } else if (wantProp === "rod") {
-              // Carbon spinning fishing rod + metallic reel
-              const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.016, 0.24, 10), new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.75 }));
+              // Carbon spinning fishing rod + metallic spinning reel + articulated crank handle
+              const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.016, 0.26, 10), new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.75 }));
               const blank = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.012, 1.65, 8), new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.4, roughness: 0.3 }));
               blank.position.y = 0.88;
-              const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.04, 12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7, roughness: 0.25 }));
-              reel.rotation.z = Math.PI / 2;
-              reel.position.set(0, 0.14, 0.045);
-              prop.add(cork, blank, reel);
+              const reelMetal = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.22 });
+              const reelBody = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.046, 14), reelMetal);
+              reelBody.rotation.z = Math.PI / 2;
+              reelBody.position.set(0, 0.16, 0.052);
+              const reelStem = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.024, 0.052), reelMetal);
+              reelStem.position.set(0, 0.16, 0.024);
+              // Rotating crank arm + rubber handle knob on the left side (+X) for LeftHand IK lock!
+              const reelCrank = new THREE.Group();
+              reelCrank.name = "sports-fishing-reel-crank";
+              reelCrank.position.set(0.034, 0.16, 0.052);
+              const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.068, 0.010), reelMetal);
+              crankArm.position.set(0.008, 0.032, 0);
+              const crankKnob = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.013, 0.013, 0.036, 10),
+                new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.72 }),
+              );
+              crankKnob.name = "sports-fishing-reel-knob";
+              crankKnob.rotation.z = Math.PI / 2;
+              crankKnob.position.set(0.028, 0.064, 0);
+              reelCrank.add(crankArm, crankKnob);
+              cachedReelCrank = reelCrank;
+              cachedReelKnob = crankKnob;
+              const tip = new THREE.Object3D();
+              tip.name = "sports-fishing-rod-tip";
+              tip.position.y = blank.position.y + 1.65 / 2;
+              prop.add(cork, blank, reelStem, reelBody, reelCrank, tip);
             } else if (wantProp === "bow") {
-              // Curved recurve archery bow + taut bowstring
-              const limbs = new THREE.Mesh(
-                new THREE.TorusGeometry(0.56, 0.014, 8, 24, Math.PI * 0.82),
-                new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.45 }),
+              // Recurve bow with ergonomic leather grip + dynamic bowstring + full 3D arrow (steel arrowhead + fletching!)
+              const curve = new THREE.CatmullRomCurve3([
+                new THREE.Vector3(0, -0.58, -0.15), new THREE.Vector3(0, -0.28, -0.01),
+                new THREE.Vector3(0, 0, 0.02), new THREE.Vector3(0, 0.28, -0.01), new THREE.Vector3(0, 0.58, -0.15),
+              ]);
+              const limbs = new THREE.Mesh(new THREE.TubeGeometry(curve, 36, 0.015, 10),
+                new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.42 }));
+              const bowGrip = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.019, 0.019, 0.14, 12),
+                new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.85 }),
               );
-              limbs.rotation.z = -Math.PI * 0.41;
-              limbs.position.x = -0.35;
-              const bowString = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.003, 0.003, 1.06, 6),
-                new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
+              bowGrip.position.set(0, 0, 0.018);
+              const stringGeometry = new THREE.BufferGeometry();
+              stringGeometry.setAttribute("position", new THREE.Float32BufferAttribute([0, -0.58, -0.15, 0, 0, -0.15, 0, 0.58, -0.15], 3));
+              const bowString = new THREE.Line(stringGeometry, new THREE.LineBasicMaterial({ color: 0xf8fafc }));
+              bowString.name = "sports-bow-string";
+              bowString.frustumCulled = false;
+
+              // Full 3D arrow (length 0.86m along +Y from tail nock y=0 to steel tip y=0.86)
+              const arrow = new THREE.Group();
+              arrow.name = "sports-bow-arrow";
+              const shaft = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.0045, 0.0045, 0.80, 8),
+                new THREE.MeshStandardMaterial({ color: 0xd6bc8e, roughness: 0.52 }),
               );
-              bowString.position.x = -0.18;
-              prop.add(limbs, bowString);
+              shaft.position.y = 0.40;
+              const steelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.18 });
+              const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.068, 6), steelMat);
+              arrowHead.position.y = 0.834;
+              const headCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.022, 8), steelMat);
+              headCollar.position.y = 0.79;
+              const fletchMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.6, side: THREE.DoubleSide });
+              const fletchWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6, side: THREE.DoubleSide });
+              for (let f = 0; f < 3; f++) {
+                const vane = new THREE.Mesh(new THREE.PlaneGeometry(0.024, 0.085), f === 0 ? fletchWhite : fletchMat);
+                const ang = (f * Math.PI * 2) / 3;
+                vane.position.set(Math.cos(ang) * 0.013, 0.065, Math.sin(ang) * 0.013);
+                vane.rotation.y = -ang;
+                arrow.add(vane);
+              }
+              arrow.add(shaft, headCollar, arrowHead);
+              prop.add(limbs, bowGrip, bowString, arrow);
+
+              // Crafted 3D Leather Back Quiver with 5 feathered arrows slung diagonally across Spine2!
+              const spine2 = mixamoBone(group, "Spine2") ?? mixamoBone(group, "Spine1") ?? mixamoBone(group, "Spine");
+              if (spine2) {
+                const quiver = new THREE.Group();
+                quiver.name = "sports-bow-quiver";
+                const leatherMat = new THREE.MeshStandardMaterial({ color: 0x5c361d, roughness: 0.78 });
+                const brassTrim = new THREE.MeshStandardMaterial({ color: 0xc89b4b, metalness: 0.78, roughness: 0.28 });
+                const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.048, 0.46, 16), leatherMat);
+                const rim = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.009, 8, 18), brassTrim);
+                rim.rotation.x = Math.PI / 2;
+                rim.position.y = 0.22;
+                const strap = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.42, 0.012), leatherMat);
+                strap.position.set(0, 0.02, 0.055);
+                quiver.add(tube, rim, strap);
+                for (let k = 0; k < 5; k++) {
+                  const ka = (k * Math.PI * 2) / 5;
+                  const qShaft = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.004, 0.004, 0.24, 6),
+                    new THREE.MeshStandardMaterial({ color: 0xd6bc8e, roughness: 0.55 }),
+                  );
+                  qShaft.position.set(Math.cos(ka) * 0.026, 0.29 + (k % 2) * 0.02, Math.sin(ka) * 0.026);
+                  const qFletch = new THREE.Mesh(new THREE.PlaneGeometry(0.022, 0.068), k % 2 === 0 ? fletchMat : fletchWhite);
+                  qFletch.position.set(Math.cos(ka) * 0.026, 0.38 + (k % 2) * 0.02, Math.sin(ka) * 0.026);
+                  qFletch.rotation.y = ka;
+                  quiver.add(qShaft, qFletch);
+                }
+                quiver.position.set(-0.04, 0.08, -0.15);
+                quiver.rotation.set(0.10, 0, -0.44);
+                spine2.add(quiver);
+                sportsBackQuiver = quiver;
+              }
             } else if (wantProp === "guitar") {
               // Sunburst acoustic/electric guitar strapped stably across Spine2 chest!
               const bodyLower = new THREE.Mesh(
@@ -1091,7 +1378,16 @@ function createGlbActor(
               const headstock = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.12, 0.024), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }));
               headstock.rotation.z = -0.92;
               headstock.position.set(0.56, 0.33, 0.01);
-              prop.add(bodyLower, bodyUpper, hole, neck, headstock);
+              const strings = new THREE.BufferGeometry();
+              const paths: number[] = [];
+              for (let i = 0; i < 6; i++) {
+                const spread = (i - 2.5) * 0.005;
+                paths.push(-0.153 - spread * 0.56, -0.102 + spread * 0.83, 0.049,
+                  0.55 - spread * 0.56, 0.35 + spread * 0.83, 0.049);
+              }
+              strings.setAttribute("position", new THREE.Float32BufferAttribute(paths, 3));
+              prop.add(bodyLower, bodyUpper, hole, neck, headstock,
+                new THREE.LineSegments(strings, new THREE.LineBasicMaterial({ color: 0xa59a83 })));
             } else if (wantProp === "trek_pole") {
               const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.015, 0.15, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 }));
               const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 1.12, 10), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.28 }));
@@ -1100,24 +1396,70 @@ function createGlbActor(
               basket.rotation.x = Math.PI / 2;
               basket.position.y = -1.06;
               prop.add(handle, shaft, basket);
+            } else if (wantProp === "food_steak") {
+              // Stainless fork holding a juicy seared Wagyu steak bite
+              const forkHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.006, 0.16, 8), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.2 }));
+              forkHandle.position.y = 0.07;
+              const steakBite = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.032, 0.052), new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.38 }));
+              steakBite.position.y = 0.165;
+              prop.add(forkHandle, steakBite);
+            } else if (wantProp === "food_oyster") {
+              // Half-shell charcoal grilled oyster with golden garlic butter
+              const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.042, 0.024, 14), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 }));
+              shell.scale.set(1.25, 1, 0.82);
+              shell.position.set(0, 0.06, 0.02);
+              const meat = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.32 }));
+              meat.scale.set(1.2, 0.5, 0.85);
+              meat.position.set(0, 0.076, 0.02);
+              prop.add(shell, meat);
+            } else if (wantProp === "food_wing") {
+              // Glazed golden-amber roasted chicken wing
+              const wingMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.34, metalness: 0.06 });
+              const drum = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.065, 6, 10), wingMat);
+              drum.position.set(0, 0.07, 0.01);
+              drum.rotation.z = 0.35;
+              const flat = new THREE.Mesh(new THREE.CapsuleGeometry(0.020, 0.055, 6, 10), wingMat);
+              flat.position.set(0.035, 0.11, 0.01);
+              flat.rotation.z = -0.65;
+              prop.add(drum, flat);
+            } else if (wantProp === "food_corn") {
+              // Buttered golden corn on the cob held horizontally
+              const cob = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.025, 0.17, 14), new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.42 }));
+              cob.rotation.z = Math.PI / 2;
+              cob.position.set(0, 0.07, 0.02);
+              prop.add(cob);
+            } else if (wantProp === "food_beer") {
+              // Frothy amber craft beer mug: handle centered in RightHand palm, glass body cleanly forward of fingers!
+              const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.14, transmission: 0.35, clearcoat: 0.9 });
+              const handle = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.007, 8, 14, Math.PI), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25 }));
+              handle.rotation.z = Math.PI / 2;
+              handle.position.set(0.012, 0.015, 0.0);
+              const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.033, 0.135, 16), glassMat);
+              mug.position.set(0.056, 0.015, 0.015);
+              const foam = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.038, 0.024, 16), new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.85 }));
+              foam.position.set(0.056, 0.090, 0.015);
+              prop.add(handle, mug, foam);
             } else {
               // Campfire roasting skewer with golden sizzling BBQ chunks
-              const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.82, 8), new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.78 }));
-              stick.position.y = 0.38;
+              const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.42, 8), new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.78 }));
+              stick.position.y = 0.20;
               for (let m = 0; m < 3; m++) {
                 const chunk = new THREE.Mesh(
-                  new THREE.SphereGeometry(0.034, 10, 8),
+                  new THREE.SphereGeometry(0.028, 10, 8),
                   new THREE.MeshStandardMaterial({ color: m === 1 ? 0xef4444 : 0xd97706, roughness: 0.42 }),
                 );
                 chunk.scale.set(1.0, 0.85, 1.0);
-                chunk.position.y = 0.56 + m * 0.075;
+                chunk.position.y = 0.24 + m * 0.055;
                 prop.add(chunk);
               }
               prop.add(stick);
             }
             prop.scale.setScalar(inv);
             if (wantProp === "guitar") {
-              prop.position.set(0.0, -0.06 * inv, 0.17 * inv);
+              prop.scale.setScalar(0.82);
+              prop.position.set(-0.08, 1.03, 0.28);
+            } else if (wantProp === "bow") {
+              prop.position.set(0, 0, 0);
             } else {
               prop.position.set(0, 0.04 * inv, 0.02 * inv);
             }
@@ -1127,9 +1469,147 @@ function createGlbActor(
         }
       }
     },
-    setSwimwear(active: boolean) {
-      if (swimwearActive === active) return;
+    alignScubaFeetToFloor(floorY) {
+      if (!scubaGearActive || !scubaGrounded || !scubaFins.length) return;
+      let sole = Infinity;
+      for (const fin of scubaFins) {
+        fin.updateWorldMatrix(true, false);
+        sole = Math.min(sole, scubaFinBounds.setFromObject(fin).min.y);
+      }
+      if (Number.isFinite(sole)) group.position.y += floorY - sole;
+    },
+    setScubaGear(active, motion) {
+      if (active) {
+        group.rotation.order = "YXZ";
+        scubaGrounded = Boolean(motion?.grounded);
+        group.rotation.x = scubaGrounded ? 0 : Math.PI * 0.48 + (motion?.pitch ?? 0);
+        group.rotation.z = scubaGrounded ? 0 : (motion?.roll ?? 0);
+        scubaEffort = motion?.effort ?? 0;
+      }
+      if (scubaGearActive === active) return;
+      scubaGearActive = active;
+      if (active) {
+        const streetwear = /(?:outfit|footwear|sneaker|shoes?|boots?|jacket|shirt|^tops?$|^bottoms?$|glasses)/i;
+        const hide = (item: { visible: boolean }) => {
+          scubaStreetwear.set(item, item.visible);
+          item.visible = false;
+        };
+        model.traverse((node) => {
+          if (!(node instanceof THREE.Mesh)) return;
+          if (streetwear.test(node.name)) hide(node);
+          else for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+            if (!scubaStreetwear.has(material) && streetwear.test(material.name)) hide(material);
+          }
+        });
+      } else {
+        group.rotation.x = 0;
+        group.rotation.z = 0;
+        for (const [part, visible] of scubaStreetwear) part.visible = visible;
+        scubaStreetwear.clear();
+      }
+      if (active && !scubaNeoprene) {
+        const rubber = scubaNeoprene = new THREE.MeshStandardMaterial({ color: 0x101d27, roughness: 0.83 });
+        model.traverse((node) => {
+          if (!(node instanceof THREE.SkinnedMesh) || Array.isArray(node.material) ||
+              !/^(wolf3d_body|body)$/i.test(node.name)) return;
+          const suit = fitScubaUnderlayer(node);
+          if (suit) scubaLinings.push({ mesh: node, street: node.geometry, suit, skin: node.material });
+        });
+        const finMat = new THREE.MeshStandardMaterial({ color: 0x326b74, roughness: 0.67 });
+        const tankMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.25 });
+        const attach = (boneName: string, part: THREE.Group, offset: THREE.Vector3) => {
+          const bone = mixamoBone(group, boneName);
+          if (!bone) return;
+          group.add(part);
+          part.position.copy(group.worldToLocal(bone.getWorldPosition(new THREE.Vector3()))).add(offset);
+          bone.attach(part);
+          scubaParts.push(part);
+        };
+        const pack = new THREE.Group();
+        const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.077, 0.28, 5, 12), tankMat);
+        pack.add(tank);
+        attach("Spine2", pack, new THREE.Vector3(0, -0.12, -0.19));
+        const mask = new THREE.Group();
+        const regulator = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 8), rubber);
+        regulator.scale.set(1.25, 0.7, 0.65);
+        mask.add(regulator);
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.060, 0.009),
+          new THREE.MeshPhysicalMaterial({ color: 0xc5f1f3, roughness: 0.15, transparent: true, opacity: 0.16, depthWrite: false }));
+        lens.position.set(0, 0.051, 0.014);
+        mask.add(lens);
+        for (const side of [-1, 1]) {
+          const rim = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.008, 0.017), rubber);
+          rim.position.set(0, 0.051 + side * 0.034, 0.014);
+          mask.add(rim);
+          const edge = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.070, 0.017), rubber);
+          edge.position.set(side * 0.072, 0.051, 0.014);
+          mask.add(edge);
+        }
+        attach("Head", mask, new THREE.Vector3(0, 0.04, 0.14));
+        const addSuitPanel = (from: string, to: string, geometry: THREE.BufferGeometry) => {
+          const start = mixamoBone(group, from);
+          const end = mixamoBone(group, to);
+          if (!start || !end) { geometry.dispose(); return; }
+          const mesh = new THREE.Mesh(geometry, rubber);
+          group.add(mesh);
+          scubaSuitPanels.push({ start, end, mesh });
+        };
+        const torso = new THREE.LatheGeometry([
+          new THREE.Vector2(0, -0.60), new THREE.Vector2(0.155, -0.55),
+          new THREE.Vector2(0.17, -0.35), new THREE.Vector2(0.15, -0.12),
+          new THREE.Vector2(0.18, 0.12), new THREE.Vector2(0.195, 0.28),
+          new THREE.Vector2(0.164, 0.38), new THREE.Vector2(0.078, 0.53),
+          new THREE.Vector2(0.069, 0.58),
+        ], 36);
+        torso.scale(1, 1, 0.72);
+        addSuitPanel("Hips", "Neck", torso);
+        for (const side of ["Left", "Right"]) {
+          for (const [upper, lower, r1, r2] of [
+            ["Arm", "ForeArm", 0.079, 0.054],
+            ["ForeArm", "Hand", 0.057, 0.033],
+            ["UpLeg", "Leg", 0.105, 0.067],
+            ["Leg", "Foot", 0.068, 0.042],
+          ] as const) {
+            const panel = new THREE.LatheGeometry([
+              new THREE.Vector2(r1 * 0.72, -0.63),
+              new THREE.Vector2(r1, -0.44),
+              new THREE.Vector2(r2 + (r1 - r2) * 0.48, 0.07),
+              new THREE.Vector2(r2, 0.46),
+              new THREE.Vector2(r2 * 0.80, 0.59),
+            ], 24);
+            addSuitPanel(side + upper, side + lower, panel);
+          }
+          const fin = new THREE.Group();
+          const boot = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), rubber);
+          boot.scale.set(0.063, 0.066, 0.138);
+          boot.position.set(0, -0.047, 0.074);
+          const shape = new THREE.Shape();
+          shape.moveTo(-0.052, 0.10);
+          shape.bezierCurveTo(-0.066, 0.22, -0.119, 0.35, -0.097, 0.42);
+          shape.quadraticCurveTo(0, 0.46, 0.097, 0.42);
+          shape.bezierCurveTo(0.119, 0.35, 0.066, 0.22, 0.052, 0.10);
+          shape.closePath();
+          const blade = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {
+            depth: 0.012, bevelSize: 0.006, bevelThickness: 0.005, bevelSegments: 3, curveSegments: 16,
+          }), finMat);
+          blade.rotation.x = Math.PI / 2;
+          blade.position.y = -0.082;
+          fin.add(boot, blade);
+          attach(`${side}Foot`, fin, new THREE.Vector3());
+          if (fin.parent) scubaFins.push(fin);
+        }
+      }
+      for (const { mesh, street, suit, skin } of scubaLinings) {
+        mesh.geometry = active ? suit : street;
+        mesh.material = active && scubaNeoprene ? [skin, scubaNeoprene] : skin;
+      }
+      for (const part of scubaParts) part.visible = active;
+      for (const { mesh } of scubaSuitPanels) mesh.visible = active;
+    },
+    setSwimwear(active: boolean, scuba = false) {
+      if (swimwearActive === active && scubaSuit === scuba) return;
       swimwearActive = active;
+      scubaSuit = scuba;
       // Hide headphones, sunglasses, hats, backpacks & street accessories while swimming!
       group.traverse((node) => {
         if (
@@ -1160,7 +1640,10 @@ function createGlbActor(
             if (!savedSwimColors.has(std)) savedSwimColors.set(std, std.color.clone());
             if (!savedSwimMaps.has(std)) savedSwimMaps.set(std, std.map);
             std.map = null;
-            if (isShoes) {
+            if (scuba) {
+              std.color.setHex(0x102a39);
+              std.roughness = 0.65;
+            } else if (isShoes) {
               std.color.setHex(0xd8a882); // barefoot skin tone
               std.roughness = 0.72;
             } else if (isUnifiedOutfit) {
@@ -1182,7 +1665,7 @@ function createGlbActor(
         }
       });
       // Attach sleek 3D swim goggles on head while swimming (hidden on land)
-      if (active) {
+      if (active && !scuba) {
         if (!swimGogglesGroup && head) {
           swimGogglesGroup = new THREE.Group();
           swimGogglesGroup.name = "swim-goggles-prop";
@@ -1234,9 +1717,29 @@ function createGlbActor(
       const hand = mixamoBone(group, "RightHand");
       if (hand) selfieHold = createSelfieHold(group, hand);
     },
+    setLyingDown(active: boolean, opts?: { inBed?: boolean; shoeSpot?: { x: number; y: number; z: number; yaw?: number } }) {
+      lyingDown = active;
+      lyingInBed = active && Boolean(opts?.inBed);
+      syncBedGear(lyingInBed, opts?.shoeSpot);
+      if (active) {
+        gestureTimer = 0;
+        if (activeMocapAction) {
+          activeMocapAction.fadeOut(0.12);
+          activeMocapAction = null;
+        }
+        crossfadeTo("idle");
+      }
+    },
+    isLyingDown() {
+      return lyingDown;
+    },
     stopGesture() {
       gestureTimer = 0;
-      selfieHold = false;
+      lyingDown = false;
+      lyingInBed = false;
+      syncBedGear(false);
+      selfieHold?.dispose();
+      selfieHold = null;
       weaponActionTimer = 0;
       dodgeRollTimer = 0;
       if (activeMocapAction) {
@@ -1249,6 +1752,19 @@ function createGlbActor(
     },
     playGesture(gesture: UpperGestureId, loop = false) {
       const serial = ++gestureSerial;
+      if (gesture === "lie") {
+        lyingDown = !lyingDown;
+        if (lyingDown) {
+          gestureTimer = 0;
+          if (activeMocapAction) {
+            activeMocapAction.fadeOut(0.12);
+            activeMocapAction = null;
+          }
+          crossfadeTo("idle");
+        }
+        return;
+      }
+      lyingDown = false;
       if (gesture === "sit") {
         // Toggle real Mixamo Sitting_Idle pose (stays seated cleanly on bench/ground until player moves or clicks again!)
         const sitAct = actions.get("sit");
@@ -1267,7 +1783,7 @@ function createGlbActor(
           return;
         }
       }
-      const files: Record<Exclude<UpperGestureId, "sit">, string> = {
+      const files: Record<Exclude<UpperGestureId, "sit" | "lie">, string> = {
         wave: "./models/characters/anims/Waving.glb",
         cheer: "./models/characters/anims/Cheering.glb",
         clap: "./models/characters/anims/Clapping.glb",
@@ -1288,7 +1804,12 @@ function createGlbActor(
           .filter((t) => !(isAthleticHero && /Hips\.position$/.test(t.name)))
           .map((t) => {
             const ct = t.clone();
-            if (usesStrippedMixamoBones) ct.name = ct.name.replace(/^mixamorig:?/, "");
+            const dot = ct.name.indexOf(".");
+            if (dot > 0) {
+              const actualBone = mixamoBone(group, ct.name.slice(0, dot));
+              if (!actualBone) return null;
+              ct.name = `${actualBone.name}${ct.name.slice(dot)}`;
+            }
             if (restHip && /Hips\.position$/.test(ct.name)) {
               for (let i = 0; i < ct.values.length; i += 3) {
                 ct.values[i] = restHip.x;
@@ -1297,7 +1818,8 @@ function createGlbActor(
               }
             }
             return ct;
-          });
+          })
+          .filter((t): t is THREE.KeyframeTrack => t !== null);
         // Mixamo "Texting While Standing": loop the two-hand hold, not the reach in and out.
         const held = gesture === "text" && loop
           ? THREE.AnimationUtils.subclip(c, "text-hold", 195, 270, 30)
@@ -1748,7 +2270,7 @@ function createGlbActor(
       }
       // Procedural swimming stroke skeleton animation (replaces running leg/arm clip in water!)
       if (swimPoseMode !== "none") {
-        const strokeFreq = swimPoseMode === "freestyle" ? 5.6 : swimPoseMode === "breaststroke" ? 3.8 : swimPoseMode === "backstroke" ? 4.8 : 2.6;
+        const strokeFreq = scubaGearActive ? 1.8 + scubaEffort * 4.2 : swimPoseMode === "freestyle" ? 5.6 : swimPoseMode === "breaststroke" ? 3.8 : swimPoseMode === "backstroke" ? 4.8 : 2.6;
         swimPhase = (swimPhase + dt * strokeFreq) % (Math.PI * 2);
         const s = Math.sin(swimPhase);
         const c = Math.cos(swimPhase);
@@ -1762,7 +2284,18 @@ function createGlbActor(
         const rLeg = mixamoBone(group, "RightLeg");
         const neckBone = mixamoBone(group, "Neck");
         const headBone = mixamoBone(group, "Head");
-        if (swimPoseMode === "tread") {
+        if (scubaGearActive) {
+          if (lArm) { lArm.rotation.x = scubaGrounded ? 0.12 : -0.22; lArm.rotation.z = 0.48; }
+          if (rArm) { rArm.rotation.x = scubaGrounded ? 0.12 : -0.22; rArm.rotation.z = -0.48; }
+          if (lFore) lFore.rotation.x = -0.88;
+          if (rFore) rFore.rotation.x = -0.88;
+          const kick = scubaGrounded ? scubaEffort * 0.20 : 0.04 + scubaEffort * 0.23;
+          if (lUpLeg) lUpLeg.rotation.x = s * kick;
+          if (rUpLeg) rUpLeg.rotation.x = -s * kick;
+          if (lLeg) lLeg.rotation.x = 0.09 + Math.max(0, -s) * kick * 0.72;
+          if (rLeg) rLeg.rotation.x = 0.09 + Math.max(0, s) * kick * 0.72;
+          if (headBone) headBone.rotation.x = scubaGrounded ? 0 : -0.26;
+        } else if (swimPoseMode === "tread") {
           // Upright chest-deep treading water: gentle sculling arms & slow flutter kick
           if (lArm) { lArm.rotation.x = 0.25 + s * 0.22; lArm.rotation.z = 0.55 + c * 0.18; }
           if (rArm) { rArm.rotation.x = 0.25 - s * 0.22; rArm.rotation.z = -0.55 - c * 0.18; }
@@ -1933,27 +2466,136 @@ function createGlbActor(
             _spTarget.set(hx, hy, hz), _spPole.set(-0.38, 1.28, -0.12));
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
             _spTarget.set(0.28, 1.14 + 0.38 * cock, 0.28 + 0.10 * cock), _spPole.set(0.42, 0.98, -0.14));
-        } else if (sportsPoseMode === "fishing_hold" || sportsPoseMode === "fishing_cast") {
-          // Smooth two-handed fishing rod IK: relaxed reel-crank while holding, 3-phase overhead whip cast on action!
+        } else if (
+          sportsPoseMode === "fishing_hold" ||
+          sportsPoseMode === "fishing_cast" ||
+          sportsPoseMode === "fishing_bait" ||
+          sportsPoseMode === "fishing_fight" ||
+          sportsPoseMode === "fishing_net" ||
+          sportsPoseMode === "fishing_keepnet"
+        ) {
+          // Authentic two-handed fishing IK:
+          // - fishing_bait: both hands pinch shrimp bait onto the hook at chest height
+          // - fishing_cast: 3-phase overhead whip cast
+          // - fishing_hold / fishing_fight: LeftHand locks directly onto the rotating spinning-reel knob!
+          // - fishing_net: torso leans forward over dock; RightHand lifts rod high, LeftHand scoops landing net!
+          // - fishing_keepnet: torso rotates right toward keepnet; LeftHand grabs fish and drops it into keepnet!
           let fScaleY = 1.0;
           if (rArm) {
             group.updateMatrixWorld(true);
             fScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
           }
           const isCast = sportsPoseMode === "fishing_cast";
+          const isBait = sportsPoseMode === "fishing_bait";
+          const isFight = sportsPoseMode === "fishing_fight";
+          const isNet = sportsPoseMode === "fishing_net";
+          const isKeepnet = sportsPoseMode === "fishing_keepnet";
           const wind = isCast ? (t < 0.34 ? t / 0.34 : Math.max(0, 1 - (t - 0.34) / 0.18)) : 0;
           const whip = isCast ? THREE.MathUtils.smoothstep(t, 0.28, 0.68) * (1 - THREE.MathUtils.smoothstep(t, 0.74, 1.0)) : 0;
-          const bob = Math.sin(sportsPhase * 0.45) * 0.03;
-          if (spineBone) spineBone.rotation.x += -0.14 * wind + 0.18 * whip + 0.06;
-          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-            _spTarget.set(-0.18, (1.08 + 0.48 * wind + 0.18 * whip + bob) * fScaleY, 0.34 - 0.24 * wind + 0.16 * whip),
-            _spPole.set(-0.42, (1.14 + 0.22 * wind) * fScaleY, -0.14));
-          const reelAngle = sportsPhase * 0.9;
-          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-            _spTarget.set(0.06 + Math.cos(reelAngle) * 0.04 * (1 - wind), (1.02 + Math.sin(reelAngle) * 0.04 * (1 - wind) + 0.36 * wind) * fScaleY, 0.28 - 0.18 * wind),
-            _spPole.set(0.38, 1.02 * fScaleY, -0.12));
+          const tensionPull = isFight ? 0.45 + 0.55 * t : 0;
+          const fightSway = isFight ? Math.sin(sportsPhase * 3.4) * 0.055 * tensionPull : 0;
+          const bob = Math.sin(sportsPhase * 0.45) * 0.022;
+
+          if (spineBone) {
+            if (isBait) {
+              spineBone.rotation.x += 0.16;
+            } else if (isFight) {
+              spineBone.rotation.x += -0.20 * tensionPull;
+            } else if (isNet) {
+              // Lean forward to dip net (t < 0.5), then rise up while lifting net onto dock
+              const lean = t < 0.5 ? THREE.MathUtils.smoothstep(t, 0, 0.45) : 1 - 0.55 * THREE.MathUtils.smoothstep(t, 0.5, 1);
+              spineBone.rotation.x += 0.32 * lean;
+              spineBone.rotation.y += 0.18 * lean;
+            } else if (isKeepnet) {
+              // Rotate upper body smoothly right toward the hanging keepnet!
+              const turn = t < 0.4 ? THREE.MathUtils.smoothstep(t, 0, 0.4) * 0.25 : 0.25 + THREE.MathUtils.smoothstep(t, 0.4, 0.82) * 0.52;
+              spineBone.rotation.y -= turn;
+              spineBone.rotation.x += 0.16 * THREE.MathUtils.smoothstep(t, 0.42, 0.85);
+            } else {
+              spineBone.rotation.x += -0.14 * wind + 0.18 * whip + 0.05;
+            }
+          }
+
+          // Right hand (rod grip)
+          if (isBait) {
+            const pinch = Math.sin(t * Math.PI * 3) * 0.03;
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              _spTarget.set(-0.08, (1.10 + pinch) * fScaleY, 0.38),
+              _spPole.set(-0.38, 1.04 * fScaleY, 0.02));
+          } else if (isNet) {
+            // Pull rod high & back to guide the exhausted fish into the net!
+            const lift = THREE.MathUtils.smoothstep(t, 0, 0.5);
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              _spTarget.set(-0.26, (1.28 + 0.20 * lift) * fScaleY, 0.20 - 0.08 * lift),
+              _spPole.set(-0.48, 1.24 * fScaleY, -0.14));
+          } else if (isKeepnet) {
+            // Hold rod comfortably tucked to right hip while left hand transfers fish
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              _spTarget.set(-0.28, 1.04 * fScaleY, 0.26),
+              _spPole.set(-0.46, 0.98 * fScaleY, -0.06));
+          } else {
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              _spTarget.set(
+                -0.14 + fightSway,
+                (isFight ? 1.18 + 0.14 * tensionPull : 1.08 + 0.48 * wind + 0.18 * whip + bob) * fScaleY,
+                isFight ? 0.28 - 0.08 * tensionPull : 0.36 - 0.24 * wind + 0.16 * whip,
+              ),
+              _spPole.set(-0.42, (1.10 + 0.22 * wind + (isFight ? 0.14 : 0)) * fScaleY, -0.10));
+          }
+
+          // Update spinning reel crank rotation & read exact knob position (cached — zero per-frame traverse!)
+          if (cachedReelCrank) {
+            if (isFight) cachedReelCrank.rotation.x = sportsPhase * 9.5;
+            else if (sportsPoseMode === "fishing_hold") cachedReelCrank.rotation.x = 0.35;
+          }
+
+          // Left hand (reel crank lock / baiting / landing net scoop / fish-to-keepnet)
+          if (isBait) {
+            // Dip toward waist bait pouch (t < 0.35), then bring up to right hand to thread bait onto hook!
+            const dip = t < 0.35 ? Math.sin((t / 0.35) * Math.PI) : 0;
+            const thread = t >= 0.35 ? Math.sin(((t - 0.35) / 0.65) * Math.PI * 2) * 0.035 : 0;
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+              _spTarget.set(0.05 + dip * 0.14, (1.09 - dip * 0.24 + thread) * fScaleY, 0.39 - dip * 0.10),
+              _spPole.set(0.36, 1.02 * fScaleY, 0.04));
+          } else if (isNet) {
+            // Reach forward & down into water (t < 0.48), then scoop firmly upward onto dock!
+            const reach = t < 0.48 ? THREE.MathUtils.smoothstep(t, 0, 0.48) : 1;
+            const scoopUp = t >= 0.48 ? THREE.MathUtils.smoothstep(t, 0.48, 1) : 0;
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+              _spTarget.set(
+                0.16 - scoopUp * 0.06,
+                (1.06 - 0.30 * reach + 0.42 * scoopUp) * fScaleY,
+                0.30 + 0.34 * reach - 0.16 * scoopUp,
+              ),
+              _spPole.set(0.44, (1.02 - 0.12 * reach + 0.16 * scoopUp) * fScaleY, 0.08));
+          } else if (isKeepnet) {
+            // Grab fish from lifted net (t < 0.4), swing across to the right-side keepnet hoop and release!
+            const swingRight = THREE.MathUtils.smoothstep(t, 0.36, 0.80);
+            const dropDip = THREE.MathUtils.smoothstep(t, 0.72, 0.96);
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+              _spTarget.set(
+                THREE.MathUtils.lerp(0.12, -0.32, swingRight),
+                (1.16 + Math.sin(swingRight * Math.PI) * 0.14 - dropDip * 0.22) * fScaleY,
+                0.38 + swingRight * 0.14,
+              ),
+              _spPole.set(0.34 - swingRight * 0.22, 1.12 * fScaleY, 0.06));
+          } else if ((isFight || sportsPoseMode === "fishing_hold") && cachedReelKnob && !isCast) {
+            // Physically lock LeftHand onto the live spinning-reel crank handle knob!
+            cachedReelKnob.updateWorldMatrix(true, false);
+            cachedReelKnob.getWorldPosition(_spTarget);
+            group.worldToLocal(_spTarget);
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+              _spTarget,
+              _spPole.set(0.38, 1.02 * fScaleY, -0.04));
+          } else {
+            // Overhead cast follow-through
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+              _spTarget.set(0.06, (1.04 + 0.36 * wind) * fScaleY, 0.30 - 0.18 * wind),
+              _spPole.set(0.38, 1.02 * fScaleY, -0.10));
+          }
         } else if (sportsPoseMode === "archery_draw") {
-          // Smooth side-on Olympic archery IK: left arm straight holding recurve bow, right hand draws to cheek & releases!
+          // Authentic side-on Olympic archery IK: left palm grips bow riser straight ahead,
+          // right hand draws arrow nock + bowstring straight back to cheek/jaw anchor!
           let aScaleY = 1.0;
           if (rArm) {
             group.updateMatrixWorld(true);
@@ -1961,16 +2603,56 @@ function createGlbActor(
           }
           const drawP = t > 0
             ? (t < 0.42 ? THREE.MathUtils.smoothstep(t, 0, 0.42) : 1 - THREE.MathUtils.smoothstep(t, 0.42, 0.65))
-            : 0.78 + Math.sin(sportsPhase * 0.4) * 0.06;
+            : 0.82 + Math.sin(sportsPhase * 0.4) * 0.05;
           const recoil = t > 0.42 ? Math.sin(THREE.MathUtils.clamp((t - 0.42) / 0.32, 0, 1) * Math.PI) : 0;
-          if (spineBone) spineBone.rotation.y += 0.42;
-          if (neckBone) neckBone.rotation.y -= 0.34;
+          // Textbook side-on Olympic archery stance: rotate torso so LEFT shoulder points toward target (+Z)
+          // and RIGHT shoulder pulls back (-Z); head turns back toward target (+Z).
+          // (Mixamo local: +X is character-left, -X is character-right, +Z is forward.)
+          if (spineBone) spineBone.rotation.y -= 0.72;
+          if (neckBone) neckBone.rotation.y += 0.65;
+          group.updateMatrixWorld(true);
+          const sightY = 1.38 * aScaleY;
+          // Left arm extended straight forward holding the bow riser
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-            _spTarget.set(0.10, (1.36 + recoil * 0.04) * aScaleY, 0.50),
-            _spPole.set(0.42, 1.24 * aScaleY, 0.14));
+            _spTarget.set(0.04, sightY + recoil * 0.02, 0.64),
+            _spPole.set(0.48, sightY - 0.04, 0.28));
+          // Right hand draws bowstring cleanly back to right cheek/jaw with high horizontal back-tension elbow!
           applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-            _spTarget.set(-0.14 - recoil * 0.10, 1.38 * aScaleY, 0.32 - drawP * 0.20),
-            _spPole.set(-0.48, 1.36 * aScaleY, -0.18));
+            _spTarget.set(-0.07 - recoil * 0.06, sightY + 0.02, 0.24 - drawP * 0.16),
+            _spPole.set(-0.55, sightY + 0.06, -0.45));
+          const drawWrist = mixamoBone(group, "RightHand");
+          if (drawWrist) drawWrist.rotation.set(0, 0, 0);
+          // Curl fingers naturally around bow grip & bowstring
+          for (let i = 0; i < bikeFingerBones.length; i++) {
+            const entry = bikeFingerBones[i]!;
+            entry.bone.rotation.x = entry.angle * 0.85;
+          }
+          if (sportsHandProp?.parent) {
+            // Refresh world matrices AFTER archery IK so bowstring & arrow nock lock 100% onto live RightHand!
+            group.updateMatrixWorld(true);
+            sportsHandProp.position.set(0, 0.065, 0.015);
+            group.getWorldQuaternion(propWorldQ);
+            sportsHandProp.parent.getWorldQuaternion(propParentQ).invert();
+            sportsHandProp.quaternion.copy(propParentQ.multiply(propWorldQ));
+            sportsHandProp.updateMatrixWorld(true);
+            const drawHand = mixamoBone(group, "RightHand");
+            const string = sportsHandProp.getObjectByName("sports-bow-string") as THREE.Line | undefined;
+            if (string && drawHand) {
+              sportsHandProp.worldToLocal(drawHand.getWorldPosition(propForward));
+              const positions = string.geometry.getAttribute("position");
+              if (t > 0.48) propForward.set(0, 0, -0.15);
+              positions.setXYZ(1, propForward.x, propForward.y, propForward.z);
+              positions.needsUpdate = true;
+              const arrow = sportsHandProp.getObjectByName("sports-bow-arrow");
+              if (arrow) {
+                arrow.visible = t <= 0.48;
+                // Tail nock sits directly in the right hand on the bowstring; steel arrowhead aims forward across the bow rest!
+                propDirection.set(0.018, 0.035, 0.06).sub(propForward).normalize();
+                arrow.position.copy(propForward);
+                arrow.quaternion.setFromUnitVectors(arrowAxis, propDirection);
+              }
+            }
+          }
         } else if (sportsPoseMode === "guitar_play") {
           // Smooth live acoustic guitar IK: chest-strapped guitar on Spine2, left hand fretting neck, right hand strumming!
           let gScaleY = 1.0;
@@ -1979,18 +2661,83 @@ function createGlbActor(
             gScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
           }
           const groove = Math.sin(sportsPhase * 0.85);
-          const strum = Math.sin(sportsPhase * 1.65) * 0.08 + (t > 0 ? Math.sin(t * Math.PI * 3) * 0.10 : 0);
+          const strum = t > 0 ? Math.sin(t * Math.PI * 2) * 0.075 : Math.sin(sportsPhase * 2.2) * 0.032;
           if (spineBone) {
-            spineBone.rotation.z += groove * 0.05;
-            spineBone.rotation.x += 0.06 + (t > 0 ? Math.sin(t * Math.PI) * 0.08 : 0);
+            spineBone.rotation.z += groove * 0.04;
+            spineBone.rotation.x += 0.05 + (t > 0 ? Math.sin(t * Math.PI) * 0.05 : 0);
           }
-          if (neckBone) neckBone.rotation.x += Math.abs(groove) * 0.08;
-          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-            _spTarget.set(0.28 + Math.sin(sportsPhase * 0.5) * 0.04, 1.18 * gScaleY, 0.28),
-            _spPole.set(0.46, 0.96 * gScaleY, 0.06));
-          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-            _spTarget.set(-0.08, (1.02 + strum) * gScaleY, 0.26),
-            _spPole.set(-0.42, 1.08 * gScaleY, -0.06));
+          if (neckBone) neckBone.rotation.x += 0.04 + Math.abs(groove) * 0.05;
+          group.updateMatrixWorld(true);
+          const guitar = sportsHandProp;
+          if (guitar) {
+            // Keep guitar cleanly in front of torso (z=0.28) so body never clips through the back of the guitar!
+            guitar.position.set(-0.08, 1.03 * gScaleY, 0.28);
+            guitar.rotation.z = groove * 0.025;
+            guitar.updateWorldMatrix(true, false);
+            for (const side of ["Left", "Right"] as const) {
+              const fretting = side === "Left";
+              const hand = mixamoBone(group, `${side}Hand`);
+              const knuckle = mixamoBone(group, `${side}HandMiddle1`);
+              if (!hand || !knuckle) continue;
+              guitarPalm.set(
+                fretting ? 0.33 + Math.sin(sportsPhase * 0.5) * 0.03 : -0.02,
+                fretting ? 0.185 : -0.015 + strum * 0.75,
+                fretting ? 0.068 : 0.108,
+              );
+              guitarWrist.copy(guitarPalm).add(fretting
+                ? guitarFingerTarget.set(0.015, -0.082, -0.015)
+                : guitarFingerTarget.set(-0.115, 0.055, 0.035));
+              group.worldToLocal(guitar.localToWorld(guitarWrist));
+              // Right elbow pole sits IN FRONT & OUTSIDE the upper bout (z=0.22) so forearm clears the guitar top;
+              // Left elbow pole sits below & forward (z=0.18) so left hand cups smoothly under the neck!
+              applyCyclingLimbIK(group, side, "Arm", "ForeArm", "Hand", fretting ? 1 : -1, guitarWrist,
+                _spPole.set(fretting ? 0.32 : -0.50, (fretting ? 0.88 : 1.18) * gScaleY, fretting ? 0.18 : 0.22));
+              const index = mixamoBone(group, `${side}HandIndex1`);
+              const pinky = mixamoBone(group, `${side}HandPinky1`);
+              if (!index || !pinky || !hand.parent) {
+                rotateBoneToward(group, hand, knuckle, guitar.localToWorld(guitarPalm));
+                continue;
+              }
+              hand.updateWorldMatrix(true, true);
+              index.getWorldPosition(guitarAcross).sub(pinky.getWorldPosition(guitarFingerTarget));
+              knuckle.getWorldPosition(guitarUp).sub(hand.getWorldPosition(guitarFingerTarget));
+              if (guitarAcross.lengthSq() < 1e-6 || guitarUp.lengthSq() < 1e-6) continue;
+              guitarBasisRotation(guitarAcross, guitarUp, guitarFrom).invert();
+              if (fretting) {
+                // Cup left hand under the neck with fingers curving FORWARD (+Z) onto the front of the fretboard!
+                guitarAcross.set(0.84, 0.54, 0).transformDirection(guitar.matrixWorld);
+                guitarUp.set(-0.50, 0.82, 0.28).transformDirection(guitar.matrixWorld);
+              } else {
+                // Right palm faces inward (-Z) toward the soundhole strings, fingers sweeping down-left cleanly over strings.
+                guitarAcross.set(0.32, 0.92, -0.20).transformDirection(guitar.matrixWorld);
+                guitarUp.set(0.86, -0.45, -0.22).transformDirection(guitar.matrixWorld);
+              }
+              guitarBasisRotation(guitarAcross, guitarUp, guitarTo);
+              hand.getWorldQuaternion(propWorldQ);
+              hand.parent.getWorldQuaternion(propParentQ).invert();
+              hand.quaternion.copy(propParentQ.multiply(guitarTo).multiply(guitarFrom).multiply(propWorldQ));
+              // Angle the thumb around the back of the neck, opposing the fretting fingers.
+              if (fretting) {
+                const thumb = mixamoBone(group, "LeftHandThumb1");
+                const thumbJoint = mixamoBone(group, "LeftHandThumb2");
+                if (thumb && thumbJoint) {
+                  guitarFingerTarget.copy(guitarPalm);
+                  guitarFingerTarget.x += 0.028;
+                  guitarFingerTarget.y += 0.022;
+                  guitarFingerTarget.z = -0.020;
+                  rotateBoneToward(group, thumb, thumbJoint, guitar.localToWorld(guitarFingerTarget));
+                }
+              }
+            }
+            for (const { bone, side, digit, joint, restX } of guitarDigits) {
+              const thumb = digit === "Thumb";
+              if (side === "Left" && thumb && joint === 1) continue;
+              const pinch = side === "Right" && digit === "Index";
+              const bend = thumb ? 0.26 : pinch ? (joint === 1 ? 0.48 : 0.73) :
+                side === "Left" ? (joint === 1 ? 0.44 + (digit === "Pinky" ? 0.10 : 0) : 0.74) : (joint === 1 ? 0.65 : 0.82);
+              bone.rotation.x = restX + bend;
+            }
+          }
         } else if (sportsPoseMode === "hiking_pole") {
           // Smooth alpine trekking pole IK: natural forward plant & push-off with uphill lean!
           let hScaleY = 1.0;
@@ -2021,6 +2768,48 @@ function createGlbActor(
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
             _spTarget.set(0.22, (1.06 + Math.sin(sportsPhase * 0.4) * 0.03) * cScaleY, 0.28),
             _spPole.set(0.40, 1.06 * cScaleY, -0.10));
+        } else if (
+          sportsPoseMode === "camp_eat" ||
+          sportsPoseMode === "camp_eat_steak" ||
+          sportsPoseMode === "camp_eat_oyster" ||
+          sportsPoseMode === "camp_eat_wing" ||
+          sportsPoseMode === "camp_eat_corn" ||
+          sportsPoseMode === "camp_drink_beer"
+        ) {
+          // Real 3D eating/drinking animation anchored to LIVE Head/Shoulder bones (works both standing & seated!)
+          group.updateMatrixWorld(true);
+          const headBoneLive = mixamoBone(group, "Head");
+          const shoulderY = rArm ? group.worldToLocal(rArm.getWorldPosition(_spPole)).y : 1.40;
+          const mouthY = headBoneLive ? group.worldToLocal(headBoneLive.getWorldPosition(_spPole)).y - 0.02 : shoulderY + 0.16;
+          const isBeer = sportsPoseMode === "camp_drink_beer";
+          const isDrink = isBeer || sportsPoseMode === "camp_eat_oyster";
+          const cycle = isDrink
+            ? Math.sin(THREE.MathUtils.clamp(t * 1.25, 0, 1) * Math.PI) // smooth raise -> tilt & sip -> lower
+            : Math.max(0, Math.sin(t * Math.PI * 3)); // 2 crisp hand-to-mouth bites
+          const chew = isDrink ? 0 : Math.sin(t * Math.PI * 14) * 0.055;
+          if (neckBone) neckBone.rotation.x += (isDrink ? -0.22 * cycle : 0.06 * cycle + chew);
+          group.updateMatrixWorld(true);
+          if (isBeer) {
+            // Raise beer mug by its handle cleanly in front of lower lip (clear of nose/cheek!) with gentle sip tilt
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              _spTarget.set(-0.09, THREE.MathUtils.lerp(shoulderY - 0.20, mouthY - 0.11, cycle), 0.29 - cycle * 0.02),
+              _spPole.set(-0.30, shoulderY - 0.24, 0.18));
+          } else {
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              _spTarget.set(-0.07 + cycle * 0.05, THREE.MathUtils.lerp(shoulderY - 0.18, mouthY - 0.06, cycle), 0.27),
+              _spPole.set(-0.34, shoulderY - 0.18, 0.12));
+          }
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.20, shoulderY - 0.28, 0.18),
+            _spPole.set(0.36, shoulderY - 0.28, -0.04));
+          // Keep beer mug & half-shell oyster UPRIGHT in world space and smoothly tilt rim toward lips when sipping!
+          if (isDrink && sportsHandProp?.parent) {
+            group.updateMatrixWorld(true);
+            group.getWorldQuaternion(propWorldQ);
+            sportsHandProp.parent.getWorldQuaternion(propParentQ).invert();
+            sportsHandProp.quaternion.copy(propParentQ.multiply(propWorldQ));
+            sportsHandProp.rotateX(-0.34 * cycle);
+          }
         }
       }
       if (weaponAimHoldTimer > 0) weaponAimHoldTimer = Math.max(0, weaponAimHoldTimer - dt);
@@ -2217,17 +3006,34 @@ function createGlbActor(
             entry.bone.rotation.x = entry.angle * 1.42;
           }
         } else if (weaponPosture === "cuffed") {
-          // Arrested handcuffed posture: both wrists locked together in front of waist + subtle head droop
+          // Arrested handcuffed posture: both wrists locked together in front of waist + live-snapped 3D cuffs!
           group.updateMatrixWorld(true);
-          const rCuff = new THREE.Vector3(-0.056, 0.96, 0.22);
-          const lCuff = new THREE.Vector3(0.056, 0.96, 0.22);
-          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rCuff, new THREE.Vector3(0.42, 0.96, -0.05));
-          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lCuff, new THREE.Vector3(0.42, 0.96, -0.05));
+          const rArmBone = mixamoBone(group, "RightArm");
+          const cuffScaleY = rArmBone
+            ? THREE.MathUtils.clamp(group.worldToLocal(rArmBone.getWorldPosition(new THREE.Vector3())).y / 1.44, 0.78, 1.18)
+            : 1.0;
+          const cuffY = 0.98 * cuffScaleY;
+          const rCuff = new THREE.Vector3(-0.056, cuffY, 0.23);
+          const lCuff = new THREE.Vector3(0.056, cuffY, 0.23);
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rCuff, new THREE.Vector3(-0.42, cuffY, -0.05));
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lCuff, new THREE.Vector3(0.42, cuffY, -0.05));
           const neck = mixamoBone(group, "Neck");
           if (neck) neck.rotation.x += 0.22;
           for (let i = 0; i < bikeFingerBones.length; i++) {
             const entry = bikeFingerBones[i]!;
             entry.bone.rotation.x = entry.angle * 1.15;
+          }
+          // Snap the 3D silver handcuffs directly onto the live midpoint of the actual LeftHand & RightHand wrists!
+          const cuffs = group.getObjectByName("player-arrest-cuffs");
+          const rHandBone = mixamoBone(group, "RightHand");
+          const lHandBone = mixamoBone(group, "LeftHand");
+          if (cuffs && rHandBone && lHandBone) {
+            group.updateMatrixWorld(true);
+            const rW = group.worldToLocal(rHandBone.getWorldPosition(new THREE.Vector3()));
+            const lW = group.worldToLocal(lHandBone.getWorldPosition(new THREE.Vector3()));
+            cuffs.position.copy(rW).lerp(lW, 0.5);
+            cuffs.position.y += 0.015;
+            cuffs.rotation.set(0.18, Math.atan2(rW.z - lW.z, lW.x - rW.x), 0);
           }
         }
       }
@@ -2251,6 +3057,61 @@ function createGlbActor(
             phoneProp.removeFromParent();
             phoneProp = null;
           }
+        }
+      }
+      // Smooth lie-down posture (flat on back for beach, grass, or glamping tent bed under duvet!)
+      if (lyingDown && (current === "walk" || current === "run")) {
+        lyingDown = false;
+        lyingInBed = false;
+        syncBedGear(false);
+      }
+      lieBlend = THREE.MathUtils.damp(lieBlend, lyingDown ? 1 : 0, 9, dt);
+      if (lieBlend > 0.005) {
+        model.rotation.x = -Math.PI * 0.5 * lieBlend;
+        model.position.y = THREE.MathUtils.lerp(modelBaseY, lyingInBed ? 0.065 : 0.11, lieBlend);
+        model.position.z = THREE.MathUtils.lerp(0, 0.78, lieBlend);
+        const lUpLegL = mixamoBone(group, "LeftUpLeg");
+        const rUpLegL = mixamoBone(group, "RightUpLeg");
+        const lLegL = mixamoBone(group, "LeftLeg");
+        const rLegL = mixamoBone(group, "RightLeg");
+        const headL = mixamoBone(group, "Head");
+        const keep = 1 - lieBlend;
+        // Relax legs straight alongside the mattress
+        if (lUpLegL) lUpLegL.rotation.x *= keep;
+        if (rUpLegL) rUpLegL.rotation.x *= keep;
+        if (lLegL) lLegL.rotation.x *= keep;
+        if (rLegL) rLegL.rotation.x *= keep;
+        if (headL) headL.rotation.x += 0.10 * lieBlend;
+        if (lieBlend > 0.35) {
+          // Use exact 2-bone IK to rest both hands snugly beside the hips/belly — NEVER splays out the sides of the duvet!
+          group.updateMatrixWorld(true);
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.16, 0.12, -0.02),
+            _spPole.set(0.24, 0.06, -0.34));
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.16, 0.12, -0.02),
+            _spPole.set(-0.24, 0.06, -0.34));
+        }
+      } else if (model.position.z !== 0 && !scubaGearActive) {
+        model.position.z = 0;
+      }
+      // When sitting on the ground (no chair/bench), lower hips onto the floor instead of hovering at chair height!
+      const isGroundSitting = !lyingDown && activeMocapAction !== null && activeMocapAction === actions.get("sit");
+      groundSitBlend = THREE.MathUtils.damp(groundSitBlend, isGroundSitting ? 1 : 0, 10, dt);
+      if (groundSitBlend > 0.005 && lieBlend <= 0.005) {
+        model.position.y = modelBaseY - 0.38 * groundSitBlend;
+      } else if (lieBlend <= 0.005 && !scubaGearActive) {
+        model.position.y = modelBaseY;
+      }
+      if (scubaGearActive) {
+        group.updateWorldMatrix(true, false);
+        for (const { start, end, mesh } of scubaSuitPanels) {
+          group.worldToLocal(start.getWorldPosition(sleeveStart));
+          group.worldToLocal(end.getWorldPosition(sleeveEnd));
+          mesh.position.copy(sleeveStart).lerp(sleeveEnd, 0.5);
+          sleeveEnd.sub(sleeveStart);
+          mesh.scale.y = sleeveEnd.length() + 0.025;
+          mesh.quaternion.setFromUnitVectors(sleeveAxis, sleeveEnd.normalize());
         }
       }
       selfieHold?.update(dt);
@@ -2282,6 +3143,8 @@ function createGlbActor(
       mixer.stopAllAction();
       // Source GLTF geometry/materials are cached across actors. Dispose
       // only per-person material clones and accessory meshes here.
+      for (const { suit } of scubaLinings) suit.dispose();
+      scubaNeoprene?.dispose();
       for (const material of materialClones.values()) material.dispose();
       for (const texture of textureClones) texture.dispose();
       disposeGroup(accessories);

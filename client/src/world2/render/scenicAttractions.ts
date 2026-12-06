@@ -115,6 +115,7 @@ export interface ScenicAttractionsSystem {
     slopeDeg?: number;
     swimPose?: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke";
     hikingMoving?: boolean;
+    hikingGroundHeightAt?: (x: number, z: number) => number;
   };
   readonly ticketBoothBounds: readonly { bounds: THREE.Box3; blocksGround: boolean }[];
   readonly stationDeckBounds?: readonly THREE.Box3[];
@@ -1267,6 +1268,28 @@ export function createScenicAttractionsSystem(
   const wutongY = groundHeightAt(mountainOrigin.x, mountainOrigin.z);
   realWutong.group.position.set(mountainOrigin.x, wutongY, mountainOrigin.z);
   root.add(realWutong.group);
+  const mountainColliders = new Map<THREE.Group, NonNullable<ReturnType<typeof addTerrainCollider>>>();
+  const syncMountainCollider = (mountain: typeof realWutong) => {
+    const geometry = mountain.terrainGeometry;
+    if (!physics || !geometry?.index) return;
+    const current = mountainColliders.get(mountain.group);
+    if (current) {
+      if (current.isEnabled() !== mountain.group.visible) current.setEnabled(mountain.group.visible);
+      return;
+    }
+    if (!mountain.group.visible) return;
+    const pos = geometry.getAttribute("position");
+    const origin = mountain.group.getWorldPosition(new THREE.Vector3());
+    const vertices = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      vertices[i * 3] = pos.getX(i) + origin.x;
+      vertices[i * 3 + 1] = pos.getY(i) + origin.y;
+      vertices[i * 3 + 2] = pos.getZ(i) + origin.z;
+    }
+    const collider = addTerrainCollider(physics, vertices, Uint32Array.from(geometry.index.array));
+    if (collider) mountainColliders.set(mountain.group, collider);
+  };
+
 
   // 3b-legacy: Mountain Peak Cable Car & Golden Sunrise Viewing Deck
   const mountainGroup = new THREE.Group();
@@ -1339,6 +1362,8 @@ export function createScenicAttractionsSystem(
     new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.9 }),
   );
   mountainGroup.add(trailRibbon);
+  const hikeSurfaceRay = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, 2);
+  const hikeSurfaces = [trailRibbon, summitDeck];
 
   // 3c. 🚠 Aerial Cable Car / Peak Tram Line (twin cables + steel pylon + summit/base anchors)
   const cableStart = new THREE.Vector3(0, 2.2, 42);
@@ -2155,6 +2180,8 @@ export function createScenicAttractionsSystem(
       if (realWutong.group.visible) {
         realWutong.update(dt, elapsed, isWutongRealHike ? hikeT : 0, isWutongRealHike);
       }
+      syncMountainCollider(realLianhua);
+      syncMountainCollider(realWutong);
       mountainGroup.visible = rideMode === "cable_car" || isRegionalHike;
       buddhaSummitGroup.visible =
         mountainGroup.visible && (hikePeakName.includes("大佛") || hikePeakName.includes("昂坪"));
@@ -2444,6 +2471,7 @@ export function createScenicAttractionsSystem(
       }
 
       let hikingMoving = false;
+      let hikingGroundHeightAt: ((x: number, z: number) => number) | undefined;
       let swimPose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
       if (rideMode !== "none") {
         rideElapsedSec += dt;
@@ -2469,6 +2497,11 @@ export function createScenicAttractionsSystem(
         const activeCurve = useLianhua ? realLianhua.trailCurve : useRealWutong ? realWutong.trailCurve : mountainTrail;
         const activeOrigin = useLianhua ? lianhuaOrigin : useRealWutong ? mountainOrigin : activeCableOrigin;
         const activeBaseY = useLianhua ? lianhuaY : useRealWutong ? wutongY : activeCableBaseY;
+
+        if (activeMtn?.ready) {
+          hikingGroundHeightAt = (x, z) =>
+            activeBaseY + activeMtn.heightAtLocal(x - activeOrigin.x, z - activeOrigin.z);
+        }
 
         // Pressing WASD seamlessly switches into TRUE FREE-ROAM WASD hiking & rock scrambling!
         const hasStick = hikeInput && Math.hypot(hikeInput.moveX, hikeInput.moveZ) > 0.12;
@@ -2527,6 +2560,13 @@ export function createScenicAttractionsSystem(
           hikeFreeLocalZ = pt.z;
           hikeFreeYaw = yaw;
           overridePlayerPos = { x: wx, y: wy, z: wz, yaw };
+          hikingGroundHeightAt ??= (x, z) => {
+            const trailY = activeBaseY + pt.y + ((x - wx) * tan.x + (z - wz) * tan.z) *
+              tan.y / Math.max(0.01, tan.x * tan.x + tan.z * tan.z);
+            for (const surface of hikeSurfaces) surface.updateWorldMatrix(true, false);
+            hikeSurfaceRay.ray.origin.set(x, trailY + 1, z);
+            return hikeSurfaceRay.intersectObjects(hikeSurfaces, false)[0]?.point.y ?? trailY;
+          };
           if (!useLianhua && hikeT > 0.35 && hikeT < 1) {
             const targetHour = hikeIsNightView ? 20.5 : 6.08;
             const startHour = hikeIsNightView ? 18.8 : 5.45;
@@ -2955,6 +2995,7 @@ export function createScenicAttractionsSystem(
         slopeDeg: rideMode === "hiking" ? hikeSlopeDeg : 0,
         swimPose,
         hikingMoving,
+        hikingGroundHeightAt,
       };
     },
 
@@ -3675,7 +3716,7 @@ export function createScenicAttractionsSystem(
       if (realWutong.ready && realWutong.group.visible) {
         const lx = wx - mountainOrigin.x;
         const lz = wz - mountainOrigin.z;
-        if (Math.abs(lx) <= 1200 && Math.abs(lz) <= 1200) {
+        if (Math.abs(lx) <= 900 && Math.abs(lz) <= 900) {
           const h = realWutong.heightAtLocal(lx, lz);
           if (h > 0.05) {
             const wy = wutongY + h;
@@ -3688,6 +3729,8 @@ export function createScenicAttractionsSystem(
 
     dispose() {
       scenicDisposed = true;
+      if (physics) for (const collider of mountainColliders.values()) physics.world.removeCollider(collider, true);
+      mountainColliders.clear();
       if (cruiseModel) disposeCruiseModel(cruiseModel);
       clearLifeProp();
       scene.remove(root);

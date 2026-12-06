@@ -180,6 +180,7 @@ export interface RealSrtmMountainResult {
   summitLocalPos: THREE.Vector3;
   realPeakElevationM: number;
   ready: boolean;
+  readonly terrainGeometry: THREE.PlaneGeometry | null;
   /** Sample exact local mountain height (meters above base datum) at any (lx, lz) for free-roam WASD hiking! */
   heightAtLocal: (lx: number, lz: number) => number;
   /** Sample real-time terrain slope in degrees (0-70°) at any (lx, lz) for gait & rock-climbing transitions! */
@@ -196,6 +197,7 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
 
   const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos((config.centerLat * Math.PI) / 180);
   let ready = false;
+  let terrainGeometry: THREE.PlaneGeometry | null = null;
   let waterfallFoamMesh: THREE.InstancedMesh | null = null;
   const waterfallDrops: Array<{ baseX: number; baseY: number; baseZ: number; dropH: number; phase: number; speed: number }> = [];
   const foamDummy = new THREE.Object3D();
@@ -233,7 +235,7 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     if (!Number.isFinite(minElev)) minElev = 0;
     realPeakElevationM = Math.max(40, Math.round(maxElev));
 
-    const localHeightAt = (lx: number, lz: number): number => {
+    let localHeightAt = (lx: number, lz: number): number => {
       const u = THREE.MathUtils.clamp((lx + half) / spanM, 0, 1);
       const v = THREE.MathUtils.clamp((lz + half) / spanM, 0, 1);
       const lat = config.centerLat - lz / METERS_PER_DEG_LAT;
@@ -246,7 +248,6 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
       const relief = baseH > 2.5 ? ridgedErosionOffset(lx, lz, erosionAmp) * Math.min(1, baseH / 18) : 0;
       return Math.max(0, (baseH + relief) * skirt);
     };
-    liveHeightAtLocal = localHeightAt;
 
     // 1. High-resolution multi-peak SRTM + Erosion terrain mesh with Triplanar PBR shader
     const geo = new THREE.PlaneGeometry(spanM, spanM, segments, segments);
@@ -258,6 +259,20 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     for (let i = 0; i < pos.count; i++) {
       pos.setY(i, localHeightAt(pos.getX(i), pos.getZ(i)));
     }
+    // Match the two triangles of each rendered grid cell, including erosion.
+    localHeightAt = (x, z) => {
+      const gx = THREE.MathUtils.clamp((x + half) / spanM * segments, 0, segments);
+      const gz = THREE.MathUtils.clamp((z + half) / spanM * segments, 0, segments);
+      const col = Math.min(segments - 1, Math.floor(gx));
+      const row = Math.min(segments - 1, Math.floor(gz));
+      const u = gx - col, v = gz - row;
+      const a = row * (segments + 1) + col;
+      const b = a + segments + 1;
+      if (u + v <= 1) return pos.getY(a) * (1 - u - v) + pos.getY(a + 1) * u + pos.getY(b) * v;
+      return pos.getY(b + 1) * (u + v - 1) + pos.getY(a + 1) * (1 - v) + pos.getY(b) * (1 - u);
+    };
+    liveHeightAtLocal = localHeightAt;
+    terrainGeometry = geo;
     geo.computeVertexNormals();
     const norm = geo.getAttribute("normal");
     const col = new THREE.Color();
@@ -596,6 +611,7 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     get realPeakElevationM() {
       return realPeakElevationM;
     },
+    get terrainGeometry() { return terrainGeometry; },
     get ready() {
       return ready;
     },

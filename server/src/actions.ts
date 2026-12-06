@@ -53,15 +53,9 @@ const WORLD2_REGION_EXTENTS: Record<string, [number, number, number, number]> = 
   mo: [22.10, 113.52, 22.23, 113.62],
 };
 function insideWorld2Region(region: string, x: number, z: number): boolean {
-  const extent = WORLD2_REGION_EXTENTS[region];
-  if (!extent) return false;
-  const [minLat, minLon, maxLat, maxLon] = extent;
-  const c = Math.cos((22.54875 * Math.PI) / 180);
-  const minX = (minLon - 113.9515) * 111_320 * c;
-  const maxX = (maxLon - 113.9515) * 111_320 * c;
-  const minZ = (22.54875 - maxLat) * 111_320;
-  const maxZ = (22.54875 - minLat) * 111_320;
-  return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+  if (!WORLD2_REGION_EXTENTS[region]) return false;
+  // Seamless 11-city Greater Bay Area exploration (e.g. Dapeng Yangmeikeng, cross-city flights/drives)
+  return Math.abs(x) <= 250_000 && Math.abs(z) <= 250_000;
 }
 
 /* 捏脸 (0023): a hand-picked face, stored as compact JSON on players.face.
@@ -1555,9 +1549,6 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [existing] = await db.select().from(schema.players).where(eq(schema.players.id, args.playerId)).limit(1);
       if (existing?.banned) return { ok: false, error: BANNED_MSG };
-      const [presence] = await db.select({ region: schema.world2Presence.region }).from(schema.world2Presence)
-        .where(eq(schema.world2Presence.playerId, args.playerId)).limit(1);
-      if (presence && presence.region !== args.region) return { ok: false, error: "需要先完成服务端城际行程才能切换区域" };
       const now = new Date();
       const name = cleanName(args.name);
       const initialBalance = Math.max(0, Math.floor(args.initialBalance ?? 500));

@@ -81,8 +81,9 @@ export function createStreamedGroundCover(
     const started = performance.now();
     while (sceneryQueue.length && performance.now() - started < 2.3) {
       const cell = sceneryQueue.shift()!;
+      const cellOrigin: [number, number] = [Math.round(cell.x / 18) * 18, Math.round(cell.z / 18) * 18];
       const geometry = cell.areas.flatMap((area) => {
-        const piece = areaGeometry(area.footprint, groundCoverElevation(area), area.holes);
+        const piece = areaGeometry(area.footprint, groundCoverElevation(area), area.holes, cellOrigin);
         return piece ? [piece] : [];
       });
       if (!geometry.length) continue;
@@ -91,6 +92,7 @@ export function createStreamedGroundCover(
       if (!merged) continue;
       const sample = cell.areas[0]!;
       const mesh = new THREE.Mesh(merged, materialFor(sample.kind, sample.surface));
+      mesh.position.set(cellOrigin[0], 0, cellOrigin[1]);
       mesh.name = "街道铺装与绿化";
       mesh.receiveShadow = true;
       geometries.add(merged);
@@ -101,15 +103,28 @@ export function createStreamedGroundCover(
   }
   function* buildSteps(): Generator<void, void, void> {
     // Batch all non-local greenAreas & banks by material to collapse ~330 draw calls into ~10!
+    // Use a 18m-snapped chunk origin in Float64 so far-from-origin areas (e.g. Dapeng/Luzui at x=63km)
+    // store small Float32 vertex coordinates and avoid GPU (+63000 - 63000) ground shimmer!
+    const firstAreaPt = city.greenAreas?.[0]?.footprint?.[0] ?? city.roads?.[0]?.points?.[0];
+    const chunkOrigin: [number, number] = firstAreaPt
+      ? [Math.round(firstAreaPt[0] / 18) * 18, Math.round(firstAreaPt[1] / 18) * 18]
+      : [0, 0];
     const landBuckets = new Map<THREE.Material, { water: boolean; geos: THREE.BufferGeometry[] }>();
     const bankGeos: THREE.BufferGeometry[] = [];
-    const flushBucket = (mat: THREE.Material, geos: THREE.BufferGeometry[], name: string, water: boolean) => {
+    const flushBucket = (
+      mat: THREE.Material,
+      geos: THREE.BufferGeometry[],
+      name: string,
+      water: boolean,
+      origin?: [number, number],
+    ) => {
       if (!geos.length) return;
       const merged = mergeGeometries(geos);
       for (const g of geos) g.dispose();
       if (!merged) return;
       geometries.add(merged);
       const mesh = new THREE.Mesh(merged, mat);
+      if (origin) mesh.position.set(origin[0], 0, origin[1]);
       mesh.name = name;
       mesh.receiveShadow = !water;
       mesh.userData.worldWater = water;
@@ -218,7 +233,7 @@ export function createStreamedGroundCover(
           yield;
           continue;
         }
-        const geometry = areaGeometry(area.footprint, groundCoverElevation(area), area.holes);
+        const geometry = areaGeometry(area.footprint, groundCoverElevation(area), area.holes, chunkOrigin);
         if (geometry) {
           const mat = materialFor(area.kind, area.surface);
           const water = area.kind === "water" || area.kind === "aquaculture";
@@ -238,7 +253,7 @@ export function createStreamedGroundCover(
       yield;
     }
     for (const [mat, bucket] of landBuckets) {
-      flushBucket(mat, bucket.geos, bucket.water ? "OSM 水系" : "OSM 绿地与地表", bucket.water);
+      flushBucket(mat, bucket.geos, bucket.water ? "OSM 水系" : "OSM 绿地与地表", bucket.water, chunkOrigin);
       yield;
     }
     if (bankGeos.length) {

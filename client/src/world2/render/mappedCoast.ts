@@ -80,8 +80,13 @@ export function createMappedCoast(data: CoastData) {
       while (queue.length && performance.now() - started < 1.8) {
         const key = queue.shift()!;
         const cell = new THREE.Group();
+        const firstPt = data.cells[key]!.find((polys) => polys.length > 0)?.[0]?.[0]?.[0];
+        const cellOrigin: [number, number] = firstPt
+          ? [Math.round(firstPt[0] / 18) * 18, Math.round(firstPt[1] / 18) * 18]
+          : [0, 0];
+        cell.position.set(cellOrigin[0], 0, cellOrigin[1]);
         data.cells[key]!.forEach((polygons, layer) => {
-          const pieces = polygons.flatMap(([outer, ...holes]) => areaGeometry(outer!, 0.012 + 0.002 * layer, holes) ?? []);
+          const pieces = polygons.flatMap(([outer, ...holes]) => areaGeometry(outer!, 0.012 + 0.002 * layer, holes, cellOrigin) ?? []);
           if (!pieces.length) return;
           const geometry = pieces.length === 1 ? pieces[0]! : mergeGeometries(pieces);
           if (pieces.length > 1) for (const piece of pieces) piece.dispose();

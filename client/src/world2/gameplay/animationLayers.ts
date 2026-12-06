@@ -9,7 +9,7 @@
 import * as THREE from "three";
 import { createGLTFLoader } from "./modelLoader";
 
-export type UpperGestureId = "wave" | "cheer" | "clap" | "greet" | "text" | "look" | "sit";
+export type UpperGestureId = "wave" | "cheer" | "clap" | "greet" | "text" | "look" | "sit" | "lie";
 
 const GESTURE_FILES: Record<UpperGestureId, string> = {
   wave: "./models/characters/anims/Waving.glb",
@@ -19,6 +19,7 @@ const GESTURE_FILES: Record<UpperGestureId, string> = {
   text: "./models/characters/anims/Texting_While_Standing.glb",
   look: "./models/characters/anims/Looking_Around.glb",
   sit: "./models/characters/anims/Sitting_Idle.glb",
+  lie: "./models/characters/anims/Idle.glb",
 };
 
 const UPPER_BODY_BONE_RE =

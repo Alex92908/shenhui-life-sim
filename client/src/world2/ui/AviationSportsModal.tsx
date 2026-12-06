@@ -7,7 +7,7 @@ import {
 
 interface AviationSportsModalProps {
   activeMode: AviationSportMode;
-  onStart: (mode: Exclude<AviationSportMode, "none">) => void;
+  onStart: (mode: Exclude<AviationSportMode, "none">) => Promise<boolean>;
   onStop: () => void;
   onCruise?: () => void;
   onClose: () => void;
@@ -28,6 +28,7 @@ export function AviationSportsModal({
   onClose,
 }: AviationSportsModalProps) {
   const [tab, setTab] = useState<AviationSportCategory>("aviation");
+  const [starting, setStarting] = useState(false);
   const items = AVIATION_SPORT_CATALOG.filter((item) => item.category === tab);
 
   return (
@@ -190,9 +191,14 @@ export function AviationSportsModal({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    onStart(item.id);
-                    onClose();
+                  disabled={starting}
+                  onClick={async () => {
+                    setStarting(true);
+                    try {
+                      if (await onStart(item.id)) onClose();
+                    } finally {
+                      setStarting(false);
+                    }
                   }}
                   style={{
                     width: "100%",

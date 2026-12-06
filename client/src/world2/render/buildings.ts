@@ -1036,6 +1036,31 @@ function pushWallShell(
       shade(color, 0.68),
     );
   }
+  // Close both vertical end-cap jambs (a->ia and b->ib) so curved building facets and
+  // corner junctions form watertight 0.32m solid masonry instead of open paper-thin shells.
+  const ex = b[0] - a[0], ez = b[1] - a[1];
+  const el = Math.hypot(ex, ez) || 1;
+  const tx = ex / el, tz = ez / el;
+  pushQuad(
+    bucket,
+    [ia[0], y0, ia[1]],
+    [a[0], y0, a[1]],
+    [a[0], y1, a[1]],
+    [ia[0], y1, ia[1]],
+    [-tx, 0, -tz],
+    { u0: 0, u1: 0.12, v0: 0, v1: 1 },
+    shade(color, 0.80),
+  );
+  pushQuad(
+    bucket,
+    [b[0], y0, b[1]],
+    [ib[0], y0, ib[1]],
+    [ib[0], y1, ib[1]],
+    [b[0], y1, b[1]],
+    [tx, 0, tz],
+    { u0: 0, u1: 0.12, v0: 0, v1: 1 },
+    shade(color, 0.80),
+  );
 }
 
 function pushWallReveal(

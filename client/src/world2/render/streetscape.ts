@@ -29,14 +29,20 @@ function stableHash(value: string): number {
 /** Fine vertical separation for mapped categories which overlap in OSM. */
 export function groundCoverElevation(area: NonNullable<SliceCity["greenAreas"]>[number]): number {
   const kind = area.kind;
-  const priority = /flowerbed|pitch|parking|pedestrian_area|garden_seating/i.test(kind) ? 0.028
-    : /grass|shrub|scrub|garden|meadow|street_planting/i.test(kind) ? 0.019
-    : /water|wetland|aquaculture/i.test(kind) ? 0.015
-    : 0.009;
+  const priority = /flowerbed|pitch|parking|pedestrian_area|garden_seating/i.test(kind) ? 0.030
+    : /beach|sand/i.test(kind) ? 0.023
+    : /grass|shrub|scrub|garden|meadow|street_planting/i.test(kind) ? 0.018
+    : /water|wetland|aquaculture/i.test(kind) ? 0.011
+    : 0.006;
   return priority + (stableHash(area.id) % 997) * 0.000006;
 }
 
-export function areaGeometry(footprint: [number, number][], y: number, holeRings: [number, number][][] = []): THREE.BufferGeometry | null {
+export function areaGeometry(
+  footprint: [number, number][],
+  y: number,
+  holeRings: [number, number][][] = [],
+  origin?: [number, number],
+): THREE.BufferGeometry | null {
   const contour = footprint.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z));
   if (contour.length < 3) return null;
   const holes = holeRings.map((ring) => ring.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z))).filter((ring) => ring.length >= 3);
@@ -45,16 +51,22 @@ export function areaGeometry(footprint: [number, number][], y: number, holeRings
   if (!faces.length) return null;
   const positions = new Float32Array(faces.length * 9);
   const uvs = new Float32Array(faces.length * 6);
+  // Subtract local origin in CPU Float64 so far-from-origin regions (e.g. Dapeng/Luzui at x=63,000m)
+  // store small Float32 vertex coordinates & UVs instead of suffering GPU (+63000 - 63000) shimmer!
+  const ox = origin?.[0] ?? 0;
+  const oz = origin?.[1] ?? 0;
+  const uvOriginX = Math.round(vertices[0]!.x / 18) * 18;
+  const uvOriginY = Math.round(vertices[0]!.y / 18) * 18;
   let at = 0;
   let uvAt = 0;
   for (const face of faces) {
     for (const index of face) {
       const point = vertices[index]!;
-      positions[at++] = point.x;
+      positions[at++] = point.x - ox;
       positions[at++] = y;
-      positions[at++] = -point.y;
-      uvs[uvAt++] = point.x / 18;
-      uvs[uvAt++] = point.y / 18;
+      positions[at++] = -point.y - oz;
+      uvs[uvAt++] = (point.x - uvOriginX) / 18;
+      uvs[uvAt++] = (point.y - uvOriginY) / 18;
     }
   }
   const geometry = new THREE.BufferGeometry();
@@ -704,12 +716,17 @@ export function createStreetscape(
 
   // OSM landuse/leisure polygons are rendered as actual green-space shapes.
   for (const area of city.greenAreas ?? []) {
-    const geometry = areaGeometry(area.footprint, groundCoverElevation(area), area.holes);
+    const first = area.footprint[0];
+    const origin: [number, number] | undefined = first
+      ? [Math.round(first[0] / 18) * 18, Math.round(first[1] / 18) * 18]
+      : undefined;
+    const geometry = areaGeometry(area.footprint, groundCoverElevation(area), area.holes, origin);
     if (!geometry) continue;
     ownedGeometries.add(geometry);
     const isWater = /water|wetland|aquaculture/i.test(area.kind);
     const turf = groundMaterial(area.kind, isWater, area.surface);
     const mesh = new THREE.Mesh(geometry, turf);
+    if (origin) mesh.position.set(origin[0], 0, origin[1]);
     mesh.name = area.name ?? `OSM ${area.kind}`;
     // Large land-cover polygons should keep stable albedo; projected city
     // shadows on kilometre-scale wetland/park shapes caused broad dark bands.

@@ -769,9 +769,9 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     sign.rotation.y = Math.PI;
     group.add(sign, box(1.8, 0.03, 0.9, 0x646f68, 0, 0.015, d / 2 - 0.7));
     for (const z of [-d / 4, d / 4]) {
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.8, w / 3), 0.065, 0.62), new THREE.MeshBasicMaterial({ color: 0xfff3df }));
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.8, w / 3), 0.065, 0.62), new THREE.MeshBasicMaterial({ color: 0xe6e2d8 }));
       panel.position.set(0, h - 0.06, z);
-      const light = new THREE.PointLight(0xffeed7, def.role === "home" ? 26 : 58, d + w, 2);
+      const light = new THREE.PointLight(0xfff2e0, def.role === "home" ? 11 : 14, Math.max(12, d + w), 2);
       light.position.set(0, h - 0.19, z);
       group.add(panel, light);
     }

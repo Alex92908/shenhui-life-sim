@@ -213,8 +213,9 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
       const t = Math.min(1, Math.max(0, outside / RELIEF_RAMP_M));
       const ramp = t * t * (3 - 2 * t);
       // SRTM values are metres above sea level; keep real mountain heights
-      // uncapped. Negative water artefacts are clamped to sea level.
-      const relativeHeight = inner ? 0 : Math.max(-referenceElevation, elevation - referenceElevation) * ramp;
+      // uncapped. Flat sea-level cells sit cleanly at -0.35 m below street ground (-0.05 m) so they never Z-fight!
+      const rawRelative = inner ? 0 : Math.max(-referenceElevation, elevation - referenceElevation) * ramp;
+      const relativeHeight = rawRelative < 0.25 ? rawRelative - 0.35 : rawRelative;
       const i = (row * cols + col) * 3;
       positions[i] = x;
       positions[i + 1] = relativeHeight;

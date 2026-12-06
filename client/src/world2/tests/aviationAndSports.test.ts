@@ -99,3 +99,73 @@ assert.ok(walker.position().z < -10.5, "temporary net collider is removed when f
 pitch.dispose();
 pitchWorld.dispose();
 console.log("PASS football goal mouth, ball sweeps, player collision, and portable goal cleanup");
+
+const campWorld = await createPhysicsWorld();
+addGroundPlane(campWorld, 50);
+const camping = createAviationAndSportsSystem(new THREE.Scene(), () => 0, undefined, undefined, campWorld);
+camping.start("camping", { x: 0, z: 0 });
+const doorway = camping.interactAtCamp(-3.75, -0.7);
+assert.ok(doorway?.kind === "tent" && doorway.entering);
+const exit = camping.interactAtCamp(doorway.x, doorway.z);
+assert.ok(exit?.kind === "tent" && !exit.entering);
+assert.ok(camping.getCampView(doorway.x, doorway.z, Math.PI), "camera fits inside the tent");
+assert.equal(camping.getCampView(exit.x, exit.z, 0), null, "outside returns to street camera");
+const chair = camping.interactAtCamp(1.95, 0.7);
+assert.ok(chair?.kind === "seat" && chair.seat.seatY === 0.45);
+const camper = createPlayerCapsule(campWorld, -3.75, -0.2);
+const walkIntoTent = () => {
+  for (let i = 0; i < 180; i++) {
+    camper.move(0, -1, 3.0);
+    campWorld.step(1 / 60);
+  }
+};
+walkIntoTent();
+assert.ok(camper.position().z < -2.5 && camper.position().z > -5, "entry is open and the rear wall blocks walking");
+camping.stop();
+walkIntoTent();
+assert.ok(camper.position().z < -5, "closing the campsite clears its collision");
+camping.dispose();
+campWorld.dispose();
+console.log("PASS campsite door traversal, chair, interior camera, and collision cleanup");
+
+const dive = createAviationAndSportsSystem(new THREE.Scene(), () => 4);
+const entry = dive.start("scuba_diving", { x: 50, z: 60, returnPoint: { x: 20, z: 30 } });
+assert.deepEqual([entry.spawnX, entry.spawnZ], [50, 60], "dive spawns at the checked sea coordinate");
+let swimmer;
+for (let i = 0; i < 400; i++) {
+  swimmer = dive.update(1 / 60, { x: 50, z: 60 }, null,
+    { moveX: 1, moveZ: 0, ascend: false, descend: false, camYaw: 0 }).overridePlayerPos!;
+}
+assert.ok(swimmer && swimmer.x < 49 && Math.hypot(swimmer.x - 50, swimmer.z - 60) <= 8.001 && swimmer.y < -1);
+const oldYaw = swimmer.yaw;
+let rising;
+for (let i = 0; i < 240; i++) {
+  rising = dive.update(1 / 60, { x: 50, z: 60 }, null,
+    { moveX: 0, moveZ: 0, ascend: true, descend: false, camYaw: 0, yawInput: 1 }).overridePlayerPos!;
+}
+assert.ok(rising && rising.y > swimmer.y && rising.y <= -0.95 && rising.yaw > oldYaw);
+let sinking;
+let bottomMotion;
+for (let i = 0; i < 360; i++) {
+  const frame = dive.update(1 / 60, { x: 50, z: 60 }, null,
+    { moveX: 0, moveZ: 0, ascend: false, descend: true, camYaw: 0 });
+  sinking = frame.overridePlayerPos!;
+  bottomMotion = frame.scubaMotion;
+}
+assert.ok(sinking && Math.abs(sinking.y - (-6 + 0.09)) < 0.001 && bottomMotion?.grounded);
+const offBottom = dive.update(1 / 60, { x: 50, z: 60 }, null,
+  { moveX: 0, moveZ: 0, ascend: true, descend: false, camYaw: 0 });
+assert.equal(offBottom.scubaMotion?.grounded, false, "ascending leaves the seabed stance");
+
+dive.requestScubaLanding();
+for (let i = 0; i < 400; i++) {
+  bottomMotion = dive.update(1 / 60, { x: 50, z: 60 }, null,
+    { moveX: 0, moveZ: 0, ascend: false, descend: false, camYaw: 0 }).scubaMotion;
+}
+assert.equal(bottomMotion?.grounded, true, "one press engages a standing landing without holding C");
+assert.equal(bottomMotion?.floorY, -6, "standing uses the rendered seabed datum");
+
+const ashore = dive.stop();
+assert.deepEqual([ashore?.returnX, ashore?.returnZ], [20, 30]);
+dive.dispose();
+console.log("PASS scuba underwater movement, dive boundary, and shore return");

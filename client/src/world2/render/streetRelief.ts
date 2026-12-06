@@ -14,6 +14,12 @@ const SHOULDER = 28;
 const CUT = 80;
 const UPLAND = 48;
 
+// Fade sea-level grading into the hillside before it can form deep trenches.
+export function streetReliefHeight(raw: number, distance: number): number {
+  const preserve = THREE.MathUtils.smoothstep(raw, 16, UPLAND);
+  return raw * THREE.MathUtils.lerp(THREE.MathUtils.smoothstep(distance, 0, CUT), 1, preserve);
+}
+
 /** Local SRTM ground with level building pads and road corridors. The
  * collider is built from exactly the triangles submitted to the renderer. */
 export function createStreetRelief(
@@ -34,8 +40,12 @@ export function createStreetRelief(
     color: 0xa6957d, map: texture, roughness: 0.95, side: THREE.DoubleSide,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   });
-  const trails = new THREE.Mesh(new THREE.BufferGeometry(), trailMaterial);
-  trails.name = "贴坡山间步道";
+  const uphillRoadMaterial = new THREE.MeshStandardMaterial({
+    color: 0x55575b, map: surfaceCanvas("asphalt"), roughness: 0.91, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
+  const trails = new THREE.Mesh(new THREE.BufferGeometry(), [trailMaterial, uphillRoadMaterial]);
+  trails.name = "贴坡山路与步道";
   trails.receiveShadow = true;
   mesh.add(trails);
   let west = Infinity;
@@ -107,7 +117,7 @@ export function createStreetRelief(
     const geometry = new THREE.BufferGeometry();
     const positions = new Float32Array(SIZE * SIZE * 3);
     const triangles: number[] = [];
-    const hillPaths: { ax: number; az: number; bx: number; bz: number; width: number }[] = [];
+    const hillPaths: { ax: number; az: number; bx: number; bz: number; width: number; trail: boolean }[] = [];
     if (hasRelief) {
       const grade = new Float32Array(elevations.length).fill(Infinity);
       const limit = (
@@ -140,12 +150,10 @@ export function createStreetRelief(
           if (Math.max(ax, bx) < west - roadMargin || Math.min(ax, bx) > west + WIDTH + roadMargin ||
             Math.max(az, bz) < north - roadMargin || Math.min(az, bz) > north + WIDTH + roadMargin) continue;
           const centreHeight = sample((ax + bx) / 2, (az + bz) / 2);
-          // Only drape hiking trails over mountain slopes; ALWAYS carve flat corridors for ALL motor roads
-          // at ANY elevation so SRTM hill relief NEVER pokes through or buries a highway!
-          if (trail && centreHeight > 16) {
+          if (centreHeight > 16 || Math.max(sample(ax, az), sample(bx, bz)) > 16) {
             const width = roadWidth(road.kind, road.widthM);
-            hillPaths.push({ ax, az, bx, bz, width: Math.min(3.5, width) });
-            continue;
+            hillPaths.push({ ax, az, bx, bz, width: trail ? Math.min(3.5, width) : width, trail });
+            if (trail) continue;
           }
           const margin = padding + CUT;
           limit(Math.min(ax, bx) - margin, Math.min(az, bz) - margin, Math.max(ax, bx) + margin, Math.max(az, bz) + margin, (x, z) => {
@@ -184,11 +192,9 @@ export function createStreetRelief(
       const raw = elevations.slice();
       for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
         const id = row * SIZE + col;
-        // Smoothly carve ALL SRTM hills down to exact y = 0 on every paved road/building corridor
-        // (regardless of elevation) so hillsides NEVER cover or block asphalt roads!
         const height = surface[id] === 3
           ? sandHeight[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, 14)
-          : raw[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, CUT);
+          : streetReliefHeight(raw[id]!, grade[id]!);
         const px = west + col * STEP, pz = north + row * STEP;
         elevations[id] = height;
         positions.set([px, height, pz], id * 3);
@@ -222,7 +228,9 @@ export function createStreetRelief(
     mesh.visible = triangles.length > 0;
     const trailPositions: number[] = [];
     const trailUvs: number[] = [];
-    for (const { ax, az, bx, bz, width } of hillPaths) {
+    const orderedPaths = [...hillPaths.filter((path) => path.trail), ...hillPaths.filter((path) => !path.trail)];
+    let trailVertexCount = 0;
+    for (const { ax, az, bx, bz, width, trail } of orderedPaths) {
       const dx = bx - ax, dz = bz - az;
       const length = Math.hypot(dx, dz);
       const nx = -dz / length * width / 2, nz = dx / length * width / 2;
@@ -250,6 +258,8 @@ export function createStreetRelief(
     const trailGeometry = new THREE.BufferGeometry();
     trailGeometry.setAttribute("position", new THREE.Float32BufferAttribute(trailPositions, 3));
     trailGeometry.setAttribute("uv", new THREE.Float32BufferAttribute(trailUvs, 2));
+    trailGeometry.addGroup(0, trailVertexCount, 0);
+    trailGeometry.addGroup(trailVertexCount, trailPositions.length / 3 - trailVertexCount, 1);
     if (trailPositions.length) trailGeometry.computeVertexNormals();
     trails.geometry.dispose();
     trails.geometry = trailGeometry;
@@ -266,7 +276,7 @@ export function createStreetRelief(
     return dx + dz <= 1 ? a + dx * (b - a) + dz * (c - a) : d + (1 - dx) * (c - d) + (1 - dz) * (b - d);
   }
   return { mesh, rebuild, heightAt, dispose() {
-    mesh.geometry.dispose(); trails.geometry.dispose(); material.dispose(); trailMaterial.dispose();
+    mesh.geometry.dispose(); trails.geometry.dispose(); material.dispose(); trailMaterial.dispose(); uphillRoadMaterial.dispose();
     mesh.removeFromParent();
   } };
 }

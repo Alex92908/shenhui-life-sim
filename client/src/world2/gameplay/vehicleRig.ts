@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
-type Wheel = { steer: THREE.Group; roll: THREE.Group; radius: number; front: boolean };
+type Wheel = { steer: THREE.Group; roll: THREE.Group; radius: number; front: boolean; restY: number };
 
 /** Thin vehicle glass can use alpha blending. Physical transmission would
  * redraw the opaque street scene into a refraction target for a windshield. */
@@ -71,10 +71,11 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
     for (const member of members) roll.attach(member);
     batchVehicleBody(roll);
     const radius = (box.max.y - box.min.y) / 2;
-    wheels.push({ steer, roll, radius, front: front ?? (steer.position.z > 0) });
+    wheels.push({ steer, roll, radius, front: front ?? (steer.position.z > 0), restY: steer.position.y });
   };
   const handled = new Set<THREE.Mesh>();
-  for (const tire of parts.filter((part) => /^(front_tire|rear_tire|107_reused_sculpted_tyre|wheel[-_](?:front|rear|back))/i.test(part.name))) {
+  const tires = new Set(parts.filter((part) => /^(front_tire|rear_tire|107_reused_sculpted_tyre|wheel[-_](?:front|rear|back))/i.test(part.name)));
+  for (const tire of tires) {
     if (handled.has(tire)) continue;
     const box = new THREE.Box3().setFromObject(tire, true);
     const center = box.getCenter(new THREE.Vector3());
@@ -83,7 +84,9 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
     const radius = (box.max.y - box.min.y) / 2;
     const members = parts.filter((part) => {
       if (handled.has(part)) return false;
-      if (part === tire || part.name.startsWith(stem + "_")) return true;
+      if (part === tire) return true;
+      if (tires.has(part)) return false;
+      if (part.name.startsWith(stem + "_")) return true;
       if (bikeSide) return new RegExp(`^${bikeSide}_(hub|rim|spoke|reflector)`, "i").test(part.name);
       if (!/^107_reused_|siped_tread|ventilated_brake_rotor|brake_rotor_hat|rotor_drill_recess/i.test(part.name)) return false;
       let partCenter = centers.get(part);
@@ -145,12 +148,42 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
   for (const side of [0, 1] as const) {
     if (groups[side].length && !tireBounds[side]!.isEmpty()) addWheel(tireBounds[side]!, groups[side], side === 1);
   }
+  const hub = new THREE.Vector3();
+  const suspension = new THREE.Vector3();
+  const axle = new THREE.Vector3();
+  const normal = new THREE.Vector3();
   return {
+    fitGround(sample?: (x: number, z: number) => number) {
+      for (const wheel of wheels) wheel.steer.position.y = wheel.restY;
+      if (!sample || wheels.length !== 4) return;
+      root.updateWorldMatrix(true, true);
+      for (const wheel of wheels) {
+        if (!wheel.steer.parent) continue;
+        hub.setFromMatrixPosition(wheel.steer.matrixWorld);
+        suspension.setFromMatrixColumn(wheel.steer.parent.matrixWorld, 1);
+        const scale = axle.setFromMatrixColumn(wheel.steer.matrixWorld, 0).length();
+        if (scale < 1e-5) continue;
+        axle.divideScalar(scale);
+        // The tread touches the tangent plane at the rim of its circular section.
+        // Solve along suspension travel, with no change to the steering or roll pivots.
+        const step = 0.12;
+        const dx = (sample(hub.x + step, hub.z) - sample(hub.x - step, hub.z)) / (2 * step);
+        const dz = (sample(hub.x, hub.z + step) - sample(hub.x, hub.z - step)) / (2 * step);
+        normal.set(-dx, 1, -dz).normalize();
+        const travelProjection = normal.dot(suspension);
+        if (travelProjection < 0.25) continue;
+        const axleProjection = normal.dot(axle);
+        const treadReach = wheel.radius * scale * Math.sqrt(Math.max(0, 1 - axleProjection * axleProjection));
+        const gap = (hub.y - sample(hub.x, hub.z)) * normal.y - treadReach;
+        if (Number.isFinite(gap)) wheel.steer.position.y -= THREE.MathUtils.clamp(gap / travelProjection, -0.22, 0.48);
+      }
+    },
     bindFrontAxleTo(fork: THREE.Group) {
       for (const wheel of wheels) {
         if (!wheel.front) continue;
         fork.attach(wheel.steer);
         wheel.front = false;
+        wheel.restY = wheel.steer.position.y;
       }
     },
     dispose() {

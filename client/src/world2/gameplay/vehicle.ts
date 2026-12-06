@@ -234,6 +234,8 @@ export interface VehicleController {
   cycleType(): string | null;
   selectType(name: string): string | null;
   availableTypes(): string[];
+  stow?(): boolean;
+  isStowed?(): boolean;
   setPedalInput?(gas: boolean, brake: boolean): void;
   cycleHeadlights?(): "off" | "low" | "high";
   getHeadlightMode?(): "off" | "low" | "high";
@@ -529,6 +531,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   // forward the same way); if the car drives backwards in the browser,
   // flip this to -π/2.
   const inner = new THREE.Group();
+  inner.rotation.order = "YXZ";
   inner.rotation.y = Math.PI / 2;
   group.add(inner);
 
@@ -1093,6 +1096,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   const rideAudio = createTransportAudio();
   const keys = new Set<string>();
   let driving = false;
+  let stowed = false;
   let riderMounted = false;
   let autopilotActive = false;
   let fsdModeLabel = "待命";
@@ -1219,6 +1223,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   const previousPosition = new THREE.Vector3();
   let smoothedVisualY: number | null = null;
   let lastSyncMs = performance.now();
+  let terrainPitch = 0;
+  let terrainRoll = 0;
+  let wheelSurface: ((x: number, z: number) => number) | undefined;
   const syncMesh = () => {
     const ride = RIDE_TYPES[selectedIndex]!;
     const p = body.renderPosition?.() ?? body.position();
@@ -1254,8 +1261,44 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     // onto the rendered road plane so motorcycle/scooter/car tires never sink into the asphalt.
     const isTwoWheel = /摩托|踏板|自行车|电动车/.test(ride.name);
     const roadLift = !ride.watercraft && (p.y - ride.spec.height / 2) < 0.25 ? (isTwoWheel ? 0.056 : 0.044) : 0;
-    const rawVisualY = p.y - ride.spec.height / 2 + roadLift + bobY;
-    if (smoothedVisualY === null || ride.watercraft || Math.abs(rawVisualY - smoothedVisualY) > 0.65) {
+    let rawVisualY = p.y - ride.spec.height / 2 + roadLift + bobY;
+    const heading = body.renderHeading?.() ?? body.heading();
+    terrainPitch = 0;
+    terrainRoll = 0;
+    let followsSlope = false;
+    wheelSurface = undefined;
+    if (!ride.watercraft && opts.groundHeightAt) {
+      const floor = p.y - ride.spec.height / 2;
+      const ground = opts.groundHeightAt;
+      const center = ground(p.x, p.z);
+      const centerDeck = opts.getDeckHeightAt?.(p.x, p.z, floor) ?? null;
+      const onDeck = centerDeck !== null && centerDeck > center + 0.12 && Math.abs(floor - centerDeck) < 0.65;
+      const centerSurface = onDeck ? centerDeck : center;
+      if (Math.abs(floor - centerSurface) < 0.75) {
+        wheelSurface = onDeck
+          ? (x, z) => opts.getDeckHeightAt?.(x, z, floor) ?? ground(x, z)
+          : (x, z) => ground(x, z) + roadLift;
+        const cos = Math.cos(heading), sin = Math.sin(heading);
+        const halfAxle = ride.spec.length * 0.33;
+        const halfTrack = ride.spec.width * 0.40;
+        const contact = (along: number, across: number) => {
+          const x = p.x + along * cos + across * sin;
+          const z = p.z + along * sin - across * cos;
+          return onDeck ? opts.getDeckHeightAt?.(x, z, floor) ?? ground(x, z) : ground(x, z);
+        };
+        const fl = contact(halfAxle, -halfTrack), fr = contact(halfAxle, halfTrack);
+        const rl = contact(-halfAxle, -halfTrack), rr = contact(-halfAxle, halfTrack);
+        const rise = (fl + fr - rl - rr) * 0.5;
+        const camber = (fr + rr - fl - rl) * 0.5;
+        terrainPitch = -Math.atan2(rise, halfAxle * 2);
+        terrainRoll = Math.atan2(camber * Math.cos(terrainPitch), halfTrack * 2);
+        followsSlope = Math.abs(rise) + Math.abs(camber) > 0.035;
+        if (followsSlope) rawVisualY = (fl + fr + rl + rr) * 0.25 + (onDeck ? 0 : roadLift);
+      }
+      inner.rotation.x = terrainPitch;
+      inner.rotation.z = terrainRoll;
+    }
+    if (smoothedVisualY === null || followsSlope || ride.watercraft || Math.abs(rawVisualY - smoothedVisualY) > 0.65) {
       smoothedVisualY = rawVisualY;
     } else {
       // Damp high-frequency vertical micro-jitter from trimesh bridge ramp triangle seams
@@ -1263,7 +1306,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     }
     group.position.set(p.x, smoothedVisualY, p.z);
     // Physics heading 0 = +x east; three rotation.y = -heading (see above).
-    group.rotation.y = -(body.renderHeading?.() ?? body.heading());
+    group.rotation.y = -heading;
+    if (!driving) wheelRig?.fitGround(wheelSurface);
   };
   syncMesh();
   let nextRecoveryCheck = 0;
@@ -1375,6 +1419,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     },
     body,
     nearestDistance(playerPos: Vec3Like) {
+      if (stowed) return Infinity;
       const p = body.position();
       return Math.hypot(playerPos.x - p.x, playerPos.z - p.z);
     },
@@ -1407,6 +1452,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         scrape.visible = false;
       }
       selectedIndex = nextIndex;
+      stowed = false;
+      group.visible = true;
+      body.setEnabled?.(true);
       body.configure(ride.spec);
       if (spawn) body.place(spawn.x, spawn.z, spawn.heading, spawn.floorY);
       layoutNightLights(ride);
@@ -1415,6 +1463,17 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return ride.name;
     },
     availableTypes() { return RIDE_TYPES.map((ride) => ride.name); },
+    stow() {
+      if (driving) controller.exit();
+      stowed = true;
+      group.visible = false;
+      body.setEnabled?.(false);
+      body.place(0, 0, 0, -500);
+      return true;
+    },
+    isStowed() {
+      return stowed;
+    },
     setPedalInput(gas: boolean, brake: boolean) {
       pedalGas = gas;
       pedalBrake = brake;
@@ -1448,7 +1507,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       opts.onHorn?.({ x, z });
     },
     tryEnter() {
-      if (driving || meshKind === "loading" || !modelRoot) return false;
+      if (stowed || driving || meshKind === "loading" || !modelRoot) return false;
       if (controller.nearestDistance(opts.getPlayerPos()) > 4.5) return false;
       previousPosition.copy(body.position());
       driving = true;
@@ -1654,13 +1713,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         if (groundHeight) {
           const spec = RIDE_TYPES[selectedIndex]!.spec;
           const heading = body.heading();
-          const cos = Math.cos(heading), sin = Math.sin(heading);
-          let floor = groundHeight(position.x, position.z);
-          for (const along of [-spec.length / 2, spec.length / 2]) {
-            for (const across of [-spec.width / 2, spec.width / 2]) {
-              floor = Math.max(floor, groundHeight(position.x + along * cos - across * sin, position.z + along * sin + across * cos));
-            }
-          }
+          const floor = groundHeight(position.x, position.z);
           // A fixed parked body cannot settle when a higher slope tile streams in.
           // Only lift it, since the terrain height excludes elevated decks.
           if (floor > position.y - spec.height / 2 + 0.04) body.place(position.x, position.z, heading, floor);
@@ -2639,38 +2692,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         }
       }
       previousPosition.copy(group.position);
-      // Mountain, sloped terrain & elevated bridge ramp pitch + anti-sink guard:
-      // computes natural slope pitch on both hills and bridge decks so bumpers never clip!
-      let terrainSlopePitch = 0;
-      if (!RIDE_TYPES[selectedIndex]!.watercraft) {
-        const curPos = body.position();
-        const curHeading = body.heading();
-        const curSpec = RIDE_TYPES[selectedIndex]!.spec;
-        const cosH = Math.cos(curHeading);
-        const sinH = Math.sin(curHeading);
-        const halfL = curSpec.length * 0.45;
-        const halfW = curSpec.width * 0.45;
-        const curFloorY = curPos.y - curSpec.height * 0.5;
-        let frontDeck: number | null = null;
-        let rearDeck: number | null = null;
-        if (onBridgeNow && opts.getDeckHeightAt) {
-          frontDeck = opts.getDeckHeightAt(curPos.x + halfL * cosH, curPos.z + halfL * sinH, curFloorY);
-          rearDeck = opts.getDeckHeightAt(curPos.x - halfL * cosH, curPos.z - halfL * sinH, curFloorY);
-        }
-        if (frontDeck !== null && rearDeck !== null && Math.abs(frontDeck - rearDeck) < 1.6) {
-          terrainSlopePitch = THREE.MathUtils.clamp(-Math.atan2(frontDeck - rearDeck, Math.max(1.2, halfL * 2)), -0.32, 0.32);
-        } else if (opts.groundHeightAt) {
-          const centerH = opts.groundHeightAt(curPos.x, curPos.z);
-          const frontH = opts.groundHeightAt(curPos.x + halfL * cosH, curPos.z + halfL * sinH);
-          const rearH = opts.groundHeightAt(curPos.x - halfL * cosH, curPos.z - halfL * sinH);
-          const leftH = opts.groundHeightAt(curPos.x - halfW * sinH, curPos.z + halfW * cosH);
-          const rightH = opts.groundHeightAt(curPos.x + halfW * sinH, curPos.z - halfW * cosH);
-          const maxFloor = Math.max(centerH, frontH, rearH, leftH, rightH);
-          if (maxFloor > curPos.y - curSpec.height / 2 + 0.06) {
-            body.liftToFloor?.(maxFloor);
-          }
-          terrainSlopePitch = THREE.MathUtils.clamp(-Math.atan2(frontH - rearH, Math.max(1.2, halfL * 2)), -0.45, 0.45);
-        }
+      if (!activeRide.watercraft) {
+        const center = opts.groundHeightAt?.(postPos.x, postPos.z);
+        if (center !== undefined && center > postFloorY + 0.09) body.liftToFloor?.(center);
       }
       syncMesh();
       // Dynamic spring-damper vehicle suspension: acceleration squat, braking nose-dive & cornering body roll!
@@ -2680,7 +2704,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const isTwoWheel = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(RIDE_TYPES[selectedIndex]!.name);
       const targetPitch = (isTwoWheel
         ? THREE.MathUtils.clamp(-longAccel * 0.0045, -0.04, 0.04)
-        : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055)) + terrainSlopePitch;
+        : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055));
       // 2-wheelers lean INTO the turn; 4-wheel cars have subtle, silky luxury-sedan body roll (zero left-right wobble!)
       const speedFactor = Math.min(1, Math.abs(curSpeedMs) / 12);
       const targetRoll = isTwoWheel
@@ -2690,8 +2714,10 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           : THREE.MathUtils.clamp(steer * speedFactor * (autopilotActive ? 0.005 : 0.016), -0.02, 0.02);
       suspPitch = THREE.MathUtils.damp(suspPitch, targetPitch, 6.5, dt);
       suspRoll = THREE.MathUtils.damp(suspRoll, targetRoll, 5.2, dt);
-      inner.rotation.x = suspPitch;
-      inner.rotation.z = suspRoll;
+      if (!activeRide.watercraft) {
+        inner.rotation.x = terrainPitch + suspPitch;
+        inner.rotation.z = terrainRoll + suspRoll;
+      }
       const hit = body.consumeImpact?.() ?? 0;
       if (Math.abs(hit) > 2.25 && now - lastHitTime > 350) {
         lastHitTime = now;
@@ -2716,6 +2742,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const distance = dx * Math.cos(group.rotation.y) - dz * Math.sin(group.rotation.y);
       const displacement = Math.abs(distance) < 5 ? distance : 0;
       wheelRig?.update(displacement, steer, dt);
+      wheelRig?.fitGround(wheelSurface);
       if (bicycleFork) bicycleFork.rotation.y = THREE.MathUtils.damp(bicycleFork.rotation.y, -steer * 0.42, 12, dt);
       if (crankPivot) {
         const cadence = throttle > 0.03 && displacement > 0.0002

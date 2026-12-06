@@ -1,3 +1,5 @@
+import { footprintBBox } from "./render/buildings";
+import { findDiveWater, findOutdoorVenue, OUTDOOR_SEARCH_RADIUS, type OutdoorPoint } from "./render/outdoorVenue";
 // Bay Area Life 2.0 — Stage 1 city slice + Stage 2 life-loop prototype.
 //
 // Opens ONLY via the #world2 hash (main.tsx). The legacy start screen
@@ -95,7 +97,7 @@ import { cityMapLabels, clearGroundRoadGuardRails, createCitySceneSnapshot, near
 import { createPerfHud } from "./render/hud";
 import type { PerfHud } from "./render/hud";
 import { createWorld2Scene } from "./render/scene";
-import type { World2Scene } from "./render/scene";
+import type { GraphicsQualityPreset, World2Scene } from "./render/scene";
 import { ringContains, ringDistance } from "./render/shoreGeometry";
 import { createUndergroundLayer } from "./render/underground";
 import {
@@ -222,6 +224,8 @@ import {
 import {
   createAviationAndSportsSystem,
   AVIATION_SPORT_CATALOG,
+  CONCERT_SONG_LIST,
+  GUITAR_NOTES,
   type AviationAndSportsSystem,
   type AviationSportSnapshot,
 } from "./render/aviationAndSports";
@@ -931,7 +935,13 @@ interface GameRef {
   aviationAndSports?: AviationAndSportsSystem | null;
   groundHeightAt?: (x: number, z: number) => number;
   teleportTo?: (x: number, z: number, floorY?: number) => void;
+  findOutdoorVenue?: (mode: "camping" | "wild_fishing" | "scuba_diving", origin: OutdoorPoint) =>
+    Promise<(OutdoorPoint & { yaw: number; returnPoint?: OutdoorPoint }) | null>;
   findClearVenueAnchor?: (x: number, z: number, clearance?: number) => { x: number; z: number };
+  interactCamping?: () => string | null;
+  sitAtCampTable?: () => boolean;
+  toggleCampZipper?: (force?: boolean) => { zipped: boolean; toast: string } | null;
+  toggleCampBed?: () => { lying: boolean; toast: string } | null;
   sitOnNearestBench?: () => "seated" | "stood" | "none";
   rigKind: string;
   startPassenger?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
@@ -1027,6 +1037,18 @@ const CHAT_ACTIONS: { id: ChatAction; label: string; playerLine: string }[] = [
   { id: "joke", label: "😂 讲笑话", playerLine: "为什么程序员分不清万圣节和圣诞节？因为 Oct 31 == Dec 25。" },
 ];
 
+function nearestDestinationForPos(x: number, z: number) {
+  // Shenzhen spans west-to-east from Bao'an through Nanshan/Futian/Yantian all the way to Dapeng
+  // Peninsula (Yangmeikeng / Luzui at x≈+63km, z≈+2km). Guard this corridor so Dapeng is always "深圳".
+  if (x >= -15_000 && x <= 72_000 && z >= -24_000 && z <= (x > 28_000 ? 13_500 : 5_500)) {
+    return INTERCITY_DESTINATIONS.find((d) => d.id === "sz") ?? INTERCITY_DESTINATIONS[0]!;
+  }
+  return INTERCITY_DESTINATIONS.reduce((best, item) =>
+    (item.x - x) ** 2 + (item.z - z) ** 2 < (best.x - x) ** 2 + (best.z - z) ** 2 ? item : best,
+    INTERCITY_DESTINATIONS[0]!,
+  );
+}
+
 function nearPoint(p: Vec3Like, q: Vec3Like, r: number): boolean {
   return Math.hypot(p.x - q.x, p.z - q.z) <= r;
 }
@@ -1048,6 +1070,7 @@ export function World2App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef({ x: 0, y: 0 });
   const gameRef = useRef<GameRef | null>(null);
+  const outdoorStartRequest = useRef(0);
   const talkOpenRef = useRef(false);
   const shopOpenRef = useRef(false);
   const homeOpenRef = useRef(false);
@@ -1735,7 +1758,40 @@ export function World2App() {
     lastEventText: "",
   });
   const avKeysRef = useRef(new Set<string>());
+  const scubaFrontCamera = useRef(false);
+  const [campTentZipped, setCampTentZipped] = useState(false);
+  const [campBbqMenuOpen, setCampBbqMenuOpen] = useState(false);
+  const [concertMenuOpen, setConcertMenuOpen] = useState(false);
+  const [campBedLying, setCampBedLying] = useState(false);
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityPreset>(() => {
+    try {
+      const saved = localStorage.getItem("world2_graphics_quality");
+      if (saved === "performance" || saved === "balanced" || saved === "high" || saved === "ultra") return saved;
+    } catch { /* ignore */ }
+    return typeof window !== "undefined" && window.innerWidth < 900 ? "balanced" : "high";
+  });
+  const graphicsQualityRef = useRef<GraphicsQualityPreset>(graphicsQuality);
+  graphicsQualityRef.current = graphicsQuality;
+  const applyGraphicsQuality = (next: GraphicsQualityPreset) => {
+    setGraphicsQuality(next);
+    graphicsQualityRef.current = next;
+    try { localStorage.setItem("world2_graphics_quality", next); } catch { /* ignore */ }
+    gameRef.current?.scene2?.setQualityPreset?.(next);
+    const desc: Record<GraphicsQualityPreset, string> = {
+      performance: "⚡ 流畅画质（0.85× 渲染 · 关闭阴影，高帧率省电）",
+      balanced: "⚖️ 标准画质（动态分辨率 · 阴影开启）",
+      high: "🎨 高清画质（1.5× Retina 锐利渲染 · 阴影开启）",
+      ultra: "✨ 极致电影画质（2.0× 原生 Retina · 阴影 + 电影泛光）",
+    };
+    setHud((h) => ({ ...h, toast: desc[next] }));
+  };
   useEffect(() => {
+    if (avSnap.mode !== "scuba_diving") scubaFrontCamera.current = false;
+    if (avSnap.mode !== "camping") {
+      setCampTentZipped(false);
+      setCampBedLying(false);
+    }
     if (avSnap.mode === "none") {
       avKeysRef.current.clear();
       return;
@@ -1757,6 +1813,115 @@ export function World2App() {
     const steeringKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]);
     const onDown = (ev: KeyboardEvent) => {
       if (ev.target instanceof HTMLElement && ev.target.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (avSnap.mode === "beach_concert" && /^(Digit|Numpad)[1-8]$/.test(ev.code) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) gameRef.current?.aviationAndSports?.playGuitarNote(Number(ev.code.slice(-1)) - 1);
+        return;
+      }
+      if (avSnap.mode === "camping" && ev.code === "KeyE") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) {
+          const toast = gameRef.current?.interactCamping?.();
+          setCampTentZipped(Boolean(gameRef.current?.aviationAndSports?.isCampTentZipped?.()));
+          if (toast) setHud((h) => ({ ...h, toast }));
+        }
+        return;
+      }
+      if (avSnap.mode === "camping" && ev.code === "KeyL") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) {
+          const res = gameRef.current?.toggleCampBed?.();
+          if (res) {
+            setCampBedLying(res.lying);
+            setHud((h) => ({ ...h, toast: res.toast }));
+          }
+        }
+        return;
+      }
+      if (avSnap.mode === "camping" && ev.code === "KeyZ") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) {
+          const res = gameRef.current?.toggleCampZipper?.();
+          if (res) {
+            setCampTentZipped(res.zipped);
+            setHud((h) => ({ ...h, toast: res.toast }));
+          }
+        }
+        return;
+      }
+      if (avSnap.mode === "wild_fishing" && ["KeyA", "KeyD", "ArrowLeft", "ArrowRight"].includes(ev.code)) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        avKeysRef.current.add(ev.code);
+        return;
+      }
+      if (avSnap.mode === "wild_fishing" && ev.code === "KeyB") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) {
+          gameRef.current?.aviationAndSports?.setWildFishingControl?.({ triggerBait: true });
+          const snap = gameRef.current?.aviationAndSports?.snapshot();
+          if (snap) {
+            setAvSnap(snap);
+            if (snap.lastEventText) setHud((h) => ({ ...h, toast: snap.lastEventText }));
+          }
+        }
+        return;
+      }
+      if (avSnap.mode === "wild_fishing" && ev.code === "KeyE") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) {
+          gameRef.current?.aviationAndSports?.setWildFishingControl?.({ toggleRodStand: true });
+          const snap = gameRef.current?.aviationAndSports?.snapshot();
+          if (snap) {
+            setAvSnap(snap);
+            if (snap.lastEventText) setHud((h) => ({ ...h, toast: snap.lastEventText }));
+          }
+        }
+        return;
+      }
+      if (avSnap.mode === "wild_fishing" && ev.code === "Space") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        avKeysRef.current.add("Space");
+        if (!ev.repeat) {
+          const game = gameRef.current;
+          const phase = game?.aviationAndSports?.snapshot().wildFishing?.phase;
+          if (phase === "nibble" || phase === "bite" || phase === "waiting") {
+            const res = game?.aviationAndSports?.triggerAction();
+            if (res && game) {
+              if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+              if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+              setAvSnap(game.aviationAndSports.snapshot());
+              if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: res.toast }));
+            }
+          }
+        }
+        return;
+      }
+      if (avSnap.mode === "hunting" && ["Space", "KeyR", "KeyC", "ArrowUp", "ArrowDown"].includes(ev.code)) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        avKeysRef.current.add(ev.code);
+        return;
+      }
+      if (avSnap.mode === "scuba_diving" && ev.code === "KeyV") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (!ev.repeat) scubaFrontCamera.current = !scubaFrontCamera.current;
+        return;
+      }
+      if (avSnap.mode === "scuba_diving" && ["KeyQ", "KeyE", "KeyR", "KeyC"].includes(ev.code)) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        avKeysRef.current.add(ev.code);
+        return;
+      }
       if (isFlight && (steeringKeys.has(ev.code) || ev.code === "Space" || ev.code === "KeyC" ||
           ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyF" ||
           (avSnap.mode === "helicopter" && (ev.code === "KeyQ" || ev.code === "KeyE")))) {
@@ -2221,10 +2386,7 @@ export function World2App() {
     const saved = loadWorld2Save();
     if (saved.region) return saved.region;
     if (Number.isFinite(saved.x) && Number.isFinite(saved.z)) {
-      return INTERCITY_DESTINATIONS.reduce((best, destination) =>
-        (destination.x - saved.x!) ** 2 + (destination.z - saved.z!) ** 2 <
-          (best.x - saved.x!) ** 2 + (best.z - saved.z!) ** 2 ? destination : best,
-      INTERCITY_DESTINATIONS[0]!).id;
+      return nearestDestinationForPos(saved.x!, saved.z!).id;
     }
     return cityId;
   });
@@ -2582,10 +2744,7 @@ export function World2App() {
       // Derive the active region & city from the live player coordinates (not the stale
       // useEffect closure!) so teleporting or driving to HK/GZ/MO persists across F5 reload.
       const nearestDest = position && Number.isFinite(position.x) && Number.isFinite(position.z)
-        ? INTERCITY_DESTINATIONS.reduce((best, dest) =>
-            (dest.x - position.x) ** 2 + (dest.z - position.z) ** 2 <
-              (best.x - position.x) ** 2 + (best.z - position.z) ** 2 ? dest : best,
-          INTERCITY_DESTINATIONS[0]!)
+        ? nearestDestinationForPos(position.x, position.z)
         : INTERCITY_DESTINATIONS.find((dest) => dest.id === regionIdRef.current) ?? INTERCITY_DESTINATIONS[0]!;
       const activeRegion: GbaRegionId = nearestDest.id;
       const activeCity: WorldCityId = nearestDest.saveCity;
@@ -3293,9 +3452,7 @@ export function World2App() {
         }
         // Keep regionId, clean hash, and localStorage immediately synchronized on teleport
         // so refreshing right after jumping to another city stays at the new spot.
-        const dest = INTERCITY_DESTINATIONS.reduce((best, item) =>
-          (item.x - land.x) ** 2 + (item.z - land.z) ** 2 < (best.x - land.x) ** 2 + (best.z - land.z) ** 2 ? item : best,
-        INTERCITY_DESTINATIONS[0]!);
+        const dest = nearestDestinationForPos(land.x, land.z);
         if (regionIdRef.current !== dest.id) {
           regionIdRef.current = dest.id;
           setRegionId(dest.id);
@@ -3698,6 +3855,7 @@ export function World2App() {
       // Scene owns renderer, camera, lights, fog, ground and sky. Street
       // geometry is owned by the streamer and added per nearby chunk.
       const scene2 = createWorld2Scene(container, city, shore);
+      scene2.setQualityPreset?.(graphicsQualityRef.current);
       scene2.setBuildingRaycast((origin, direction, maxDistance) => w.castBuildingRay(origin, direction, maxDistance));
       let terrainCollider: ReturnType<typeof addTerrainCollider> = null;
       scene2.setTerrainColliderSink((positions, indices) => {
@@ -4471,6 +4629,7 @@ export function World2App() {
           x >= min.x - pad && x <= max.x + pad && z >= min.z - pad && z <= max.z + pad);
       isInsideTicketBoothFn = isInsideTicketBooth;
       mountainHeightFn = scenicAttractions.mountainHeightAt;
+      scene2.setCameraGroundHeightAt(terrainHeightAt);
       // Seat 3 real rigged remy.glb companion NPCs inside the Ferris Wheel panoramic cabin!
       if (altRig.kind === "glb") {
         scenicAttractions.mountFerrisCompanions(altRig);
@@ -4491,15 +4650,7 @@ export function World2App() {
         body?.setPosition?.(exitX, exitY + 0.9, exitZ);
         actor?.setState("idle");
       };
-      g.sitOnNearestBench = () => {
-        if (seatedBench) {
-          standUpFromBench();
-          return "stood";
-        }
-        if (interiors.inside || vehicle.driving || scenicMountState) return "none";
-        const curPos = body?.position() ?? { x: livePose.x, z: livePose.z };
-        const bench = amenities.nearestBench(curPos.x, curPos.z, 3.8);
-        if (!bench) return "none";
+      const sitOnSeat = (bench: BenchSeat) => {
         seatedBench = bench;
         body?.setMounted?.(true);
         body?.setPosition?.(bench.x, bench.floorY + 0.9, bench.z);
@@ -4509,7 +4660,103 @@ export function World2App() {
           actor.setFacing(bench.yaw);
           actor.setState("sit");
         }
+      };
+      g.sitOnNearestBench = () => {
+        if (seatedBench) {
+          standUpFromBench();
+          return "stood";
+        }
+        if (interiors.inside || vehicle.driving || scenicMountState) return "none";
+        const curPos = body?.position() ?? { x: livePose.x, z: livePose.z };
+        const bench = aviationAndSports.nearestActivitySeat?.(curPos.x, curPos.z, 5.5) ?? amenities.nearestBench(curPos.x, curPos.z, 4.5);
+        if (!bench) return "none";
+        sitOnSeat(bench);
         return "seated";
+      };
+      g.interactCamping = () => {
+        if (aviationAndSports.snapshot().mode !== "camping" || interiors.inside || vehicle.driving || scenicMountState) return null;
+        if (seatedBench) {
+          standUpFromBench();
+          return "已起身";
+        }
+        const pos = body?.position();
+        if (!pos) return null;
+        const interaction = aviationAndSports.interactAtCamp(pos.x, pos.z);
+        if (!interaction) return "靠近帐篷入口或折叠椅再互动。";
+        if (interaction.kind === "seat") {
+          sitOnSeat(interaction.seat);
+          return "坐在篝火旁。按 E 或移动起身。";
+        }
+        if (aviationAndSports.isCampTentZipped?.()) {
+          aviationAndSports.toggleCampTentZipper?.(false);
+        }
+        body?.setPosition?.(interaction.x, interaction.y + (body?.centerOffset?.() ?? 0.9), interaction.z);
+        frameCampView(interaction.entering);
+        return interaction.entering ? "已进入帐篷。按 Z 可拉上/拉开拉链，走出门口或按 E 离开。" : "已走出帐篷";
+      };
+      g.sitAtCampTable = () => {
+        if (aviationAndSports.snapshot().mode !== "camping" || interiors.inside || vehicle.driving || scenicMountState) return false;
+        if (seatedBench) return true;
+        if (campBedActive) leaveCampBed();
+        const pos = body?.position();
+        if (!pos) return false;
+        const seat = aviationAndSports.nearestActivitySeat?.(pos.x, pos.z, 14);
+        if (!seat) return false;
+        sitOnSeat(seat);
+        return true;
+      };
+      let campBedActive = false;
+      const leaveCampBed = () => {
+        if (!campBedActive) return;
+        campBedActive = false;
+        setCampBedLying(false);
+        aviationAndSports.setCampBedCovered?.(false);
+        actor?.setLyingDown?.(false);
+        body?.setMounted?.(false);
+        const bed = aviationAndSports.getCampBedPose?.();
+        if (bed && body) {
+          const floorY = bed.y - 0.36;
+          body.setPosition(bed.exitX, floorY + (body.centerOffset?.() ?? 0.9), bed.exitZ);
+          actor?.group.position.set(bed.exitX, floorY, bed.exitZ);
+        }
+      };
+      g.toggleCampBed = () => {
+        if (aviationAndSports.snapshot().mode !== "camping" || interiors.inside || vehicle.driving || scenicMountState) return null;
+        if (campBedActive) {
+          leaveCampBed();
+          return { lying: false, toast: "🚶 已掀开被子起身！" };
+        }
+        const bed = aviationAndSports.getCampBedPose?.();
+        if (!bed || !actor || !body) return null;
+        if (seatedBench) standUpFromBench();
+        campBedActive = true;
+        body.setMounted?.(true);
+        body.setPosition(bed.x, bed.y + 0.5, bed.z);
+        actor.group.position.set(bed.x, bed.y, bed.z);
+        actor.setFacing(bed.yaw);
+        actor.setLyingDown?.(true, {
+          inBed: true,
+          ...(bed.shoeX !== undefined && bed.shoeY !== undefined && bed.shoeZ !== undefined
+            ? { shoeSpot: { x: bed.shoeX, y: bed.shoeY, z: bed.shoeZ, yaw: bed.shoeYaw } }
+            : {}),
+        });
+        aviationAndSports.setCampBedCovered?.(true);
+        needs.rest();
+        setHud((h) => ({ ...h, energy: needs.energy, mood: needs.mood }));
+        return { lying: true, toast: "🛏️ 已躺进露营大床盖好被子，听着海浪慢慢恢复精力！按 L 或移动起身。" };
+      };
+      g.toggleCampZipper = (force) => {
+        if (aviationAndSports.snapshot().mode !== "camping" || interiors.inside || vehicle.driving || scenicMountState) return null;
+        const zipped = aviationAndSports.toggleCampTentZipper?.(force) ?? false;
+        return {
+          zipped,
+          toast: zipped ? "🤐 帐篷拉链已拉上，防风保暖！按 Z 拉开。" : "⛺ 帐篷拉链已拉开，可自由进出。",
+        };
+      };
+      const frameCampView = (entering: boolean) => {
+        const yaw = entering ? Math.PI : 0;
+        character?.syncFacing?.(yaw);
+        scene2.setYaw(yaw + Math.PI, true);
       };
       g.constructionZones = constructionZones;
       g.scenicAttractions = scenicAttractions;
@@ -4518,7 +4765,43 @@ export function World2App() {
       g.groundHeightAt = scene2.groundHeightAt;
       let scenicUiSyncAcc = 0;
       let lastScenicUiSig = "";
+      let lastAvUiSig = "";
       let lastCareerUiSig = "";
+      g.findOutdoorVenue = async (mode, origin) => {
+        if (!coastData) return null;
+        const water = (x: number, z: number) => isCoastalWater(coastData, x, z);
+        if (mode === "scuba_diving") {
+          const site = findDiveWater(origin, water);
+          return site ? { ...site, returnPoint: nearestCoastalLand(coastData, origin.x, origin.z) ?? undefined } : null;
+        }
+        if (!fullCityTileIndex) return null;
+        if (mode === "camping") {
+          const land = nearestCoastalLand(coastData, origin.x, origin.z);
+          if (!land) return null;
+          origin = land;
+        }
+        const size = fullCityTileIndex.cellSizeM;
+        const keys: string[] = [];
+        const radius = OUTDOOR_SEARCH_RADIUS + 25;
+        for (let x = Math.floor((origin.x - radius) / size); x <= Math.floor((origin.x + radius) / size); x++) {
+          for (let z = Math.floor((origin.z - radius) / size); z <= Math.floor((origin.z + radius) / size); z++) {
+            const key = `${x},${z}`;
+            if (fullCityTileIndex.cells.includes(key)) keys.push(key);
+          }
+        }
+        if (!keys.length) return null;
+        const tiles = await Promise.all(keys.map((key) => loadFullCityTile(key))).catch(() => null);
+        if (!tiles) return null;
+        const overlapsSearch = (points: [number, number][]) => {
+          const bounds = footprintBBox(points);
+          return bounds.minX < origin.x + radius && bounds.maxX > origin.x - radius &&
+            bounds.minZ < origin.z + radius && bounds.maxZ > origin.z - radius;
+        };
+        const roads = tiles.flatMap((tile) => tile.roads).filter((road) => overlapsSearch(road.points));
+        const buildings = tiles.flatMap((tile) => tile.buildings).filter((building) => overlapsSearch(building.footprint));
+        return findOutdoorVenue(mode, origin, roads, water, (x, z, radius) =>
+          buildings.some(({ footprint }) => ringContains(footprint, x, z) || ringDistance(footprint, x, z) < radius));
+      };
       g.findClearVenueAnchor = (x: number, z: number, clearance = 13.5) => {
         const isClear = (px: number, pz: number) =>
           !isInsideAnyBuilding(px, pz, clearance) && !isInsideAnyBuilding(px, pz + 9.2, 2.2);
@@ -4534,6 +4817,7 @@ export function World2App() {
         return { x, z };
       };
       g.teleportTo = (x: number, z: number, floorY?: number) => {
+        standUpFromBench();
         if (vehicle.driving) vehicle.exit();
         let safeX = x;
         let safeZ = z;
@@ -4561,11 +4845,9 @@ export function World2App() {
           scenicMountState = null;
         }
         body?.setMounted?.(false);
-        respawnPlayer(safeX, safeZ, floorY);
+        respawnPlayer(safeX, safeZ, floorY ?? terrainHeightAt(safeX, safeZ));
         // Keep active GBA city badge synchronized on every teleport (scenic, HSR, aviation, etc.)
-        const nearestCity = INTERCITY_DESTINATIONS.reduce((best, item) =>
-          (item.x - safeX) ** 2 + (item.z - safeZ) ** 2 < (best.x - safeX) ** 2 + (best.z - safeZ) ** 2 ? item : best,
-        INTERCITY_DESTINATIONS[0]!);
+        const nearestCity = nearestDestinationForPos(safeX, safeZ);
         if (regionIdRef.current !== nearestCity.id) {
           regionIdRef.current = nearestCity.id;
           setRegionId(nearestCity.id);
@@ -6498,6 +6780,7 @@ export function World2App() {
           }
           return result;
         };
+        const flightBeforePhysics = aviationAndSports.snapshot();
         timed("phys", () => {
           if (!highAircraft && !interiors.inside && !passenger) {
             const p = frameBody.position();
@@ -6507,14 +6790,14 @@ export function World2App() {
           }
           groundTiles.update(interiors.inside ? fullDetailFocus : frameBody.position(), vehicle.body.position());
           w.step(dt);
-          if (!interiors.inside && !passenger && !vehicle.driving && !scenicMountState) {
+          if (!interiors.inside && !passenger && !vehicle.driving && !scenicMountState && flightBeforePhysics.mode !== "scuba_diving") {
             const pAfter = frameBody.position();
             const visGroundY = Math.max(terrainHeightAt(pAfter.x, pAfter.z), scene2.groundHeightAt(pAfter.x, pAfter.z));
             frameBody.clearTerrain(visGroundY);
           }
         });
         const driving = vehicle.driving;
-        const flight = aviationAndSports.snapshot();
+        const flight = flightBeforePhysics;
         if (!driving && !passenger && !interiors.inside && !scenicMountState && nowMs >= nextShellCheck) {
           nextShellCheck = nowMs + 180;
           if (recoverTrappedPlayer(frameBody.position())) {
@@ -6614,7 +6897,11 @@ export function World2App() {
           } else {
             actor?.setBikePedaling(0);
             const curWeapon = urbanLife.getEquippedWeapon();
-            actor?.setWeaponPosture?.(interiors.inside ? "none" : weaponPostureFor(curWeapon.id), (isAimingLocal || aiming) && !interiors.inside);
+            const isCuffed = Boolean(actor?.group.getObjectByName("player-arrest-cuffs"));
+            actor?.setWeaponPosture?.(
+              isCuffed ? "cuffed" : interiors.inside ? "none" : weaponPostureFor(curWeapon.id),
+              !isCuffed && (isAimingLocal || aiming) && !interiors.inside,
+            );
             scene2.setAimZoom?.((isAimingLocal || aiming) && !interiors.inside && !driving);
             frameCharacter.update(dt, needs.speedMultiplier * navSpeedRef.current);
             if (photoFramingRef.current && !interiors.inside) {
@@ -6857,7 +7144,8 @@ export function World2App() {
             if (avSnapNow.mode !== "helicopter") helicopterControls.set(0, 0, 0, 0);
             let avSeatSocket: THREE.Object3D | null = null;
             let avMountYaw: number | null = null;
-            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" = "none";
+            let avScubaMotion: ReturnType<AviationAndSportsSystem["update"]>["scubaMotion"];
+            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
             let avSportsActionT = 0;
             if (avSnapNow.mode !== "none") {
               const keys = avKeysRef.current;
@@ -6884,8 +7172,32 @@ export function World2App() {
                   helicopterControls.z, Number(input.ascend) - Number(input.descend), 12, dt,
                 );
               }
+              if (avSnapNow.mode === "scuba_diving") {
+                frameCharacter.readMoveInput(rideMoveInput);
+                input.moveX = rideMoveInput.x;
+                input.moveZ = rideMoveInput.y;
+                input.ascend = keys.has("KeyR") || keys.has("ascend");
+                input.descend = keys.has("KeyC") || keys.has("descend");
+                input.yawInput = Number(keys.has("KeyE") || keys.has("yawRight")) -
+                  Number(keys.has("KeyQ") || keys.has("yawLeft"));
+              }
+              if (avSnapNow.mode === "wild_fishing") {
+                const aimDir = Number(keys.has("KeyD") || keys.has("ArrowRight")) - Number(keys.has("KeyA") || keys.has("ArrowLeft"));
+                aviationAndSports.setWildFishingControl?.({
+                  aimDir,
+                  holdAction: keys.has("Space") || keys.has("fishHold"),
+                });
+              }
+              if (avSnapNow.mode === "hunting") {
+                const aimPitchDir = Number(keys.has("KeyR") || keys.has("ArrowUp")) - Number(keys.has("KeyC") || keys.has("ArrowDown"));
+                aviationAndSports.setHuntingControl?.({
+                  aimPitchDir,
+                  holdDraw: keys.has("Space") || keys.has("huntHold"),
+                });
+              }
               const avRes = aviationAndSports.update(dt, fullDetailFocus, actor?.group, input);
               avSeatSocket = aviationAndSports.getMountSeatSocket();
+              avScubaMotion = avRes.scubaMotion;
               avSportsPose = avRes.sportsPose ?? "none";
               avSportsActionT = avRes.sportsActionT ?? 0;
               if (avRes.rewardYuan) ledger.credit(avRes.rewardYuan);
@@ -6893,6 +7205,32 @@ export function World2App() {
               if (avRes.toast) setHud((h) => ({ ...h, money: ledger.money, mood: needs.mood, toast: avRes.toast! }));
               if (avRes.overridePlayerPos) {
                 avMountYaw = avRes.overridePlayerPos.yaw;
+                if (avSnapNow.mode === "beach_concert" && actor) {
+                  const { x, y, z, yaw } = avRes.overridePlayerPos;
+                  body?.setMounted?.(true);
+                  body?.setPosition?.(x, y + 0.9, z);
+                  actor.group.position.set(x, y, z);
+                  actor.setFacing(yaw);
+                  actor.setState("idle");
+                }
+                if (avSnapNow.mode === "scuba_diving" && actor) {
+                  const { x, y, z, yaw } = avRes.overridePlayerPos;
+                  body?.setMounted?.(true);
+                  body?.setPosition?.(x, y, z);
+                  actor.group.position.set(x, y, z);
+                  actor.setFacing(yaw);
+                  const front = scubaFrontCamera.current;
+                  const standing = avScubaMotion?.grounded === true;
+                  const walkingOnSeabed = standing && (avScubaMotion?.effort ?? 0) > 0.08;
+                  actor.setState(walkingOnSeabed ? "walk" : "idle");
+                  const offset = front ? (standing ? 2.35 : 3.65) : -3.5;
+                  const viewY = y + (standing ? 1.28 : 0.64);
+                  const lookAhead = front && !standing ? 1.14 : 0;
+                  rideCamera.view.set(x + Math.sin(yaw) * offset, Math.min(-0.30, viewY), z + Math.cos(yaw) * offset);
+                  rideCamera.target.set(x + Math.sin(yaw) * lookAhead, y + (standing ? 1.12 : 0.16), z + Math.cos(yaw) * lookAhead);
+                  rideCameraActive = true;
+                }
+
                 if (avSnapNow.mode === "airplane" || avSnapNow.mode === "helicopter" || avSnapNow.mode === "flying_car" || avSnapNow.mode === "hot_air_balloon") {
                   droneCamFocus = avRes.overridePlayerPos;
                   aircraftCameraDistance = avSnapNow.mode === "airplane" ? 27 : avSnapNow.mode === "hot_air_balloon" ? 16 : avSnapNow.mode === "helicopter" ? 13 : 8.8;
@@ -6909,15 +7247,25 @@ export function World2App() {
             actor?.setSlopeGrade?.(scRes.slopeDeg ?? 0);
             const scSnapNow = scenicAttractions.snapshot();
             const curScenicMode = scSnapNow.rideMode;
-            actor?.setSwimwear?.(curScenicMode === "swimming" || avSnapNow.mode === "surfing" || avSnapNow.mode === "scuba_diving");
-            actor?.setSwimPose?.(avSnapNow.mode === "scuba_diving" ? "freestyle" : (scRes.swimPose ?? "none"));
+            const diving = avSnapNow.mode === "scuba_diving";
+            actor?.setSwimwear?.(curScenicMode === "swimming" || avSnapNow.mode === "surfing" || diving, diving);
+            actor?.setScubaGear?.(diving, avScubaMotion);
+            actor?.setSwimPose?.(avSnapNow.mode === "scuba_diving" && !avScubaMotion?.grounded ? "freestyle" : (scRes.swimPose ?? "none"));
             const scenicFishingPose =
               scSnapNow.fishingPhase === "bite"
                 ? "fishing_cast"
                 : scSnapNow.fishingPhase !== "idle"
                   ? "fishing_hold"
                   : "none";
-            actor?.setSportsPose?.(avSportsPose !== "none" ? avSportsPose : scenicFishingPose, avSportsActionT);
+            const hikingPoleActive = curScenicMode === "hiking" || avSportsPose === "hiking_pole";
+            actor?.setSportsPose?.(
+              hikingPoleActive ? "hiking_pole" : avSportsPose !== "none" ? avSportsPose : scenicFishingPose,
+              avSportsActionT,
+            );
+            if (diving) {
+              actor?.update(dt);
+              if (avScubaMotion?.grounded) actor?.alignScubaFeetToFloor?.(avScubaMotion.floorY);
+            }
             if (curScenicMode === "swimming" && scRes.swimPose && scRes.swimPose !== "none") {
               // Suppress Mixamo running/walking knee-bend clip while swimming so the procedural
               // swimming stroke skeleton animation drives arms & straight kicking legs cleanly!
@@ -7153,6 +7501,36 @@ export function World2App() {
                 }
               }
             }
+            if (avSnapNow.mode === "camping" && actor) {
+              if (campBedActive && frameCharacter.hasMoveInput?.()) {
+                leaveCampBed();
+              }
+              if (campBedActive) {
+                const bed = aviationAndSports.getCampBedPose?.();
+                if (bed) {
+                  actor.group.position.set(bed.x, bed.y, bed.z);
+                  actor.setFacing(bed.yaw);
+                  actor.update(dt);
+                }
+              }
+              const pos = actor.group.position;
+              const campFacingYaw = (scene2.getYaw?.() ?? (actor.group.rotation.y + Math.PI)) + Math.PI;
+              const view = aviationAndSports.getCampView(pos.x, pos.z, campFacingYaw);
+              if (view) {
+                rideCamera.view.set(view.x, view.y, view.z);
+                rideCamera.target.set(pos.x, pos.y + (campBedActive ? 0.52 : 1.18), pos.z);
+                rideCameraActive = true;
+              }
+            } else if (campBedActive) {
+              leaveCampBed();
+            }
+            if (avSnapNow.mode === "wild_fishing") aviationAndSports.updateFishingLine(actor?.group);
+            if (hikingPoleActive) {
+              actor?.updateTrekkingPole?.(
+                scRes.hikingGroundHeightAt ?? terrainHeightAt,
+                curScenicMode === "hiking" ? scRes.hikingMoving === true : frameCharacter.hasMoveInput?.() === true,
+              );
+            }
             if (scRes.setSkyHour !== undefined) {
               hourRef.current = scRes.setSkyHour;
               scene2.setTimeOfDay(scRes.setSkyHour);
@@ -7161,10 +7539,28 @@ export function World2App() {
               setHud((h) => ({ ...h, toast: scRes.toast! }));
             }
             scenicUiSyncAcc += dt;
-            if (scenicUiSyncAcc >= 0.48) {
+            const uiSyncInterval = (avSnapNow.mode === "wild_fishing" || avSnapNow.mode === "hunting") ? 0.14 : 0.48;
+            if (scenicUiSyncAcc >= uiSyncInterval) {
               scenicUiSyncAcc = 0;
               const avNow = aviationAndSports.snapshot();
-              if (avNow.mode !== "none") setAvSnap(avNow);
+              if (avNow.mode !== "none") {
+                const wf = avNow.wildFishing;
+                const cc = avNow.concert;
+                const ht = avNow.hunting;
+                const avSig = wf
+                  ? `wf|${wf.phase}|${wf.castPower}|${wf.aimAngleDeg}|${wf.fightProgress}|${wf.lineTension}|${wf.fishSurging ? 1 : 0}|${wf.keepnetCount}|${wf.rodOnStand ? 1 : 0}|${wf.hasBait ? 1 : 0}|${avNow.score}`
+                  : ht
+                    ? `ht|${ht.charging ? 1 : 0}|${ht.chargePct}|${ht.aimPitchDeg}|${ht.eagleEye ? 1 : 0}|${ht.boarsHit}|${ht.snakesHit}|${ht.targetsHit}|${ht.lockedName}|${avNow.score}|${avNow.combo}`
+                    : cc
+                      ? `cc|${cc.currentSongId}|${cc.playing ? 1 : 0}|${Math.floor(cc.elapsedSec)}|${cc.lyric}|${cc.playerRole}|${cc.bandMix.drums ? 1 : 0}${cc.bandMix.bass ? 1 : 0}${cc.bandMix.keys ? 1 : 0}${cc.bandMix.lead ? 1 : 0}|${avNow.score}|${avNow.combo}`
+                      : `${avNow.mode}|${avNow.score}|${avNow.combo}|${avNow.altitudeM}|${avNow.speedKmh}|${avNow.droneCameraActive ? 1 : 0}|${avNow.campTableItems?.length ?? 0}`;
+                if (avSig !== lastAvUiSig) {
+                  lastAvUiSig = avSig;
+                  setAvSnap(avNow);
+                }
+              } else if (lastAvUiSig) {
+                lastAvUiSig = "";
+              }
               const snap = scenicAttractions.snapshot();
               const nearBooth =
                 snap.rideMode === "none" && snap.entryPhase === "none" && !interiors.inside && !driving
@@ -7403,6 +7799,7 @@ export function World2App() {
         // audio and office shift on the same clock so work can progress
         // while the player remains inside the office.
         scene2.setRideCamera(rideCameraActive ? rideCamera : null);
+        scene2.setUnderwater(flight.mode === "scuba_diving");
         timed("render", () => scene2.update(dt, droneCamFocus ?? focus, frameIntervalMs, interiors.inside, driving || !!passenger || !!escortPoseRef.current || !!flight.flightPosition || frameCharacter.moving, aircraftCameraDistance, builtChunks === 0));
         const prevSceneHour = sceneHour;
         sceneHour = scene2.getTimeOfDay();
@@ -7464,9 +7861,7 @@ export function World2App() {
           );
           mapZoomRef.current = scene2.getMapZoom();
           // Keep top-bar city badge in sync when driving/flying across GBA city boundaries
-          const liveNearestCity = INTERCITY_DESTINATIONS.reduce((best, item) =>
-            (item.x - focus.x) ** 2 + (item.z - focus.z) ** 2 < (best.x - focus.x) ** 2 + (best.z - focus.z) ** 2 ? item : best,
-          INTERCITY_DESTINATIONS[0]!);
+          const liveNearestCity = nearestDestinationForPos(focus.x, focus.z);
           if (regionIdRef.current !== liveNearestCity.id) {
             regionIdRef.current = liveNearestCity.id;
             setRegionId(liveNearestCity.id);
@@ -8291,6 +8686,15 @@ export function World2App() {
       console.warn("[world2] 开班请求失败", error);
       setHud((h) => ({ ...h, toast: "连接服务端后才能开始上班" }));
     }).finally(() => { jobStartInFlightRef.current = false; });
+  };
+
+  const onStowVehicle = () => {
+    const game = gameRef.current;
+    if (!game?.vehicle) return;
+    game.vehicle.stow?.();
+    setVehicleMenuOpen(false);
+    setDockExpanded(false);
+    setHud((h) => ({ ...h, toast: "🅿️ 座驾已收回车库（物理与模型已清除），需要时在「选豪车」中随时召唤！" }));
   };
 
   const onSelectVehicle = (name: string) => {
@@ -9770,7 +10174,624 @@ export function World2App() {
                 }}
               >↑ 上升 · 空格</button>
             )}
-            {(!isFlight || avSnap.mode === "drone") && (
+            {avSnap.mode === "camping" && (
+              <>
+                <button type="button" onClick={(event) => {
+                  event.currentTarget.blur();
+                  const toast = gameRef.current?.interactCamping?.();
+                  setCampTentZipped(Boolean(gameRef.current?.aviationAndSports?.isCampTentZipped?.()));
+                  if (toast) setHud((h) => ({ ...h, toast }));
+                }} style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
+                  帐篷 / 座椅 E
+                </button>
+                <button type="button" onClick={(event) => {
+                  event.currentTarget.blur();
+                  const res = gameRef.current?.toggleCampBed?.();
+                  if (res) {
+                    setCampBedLying(res.lying);
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }
+                }} style={{
+                  padding: "4px 10px", borderRadius: 8,
+                  border: campBedLying ? "1px solid #38bdf8" : "1px solid #64748b",
+                  background: campBedLying ? "#0c4a6e" : "#172436", color: "#fff",
+                }}>
+                  {campBedLying ? "🚶 掀被起身 L" : "🛏️ 躺下盖被子 L"}
+                </button>
+                <button type="button" onClick={(event) => {
+                  event.currentTarget.blur();
+                  const res = gameRef.current?.toggleCampZipper?.();
+                  if (res) {
+                    setCampTentZipped(res.zipped);
+                    setHud((h) => ({ ...h, toast: res.toast }));
+                  }
+                }} style={{
+                  padding: "4px 10px", borderRadius: 8,
+                  border: campTentZipped ? "1px solid #f59e0b" : "1px solid #64748b",
+                  background: campTentZipped ? "#78350f" : "#172436", color: "#fff",
+                }}>
+                  {campTentZipped ? "拉开拉链 Z" : "拉上拉链 Z"}
+                </button>
+                {(avSnap.campTableItems?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      const game = gameRef.current;
+                      if (!game?.aviationAndSports) return;
+                      game.sitAtCampTable?.();
+                      const res = game.aviationAndSports.consumeCampFood?.();
+                      if (res?.ok) {
+                        game.needs.enjoy(res.energy ?? 16, res.mood ?? 10);
+                        setAvSnap(game.aviationAndSports.snapshot());
+                        setHud((h) => ({ ...h, energy: game.needs.energy, mood: game.needs.mood, toast: res.toast }));
+                      }
+                    }}
+                    style={{
+                      padding: "4px 10px", borderRadius: 8, cursor: "pointer", fontSize: 12, fontWeight: 800,
+                      border: "1px solid #34d399", background: "#065f46", color: "#ecfdf5",
+                    }}
+                  >
+                    😋 开吃/喝 ({avSnap.campTableItems!.length})
+                  </button>
+                )}
+                <div style={{ position: "relative" }}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setCampBbqMenuOpen((v) => !v);
+                    }}
+                    style={{
+                      padding: "4px 10px", borderRadius: 8, cursor: "pointer", fontSize: 12, fontWeight: 700,
+                      border: campBbqMenuOpen ? "1px solid #fb923c" : "1px solid #64748b",
+                      background: campBbqMenuOpen ? "#9a3412" : "#172436", color: "#ffedd5",
+                    }}
+                  >
+                    🍖 烧烤点单 {campBbqMenuOpen ? "▴" : "▾"}
+                  </button>
+                  {campBbqMenuOpen && (
+                    <div
+                      role="group"
+                      aria-label="烧烤摊选购"
+                      style={{
+                        position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 60,
+                        width: 280, padding: 9, borderRadius: 12,
+                        background: "rgba(15,23,42,0.96)", border: "1px solid rgba(251,146,60,0.5)",
+                        boxShadow: "0 10px 28px rgba(0,0,0,0.5)",
+                        display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5,
+                      }}
+                    >
+                      <div style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "space-between", fontSize: 11, color: "#fdba74", fontWeight: 800 }}>
+                        <span>🔥 花钱买单端上餐桌</span>
+                        <span style={{ color: "#fde047" }}>💰 ¥{Math.round(hud.money)}</span>
+                      </div>
+                      {(avSnap.campTableItems?.length ?? 0) > 0 && (
+                        <div style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: 4, padding: "5px 6px", borderRadius: 8, background: "rgba(6,78,59,0.45)", border: "1px solid rgba(52,211,153,0.4)" }}>
+                          <div style={{ fontSize: 10.5, color: "#a7f3d0", fontWeight: 800 }}>
+                            🍽️ 桌上有 {avSnap.campTableItems!.length}/6 份（点击坐下吃/喝掉）：
+                          </div>
+                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                            {avSnap.campTableItems!.map((ti) => (
+                              <button
+                                type="button"
+                                key={ti.slotIdx}
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  const game = gameRef.current;
+                                  if (!game?.aviationAndSports) return;
+                                  game.sitAtCampTable?.();
+                                  const res = game.aviationAndSports.consumeCampFood?.(ti.slotIdx);
+                                  if (res?.ok) {
+                                    game.needs.enjoy(res.energy ?? 16, res.mood ?? 10);
+                                    setAvSnap(game.aviationAndSports.snapshot());
+                                    setCampBbqMenuOpen(false);
+                                    setHud((h) => ({ ...h, energy: game.needs.energy, mood: game.needs.mood, toast: res.toast }));
+                                  }
+                                }}
+                                style={{
+                                  padding: "3px 7px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: 700,
+                                  border: "1px solid #34d399", background: "#065f46", color: "#ecfdf5",
+                                }}
+                              >
+                                {ti.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {([
+                        { id: "lamb", label: "🍢 羊肉串", price: 18, energy: 18, mood: 10 },
+                        { id: "steak", label: "🥩 和牛牛排", price: 48, energy: 34, mood: 18 },
+                        { id: "oyster", label: "🦪 炭烤生蚝", price: 28, energy: 22, mood: 14 },
+                        { id: "wings", label: "🍗 蜜汁鸡翅", price: 22, energy: 20, mood: 12 },
+                        { id: "prawn", label: "🦐 蒜蓉大虾", price: 32, energy: 24, mood: 14 },
+                        { id: "corn", label: "🌽 奶油玉米", price: 12, energy: 14, mood: 8 },
+                        { id: "mushroom", label: "🍄 烤杏鲍菇", price: 10, energy: 12, mood: 8 },
+                        { id: "beer", label: "🍺 精酿啤酒", price: 16, energy: 8, mood: 18 },
+                      ] as const).map((item) => (
+                        <button
+                          type="button"
+                          key={item.id}
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            const game = gameRef.current;
+                            if (!game?.aviationAndSports) return;
+                            if (game.ledger.money < item.price) {
+                              setHud((h) => ({ ...h, toast: `💸 余额不足 ¥${item.price}，买不起「${item.label}」啦！` }));
+                              return;
+                            }
+                            const res = game.aviationAndSports.serveCampFood?.({
+                              foodId: item.id,
+                              label: item.label,
+                              energy: item.energy,
+                              mood: item.mood,
+                            });
+                            if (!res?.ok) {
+                              if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                              return;
+                            }
+                            game.ledger.debit(item.price, `露营烧烤 · ${item.label}`);
+                            setAvSnap(game.aviationAndSports.snapshot());
+                            setHud((h) => ({
+                              ...h,
+                              money: game.ledger.money,
+                              toast: `${res.toast}（已支付 ¥${item.price}）`,
+                            }));
+                          }}
+                          style={{
+                            padding: "5px 7px", borderRadius: 7, cursor: "pointer", fontSize: 11, fontWeight: 700,
+                            border: "1px solid rgba(251,146,60,0.4)", background: "rgba(124,45,18,0.55)", color: "#ffedd5",
+                            textAlign: "left",
+                          }}
+                        >
+                          {item.label} ¥{item.price}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+            {avSnap.mode === "scuba_diving" && (
+              <button type="button" onClick={() => gameRef.current?.aviationAndSports?.requestScubaLanding()}
+                style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
+                沉底站立
+              </button>
+            )}
+            {avSnap.mode === "scuba_diving" && (
+              <button type="button" onClick={() => { scubaFrontCamera.current = !scubaFrontCamera.current; }}
+                style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
+                切换正面镜头 V
+              </button>
+            )}
+            {avSnap.mode === "scuba_diving" && ([
+              ["yawLeft", "左转 Q"], ["yawRight", "右转 E"], ["ascend", "上浮 R"], ["descend", "下潜 C"],
+            ] as const).map(([control, label]) => (
+              <button key={control} type="button"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  avKeysRef.current.add(control);
+                }}
+                onLostPointerCapture={() => avKeysRef.current.delete(control)}
+                style={{ touchAction: "none", padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
+                {label}
+              </button>
+            ))}
+            {avSnap.mode === "beach_concert" && (() => {
+              const cc = avSnap.concert;
+              const activeId = cc?.currentSongId ?? CONCERT_SONG_LIST[0]?.id ?? "";
+              const activeSong = CONCERT_SONG_LIST.find((s) => s.id === activeId) ?? CONCERT_SONG_LIST[0];
+              const fmtTime = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      const res = cc?.playing
+                        ? gameRef.current?.aviationAndSports?.toggleConcertSong?.()
+                        : gameRef.current?.aviationAndSports?.playConcertSong?.(activeId);
+                      if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                      const snap = gameRef.current?.aviationAndSports?.snapshot();
+                      if (snap) setAvSnap(snap);
+                    }}
+                    style={{
+                      padding: "4px 10px", borderRadius: 8, cursor: "pointer", fontWeight: 800, fontSize: 12,
+                      border: "1px solid #f472b6", background: cc?.playing ? "#be185d" : "#831843", color: "#fff",
+                    }}
+                  >
+                    {cc?.playing ? "⏸️ 暂停" : "▶️ 演奏整首"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      const res = gameRef.current?.aviationAndSports?.nextConcertSong?.();
+                      if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                      const snap = gameRef.current?.aviationAndSports?.snapshot();
+                      if (snap) setAvSnap(snap);
+                    }}
+                    style={{
+                      padding: "4px 8px", borderRadius: 8, cursor: "pointer", fontWeight: 700, fontSize: 11.5,
+                      border: "1px solid #64748b", background: "#1e293b", color: "#e2e8f0",
+                    }}
+                  >
+                    ⏭️ 下一首
+                  </button>
+                  <div style={{ position: "relative" }}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setConcertMenuOpen((v) => !v);
+                      }}
+                      style={{
+                        padding: "4px 10px", borderRadius: 8, cursor: "pointer", fontWeight: 700, fontSize: 12,
+                        border: concertMenuOpen ? "1px solid #facc15" : "1px solid #64748b",
+                        background: concertMenuOpen ? "#701a75" : "#172436", color: "#fbcfe8",
+                      }}
+                    >
+                      🎵 歌单 / 乐队选位 {concertMenuOpen ? "▴" : "▾"}
+                    </button>
+                    {concertMenuOpen && (
+                      <div
+                        style={{
+                          position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 65,
+                          width: 340, padding: 10, borderRadius: 12,
+                          background: "rgba(15,23,42,0.96)", border: "1px solid rgba(244,114,182,0.5)",
+                          boxShadow: "0 12px 32px rgba(0,0,0,0.55)",
+                          display: "flex", flexDirection: "column", gap: 8,
+                        }}
+                      >
+                        {activeSong && (
+                          <div style={{ fontSize: 11.5, color: "#fbcfe8", fontWeight: 700 }}>
+                            🎵 {activeSong.title} · {fmtTime(cc?.elapsedSec ?? 0)} / {fmtTime(cc?.durationSec ?? activeSong.durationSec)}
+                          </div>
+                        )}
+                        <div role="group" aria-label="选择担任角色" style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                          <span style={{ fontSize: 11, color: "#f9a8d4", fontWeight: 700 }}>我担任：</span>
+                          {([
+                            ["vocal_guitar", "🎤 主唱吉他"],
+                            ["drums", "🥁 架子鼓"],
+                            ["bass", "🎸 电贝斯"],
+                            ["keys", "🎹 键盘"],
+                          ] as const).map(([role, label]) => {
+                            const active = (cc?.playerRole ?? "vocal_guitar") === role;
+                            return (
+                              <button
+                                type="button"
+                                key={role}
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  const res = gameRef.current?.aviationAndSports?.setConcertBandRole?.(role);
+                                  if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                                  const snap = gameRef.current?.aviationAndSports?.snapshot();
+                                  if (snap) setAvSnap(snap);
+                                }}
+                                style={{
+                                  padding: "3px 7px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: active ? 800 : 600,
+                                  border: active ? "1px solid #f472b6" : "1px solid rgba(148,163,184,0.35)",
+                                  background: active ? "rgba(236,72,153,0.45)" : "rgba(30,41,59,0.75)",
+                                  color: active ? "#fff" : "#cbd5e1",
+                                }}
+                              >
+                                {label}{active ? "(你)" : "·NPC"}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div role="group" aria-label="乐队配置" style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                          <span style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700 }}>音轨：</span>
+                          {([
+                            ["drums", "🥁 鼓"],
+                            ["bass", "🎸 贝斯"],
+                            ["keys", "🎹 键盘"],
+                            ["lead", "🎤 旋律"],
+                          ] as const).map(([part, label]) => {
+                            const on = cc?.bandMix?.[part] ?? true;
+                            return (
+                              <button
+                                type="button"
+                                key={part}
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  const res = gameRef.current?.aviationAndSports?.toggleConcertBandPart?.(part);
+                                  if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                                  const snap = gameRef.current?.aviationAndSports?.snapshot();
+                                  if (snap) setAvSnap(snap);
+                                }}
+                                style={{
+                                  padding: "3px 7px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: on ? 800 : 600,
+                                  border: on ? "1px solid #34d399" : "1px solid rgba(148,163,184,0.35)",
+                                  background: on ? "rgba(16,185,129,0.28)" : "rgba(30,41,59,0.7)",
+                                  color: on ? "#a7f3d0" : "#94a3b8",
+                                }}
+                              >
+                                {label} {on ? "开" : "关"}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div role="group" aria-label="篝火歌单" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+                          {[...(cc?.customSongs ?? []), ...CONCERT_SONG_LIST].map((song) => {
+                            const selected = song.id === activeId;
+                            return (
+                              <button
+                                type="button"
+                                key={song.id}
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  const res = gameRef.current?.aviationAndSports?.playConcertSong?.(song.id);
+                                  if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                                  const snap = gameRef.current?.aviationAndSports?.snapshot();
+                                  if (snap) setAvSnap(snap);
+                                  setConcertMenuOpen(false);
+                                }}
+                                style={{
+                                  padding: "4px 7px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: selected ? 800 : 600,
+                                  border: selected ? "1px solid #facc15" : "1px solid rgba(148,163,184,0.35)",
+                                  background: selected ? "rgba(236,72,153,0.35)" : "rgba(30,41,59,0.75)",
+                                  color: selected ? "#fef08a" : "#e2e8f0", textAlign: "left",
+                                }}
+                              >
+                                {song.tag} {song.title}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <label
+                          style={{
+                            display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+                            padding: "5px 8px", borderRadius: 7, cursor: "pointer", fontSize: 11.5, fontWeight: 700,
+                            border: "1px dashed rgba(250,204,21,0.6)", background: "rgba(113,63,18,0.35)", color: "#fef08a",
+                          }}
+                        >
+                          📂 导入本地真歌播放（MP3 / WAV / M4A）
+                          <input
+                            type="file"
+                            accept="audio/*"
+                            style={{ display: "none" }}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              const url = URL.createObjectURL(file);
+                              const res = gameRef.current?.aviationAndSports?.addConcertCustomSong?.(file.name, url);
+                              if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
+                              const snap = gameRef.current?.aviationAndSports?.snapshot();
+                              if (snap) setAvSnap(snap);
+                              setConcertMenuOpen(false);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                        <div style={{ display: "flex", gap: 4, alignItems: "center", justifyContent: "space-between" }}>
+                          <span style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700 }}>舞台选址：</span>
+                          <div style={{ display: "flex", gap: 4 }}>
+                            {([
+                              ["land", "🏖️ 沙滩陆地（默认）"],
+                              ["sea", "🌊 海上浮台"],
+                            ] as const).map(([loc, label]) => (
+                              <button
+                                type="button"
+                                key={loc}
+                                onClick={async (e) => {
+                                  e.currentTarget.blur();
+                                  const game = gameRef.current;
+                                  if (!game?.aviationAndSports) return;
+                                  const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
+                                  const base = getScenicSpotEnu("sz_xiaomeisha_beach") ?? { x: pos.x, z: pos.z };
+                                  const targetSite = await game.findOutdoorVenue?.(loc === "sea" ? "scuba_diving" : "camping", base);
+                                  if (!targetSite) {
+                                    setHud((h) => ({ ...h, toast: loc === "sea" ? "附近未找到合适海面浮台位置" : "附近未找到合适沙滩陆地位置" }));
+                                    return;
+                                  }
+                                  const res = game.aviationAndSports.start("beach_concert", targetSite);
+                                  game.teleportTo?.(res.spawnX, res.spawnZ);
+                                  game.scene?.setYaw(0, true);
+                                  setAvSnap(game.aviationAndSports.snapshot());
+                                  setConcertMenuOpen(false);
+                                  setHud((h) => ({ ...h, toast: loc === "sea" ? "🌊 已切换至海上浮台音乐节舞台！" : "🏖️ 已切换至小梅沙沙滩陆地舞台！" }));
+                                }}
+                                style={{
+                                  padding: "3px 7px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: 700,
+                                  border: "1px solid rgba(56,189,248,0.45)", background: "rgba(15,23,42,0.8)", color: "#bae6fd",
+                                }}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div role="group" aria-label="乐器音符" style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
+                          {(cc?.playerRole === "drums"
+                            ? ["底鼓", "军鼓", "闭镲", "开镲", "高通", "低通", "吊镲", "叮镲"]
+                            : GUITAR_NOTES
+                          ).map((note, index) => (
+                            <button type="button" key={note} onClick={() => gameRef.current?.aviationAndSports?.playGuitarNote(index)}
+                              aria-label={`弹奏 ${note}`} style={{ padding: "2px 6px", borderRadius: 5, border: "1px solid #475569", background: "#172436", color: "#cbd5e1", fontSize: 10.5 }}>
+                              {index + 1} {note}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {cc?.playing && cc.lyric && (
+                    <div
+                      style={{
+                        position: "fixed",
+                        left: "50%",
+                        bottom: 72,
+                        transform: "translateX(-50%)",
+                        zIndex: 45,
+                        pointerEvents: "none",
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        gap: 4,
+                        maxWidth: "min(680px, 86vw)",
+                        padding: "7px 18px 8px",
+                        borderRadius: 14,
+                        background: "rgba(9, 13, 24, 0.72)",
+                        border: "1px solid rgba(250, 204, 21, 0.38)",
+                        backdropFilter: "blur(8px)",
+                        boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+                      }}
+                    >
+                      <div style={{ fontSize: 15, fontWeight: 800, color: "#fef08a", textShadow: "0 1px 6px rgba(0,0,0,0.85)", textAlign: "center" }}>
+                        {cc.lyric}
+                      </div>
+                      <div style={{ width: "min(360px, 70vw)", height: 3, borderRadius: 99, background: "rgba(255,255,255,0.18)", overflow: "hidden" }}>
+                        <div style={{ width: `${Math.round((cc.progress ?? 0) * 100)}%`, height: "100%", background: "linear-gradient(90deg, #ec4899, #facc15)" }} />
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+            {avSnap.mode === "hunting" && avSnap.hunting && (() => {
+              const ht = avSnap.hunting;
+              return (
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(120,53,15,0.65)", border: "1px solid rgba(251,191,36,0.45)", color: "#fef3c7", fontSize: 11.5, fontWeight: 800 }}>
+                    🐗 野猪 {ht.boarsHit} · 🐍 毒蛇 {ht.snakesHit} · 🎯 草靶 {ht.targetsHit}
+                  </span>
+                  <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(30,41,59,0.75)", color: "#e2e8f0", fontSize: 11, fontWeight: 700 }}>
+                    仰角 {ht.aimPitchDeg >= 0 ? `+${ht.aimPitchDeg}°` : `${ht.aimPitchDeg}°`}（R/C 调仰角）
+                  </span>
+                  {ht.lockedName && (
+                    <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(220,38,38,0.85)", color: "#fff", fontSize: 11.5, fontWeight: 800 }}>
+                      🎯 已锁定：{ht.lockedName}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      avKeysRef.current.add("huntHold");
+                    }}
+                    onPointerUp={() => avKeysRef.current.delete("huntHold")}
+                    onPointerCancel={() => avKeysRef.current.delete("huntHold")}
+                    onLostPointerCapture={() => avKeysRef.current.delete("huntHold")}
+                    style={{
+                      touchAction: "none",
+                      padding: "4px 11px",
+                      borderRadius: 8,
+                      border: ht.charging ? "1px solid #facc15" : "1px solid #f97316",
+                      background: ht.charging ? "#b45309" : "#9a3412",
+                      color: "#fff",
+                      fontWeight: 800,
+                      fontSize: 12,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {ht.charging ? `🏹 蓄力 ${ht.chargePct}%（松手放箭）` : "🏹 按住蓄力射箭 [空格]"}
+                  </button>
+                </div>
+              );
+            })()}
+            {avSnap.mode === "wild_fishing" && avSnap.wildFishing && (() => {
+              const wf = avSnap.wildFishing;
+              const phaseBtnLabel =
+                wf.phase === "ready" ? (wf.hasBait ? "🎣 按住蓄力抛竿 [空格]" : "🪱 挂饵并抛竿 [空格]")
+                : wf.phase === "baiting" ? "🪱 正在挂鲜活虾饵..."
+                : wf.phase === "charging" ? `⚡ 蓄力 ${wf.castPower}%（松手抛竿）`
+                : wf.phase === "casting" ? "🌊 抛竿入水中..."
+                : wf.phase === "waiting" ? "🔄 收线重抛 [空格]"
+                : wf.phase === "nibble" ? "👀 轻点漂！准备刺鱼"
+                : wf.phase === "bite" ? "⚡ 黑漂了！快刺鱼 [空格]"
+                : wf.phase === "fighting" ? (wf.fishSurging ? "🔥 大鱼发力！松手卸力" : "🎣 按住收线遛鱼 [空格]")
+                : wf.phase === "netting" ? "🥅 抄网抄鱼上岸..."
+                : "🧺 取鱼放入鱼护...";
+              return (
+                <>
+                  <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(15,118,110,0.45)", border: "1px solid rgba(45,212,191,0.45)", color: "#ccfbf1", fontSize: 11.5, fontWeight: 800 }}>
+                    🧺 鱼护 {wf.keepnetCount} 尾
+                  </span>
+                  {(wf.phase === "ready" || wf.phase === "charging") && (
+                    <>
+                      {wf.phase === "ready" && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            gameRef.current?.aviationAndSports?.setWildFishingControl?.({ triggerBait: true });
+                            const snap = gameRef.current?.aviationAndSports?.snapshot();
+                            if (snap) setAvSnap(snap);
+                          }}
+                          style={{
+                            padding: "4px 9px", borderRadius: 8, cursor: "pointer",
+                            border: wf.hasBait ? "1px solid #fb7185" : "1px solid #64748b",
+                            background: wf.hasBait ? "#881337" : "#172436", color: "#fff", fontSize: 11.5, fontWeight: 700,
+                          }}
+                        >
+                          🪱 {wf.hasBait ? "已挂虾饵" : "挂鱼饵 B"}
+                        </button>
+                      )}
+                      <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(30,41,59,0.75)", color: "#bae6fd", fontSize: 11, fontWeight: 700 }}>
+                        A/D 瞄准 {wf.aimAngleDeg > 0 ? `右${wf.aimAngleDeg}°` : wf.aimAngleDeg < 0 ? `左${-wf.aimAngleDeg}°` : "正前"} · 力度 {wf.castPower}%
+                      </span>
+                    </>
+                  )}
+                  {wf.phase === "fighting" && (
+                    <span style={{
+                      padding: "3px 8px", borderRadius: 8, fontSize: 11, fontWeight: 800,
+                      background: wf.lineTension >= 75 || wf.fishSurging ? "rgba(153,27,27,0.85)" : "rgba(14,116,144,0.65)",
+                      color: "#fff", border: "1px solid rgba(255,255,255,0.28)",
+                    }}>
+                      🐟 {wf.speciesName} · 进度 {wf.fightProgress}% · 张力 {wf.lineTension}%
+                    </span>
+                  )}
+                  {(wf.phase === "waiting" || wf.phase === "nibble") && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        gameRef.current?.aviationAndSports?.setWildFishingControl?.({ toggleRodStand: true });
+                        const snap = gameRef.current?.aviationAndSports?.snapshot();
+                        if (snap) setAvSnap(snap);
+                      }}
+                      style={{
+                        padding: "4px 9px", borderRadius: 8, cursor: "pointer",
+                        border: wf.rodOnStand ? "1px solid #38bdf8" : "1px solid #64748b",
+                        background: wf.rodOnStand ? "#0c4a6e" : "#172436", color: "#fff", fontSize: 11.5, fontWeight: 700,
+                      }}
+                    >
+                      🪜 {wf.rodOnStand ? "已架支架 E" : "架上支架 E"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      avKeysRef.current.add("fishHold");
+                      if (wf.phase === "nibble" || wf.phase === "bite" || wf.phase === "waiting") {
+                        const game = gameRef.current;
+                        const res = game?.aviationAndSports?.triggerAction();
+                        if (res && game) {
+                          if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
+                          if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
+                          setAvSnap(game.aviationAndSports.snapshot());
+                          if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: res.toast }));
+                        }
+                      }
+                    }}
+                    onPointerUp={() => avKeysRef.current.delete("fishHold")}
+                    onLostPointerCapture={() => avKeysRef.current.delete("fishHold")}
+                    style={{
+                      touchAction: "none", padding: "4px 11px", borderRadius: 999, cursor: "pointer",
+                      border: wf.phase === "bite" ? "1px solid #fde047" : "1px solid rgba(56,189,248,0.55)",
+                      background: wf.phase === "bite" ? "#ca8a04" : wf.phase === "fighting" && wf.fishSurging ? "#b91c1c" : "#0284c7",
+                      color: "#fff", fontWeight: 800, fontSize: 12,
+                    }}
+                  >
+                    {phaseBtnLabel}
+                  </button>
+                </>
+              );
+            })()}
+            {(!isFlight || avSnap.mode === "drone") && avSnap.mode !== "wild_fishing" && (
             <button
               type="button"
               onClick={(e) => {
@@ -10219,10 +11240,10 @@ export function World2App() {
             setAviationModalOpen(false);
             setHud((current) => ({ ...current, toast: "已登上深圳湾游轮。用 WASD 在甲板上走动，或点击「进舱内」。" }));
           } : undefined}
-          onStart={(nextMode) => {
+          onStart={async (nextMode) => {
+            const request = ++outdoorStartRequest.current;
             const game = gameRef.current;
-            if (!game?.aviationAndSports) return;
-            if (game.vehicle?.driving) game.vehicle.exit();
+            if (!game?.aviationAndSports) return false;
             const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
             // Route outdoor, coastal, mountain & snow activities to their REAL Greater Bay Area outdoor venues!
             const outdoorSpotId =
@@ -10262,11 +11283,27 @@ export function World2App() {
               nextMode === "beach_concert" ||
               nextMode === "scuba_diving";
             const baseOrigin = outdoorSpotEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
-            const origin = needsCourtClearance
-              ? (game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin)
-              : baseOrigin;
-            const res = game.aviationAndSports.start(nextMode, origin);
-            if (needsCourtClearance) {
+            const requiresOutdoorSite = nextMode === "camping" || nextMode === "wild_fishing" || nextMode === "scuba_diving" || nextMode === "beach_concert";
+            const site = requiresOutdoorSite
+              ? await game.findOutdoorVenue?.(nextMode === "beach_concert" ? "camping" : nextMode, baseOrigin)
+              : null;
+            if (request !== outdoorStartRequest.current || game !== gameRef.current) return false;
+            if (requiresOutdoorSite && !site) {
+              setHud((h) => ({ ...h, toast: "附近暂时找不到合适的活动地点。" }));
+              return false;
+            }
+            const origin = site ?? (needsCourtClearance
+              ? game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin
+              : baseOrigin);
+            if (game.vehicle?.driving) game.vehicle.exit();
+            const res = game.aviationAndSports.start(nextMode, nextMode === "scuba_diving"
+              ? { ...origin, returnPoint: site?.returnPoint ?? pos }
+              : origin);
+            if (site) {
+              game.teleportTo?.(res.spawnX, res.spawnZ, nextMode === "scuba_diving" ? -3 : undefined);
+              game.scene?.setYaw(site.yaw, true);
+              game.playerActor?.setFacing(site.yaw + Math.PI);
+            } else if (needsCourtClearance) {
               const jumpDist = Math.hypot(res.spawnX - pos.x, res.spawnZ - pos.z);
               if (jumpDist > 180 && travelRef.current) {
                 travelRef.current(res.spawnX, res.spawnZ);
@@ -10279,6 +11316,7 @@ export function World2App() {
             sfx("chime");
             setAvSnap(game.aviationAndSports.snapshot());
             setHud((h) => ({ ...h, toast: res.toast }));
+            return true;
           }}
           onStop={() => {
             const game = gameRef.current;
@@ -10296,7 +11334,7 @@ export function World2App() {
               setHud((h) => ({ ...h, toast: res.toast }));
             }
           }}
-          onClose={() => setAviationModalOpen(false)}
+          onClose={() => { ++outdoorStartRequest.current; setAviationModalOpen(false); }}
         />
       )}
       {parkFlash && (
@@ -11720,8 +12758,76 @@ export function World2App() {
 
           <span style={{ flex: 1 }} />
 
-          {/* Right: Clean 5-pill top bar (Search, Scenic, Phone, Fullscreen, All-in-One Toolbox) */}
+          {/* Right: Clean top bar (Quality Dropdown, Search, Scenic, Phone, Fullscreen, All-in-One Toolbox) */}
           <div style={{ pointerEvents: "auto", display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <div style={{ position: "relative" }}>
+              <button
+                type="button"
+                aria-label="画质设置"
+                aria-expanded={qualityMenuOpen}
+                title="选择画质档位"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setQualityMenuOpen((v) => !v);
+                }}
+                style={{
+                  height: 34, padding: "0 11px", borderRadius: 999,
+                  border: graphicsQuality === "ultra" ? "1px solid rgba(251,191,36,0.6)" : "1px solid rgba(255,255,255,0.18)",
+                  background: graphicsQuality === "ultra" ? "rgba(120, 53, 15, 0.82)" : "rgba(10, 16, 26, 0.72)",
+                  color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer",
+                  boxShadow: "0 4px 14px rgba(0,0,0,0.22)",
+                }}
+              >
+                {graphicsQuality === "performance" ? "⚡ 流畅" : graphicsQuality === "balanced" ? "⚖️ 标准" : graphicsQuality === "high" ? "🎨 高清" : "✨ 极致"} ▾
+              </button>
+              {qualityMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="画质列表"
+                  style={{
+                    position: "absolute", top: 40, right: 0, width: 214, zIndex: 120,
+                    background: "rgba(12, 18, 28, 0.96)", backdropFilter: "blur(12px)",
+                    border: "1px solid rgba(148,163,184,0.28)", borderRadius: 12,
+                    padding: 6, display: "flex", flexDirection: "column", gap: 4,
+                    boxShadow: "0 14px 36px rgba(0,0,0,0.45)",
+                  }}
+                >
+                  {([
+                    ["performance", "⚡ 流畅", "0.85× 渲染 · 关闭阴影"],
+                    ["balanced", "⚖️ 标准", "动态分辨率 · 阴影开启"],
+                    ["high", "🎨 高清", "1.5× Retina · 阴影开启"],
+                    ["ultra", "✨ 极致", "2.0× 原生 · 阴影 + 电影泛光"],
+                  ] as const).map(([id, title, sub]) => {
+                    const active = graphicsQuality === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onClick={() => {
+                          applyGraphicsQuality(id);
+                          setQualityMenuOpen(false);
+                        }}
+                        style={{
+                          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                          padding: "7px 10px", borderRadius: 8, textAlign: "left", cursor: "pointer",
+                          border: active ? "1px solid rgba(56,189,248,0.65)" : "1px solid transparent",
+                          background: active ? "rgba(14,116,144,0.34)" : "transparent",
+                          color: "#f8fafc",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12.5, fontWeight: 800, lineHeight: 1.25 }}>{title}</div>
+                          <div style={{ fontSize: 10.5, color: "#94a3b8", marginTop: 2 }}>{sub}</div>
+                        </div>
+                        {active && <span style={{ color: "#38bdf8", fontWeight: 900, fontSize: 13 }}>✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             {!(searchExpanded || searchFocus || searchQuery.trim()) && (
               <button
                 type="button"
@@ -11895,6 +13001,7 @@ export function World2App() {
                           <button type="button" onClick={() => { setPlacesMapOpen(true); setDockExpanded(false); }} style={chip(false)}>📍 景点图</button>
                           <button type="button" onClick={() => { setNavOpen(true); setDockExpanded(false); }} style={chip(navOpen)}>🧭 导航</button>
                           <button type="button" onClick={() => { setVehicleMenuOpen(true); setDockExpanded(false); }} style={chip(vehicleMenuOpen)}>🚘 选豪车</button>
+                          <button type="button" onClick={onStowVehicle} style={chip(false)}>🅿️ 收起座驾</button>
                           <button type="button" onClick={() => { setDioramaModalOpen(true); setDockExpanded(false); }} style={chip(dioramaConfig.dioramaActive)}>🏝️ 沙盘</button>
                         </div>
                       </div>
@@ -11957,6 +13064,23 @@ export function World2App() {
                       </div>
                       <div>
                         <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>画质、时间与设置</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5, marginBottom: 6 }}>
+                          {([
+                            ["performance", "⚡ 流畅"],
+                            ["balanced", "⚖️ 标准"],
+                            ["high", "🎨 高清"],
+                            ["ultra", "✨ 极致"],
+                          ] as const).map(([id, label]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => applyGraphicsQuality(id)}
+                              style={chip(graphicsQuality === id)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
                           <button type="button" onClick={() => timePresetRef.current(12)} style={chip(!nightView)}>☀️ 白天</button>
                           <button type="button" onClick={() => timePresetRef.current(17.7)} style={chip(false)}>🌇 黄昏</button>
@@ -12869,6 +13993,7 @@ export function World2App() {
                   ["jump", "⬆️", "跳跃", "Space"],
                   ["roll", "🤸", "战术翻滚", "C"],
                   ["sit", "🪑", "坐下歇息", ""],
+                  ["lie", "🛏️", "躺下", ""],
                   ["wave", "👋", "挥手打招呼", "G"],
                   ["cheer", "🙌", "举手欢呼", "H"],
                   ["clap", "👏", "鼓掌喝彩", ""],
@@ -12891,6 +14016,18 @@ export function World2App() {
                         act?.setSelfiePose?.(true);
                         window.setTimeout(() => act?.setSelfiePose?.(false), 3200);
                         setHud((h) => ({ ...h, toast: "📸 举起手机拍照打卡中！" }));
+                      } else if (id === "lie") {
+                        if (avSnap.mode === "camping") {
+                          const res = gameRef.current?.toggleCampBed?.();
+                          if (res) {
+                            setCampBedLying(res.lying);
+                            setHud((h) => ({ ...h, toast: res.toast }));
+                          }
+                        } else {
+                          gameRef.current?.playerActor?.playGesture?.("lie");
+                          const isNowLying = Boolean(gameRef.current?.playerActor?.isLyingDown?.());
+                          setHud((h) => ({ ...h, toast: isNowLying ? "🛏️ 已就地平躺歇息（移动方向键或再点躺下即可起身）" : "🚶 已起身站立" }));
+                        }
                       } else if (id === "sit") {
                         const benchRes = gameRef.current?.sitOnNearestBench?.() ?? "none";
                         if (benchRes === "seated") {
@@ -14812,6 +15949,17 @@ export function World2App() {
 
       {vehicleMenuOpen && gameRef.current?.vehicle && <World2Popup title="🚘 选择交通工具" onClose={() => setVehicleMenuOpen(false)} mobileUi={mobileUi} width={480}>
 
+          <button
+            type="button"
+            onClick={onStowVehicle}
+            style={{
+              width: "100%", marginBottom: 9, padding: "9px 12px", borderRadius: 10,
+              border: "1px solid rgba(245,158,11,0.55)", background: "rgba(120,53,15,0.16)",
+              color: "var(--text)", fontWeight: 800, fontSize: 13, cursor: "pointer",
+            }}
+          >
+            🅿️ 收起当前车辆入库（不再占道 / 挡帐篷）
+          </button>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 7 }}>
             {gameRef.current.vehicle.availableTypes().map((name) => (
               <button key={name} type="button" onClick={() => onSelectVehicle(name)} className="menu-item" style={{ background: name === hud.vehicleName ? "var(--text)" : "var(--surface)", color: name === hud.vehicleName ? "var(--bg)" : "var(--text)", border: "1px solid var(--line)", cursor: "pointer" }}>

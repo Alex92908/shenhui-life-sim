@@ -1,3 +1,6 @@
+import { campsiteBedPose, campsiteInteraction, campsiteView, createCampsite, nearestCampChair, type CampInteraction } from "./campsite";
+import type { BenchSeat } from "./streetAmenities";
+import { FISHING_CAST_DISTANCE } from "./outdoorVenue";
 import { createFootballGoal, FOOTBALL_RADIUS, PORTABLE_GOAL } from "./footballGoal";
 import type { PhysicsWorld } from "../physics";
 import * as THREE from "three";
@@ -6,11 +9,22 @@ import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js
 import { applyCyclingLimbIK, mixamoBone } from "../gameplay/character";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import {
+  CONCERT_SONG_LIST,
+  createConcertSongPlayer,
+  type ConcertBandMix,
+  type ConcertBandRole,
+  type ConcertPlayerState,
+  type ConcertSongMeta,
+} from "../audio/concertSongs";
+export { CONCERT_SONG_LIST, type ConcertBandMix, type ConcertBandRole, type ConcertPlayerState, type ConcertSongMeta };
+import {
   createBobberAndHook,
   createFishingCoolerBox,
   createFishingLine,
+  createKeepnet,
   createLandingNet,
   createRealisticFish,
+  createRodStand,
 } from "./fishingKit";
 
 function batchHelicopterBody(model: THREE.Group) {
@@ -333,8 +347,8 @@ export const AVIATION_SPORT_CATALOG: ReadonlyArray<AviationSportMeta> = [
     category: "outdoor",
     name: "大鹏珊瑚礁深海潜水 · 海龟共游",
     emoji: "🤿",
-    tagline: "潜入 3D 碧蓝海底珊瑚礁秘境，伴随上升气泡流与 3D 巨型海龟水下摄影",
-    actionLabel: "🤿 深潜探礁 [空格]",
+    tagline: "WASD 游动，Q/E 转向，R/C 上浮或下潜。触底后可走动，V 切换正面镜头。",
+    actionLabel: "🤿 探礁 [空格]",
     secondaryActionLabel: "📸 水下拍海龟 [F]",
     accent: "#0284c7",
   },
@@ -374,13 +388,38 @@ export interface AviationSportSnapshot {
     droneYaw: number;
   };
   airlinerModel?: "b787" | "a350" | "a380";
+  wildFishing?: {
+    phase: "ready" | "baiting" | "charging" | "casting" | "waiting" | "nibble" | "bite" | "fighting" | "netting" | "keepnet";
+    castPower: number;
+    aimAngleDeg: number;
+    fightProgress: number;
+    lineTension: number;
+    fishSurging: boolean;
+    keepnetCount: number;
+    rodOnStand: boolean;
+    hasBait: boolean;
+    speciesName: string;
+  };
+  concert?: ConcertPlayerState;
+  hunting?: {
+    charging: boolean;
+    chargePct: number;
+    aimPitchDeg: number;
+    eagleEye: boolean;
+    boarsHit: number;
+    snakesHit: number;
+    targetsHit: number;
+    lockedName: string;
+  };
+  campTableItems?: Array<{ slotIdx: number; foodId: string; label: string; energy: number; mood: number }>;
   lastEventText: string;
 }
 
 export interface AviationSportUpdateResult {
   overridePlayerPos?: { x: number; y: number; z: number; yaw: number };
+  scubaMotion?: { effort: number; pitch: number; roll: number; grounded: boolean; floorY: number };
   droneCamPos?: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number };
-  sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast";
+  sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer";
   /** Normalized 0..1 progress of the current active sports swing/shot/kick for phase-locked 2-bone IK. */
   sportsActionT?: number;
   toast?: string;
@@ -400,12 +439,35 @@ export interface SportRigState {
   elapsed: number;
 }
 
+export const GUITAR_NOTES = ["Do", "Re", "Mi", "Fa", "Sol", "La", "Si", "高音 Do"] as const;
+const GUITAR_PITCHES = [60, 62, 64, 65, 67, 69, 71, 72] as const;
+
 export interface AviationAndSportsSystem {
   start(
     mode: Exclude<AviationSportMode, "none">,
-    origin: { x: number; y?: number; z: number },
+    origin: { x: number; y?: number; z: number; yaw?: number; returnPoint?: { x: number; z: number } },
   ): { spawnX: number; spawnZ: number; toast: string };
   stop(): { returnX: number; returnZ: number; returnFloorY?: number; toast: string; landedAtFlightPos?: boolean } | null;
+  interactAtCamp(x: number, z: number): CampInteraction | null;
+  getCampView(x: number, z: number, yaw: number): {x: number; y: number; z: number} | null;
+  toggleCampTentZipper?(force?: boolean): boolean;
+  isCampTentZipped?(): boolean;
+  setCampBedCovered?(covered: boolean): boolean;
+  getCampBedPose?(): { x: number; y: number; z: number; yaw: number; exitX: number; exitZ: number; shoeX?: number; shoeY?: number; shoeZ?: number; shoeYaw?: number } | null;
+  serveCampFood?(item: { foodId: string; label: string; energy: number; mood: number }): { ok: boolean; toast: string };
+  consumeCampFood?(slotIdx?: number): { ok: boolean; label?: string; energy?: number; mood?: number; toast: string };
+  eatCampFood?(itemName: string, foodId?: string): { toast: string };
+  nearestActivitySeat?(x: number, z: number, maxDist?: number): BenchSeat | null;
+  setWildFishingControl?(ctrl: { aimDir?: number; holdAction?: boolean; toggleRodStand?: boolean; triggerBait?: boolean }): void;
+  setHuntingControl?(ctrl: { aimPitchDir?: number; holdDraw?: boolean }): void;
+  requestScubaLanding(): void;
+  playGuitarNote(index: number): void;
+  playConcertSong?(songId?: string): { title: string; toast: string };
+  toggleConcertSong?(): { playing: boolean; toast: string };
+  nextConcertSong?(): { title: string; toast: string };
+  toggleConcertBandPart?(part: keyof ConcertBandMix): { bandMix: ConcertBandMix; toast: string };
+  setConcertBandRole?(role: ConcertBandRole): { role: ConcertBandRole; toast: string };
+  addConcertCustomSong?(name: string, objectUrl: string): { title: string; toast: string };
   triggerAction(): { toast: string; scored?: boolean; rewardYuan?: number; rewardMood?: number; restoreEnergy?: boolean };
   triggerSecondaryAction(): { toast: string; scored?: boolean; rewardYuan?: number; rewardMood?: number; restoreEnergy?: boolean };
   triggerDescend(): { toast: string };
@@ -413,6 +475,7 @@ export interface AviationAndSportsSystem {
   returnDroneHome?(): { active: boolean; toast: string };
   cycleAirlinerModel?(): { model: "b787" | "a350" | "a380"; toast: string };
   /** Returns the rigid child seatSocket (Ferris-Wheel-grade motion binding, ZERO 1-frame jitter!). */
+  updateFishingLine(actor: THREE.Object3D | null | undefined): void;
   getMountSeatSocket(): THREE.Object3D | null;
   /** Returns live sport rig telemetry (crank angle, paddle, ski poles, stride) for real-time 2-bone IK binding. */
   getSportRigState?(): SportRigState;
@@ -1128,6 +1191,162 @@ export function createAviationAndSportsSystem(
     }
   };
 
+  const ensureAudioCtx = (): AudioContext | null => {
+    if (typeof window === "undefined") return null;
+    try {
+      if (!flightAudioCtx) {
+        const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctor) return null;
+        flightAudioCtx = new Ctor();
+      }
+      if (flightAudioCtx.state === "suspended") void flightAudioCtx.resume();
+      return flightAudioCtx;
+    } catch {
+      return null;
+    }
+  };
+
+  const concertPlayer = createConcertSongPlayer({
+    getAudioCtx: ensureAudioCtx,
+    onStrum: (intensity) => {
+      if (mode !== "beach_concert") return;
+      sportsActionDuration = 0.28;
+      sportsActionTimer = Math.max(sportsActionTimer, 0.24 * intensity);
+    },
+  });
+
+  const playGuitarNote = (index: number) => {
+    const midi = GUITAR_PITCHES[index];
+    if (mode !== "beach_concert" || midi === undefined) return;
+    sportsActionDuration = 0.24;
+    sportsActionTimer = sportsActionDuration;
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const role = concertPlayer.getState().playerRole;
+      if (role === "drums") {
+        // Real 8-piece drum kit pads: Kick, Snare, Closed Hat, Open Hat, High Tom, Low Tom, Crash, Ride
+        if (index === 0 || index === 4 || index === 5) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          const startHz = index === 0 ? 130 : index === 4 ? 210 : 145;
+          const endHz = index === 0 ? 44 : index === 4 ? 110 : 72;
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(startHz, now);
+          osc.frequency.exponentialRampToValueAtTime(endHz, now + 0.14);
+          gain.gain.setValueAtTime(0.28, now);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+          osc.connect(gain).connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.24);
+          osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+        } else {
+          const dur = index === 6 ? 0.65 : index === 7 ? 0.42 : index === 3 ? 0.28 : index === 1 ? 0.15 : 0.06;
+          const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+          const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+          const ch = buf.getChannelData(0);
+          for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          const flt = ctx.createBiquadFilter();
+          flt.type = index === 1 ? "bandpass" : "highpass";
+          flt.frequency.value = index === 1 ? 1650 : index === 6 ? 3400 : 5800;
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(index === 1 ? 0.20 : 0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+          src.connect(flt).connect(gain).connect(ctx.destination);
+          src.start(now);
+          src.stop(now + dur + 0.02);
+          src.onended = () => { src.disconnect(); flt.disconnect(); gain.disconnect(); };
+        }
+        return;
+      }
+      if (role === "bass") {
+        // Deep punchy 1-octave-lower electric fingered bass (sawtooth + sub sine + resonant lowpass)
+        const hz = 440 * 2 ** ((midi - 24 - 69) / 12);
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.001, now);
+        env.gain.exponentialRampToValueAtTime(0.24, now + 0.01);
+        env.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+        const flt = ctx.createBiquadFilter();
+        flt.type = "lowpass";
+        flt.frequency.setValueAtTime(720, now);
+        flt.frequency.exponentialRampToValueAtTime(190, now + 0.55);
+        const saw = ctx.createOscillator();
+        saw.type = "sawtooth";
+        saw.frequency.value = hz;
+        const sub = ctx.createOscillator();
+        sub.type = "sine";
+        sub.frequency.value = hz;
+        saw.connect(flt).connect(env);
+        sub.connect(env);
+        env.connect(ctx.destination);
+        saw.start(now);
+        sub.start(now);
+        saw.stop(now + 0.68);
+        sub.stop(now + 0.68);
+        saw.onended = () => { saw.disconnect(); sub.disconnect(); flt.disconnect(); env.disconnect(); };
+        return;
+      }
+      if (role === "keys") {
+        // Shimmering Rhodes Electric Piano (fundamental sine + warm bell tine overtone + gentle sustain)
+        const hz = 440 * 2 ** ((midi - 69) / 12);
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.001, now);
+        env.gain.exponentialRampToValueAtTime(0.18, now + 0.012);
+        env.gain.exponentialRampToValueAtTime(0.06, now + 0.45);
+        env.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
+        env.connect(ctx.destination);
+        const fund = ctx.createOscillator();
+        fund.type = "sine";
+        fund.frequency.value = hz;
+        const tine = ctx.createOscillator();
+        tine.type = "triangle";
+        tine.frequency.value = hz * 3.0;
+        const tineGain = ctx.createGain();
+        tineGain.gain.setValueAtTime(0.16, now);
+        tineGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        fund.connect(env);
+        tine.connect(tineGain).connect(env);
+        fund.start(now);
+        tine.start(now);
+        fund.stop(now + 1.28);
+        tine.stop(now + 0.25);
+        fund.onended = () => { fund.disconnect(); tine.disconnect(); tineGain.disconnect(); env.disconnect(); };
+        return;
+      }
+      // Acoustic steel-string guitar pluck (triangle + bright sawtooth harmonic + body lowpass sweep)
+      const hz = 440 * 2 ** ((midi - 69) / 12);
+      const envelope = ctx.createGain();
+      envelope.gain.setValueAtTime(0.001, now);
+      envelope.gain.exponentialRampToValueAtTime(0.18, now + 0.006);
+      envelope.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
+      const flt = ctx.createBiquadFilter();
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(Math.min(4600, hz * 5.5), now);
+      flt.frequency.exponentialRampToValueAtTime(Math.max(460, hz * 1.6), now + 0.85);
+      flt.connect(envelope).connect(ctx.destination);
+      const osc1 = ctx.createOscillator();
+      osc1.type = "triangle";
+      osc1.frequency.value = hz;
+      const osc2 = ctx.createOscillator();
+      osc2.type = "sawtooth";
+      osc2.frequency.value = hz * 2;
+      const g2 = ctx.createGain();
+      g2.gain.value = 0.20;
+      osc1.connect(flt);
+      osc2.connect(g2).connect(flt);
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.95);
+      osc2.stop(now + 0.95);
+      osc1.onended = () => { osc1.disconnect(); osc2.disconnect(); g2.disconnect(); flt.disconnect(); envelope.disconnect(); };
+    } catch {
+      // Audio is optional on browsers with Web Audio disabled.
+    }
+  };
+
   const playSportActionSfx = (kind: "lantern" | "campfire" | "ball_hit" | "bow_twang" | "guitar_chord" | "splash" | "whoosh") => {
     if (typeof window === "undefined") return;
     try {
@@ -1827,6 +2046,9 @@ export function createAviationAndSportsSystem(
   let lastPlayerMoveX = 0;
   let sportsActionTimer = 0;
   let sportsActionDuration = 0.55;
+  let campEatTimer = 0;
+  let campEatPose: "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "camp_eat";
+  const CAMP_EAT_DUR = 2.8;
   let pendingBallEventToast = "";
   let pendingBallRewardYuan = 0;
   let footballGoal = createFootballGoal(new THREE.Vector3(0, 0, -8.5), 0, PORTABLE_GOAL);
@@ -2211,88 +2433,10 @@ export function createAviationAndSportsSystem(
   // ---------------------------------------------------------------------------
   // 7. 🏕️ Grounded Real-World Outdoor Props (ZERO fake floor slabs, ZERO fake NPCs!)
   // ---------------------------------------------------------------------------
-  // 7a. Glamping Canvas Dome Tent + Timber Camp Furniture + Stone BBQ Campfire (HD PBR)
-  const campGroup = new THREE.Group();
+  const camp = createCampsite(physics);
+  const campGroup = camp.group;
   campGroup.visible = false;
   courtGroup.add(campGroup);
-  const canvasMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.78, side: THREE.DoubleSide });
-  const tentTrimMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.72 });
-  const tentDome = new THREE.Mesh(
-    new THREE.SphereGeometry(2.2, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.52),
-    canvasMat,
-  );
-  tentDome.scale.set(1.15, 0.94, 1.35);
-  tentDome.position.set(-3.4, 0.02, -2.6);
-  // External crossed fiberglass tent ribs & brass lantern hanging at entrance
-  const tentRibMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.45, roughness: 0.35 });
-  for (const ry of [0.35, -0.35]) {
-    const rib = new THREE.Mesh(new THREE.TorusGeometry(2.22, 0.028, 8, 28, Math.PI), tentRibMat);
-    rib.scale.set(1.15, 0.94, 1.35);
-    rib.rotation.y = ry;
-    rib.position.set(-3.4, 0.04, -2.6);
-    campGroup.add(rib);
-  }
-  const tentDoor = new THREE.Mesh(
-    new THREE.CircleGeometry(0.88, 20, 0, Math.PI),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }),
-  );
-  tentDoor.position.set(-3.4, 0.05, 0.28);
-  const tentLantern = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.08, 0.09, 0.22, 12),
-    new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xf59e0b, emissiveIntensity: 1.4, roughness: 0.2 }),
-  );
-  tentLantern.position.set(-3.4, 1.55, 0.36);
-  // Folding wooden camp table & 2 camp chairs beside the fire
-  const campWoodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.68 });
-  const campTableTop = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.05, 0.68), campWoodMat);
-  campTableTop.position.set(2.2, 0.56, -1.6);
-  const campTableLegL = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.56, 8), tentRibMat);
-  campTableLegL.position.set(1.75, 0.28, -1.6);
-  const campTableLegR = campTableLegL.clone();
-  campTableLegR.position.x = 2.65;
-  campGroup.add(tentLantern, campTableTop, campTableLegL, campTableLegR);
-  for (const cx of [-1.85, 1.85]) {
-    const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.05, 0.52), tentTrimMat);
-    chairSeat.position.set(cx, 0.42, 0.15);
-    const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.52, 0.05), tentTrimMat);
-    chairBack.position.set(cx, 0.68, 0.38);
-    chairBack.rotation.x = -0.18;
-    campGroup.add(chairSeat, chairBack);
-  }
-  // Natural stone ring + glowing charcoal ember bed + BBQ grill grate + crossed logs + flame
-  const stoneRingMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.92 });
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19, 1), stoneRingMat);
-    rock.scale.set(1.2, 0.65, 1.0);
-    rock.position.set(Math.cos(a) * 0.76, 0.10, -1.6 + Math.sin(a) * 0.76);
-    campGroup.add(rock);
-  }
-  const emberBed = new THREE.Mesh(
-    new THREE.CircleGeometry(0.62, 18),
-    new THREE.MeshStandardMaterial({ color: 0x7c2d12, emissive: 0xea580c, emissiveIntensity: 0.95, roughness: 0.85 }),
-  );
-  emberBed.rotation.x = -Math.PI / 2;
-  emberBed.position.set(0, 0.04, -1.6);
-  const grillRing = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.018, 8, 24), engineMetal);
-  grillRing.rotation.x = Math.PI / 2;
-  grillRing.position.set(0, 0.42, -1.6);
-  campGroup.add(emberBed, grillRing);
-  const logMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.92 });
-  for (let i = 0; i < 5; i++) {
-    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.88, 10), logMat);
-    log.rotation.z = Math.PI / 2.3;
-    log.rotation.y = (i / 5) * Math.PI;
-    log.position.set(0, 0.18, -1.6);
-    campGroup.add(log);
-  }
-  const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.36, 1.02, 16), new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.84 }));
-  flameOuter.position.set(0, 0.62, -1.6);
-  const flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.68, 14), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
-  flameInner.position.set(0, 0.48, -1.6);
-  const campLight = new THREE.PointLight(0xfb923c, 3.0, 20);
-  campLight.position.set(0, 1.4, -1.6);
-  campGroup.add(tentDome, tentDoor, flameOuter, flameInner, campLight);
 
   // 7b. Real Shoreline Wooden Pier + Fishing Gear (cooler box, landing net, bobber+hook, taut line & HD Koi fish)
   const fishGroup = new THREE.Group();
@@ -2312,15 +2456,142 @@ export function createAviationAndSportsSystem(
       fishGroup.add(bollard);
     }
   }
+  const fishingStool = new THREE.Group();
+  fishingStool.position.set(0.98, 0.08, 1.45);
+  const stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.18, 0.045, 24), pierWoodMat);
+  stoolSeat.position.y = 0.38;
+  fishingStool.add(stoolSeat);
+  for (const x of [-0.11, 0.11]) for (const z of [-0.11, 0.11]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.027, 0.36, 12), pierPostMat);
+    leg.position.set(x, 0.18, z);
+    fishingStool.add(leg);
+  }
+  fishGroup.add(fishingStool);
   const fishCooler = createFishingCoolerBox();
-  fishCooler.position.set(0.95, 0.08, 1.55);
+  fishCooler.position.set(0.98, 0.08, 2.10);
   fishCooler.rotation.y = -0.35;
+  const fishRodStand = createRodStand();
+  fishRodStand.position.set(0.32, 0.08, 0.06);
+  const fishKeepnet = createKeepnet();
+  fishKeepnet.group.position.set(1.32, 0.08, -0.04);
   const fishNet = createLandingNet();
-  fishNet.position.set(-0.98, 0.08, 1.45);
-  fishNet.rotation.set(0.24, 0.42, 0.16);
+  const fishNetRestPos = new THREE.Vector3(-0.98, 0.08, 1.45);
+  const fishNetRestRot = new THREE.Euler(0.24, 0.42, 0.16);
+  fishNet.position.copy(fishNetRestPos);
+  fishNet.rotation.copy(fishNetRestRot);
   const bobber = createBobberAndHook();
   bobber.position.set(0, 0.12, -3.2);
+  // Subtle 3D water aim reticle + expanding ripple ring for free cast aiming & bobber dunk ("黑漂")
+  const castAimRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.24, 0.34, 28),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72, side: THREE.DoubleSide }),
+  );
+  castAimRing.rotation.x = -Math.PI / 2;
+  castAimRing.position.set(0, 0.06, -4.8);
+  const bobberRipple = new THREE.Mesh(
+    new THREE.RingGeometry(0.14, 0.22, 24),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.0, side: THREE.DoubleSide }),
+  );
+  bobberRipple.rotation.x = -Math.PI / 2;
+  bobberRipple.position.set(0, 0.05, -3.2);
   const wildFishingLine = createFishingLine();
+  const wildRodTip = new THREE.Vector3();
+  const fishingSplash = new THREE.Vector3();
+  const rodDirection = new THREE.Vector3();
+  const rodAxis = new THREE.Vector3(0, 1, 0);
+
+  // 8-stage realistic wild fishing state machine (baiting -> aim/charge -> cast -> wait/stand -> nibble -> bite -> fight -> hand-held net -> hand-to-keepnet!)
+  type WildFishPhase = "ready" | "baiting" | "charging" | "casting" | "waiting" | "nibble" | "bite" | "fighting" | "netting" | "keepnet";
+  let wfPhase: WildFishPhase = "ready";
+  let wfPhaseT = 0;
+  let wfAimAngle = 0; // radians: -0.78..+0.78 (-45..+45 deg)
+  let wfCastPower = 0.48; // 0..1 -> 2.6m..9.2m
+  let wfCastDir = 1;
+  let wfHasBait = false;
+  let wfAutoCastAfterBait = false;
+  let wfCastStart = new THREE.Vector3(0, 1.3, 1.2);
+  let wfCastTarget = new THREE.Vector3(0, 0.05, -4.8);
+  let wfWaitDuration = 2.6;
+  let wfBiteWindow = 2.6;
+  let wfFightProgress = 0; // 0..100
+  let wfLineTension = 0; // 0..100
+  let wfFishSurging = false;
+  let wfSurgeTimer = 1.4;
+  let wfKeepnetCount = 0;
+  let wfRodOnStand = false;
+  let wfHoldAction = false;
+  let wfPrevHoldAction = false;
+  let wfAimInput = 0;
+  let wfSpecies = { name: "山溪鲈鱼", color: 0x38bdf8, yuan: 85, rare: false };
+  let wfPendingReward: { toast: string; rewardYuan?: number; rewardMood?: number } | null = null;
+  const wfFishStartPos = new THREE.Vector3();
+  const wfNetStartPos = new THREE.Vector3();
+  const wfHandLocal = new THREE.Vector3();
+  const wfNetAimTarget = new THREE.Vector3();
+  const wfNetDir = new THREE.Vector3();
+  const wfUpAxis = new THREE.Vector3(0, 1, 0);
+  const wfSetHookBaitVisible = (visible: boolean) => {
+    const baitObj = bobber.getObjectByName("hook-bait");
+    if (baitObj) baitObj.visible = visible;
+  };
+  const wfStartBaiting = (autoCast = false) => {
+    wfPhase = "baiting";
+    wfPhaseT = 0;
+    wfAutoCastAfterBait = autoCast;
+    wfRodOnStand = false;
+    castAimRing.visible = false;
+    lastEventText = "🪱 正在给鱼钩挂上鲜活虾饵...";
+  };
+  const wfWaterY = () => 0.045 - courtAnchor.y;
+  const wfPickSpecies = (rare: boolean) => {
+    const pool = rare
+      ? [
+          { name: "野生大金鲳", color: 0xf59e0b, yuan: 195, rare: true },
+          { name: "深圳湾红古鱼王", color: 0xf43f5e, yuan: 230, rare: true },
+          { name: "金鳞大锦鲤", color: 0xfb923c, yuan: 260, rare: true },
+        ]
+      : [
+          { name: "鲜活山溪鲈鱼", color: 0x38bdf8, yuan: 85, rare: false },
+          { name: "野生海鲫鱼", color: 0x94a3b8, yuan: 75, rare: false },
+          { name: "青背黑鲷", color: 0x34d399, yuan: 110, rare: false },
+        ];
+    return pool[Math.floor(Math.random() * pool.length)]!;
+  };
+  const wfLaunchCast = (power01: number) => {
+    const dist = 2.6 + THREE.MathUtils.clamp(power01, 0.05, 1) * 6.6;
+    wfCastStart.set(0.12, 1.55, 1.1);
+    wfCastTarget.set(Math.sin(wfAimAngle) * dist, wfWaterY(), -Math.cos(wfAimAngle) * dist);
+    wfPhase = "casting";
+    wfPhaseT = 0;
+    wfRodOnStand = false;
+    sportsActionDuration = 0.72;
+    sportsActionTimer = sportsActionDuration;
+    playSportActionSfx("whoosh");
+    lastEventText = `🎣 甩竿入水（${dist.toFixed(1)}m · 偏角 ${Math.round((wfAimAngle * 180) / Math.PI)}°），静候浮漂鱼讯...`;
+  };
+  const wfResetToReady = () => {
+    wfPhase = "ready";
+    wfPhaseT = 0;
+    wfFightProgress = 0;
+    wfLineTension = 0;
+    wfFishSurging = false;
+    wfRodOnStand = false;
+    wildFish.visible = false;
+    bobber.visible = false;
+    castAimRing.visible = true;
+    bobberRipple.visible = false;
+    fishNet.position.copy(fishNetRestPos);
+    fishNet.rotation.copy(fishNetRestRot);
+  };
+  let scubaYaw = 0;
+  const scubaOffset = new THREE.Vector2();
+  const scubaVelocity = new THREE.Vector3();
+  const scubaSeabedY = -6;
+  let scubaDepth = -2.1;
+  let scubaGrounded = false;
+  let scubaLandingRequested = false;
+  let scubaRoll = 0;
+  const reefSwimCenter = new THREE.Vector2();
   const wildFishRig = createRealisticFish(0xf59e0b, 0xfde047, 1.35);
   const wildFish = wildFishRig.group;
   wildFish.visible = false;
@@ -2333,7 +2604,7 @@ export function createAviationAndSportsSystem(
     sf.rig.group.position.set(0, -0.15, -3.2);
     fishGroup.add(sf.rig.group);
   }
-  fishGroup.add(fishCooler, fishNet, bobber, wildFishingLine.line, wildFish);
+  fishGroup.add(fishCooler, fishRodStand, fishKeepnet.group, fishNet, bobber, castAimRing, bobberRipple, wildFishingLine.line, wildFish);
 
   // 7c. Real Wutong Mountain Carved Granite Trail Steps + Timber Trailhead Arch
   const hikeGroup = new THREE.Group();
@@ -2411,13 +2682,277 @@ export function createAviationAndSportsSystem(
     huntGroup.add(pg);
     preyTargets.push(pg);
   }
-  const arrowMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.012, 0.012, 0.95, 8),
-    new THREE.MeshBasicMaterial({ color: 0xfef08a }),
-  );
-  arrowMesh.rotation.x = Math.PI / 2;
+  const create3DArrow = () => {
+    const g = new THREE.Group();
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, 0.80, 8),
+      new THREE.MeshStandardMaterial({ color: 0xd6b57c, roughness: 0.52 }),
+    );
+    shaft.rotation.x = Math.PI / 2;
+    const head = new THREE.Mesh(
+      new THREE.ConeGeometry(0.022, 0.095, 4),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.22 }),
+    );
+    head.rotation.x = Math.PI / 2;
+    head.position.z = 0.445;
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.011, 0.010, 0.024, 8),
+      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 }),
+    );
+    collar.rotation.x = Math.PI / 2;
+    collar.position.z = 0.39;
+    const redFletch = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65, side: THREE.DoubleSide });
+    const whiteFletch = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65, side: THREE.DoubleSide });
+    for (let f = 0; f < 3; f++) {
+      const vane = new THREE.Mesh(new THREE.BoxGeometry(0.002, 0.036, 0.115), f === 0 ? whiteFletch : redFletch);
+      const a = (f * Math.PI * 2) / 3;
+      vane.position.set(Math.sin(a) * 0.018, Math.cos(a) * 0.018, -0.32);
+      vane.rotation.z = -a;
+      g.add(vane);
+    }
+    g.add(shaft, head, collar);
+    return g;
+  };
+  const arrowMesh = create3DArrow();
   arrowMesh.visible = false;
   huntGroup.add(arrowMesh);
+
+  // Pool of 14 physical 3D arrows (flying + stuck in bullseye targets, boars, snakes, or mountain slope!)
+  interface HuntArrow {
+    mesh: THREE.Group;
+    state: "idle" | "flying" | "stuck";
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+    power: number;
+    life: number;
+    stuckTarget: THREE.Object3D | null;
+  }
+  const huntArrows: HuntArrow[] = Array.from({ length: 14 }, () => {
+    const mesh = create3DArrow();
+    mesh.visible = false;
+    huntGroup.add(mesh);
+    return {
+      mesh,
+      state: "idle",
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      power: 0.7,
+      life: 0,
+      stuckTarget: null,
+    };
+  });
+  let huntArrowCursor = 0;
+
+  // Live 3D parabolic aiming arc + glowing impact reticle for archery aiming & charging
+  const HUNT_ARC_PTS = 20;
+  const huntAimPositions = new Float32Array(HUNT_ARC_PTS * 3);
+  const huntAimGeo = new THREE.BufferGeometry();
+  huntAimGeo.setAttribute("position", new THREE.BufferAttribute(huntAimPositions, 3));
+  const huntAimMat = new THREE.LineBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.78 });
+  const huntAimLine = new THREE.Line(huntAimGeo, huntAimMat);
+  huntAimLine.visible = false;
+  huntAimLine.frustumCulled = false;
+  huntGroup.add(huntAimLine);
+
+  const huntAimReticle = new THREE.Mesh(
+    new THREE.RingGeometry(0.16, 0.25, 24),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.88 }),
+  );
+  huntAimReticle.visible = false;
+  huntGroup.add(huntAimReticle);
+
+  // Roaming, huntable Wutong Mountain wildlife: 3x Wild Boars (野猪), 3x Mountain Snakes (毒蛇), 2x Deer (梅花鹿)
+  interface HuntAnimal {
+    kind: "boar" | "snake" | "deer";
+    name: string;
+    group: THREE.Group;
+    fallbackMesh: THREE.Group;
+    eagleRing: THREE.Mesh;
+    centerX: number;
+    centerZ: number;
+    patrolR: number;
+    speed: number;
+    phase: number;
+    hitRadius: number;
+    hitCenterY: number;
+    maxHp: number;
+    hp: number;
+    rewardYuan: number;
+    deadTimer: number;
+    fleeTimer: number;
+    fleeDirX: number;
+    fleeDirZ: number;
+  }
+  const huntAnimals: HuntAnimal[] = [];
+  const makeBoarFallback = () => {
+    const g = new THREE.Group();
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x3b2f28, roughness: 0.88 });
+    const snoutMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.78 });
+    const tuskMat = new THREE.MeshStandardMaterial({ color: 0xf8f5e6, roughness: 0.35 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 10), darkMat);
+    body.scale.set(0.85, 0.82, 1.38);
+    body.position.set(0, 0.56, 0);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.44, 10), snoutMat);
+    head.rotation.x = Math.PI / 2;
+    head.position.set(0, 0.54, 0.66);
+    for (const side of [-1, 1]) {
+      const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.16, 6), tuskMat);
+      tusk.position.set(side * 0.11, 0.54, 0.76);
+      tusk.rotation.set(0.55, 0, side * -0.45);
+      g.add(tusk);
+      for (const lz of [-0.30, 0.32]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.42, 8), darkMat);
+        leg.position.set(side * 0.19, 0.21, lz);
+        g.add(leg);
+      }
+    }
+    g.add(body, head);
+    return g;
+  };
+  const makeSnakeFallback = () => {
+    const g = new THREE.Group();
+    const snakeMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.42, metalness: 0.08 });
+    const pts = Array.from({ length: 12 }, (_, k) => new THREE.Vector3(Math.sin(k * 0.9) * 0.24, 0.07, -0.75 + k * 0.14));
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 22, 0.055, 8, false), snakeMat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.35 }));
+    head.scale.set(0.95, 0.65, 1.35);
+    head.position.set(Math.sin(11 * 0.9) * 0.24, 0.11, 0.84);
+    g.add(tube, head);
+    return g;
+  };
+  const makeDeerFallback = () => {
+    const g = new THREE.Group();
+    const fur = new THREE.MeshStandardMaterial({ color: 0x9a643b, roughness: 0.85 });
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.72, 6, 12), fur);
+    body.rotation.x = Math.PI / 2;
+    body.position.set(0, 0.92, 0);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.55, 8), fur);
+    neck.position.set(0, 1.24, 0.42);
+    neck.rotation.x = 0.35;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), fur);
+    head.scale.set(0.8, 0.85, 1.35);
+    head.position.set(0, 1.48, 0.56);
+    g.add(body, neck, head);
+    return g;
+  };
+
+  const animalConfigs: Array<{
+    kind: "boar" | "snake" | "deer";
+    name: string;
+    cx: number;
+    cz: number;
+    r: number;
+    spd: number;
+    hitR: number;
+    hitY: number;
+    hp: number;
+    yuan: number;
+  }> = [
+    { kind: "boar", name: "梧桐山野猪", cx: -4.2, cz: -10.5, r: 3.2, spd: 0.55, hitR: 0.88, hitY: 0.58, hp: 2, yuan: 120 },
+    { kind: "boar", name: "黑毛大野猪", cx: 4.5, cz: -13.8, r: 3.6, spd: 0.48, hitR: 0.92, hitY: 0.62, hp: 2, yuan: 130 },
+    { kind: "boar", name: "山坡小野猪", cx: 0.4, cz: -16.5, r: 2.8, spd: 0.62, hitR: 0.82, hitY: 0.52, hp: 1, yuan: 100 },
+    { kind: "snake", name: "竹叶青毒蛇", cx: -2.4, cz: -7.2, r: 2.2, spd: 0.75, hitR: 0.68, hitY: 0.18, hp: 1, yuan: 85 },
+    { kind: "snake", name: "梧桐山眼镜蛇", cx: 3.1, cz: -8.6, r: 2.5, spd: 0.68, hitR: 0.68, hitY: 0.18, hp: 1, yuan: 90 },
+    { kind: "snake", name: "草丛山蛇", cx: -0.6, cz: -11.4, r: 2.4, spd: 0.72, hitR: 0.68, hitY: 0.18, hp: 1, yuan: 85 },
+    { kind: "deer", name: "山林梅花鹿", cx: -6.2, cz: -15.2, r: 3.4, spd: 0.42, hitR: 0.92, hitY: 0.95, hp: 2, yuan: 110 },
+    { kind: "deer", name: "仙湖雄鹿", cx: 6.4, cz: -17.0, r: 3.8, spd: 0.38, hitR: 0.95, hitY: 1.05, hp: 2, yuan: 120 },
+  ];
+  for (let i = 0; i < animalConfigs.length; i++) {
+    const cfg = animalConfigs[i]!;
+    const ag = new THREE.Group();
+    ag.position.set(cfg.cx, 0, cfg.cz);
+    const fallback = cfg.kind === "boar" ? makeBoarFallback() : cfg.kind === "snake" ? makeSnakeFallback() : makeDeerFallback();
+    ag.add(fallback);
+    const eRing = new THREE.Mesh(
+      new THREE.RingGeometry(cfg.hitR * 0.72, cfg.hitR * 0.88, 20),
+      new THREE.MeshBasicMaterial({ color: cfg.kind === "boar" ? 0xf97316 : cfg.kind === "snake" ? 0x22c55e : 0xfacc15, side: THREE.DoubleSide }),
+    );
+    eRing.rotation.x = -Math.PI / 2;
+    eRing.position.y = 0.08;
+    eRing.visible = false;
+    ag.add(eRing);
+    huntGroup.add(ag);
+    huntAnimals.push({
+      kind: cfg.kind,
+      name: cfg.name,
+      group: ag,
+      fallbackMesh: fallback,
+      eagleRing: eRing,
+      centerX: cfg.cx,
+      centerZ: cfg.cz,
+      patrolR: cfg.r,
+      speed: cfg.spd,
+      phase: i * 1.37,
+      hitRadius: cfg.hitR,
+      hitCenterY: cfg.hitY,
+      maxHp: cfg.hp,
+      hp: cfg.hp,
+      rewardYuan: cfg.yuan,
+      deadTimer: 0,
+      fleeTimer: 0,
+      fleeDirX: 0,
+      fleeDirZ: -1,
+    });
+  }
+
+  // Hunting aiming & charging state
+  let huntCharging = false;
+  let huntWasHolding = false;
+  let huntHoldDraw = false;
+  let huntAimPitchDir = 0;
+  let huntCharge = 0; // 0..1
+  let huntAimPitch = 0.09; // radians (~5 deg slight upward arc)
+  let huntBoarsHit = 0;
+  let huntSnakesHit = 0;
+  let huntTargetsHit = 0;
+  let huntLockedName = "";
+  let huntPendingReward: { toast: string; rewardYuan: number; rewardMood: number } | null = null;
+  const _huntStart = new THREE.Vector3();
+  const _huntVel = new THREE.Vector3();
+  const _huntNext = new THREE.Vector3();
+
+  const huntSlopeY = (localX: number, localZ: number) =>
+    groundHeightAt(courtAnchor.x + localX, courtAnchor.z + localZ) - courtAnchor.y;
+
+  const huntFireArrow = (power: number, actorObj: THREE.Object3D | null | undefined, fallbackPos: { x: number; z: number }) => {
+    const p = THREE.MathUtils.clamp(power, 0.25, 1.0);
+    const yaw = actorObj ? actorObj.rotation.y : lastPlayerYaw;
+    const lHand = actorObj ? mixamoBone(actorObj, "LeftHand") : undefined;
+    if (lHand) {
+      lHand.getWorldPosition(_huntStart);
+      huntGroup.worldToLocal(_huntStart);
+    } else {
+      const lx = fallbackPos.x - courtAnchor.x;
+      const lz = fallbackPos.z - courtAnchor.z;
+      _huntStart.set(lx, huntSlopeY(lx, lz) + 1.42, lz);
+    }
+    const speed = 18 + p * 24;
+    const cosP = Math.cos(huntAimPitch);
+    const sinP = Math.sin(huntAimPitch);
+    const dirX = Math.sin(yaw) * cosP;
+    const dirY = sinP;
+    const dirZ = Math.cos(yaw) * cosP;
+
+    const slot = huntArrows[huntArrowCursor % huntArrows.length]!;
+    huntArrowCursor++;
+    if (slot.mesh.parent !== huntGroup) huntGroup.add(slot.mesh);
+    slot.state = "flying";
+    slot.power = p;
+    slot.life = 0;
+    slot.stuckTarget = null;
+    slot.pos.copy(_huntStart).addScaledVector(_huntNext.set(dirX, dirY, dirZ), 0.35);
+    slot.vel.set(dirX * speed, dirY * speed, dirZ * speed);
+    slot.mesh.visible = true;
+    slot.mesh.position.copy(slot.pos);
+    slot.mesh.lookAt(
+      courtAnchor.x + slot.pos.x + dirX,
+      courtAnchor.y + slot.pos.y + dirY,
+      courtAnchor.z + slot.pos.z + dirZ,
+    );
+    sportsActionDuration = 0.56;
+    sportsActionTimer = sportsActionDuration * 0.56;
+    playSportActionSfx("bow_twang");
+  };
 
   // ---------------------------------------------------------------------------
   // 8. 🎈 Hot Air Balloon, 🪂 Paraglider, 🛶 Kayak, 🚴 Road Bike, 🎸 Concert, 🤿 Scuba
@@ -3070,23 +3605,178 @@ export function createAviationAndSportsSystem(
   }
   concertGroup.add(stageDeck, topTruss, backTruss, stageArch);
 
+  // ---- Full 4-Piece Live Band Stage Rig (Drum Kit, Electric Bass + Amp, 88-Key Synth, Vocal Mic & Monitors) ----
+  const stageY = 0.45;
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.18 });
+  const brassMat = new THREE.MeshPhysicalMaterial({ color: 0xf59e0b, metalness: 0.85, roughness: 0.22, clearcoat: 0.5 });
+  const drumShellMat = new THREE.MeshPhysicalMaterial({ color: 0xb91c1c, roughness: 0.22, metalness: 0.18, clearcoat: 0.9 });
+  const drumHeadMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72 });
+  const ampBlackMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.78 });
+  const ampGrillMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.92, metalness: 0.15 });
+
+  // 1) 🥁 Full 3D Drum Kit (rear-center stage)
+  const drumKitGroup = new THREE.Group();
+  drumKitGroup.position.set(0, stageY, -4.75);
+  const kickDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.46, 24), drumShellMat);
+  kickDrum.rotation.x = Math.PI / 2;
+  kickDrum.position.set(0, 0.38, 0);
+  const kickFrontHead = new THREE.Mesh(new THREE.CircleGeometry(0.34, 24), drumHeadMat);
+  kickFrontHead.position.set(0, 0.38, 0.235);
+  const kickRim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.018, 8, 24), chromeMat);
+  kickRim.position.set(0, 0.38, 0.23);
+  for (const [tx, ty, tr] of [[-0.20, 0.86, 0.15], [0.20, 0.84, 0.165]] as const) {
+    const tom = new THREE.Mesh(new THREE.CylinderGeometry(tr, tr, 0.20, 18), drumShellMat);
+    tom.position.set(tx, ty, -0.02);
+    tom.rotation.x = 0.24;
+    const tHead = new THREE.Mesh(new THREE.CircleGeometry(tr * 0.94, 18), drumHeadMat);
+    tHead.rotation.x = -Math.PI / 2 + 0.24;
+    tHead.position.set(tx, ty + 0.10, 0.0);
+    drumKitGroup.add(tom, tHead);
+  }
+  const snare = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.14, 18), chromeMat);
+  snare.position.set(-0.46, 0.68, -0.22);
+  const snareHead = new THREE.Mesh(new THREE.CircleGeometry(0.17, 18), drumHeadMat);
+  snareHead.rotation.x = -Math.PI / 2;
+  snareHead.position.set(-0.46, 0.755, -0.22);
+  const snareStand = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.62, 8), chromeMat);
+  snareStand.position.set(-0.46, 0.31, -0.22);
+  const floorTom = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.42, 20), drumShellMat);
+  floorTom.position.set(0.54, 0.44, -0.18);
+  const floorTomHead = new THREE.Mesh(new THREE.CircleGeometry(0.23, 20), drumHeadMat);
+  floorTomHead.rotation.x = -Math.PI / 2;
+  floorTomHead.position.set(0.54, 0.655, -0.18);
+  const concertCymbals: THREE.Mesh[] = [];
+  for (const [cx, cy, cz, cr, tilt] of [
+    [-0.68, 0.96, -0.14, 0.19, 0.04],
+    [-0.52, 1.32, 0.16, 0.24, 0.22],
+    [0.64, 1.24, 0.12, 0.27, -0.18],
+  ] as const) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.015, cy, 8), chromeMat);
+    pole.position.set(cx, cy * 0.5, cz);
+    const cym = new THREE.Mesh(new THREE.ConeGeometry(cr, 0.032, 22), brassMat);
+    cym.position.set(cx, cy, cz);
+    cym.rotation.z = tilt;
+    drumKitGroup.add(pole, cym);
+    concertCymbals.push(cym);
+  }
+  const throneSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.07, 16), ampBlackMat);
+  throneSeat.position.set(0, 0.52, -0.78);
+  const thronePost = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.50, 8), chromeMat);
+  thronePost.position.set(0, 0.25, -0.78);
+  drumKitGroup.add(kickDrum, kickFrontHead, kickRim, snare, snareHead, snareStand, floorTom, floorTomHead, throneSeat, thronePost);
+  concertGroup.add(drumKitGroup);
+
+  // 2) 🎸 Bass Amp Stack & Electric Bass Rig (stage left)
+  const bassRigGroup = new THREE.Group();
+  bassRigGroup.position.set(-2.65, stageY, -3.55);
+  bassRigGroup.rotation.y = 0.28;
+  const bassCab = new THREE.Mesh(new THREE.BoxGeometry(0.86, 1.08, 0.46), ampBlackMat);
+  bassCab.position.set(-0.35, 0.54, -0.42);
+  const bassGrill = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.94, 0.03), ampGrillMat);
+  bassGrill.position.set(-0.35, 0.54, -0.18);
+  const bassHead = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.26, 0.36), ampBlackMat);
+  bassHead.position.set(-0.35, 1.21, -0.42);
+  const bassLed = new THREE.Mesh(
+    new THREE.SphereGeometry(0.018, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b }),
+  );
+  bassLed.position.set(-0.08, 1.21, -0.23);
+  bassRigGroup.add(bassCab, bassGrill, bassHead, bassLed);
+  concertGroup.add(bassRigGroup);
+
+  // 3) 🎹 88-Key Digital Stage Keyboard / Synth on X-Stand (stage right)
+  const keysRigGroup = new THREE.Group();
+  keysRigGroup.position.set(2.55, stageY, -3.45);
+  keysRigGroup.rotation.y = -0.32;
+  const keyBody = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.11, 0.38), ampBlackMat);
+  keyBody.position.set(0, 0.88, 0);
+  const whiteKeys = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.03, 0.16), drumHeadMat);
+  whiteKeys.position.set(0, 0.945, 0.08);
+  const blackKeys = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.035, 0.085), ampBlackMat);
+  blackKeys.position.set(0, 0.955, 0.02);
+  const oled = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.18, 0.055),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+  );
+  oled.rotation.x = -Math.PI / 2;
+  oled.position.set(0, 0.942, -0.10);
+  for (const side of [-1, 1]) {
+    const legA = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.05, 8), chromeMat);
+    legA.position.set(side * 0.44, 0.44, 0);
+    legA.rotation.x = 0.48;
+    const legB = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.05, 8), chromeMat);
+    legB.position.set(side * 0.44, 0.44, 0);
+    legB.rotation.x = -0.48;
+    keysRigGroup.add(legA, legB);
+  }
+  keysRigGroup.add(keyBody, whiteKeys, blackKeys, oled);
+  concertGroup.add(keysRigGroup);
+
+  // 4) 🎤 Chrome Vocal Mic Stand + Twin Angled Stage Floor Monitors (front-center)
+  const micStand = new THREE.Group();
+  micStand.position.set(0.32, stageY, -1.75);
+  const micBase = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.03, 18), ampBlackMat);
+  micBase.position.y = 0.015;
+  const micPole = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.013, 1.48, 10), chromeMat);
+  micPole.position.y = 0.74;
+  const micBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.44, 8), chromeMat);
+  micBoom.position.set(-0.14, 1.50, 0.08);
+  micBoom.rotation.z = 1.18;
+  const micHead = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), chromeMat);
+  micHead.position.set(-0.32, 1.56, 0.12);
+  micStand.add(micBase, micPole, micBoom, micHead);
+  concertGroup.add(micStand);
+  for (const mx of [-0.95, 0.95]) {
+    const wedge = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.28, 0.38), ampBlackMat);
+    wedge.position.set(mx, stageY + 0.13, -1.55);
+    wedge.rotation.x = -0.42;
+    concertGroup.add(wedge);
+  }
+  const concertBandmates: Array<{ role: ConcertBandRole; group: THREE.Group; baseY: number }> = [];
+  const CONCERT_ROLE_SPOTS: Record<ConcertBandRole, { x: number; y: number; z: number; yaw: number }> = {
+    vocal_guitar: { x: 0, y: stageY, z: -2.15, yaw: 0 },
+    drums: { x: 0, y: stageY - 0.14, z: -5.52, yaw: 0 },
+    bass: { x: -2.35, y: stageY, z: -3.20, yaw: 0.30 },
+    keys: { x: 2.55, y: stageY, z: -3.98, yaw: -0.30 },
+  };
+
   // 8f. 🤿 Dapeng Coral Reef Scuba Diving (Articulated Sea Turtle + Branching Corals + Swaying Kelp + Caustics)
   const scubaGroup = new THREE.Group();
   scubaGroup.visible = false;
   courtGroup.add(scubaGroup);
+  const seabed = new THREE.Mesh(new THREE.PlaneGeometry(32, 32, 24, 24),
+    new THREE.MeshStandardMaterial({ color: 0x737756, roughness: 0.96 }));
+  seabed.rotation.x = -Math.PI / 2;
+  scubaGroup.add(seabed);
   const seaTurtle = new THREE.Group();
   const turtleShell = new THREE.Mesh(
     new THREE.SphereGeometry(0.76, 24, 16),
-    new THREE.MeshPhysicalMaterial({ color: 0x15803d, roughness: 0.28, clearcoat: 0.65 }),
+    new THREE.MeshPhysicalMaterial({ color: 0x565636, roughness: 0.65, clearcoat: 0.13 }),
   );
   turtleShell.scale.set(1.08, 0.38, 1.32);
-  const turtleRim = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.06, 10, 28), new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.45 }));
+  const turtleRim = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.06, 10, 28), new THREE.MeshStandardMaterial({ color: 0x85704c, roughness: 0.53 }));
   turtleRim.rotation.x = Math.PI / 2;
   turtleRim.scale.set(1.06, 1.28, 1);
-  const turtleSkinMat = new THREE.MeshPhysicalMaterial({ color: 0x4ade80, roughness: 0.42, clearcoat: 0.35 });
+  const turtleSkinMat = new THREE.MeshPhysicalMaterial({ color: 0x7c8561, roughness: 0.66, clearcoat: 0.13 });
   const turtleHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), turtleSkinMat);
   turtleHead.scale.set(0.85, 0.72, 1.15);
   turtleHead.position.set(0, -0.02, 1.14);
+  const turtleEye = new THREE.MeshStandardMaterial({ color: 0x14160e, roughness: 0.2 });
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.039, 12, 8), turtleEye);
+    eye.position.set(side * 0.16, 0.055, 1.25);
+    seaTurtle.add(eye);
+  }
+  const scuteMat = new THREE.MeshStandardMaterial({ color: 0x88744d, roughness: 0.68 });
+  for (let i = 0; i < 5; i++) {
+    const points = Array.from({ length: 15 }, (_, j) => {
+      const a = i * Math.PI * 2 / 5 + 0.3;
+      const t = j * Math.PI / 30;
+      return new THREE.Vector3(Math.cos(a) * Math.sin(t) * 0.826, Math.cos(t) * 0.292, Math.sin(a) * Math.sin(t) * 1.009);
+    });
+    const seam = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 18, 0.009, 6), scuteMat);
+    seaTurtle.add(seam);
+  }
   const turtleFrontFlippers: THREE.Mesh[] = [];
   for (const side of [-1, 1] as const) {
     const frontFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 10), turtleSkinMat);
@@ -3102,7 +3792,13 @@ export function createAviationAndSportsSystem(
   }
   seaTurtle.add(turtleShell, turtleRim, turtleHead);
   seaTurtle.position.set(0, 1.8, -3.5);
+  seaTurtle.scale.setScalar(0.58);
   scubaGroup.add(seaTurtle);
+  const reefFish = Array.from({ length: 9 }, (_, i) => {
+    const rig = createRealisticFish(i % 3 === 0 ? 0xc99c47 : i % 3 === 1 ? 0x89abc0 : 0x537787, 0x6f8c8b, 0.40 + (i % 4) * 0.08);
+    scubaGroup.add(rig.group);
+    return rig;
+  });
   // Vibrant branching coral reef clusters & swaying kelp fronds on seabed
   const coralColors = [0xf43f5e, 0xf97316, 0xa855f7, 0x06b6d4, 0xec4899, 0xfacc15];
   for (let c = 0; c < 6; c++) {
@@ -3191,49 +3887,161 @@ export function createAviationAndSportsSystem(
         { x: 2.9, y: 0, z: -3.0, h: 1.05, ry: 1.7 },
       ]);
     } else if (kind === "hunting") {
-      placeGlb("./models/world/animals/Deer.glb", huntGroup, [
-        { x: -4.8, y: 0, z: -9.5, h: 1.55, ry: 0.65, animate: true },
-      ]);
-      placeGlb("./models/world/animals/Stag.glb", huntGroup, [
-        { x: 4.9, y: 0, z: -11.5, h: 1.85, ry: -0.8, animate: true },
-      ]);
-      placeGlb("./models/world/vegetation/gba-banyan.glb", huntGroup, [
-        { x: -7.5, y: 0, z: -8.5, h: 7.2, ry: 0.5 },
-        { x: 7.8, y: 0, z: -9.8, h: 6.8, ry: 2.2 },
-      ]);
+      // Load real rigged 3D animals (Wild Boars from Pig.glb with dark bristle coat + tusks, Snakes from Snake.glb, Deer/Stag)
+      // and attach them directly onto the roaming, huntable `huntAnimals` entities!
+      const attachAnimalGlb = (
+        url: string,
+        targets: HuntAnimal[],
+        targetHeight: number,
+        tintHex?: number,
+        addTusks = false,
+      ) => {
+        void loader.loadAsync(url).then((gltf) => {
+          if (disposed) return;
+          const box = new THREE.Box3().setFromObject(gltf.scene);
+          const srcH = Math.max(0.05, box.max.y - box.min.y);
+          const sc = targetHeight / srcH;
+          for (const animal of targets) {
+            const clone = cloneSkinned(gltf.scene) as THREE.Group;
+            clone.scale.setScalar(sc);
+            clone.position.set(0, -box.min.y * sc, 0);
+            clone.traverse((n) => {
+              if (n instanceof THREE.Mesh) {
+                n.castShadow = false;
+                n.receiveShadow = true;
+                if (tintHex !== undefined) {
+                  const mats = Array.isArray(n.material) ? n.material : [n.material];
+                  const tinted = mats.map((m) => {
+                    const cm = (m as THREE.MeshStandardMaterial).clone();
+                    if (cm.color) cm.color.lerp(new THREE.Color(tintHex), 0.72);
+                    return cm;
+                  });
+                  n.material = Array.isArray(n.material) ? tinted : tinted[0]!;
+                }
+              }
+            });
+            if (addTusks) {
+              const tuskMat = new THREE.MeshStandardMaterial({ color: 0xf8f5e6, roughness: 0.35 });
+              for (const side of [-1, 1]) {
+                const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.16, 6), tuskMat);
+                tusk.position.set(side * 0.12, targetHeight * 0.56, targetHeight * 0.78);
+                tusk.rotation.set(0.5, 0, side * -0.45);
+                clone.add(tusk);
+              }
+            }
+            animal.fallbackMesh.visible = false;
+            animal.group.add(clone);
+            if (gltf.animations && gltf.animations.length > 0) {
+              const mx = new THREE.AnimationMixer(clone);
+              const walkClip = gltf.animations.find((c) => /walk|run|trot|slither/i.test(c.name)) ?? gltf.animations[0]!;
+              mx.clipAction(walkClip).play();
+              outdoorMixers.push(mx);
+            }
+          }
+        }).catch(() => {});
+      };
+      attachAnimalGlb("./models/world/animals/Pig.glb", huntAnimals.filter((a) => a.kind === "boar"), 0.92, 0x2e231c, true);
+      attachAnimalGlb("./models/world/animals/Snake.glb", huntAnimals.filter((a) => a.kind === "snake"), 0.38, 0x15803d, false);
+      attachAnimalGlb("./models/world/animals/Deer.glb", huntAnimals.filter((a) => a.kind === "deer").slice(0, 1), 1.55);
+      attachAnimalGlb("./models/world/animals/Stag.glb", huntAnimals.filter((a) => a.kind === "deer").slice(1, 2), 1.85);
     } else if (kind === "beach_concert") {
-      // Load 4 real cheering remy.glb festival fans facing the stage
+      // Load clean modern casual remy.glb (AGENTS.md street/NPC PBR standard: 20k verts, 15 PBR materials)
+      // with distinct natural modern Bay Area band member styling (black/dark-brown/chestnut hair, distinct casual outfits,
+      // natural builds, zero goofy sphere helmets, zero sci-fi robots, zero Victorian steampunk avatars!).
       void Promise.all([
         loader.loadAsync("./models/characters/remy.glb"),
         loader.loadAsync("./models/characters/anims/Cheering.glb").catch(() => null),
         loader.loadAsync("./models/characters/anims/Clapping.glb").catch(() => null),
-      ]).then(([gltf, cheerGltf, clapGltf]) => {
+      ]).then(([remyGltf, cheerGltf, clapGltf]) => {
         if (disposed) return;
+        const gltf = remyGltf;
         const box = new THREE.Box3().setFromObject(gltf.scene);
         const sc = 1.74 / Math.max(0.5, box.max.y - box.min.y);
-        const clips = [cheerGltf?.animations?.[0], clapGltf?.animations?.[0]].filter(Boolean) as THREE.AnimationClip[];
+        // Strip root Hips.position tracks from Mixamo Cheering/Clapping clips so NPCs NEVER sink into the stage floor!
+        const stripHipsPos = (clip: THREE.AnimationClip | undefined): THREE.AnimationClip | null => {
+          if (!clip) return null;
+          const c = clip.clone();
+          c.tracks = c.tracks.filter((tr) => !/Hips\.position$/i.test(tr.name));
+          return c;
+        };
+        const clips = [stripHipsPos(cheerGltf?.animations?.[0]), stripHipsPos(clapGltf?.animations?.[0])].filter(Boolean) as THREE.AnimationClip[];
+        const styleNpc = (
+          rootObj: THREE.Group,
+          look: { top: number; bottom: number; hair: number; skinTint: number; heightScale: number; widthScale?: number; accessory?: "shades" | "glasses" | "headphones" },
+        ) => {
+          rootObj.scale.set(
+            rootObj.scale.x * (look.widthScale ?? 1) * look.heightScale,
+            rootObj.scale.y * look.heightScale,
+            rootObj.scale.z * (look.widthScale ?? 1) * look.heightScale,
+          );
+          rootObj.traverse((n) => {
+            if (!(n instanceof THREE.Mesh)) return;
+            n.castShadow = false;
+            n.frustumCulled = false;
+            const mats = Array.isArray(n.material) ? n.material : [n.material];
+            const meshL = (n.name || "").toLowerCase();
+            const cloned = mats.map((m) => {
+              const c = m.clone() as THREE.MeshStandardMaterial;
+              const matL = (c.name || "").toLowerCase();
+              if (matL.includes("top") || meshL.includes("top") || meshL.includes("shirt")) c.color?.setHex(look.top);
+              else if (matL.includes("bottom") || meshL.includes("bottom") || meshL.includes("pant")) c.color?.setHex(look.bottom);
+              else if (matL.includes("hair") || meshL.includes("hair")) c.color?.setHex(look.hair);
+              else if (matL.includes("body") || matL.includes("skin") || meshL.includes("body")) c.color?.multiply(new THREE.Color(look.skinTint));
+              return c;
+            });
+            n.material = Array.isArray(n.material) ? cloned : cloned[0]!;
+          });
+          // Clean subtle modern accessories (no helmet/beanie sphere!)
+          const headBone = mixamoBone(rootObj, "Head");
+          if (headBone && look.accessory) {
+            const acc = new THREE.Group();
+            const invS = 1 / Math.max(0.001, sc * look.heightScale);
+            acc.scale.setScalar(invS);
+            if (look.accessory === "shades" || look.accessory === "glasses") {
+              const lensMat = new THREE.MeshStandardMaterial({
+                color: look.accessory === "shades" ? 0x0f172a : 0x38bdf8,
+                metalness: 0.75,
+                roughness: 0.15,
+                transparent: look.accessory === "glasses",
+                opacity: look.accessory === "glasses" ? 0.35 : 1,
+              });
+              for (const lx of [-0.035, 0.035]) {
+                const lens = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.025, 0.010), lensMat);
+                lens.position.set(lx, 0.095, 0.106);
+                acc.add(lens);
+              }
+              const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.006, 0.008), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+              bridge.position.set(0, 0.097, 0.106);
+              acc.add(bridge);
+            } else if (look.accessory === "headphones") {
+              const hpMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.45 });
+              const band = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.010, 8, 20, Math.PI), hpMat);
+              band.position.set(0, 0.122, 0.01);
+              acc.add(band);
+              for (const sx of [-0.095, 0.095]) {
+                const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.024, 14), hpMat);
+                cup.rotation.z = Math.PI / 2;
+                cup.position.set(sx, 0.098, 0.01);
+                acc.add(cup);
+              }
+            }
+            headBone.add(acc);
+          }
+        };
+
         const fanSpots = [
-          { x: -3.2, z: 2.4, col: 0xec4899 },
-          { x: -1.6, z: 3.6, col: 0x38bdf8 },
-          { x: 1.8, z: 3.4, col: 0xfacc15 },
-          { x: 3.4, z: 2.2, col: 0xa855f7 },
+          { x: -3.2, z: 2.4, top: 0xec4899, bottom: 0x1e293b, hair: 0x1c1410, skinTint: 0xfff0e5, heightScale: 0.95, widthScale: 0.96 },
+          { x: -1.6, z: 3.6, top: 0x38bdf8, bottom: 0x334155, hair: 0x2c1b12, skinTint: 0xf7dfc9, heightScale: 1.03, widthScale: 1.02, accessory: "glasses" as const },
+          { x: 1.8, z: 3.4, top: 0xfacc15, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xedd0b8, heightScale: 0.98, widthScale: 0.98, accessory: "shades" as const },
+          { x: 3.4, z: 2.2, top: 0xa855f7, bottom: 0x1e3a5f, hair: 0x3b2314, skinTint: 0xffe8d6, heightScale: 1.01, widthScale: 1.0 },
         ];
         for (let i = 0; i < fanSpots.length; i++) {
           const fs = fanSpots[i]!;
           const fan = cloneSkinned(gltf.scene) as THREE.Group;
           fan.scale.setScalar(sc);
-          fan.position.set(fs.x, -box.min.y * sc, fs.z);
+          fan.position.set(fs.x, Math.max(0, -box.min.y * sc), fs.z);
           fan.rotation.y = Math.PI + (fs.x > 0 ? -0.25 : 0.25);
-          fan.traverse((n) => {
-            if (!(n instanceof THREE.Mesh)) return;
-            n.castShadow = false;
-            const mats = Array.isArray(n.material) ? n.material : [n.material];
-            n.material = mats.map((m) => {
-              const c = m.clone() as THREE.MeshStandardMaterial;
-              if ((c.name || n.name || "").toLowerCase().includes("top")) c.color?.setHex(fs.col);
-              return c;
-            });
-          });
+          styleNpc(fan, fs);
           concertGroup.add(fan);
           if (clips.length > 0) {
             const mx = new THREE.AnimationMixer(fan);
@@ -3243,13 +4051,74 @@ export function createAviationAndSportsSystem(
             outdoorMixers.push(mx);
           }
         }
+        // Spawn 4 modern Bay Area bandmates standing FLUSH on top of stageDeck (y = stageY) —
+        // clean natural Asian band looks, zero helmets, zero robots, zero Victorian avatars!
+        const bandDefs: Array<{
+          role: ConcertBandRole;
+          x: number;
+          y: number;
+          z: number;
+          ry: number;
+          top: number;
+          bottom: number;
+          hair: number;
+          skinTint: number;
+          heightScale: number;
+          widthScale: number;
+          accessory?: "shades" | "glasses" | "headphones";
+        }> = [
+          { role: "vocal_guitar", x: 0, y: stageY, z: -2.15, ry: 0, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x141414, skinTint: 0xfff0e4, heightScale: 1.00, widthScale: 0.98, accessory: "shades" },
+          { role: "drums", x: 0, y: stageY, z: -5.52, ry: 0, top: 0xb91c1c, bottom: 0x1e293b, hair: 0x0f0f12, skinTint: 0xf2d3ba, heightScale: 1.04, widthScale: 1.06, accessory: "headphones" },
+          { role: "bass", x: -2.35, y: stageY, z: -3.20, ry: 0.30, top: 0x1e293b, bottom: 0x334155, hair: 0x2d1e15, skinTint: 0xffede0, heightScale: 1.01, widthScale: 1.00 },
+          { role: "keys", x: 2.55, y: stageY, z: -3.98, ry: -0.30, top: 0x0284c7, bottom: 0x1e293b, hair: 0x3d2417, skinTint: 0xf8e2ce, heightScale: 0.96, widthScale: 0.94, accessory: "glasses" },
+        ];
+        for (const bd of bandDefs) {
+          const mate = cloneSkinned(gltf.scene) as THREE.Group;
+          mate.scale.setScalar(sc);
+          const groundY = bd.y + Math.max(0, -box.min.y * sc);
+          mate.position.set(bd.x, groundY, bd.z);
+          mate.rotation.y = bd.ry;
+          styleNpc(mate, bd);
+          // Attach real 3D wooden drumsticks to Drummer's hands!
+          if (bd.role === "drums") {
+            const stickMat = new THREE.MeshStandardMaterial({ color: 0xe6c896, roughness: 0.55 });
+            for (const handName of ["LeftHand", "RightHand"] as const) {
+              const hBone = mixamoBone(mate, handName);
+              if (hBone) {
+                const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.007, 0.36, 8), stickMat);
+                const invS = 1 / Math.max(0.001, sc * bd.heightScale);
+                stick.scale.setScalar(invS);
+                stick.position.set(0, 0.16 * invS, 0.04 * invS);
+                stick.rotation.x = Math.PI * 0.42;
+                hBone.add(stick);
+              }
+            }
+          }
+          if (bd.role === "bass" || bd.role === "vocal_guitar") {
+            const bassG = new THREE.Group();
+            const bBody = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.17, 0.18, 0.045, 18),
+              new THREE.MeshPhysicalMaterial({ color: bd.role === "bass" ? 0x0f172a : 0xd97706, roughness: 0.18, clearcoat: 0.9 }),
+            );
+            bBody.rotation.x = Math.PI / 2;
+            bBody.scale.set(0.88, 1, 1.15);
+            const bNeck = new THREE.Mesh(
+              new THREE.BoxGeometry(0.042, bd.role === "bass" ? 0.72 : 0.58, 0.022),
+              new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.45 }),
+            );
+            bNeck.rotation.z = -0.95;
+            bNeck.position.set(0.36, 0.22, 0.01);
+            bassG.add(bBody, bNeck);
+            const invSc = 1 / Math.max(0.001, sc * bd.heightScale);
+            bassG.scale.setScalar(invSc);
+            bassG.position.set(-0.08 * invSc, 1.02 * invSc, 0.24 * invSc);
+            mate.add(bassG);
+          }
+          concertGroup.add(mate);
+          concertBandmates.push({ role: bd.role, group: mate, baseY: mate.position.y });
+        }
       }).catch(() => {});
-    } else if (kind === "scuba_diving") {
-      placeGlb("./models/world/animals/Koi.glb", scubaGroup, [
-        { x: -2.2, y: 1.3, z: -2.8, h: 0.32, ry: 0.4, animate: true },
-        { x: 2.4, y: 1.6, z: -3.4, h: 0.28, ry: -0.7, animate: true },
-        { x: 0.5, y: 0.9, z: -1.8, h: 0.26, ry: 1.4, animate: true },
-      ]);
+
     }
   };
 
@@ -3333,6 +4202,7 @@ export function createAviationAndSportsSystem(
   const ballEnd = new THREE.Vector3();
 
   const hideAllVisuals = () => {
+    camp.clear();
     clearPortableGoal();
     footballHold = 0;
     airplaneGroup.visible = false;
@@ -3391,10 +4261,10 @@ export function createAviationAndSportsSystem(
       hikeStepPct = 0;
       trekKm = 0;
       droneCameraActive = false;
-      returnAnchor.x = origin.x;
-      returnAnchor.z = origin.z;
+      returnAnchor.x = origin.returnPoint?.x ?? origin.x;
+      returnAnchor.z = origin.returnPoint?.z ?? origin.z;
 
-      const gy = groundHeightAt(origin.x, origin.z);
+      const gy = nextMode === "scuba_diving" ? scubaSeabedY : groundHeightAt(origin.x, origin.z);
       craftYaw = 0;
       craftSpeedMps = 0;
       helicopterVelocity.set(0, 0);
@@ -3634,16 +4504,33 @@ export function createAviationAndSportsSystem(
       }
       if (nextMode === "camping") {
         campGroup.visible = true;
+        camp.activate(courtAnchor);
         ensureOutdoorHdAssets("camping");
         spawnVfxBurst(origin.x, gy + 1.0, origin.z - 1.5, 0xf97316, 16, 4.5, -2.5, 0xf59e0b);
-        lastEventText = "🏕️ 已抵达杨梅坑山海露营地！空格「添柴烤串」，F 键「放飞孔明灯」！";
+        lastEventText = "🏕️ 已抵达杨梅坑山海露营地！靠近帐篷或座椅按 E，空格添柴，F 放飞孔明灯！";
         return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
       }
       if (nextMode === "wild_fishing") {
         fishGroup.visible = true;
+        wildFishingLine.line.visible = false;
+        const yaw = origin.yaw ?? 0;
+        fishGroup.rotation.y = yaw;
+        wfAimAngle = 0;
+        wfCastPower = 0.48;
+        wfKeepnetCount = 0;
+        wfHasBait = false;
+        wfAutoCastAfterBait = false;
+        wfSetHookBaitVisible(false);
+        wfHoldAction = false;
+        wfPrevHoldAction = false;
+        wfAimInput = 0;
+        wfPendingReward = null;
+        fishKeepnet.clearFish();
+        wfResetToReady();
+        bobber.position.set(0, wfWaterY(), -FISHING_CAST_DISTANCE);
         ensureOutdoorHdAssets("wild_fishing");
-        lastEventText = "🎣 已抵达深圳湾滨海木栈道钓台！空格「抛竿/提竿」，F 键「打窝诱鱼」！";
-        return { spawnX: origin.x, spawnZ: origin.z + 1.8, toast: lastEventText };
+        lastEventText = "🎣 按 B 先挂鱼饵，A/D 自由瞄准落点，按住空格蓄力抛竿，F 打窝诱鱼！";
+        return { spawnX: origin.x + Math.sin(yaw) * 1.45, spawnZ: origin.z + Math.cos(yaw) * 1.45, toast: lastEventText };
       }
       if (nextMode === "wild_hiking") {
         hikeGroup.visible = true;
@@ -3659,22 +4546,196 @@ export function createAviationAndSportsSystem(
       }
       if (nextMode === "hunting") {
         huntGroup.visible = true;
+        huntCharging = false;
+        huntWasHolding = false;
+        huntHoldDraw = false;
+        huntCharge = 0;
+        huntAimPitch = 0.09;
+        huntLockedName = "";
+        huntPendingReward = null;
+        for (const a of huntArrows) {
+          a.state = "idle";
+          a.mesh.visible = false;
+          a.stuckTarget = null;
+          if (a.mesh.parent !== huntGroup) huntGroup.add(a.mesh);
+        }
+        for (const animal of huntAnimals) {
+          animal.hp = animal.maxHp;
+          animal.deadTimer = 0;
+          animal.fleeTimer = 0;
+          animal.group.visible = true;
+          animal.group.rotation.z = 0;
+          animal.group.position.set(animal.centerX, huntSlopeY(animal.centerX, animal.centerZ), animal.centerZ);
+        }
+        for (let i = 0; i < preyTargets.length; i++) {
+          const pg = preyTargets[i]!;
+          const tx = i === 0 ? -3.0 : 3.0;
+          const tz = -8.5 - i * 3.5;
+          pg.position.set(tx, huntSlopeY(tx, tz), tz);
+        }
         ensureOutdoorHdAssets("hunting");
-        lastEventText = "🏹 已抵达仙湖山林射箭靶场！空格「拉弓射箭」，F 键「鹰眼锁定」！";
+        lastEventText = "🏹 已进入梧桐山狩猎靶场！按住空格蓄力拉满弓松手放箭，R/C 调仰角，F 开鹰眼，可射野猪/毒蛇/草靶！";
         return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
       }
       if (nextMode === "beach_concert") {
         concertGroup.visible = true;
+        concertPlayer.setPlayerRole("vocal_guitar");
         ensureOutdoorHdAssets("beach_concert");
         spawnVfxBurst(origin.x, gy + 2.5, origin.z - 4.0, 0xec4899, 20, 6, 3, 0xa855f7);
-        lastEventText = "🎸 已抵达小梅沙海滨篝火音乐节舞台！空格「弹唱金曲」，F 键「荧光棒合唱」！";
-        return { spawnX: origin.x, spawnZ: origin.z + 2.2, toast: lastEventText };
+        lastEventText = "🎸 已登上篝火音乐节舞台 C 位！身后全编制乐队已就位，可随时切换角色（主唱/鼓手/贝斯/键盘）！";
+        return { spawnX: origin.x, spawnZ: origin.z - 2.15, toast: lastEventText };
       }
       scubaGroup.visible = true;
-      ensureOutdoorHdAssets("scuba_diving");
+      scubaYaw = (origin.yaw ?? 0) + Math.PI;
+      scubaOffset.set(0, 0);
+      scubaVelocity.set(0, 0, 0);
+      scubaDepth = -2.1;
+      scubaGrounded = false;
+      scubaLandingRequested = false;
+      scubaRoll = 0;
+      reefSwimCenter.set(Math.sin(scubaYaw) * 4.4, Math.cos(scubaYaw) * 4.4);
       spawnVfxBurst(origin.x, gy + 1.2, origin.z - 2.0, 0x38bdf8, 20, 4.5, -2.5, 0x06b6d4);
       lastEventText = "🤿 已潜入大鹏珊瑚礁海底秘境！空格「深潜探礁」，F 键「水下拍海龟」！";
-      return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
+      return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
+    },
+
+    interactAtCamp(x, z) {
+      return mode === "camping" ? campsiteInteraction(courtAnchor, x, z) : null;
+    },
+
+    getCampView(x, z, yaw) {
+      return mode === "camping" ? campsiteView(courtAnchor, x, z, yaw) : null;
+    },
+
+    toggleCampTentZipper(force) {
+      if (mode !== "camping") return false;
+      return camp.toggleZipper(force);
+    },
+
+    isCampTentZipped() {
+      return mode === "camping" ? camp.isZipped() : false;
+    },
+
+    setCampBedCovered(covered) {
+      if (mode !== "camping") return false;
+      return camp.setBedCovered(covered);
+    },
+
+    getCampBedPose() {
+      return mode === "camping" ? campsiteBedPose(courtAnchor) : null;
+    },
+    serveCampFood(item: { foodId: string; label: string; energy: number; mood: number }) {
+      if (mode !== "camping") return { ok: false, toast: "" };
+      const placed = camp.serveFoodOnTable(item.foodId, item.label, item.energy, item.mood);
+      if (!placed) {
+        return { ok: false, toast: "🍽️ 露营餐桌已摆满 6 份美食，先坐下吃掉一份再点单吧！" };
+      }
+      playSportActionSfx("campfire");
+      spawnVfxBurst(courtAnchor.x + 3.35, courtAnchor.y + 1.05, courtAnchor.z - 1.15, 0xf97316, 14, 2.2, 2.0, 0xfef08a);
+      lastEventText = `🍽️ 「${item.label}」已烤好装盘端上露营餐桌！点击餐桌上的美食即可坐下享用。`;
+      return { ok: true, toast: lastEventText };
+    },
+    consumeCampFood(slotIdx?: number) {
+      if (mode !== "camping") return { ok: false, toast: "" };
+      const eaten = camp.consumeFoodFromTable(slotIdx);
+      if (!eaten) {
+        return { ok: false, toast: "🍽️ 餐桌上已经吃光啦！点开「🍖 烧烤点单」再买几份吧！" };
+      }
+      campEatPose =
+        eaten.foodId === "steak" ? "camp_eat_steak"
+          : eaten.foodId === "oyster" ? "camp_eat_oyster"
+            : eaten.foodId === "wings" ? "camp_eat_wing"
+              : eaten.foodId === "corn" ? "camp_eat_corn"
+                : eaten.foodId === "beer" ? "camp_drink_beer"
+                  : "camp_eat";
+      campEatTimer = CAMP_EAT_DUR;
+      score += 25;
+      lastEventText = eaten.foodId === "beer"
+        ? `🍺 端起桌上的一杯「${eaten.label}」仰头畅饮！桌面已少一杯（精力 +${eaten.energy}，心情 +${eaten.mood}）`
+        : `😋 拿起桌上的「${eaten.label}」大口享用！已吃完这一盘（精力 +${eaten.energy}，心情 +${eaten.mood}）`;
+      return { ok: true, label: eaten.label, energy: eaten.energy, mood: eaten.mood, toast: lastEventText };
+    },
+    eatCampFood(itemName: string, foodId = "lamb") {
+      if (mode !== "camping") return { toast: "" };
+      camp.serveFoodOnTable(foodId, itemName, 18, 10);
+      const res = this.consumeCampFood?.();
+      return { toast: res?.toast ?? `😋 正在品尝「${itemName}」！` };
+    },
+
+    nearestActivitySeat(x, z, maxDist = 5.5) {
+      if (mode === "camping") return nearestCampChair(courtAnchor, x, z, maxDist);
+      if (mode === "wild_fishing") {
+        const stoolWorld = new THREE.Vector3(0.98, 0.08, 1.45);
+        fishGroup.localToWorld(stoolWorld);
+        if (Math.hypot(x - stoolWorld.x, z - stoolWorld.z) <= maxDist) {
+          const yaw = fishGroup.rotation.y + Math.PI;
+          return {
+            x: stoolWorld.x,
+            z: stoolWorld.z,
+            floorY: courtAnchor.y + 0.08,
+            seatY: courtAnchor.y + 0.46,
+            yaw,
+            exitX: stoolWorld.x - Math.sin(yaw) * 0.55,
+            exitZ: stoolWorld.z - Math.cos(yaw) * 0.55,
+          };
+        }
+      }
+      return null;
+    },
+
+    setWildFishingControl(ctrl) {
+      if (mode !== "wild_fishing") return;
+      if (ctrl.aimDir !== undefined) wfAimInput = ctrl.aimDir;
+      if (ctrl.holdAction !== undefined) wfHoldAction = ctrl.holdAction;
+      if (ctrl.toggleRodStand && (wfPhase === "waiting" || wfPhase === "nibble")) {
+        wfRodOnStand = !wfRodOnStand;
+        lastEventText = wfRodOnStand ? "🪜 鱼竿已架在炮台支架上，轻松守漂等黑漂！" : "🎣 已手持鱼竿准备刺鱼！";
+      }
+      if (ctrl.triggerBait && wfPhase === "ready") {
+        wfStartBaiting(false);
+      }
+    },
+
+    setHuntingControl(ctrl) {
+      if (mode !== "hunting") return;
+      if (ctrl.aimPitchDir !== undefined) huntAimPitchDir = ctrl.aimPitchDir;
+      if (ctrl.holdDraw !== undefined) huntHoldDraw = ctrl.holdDraw;
+    },
+
+    requestScubaLanding() {
+      if (mode === "scuba_diving" && !scubaGrounded) scubaLandingRequested = true;
+    },
+
+    playGuitarNote,
+
+    updateFishingLine(actor) {
+      if (mode !== "wild_fishing") return;
+      const showLine = Boolean(actor) && wfPhase !== "ready" && wfPhase !== "charging" && wfPhase !== "keepnet" && wfPhase !== "baiting";
+      wildFishingLine.line.visible = showLine;
+      if (!actor || !showLine) return;
+      let rodTip = actor.userData._cachedRodTip as THREE.Object3D | undefined;
+      if (!rodTip || !rodTip.parent) {
+        rodTip = actor.getObjectByName("sports-fishing-rod-tip") ?? undefined;
+        actor.userData._cachedRodTip = rodTip;
+      }
+      if (!rodTip) {
+        wildFishingLine.line.visible = false;
+        return;
+      }
+      const end = wildFish.visible ? wildFish.position : bobber.position;
+      const rod = rodTip.parent;
+      if (rod?.parent) {
+        fishGroup.localToWorld(rodDirection.copy(end));
+        rod.parent.worldToLocal(rodDirection).sub(rod.position).normalize();
+        // When fighting a fish, tilt the rod higher so it arcs back under tension!
+        if (wfPhase === "fighting") rodDirection.y += 0.28 + (wfLineTension / 100) * 0.25;
+        rodDirection.normalize();
+        rod.quaternion.setFromUnitVectors(rodAxis, rodDirection);
+      }
+      fishGroup.worldToLocal(rodTip.getWorldPosition(wildRodTip));
+      wildFishingLine.line.visible = wildRodTip.distanceToSquared(end) < 160;
+      const sag = wfPhase === "fighting" ? 0.02 : wfPhase === "bite" ? 0.04 : 0.20;
+      wildFishingLine.setEndpoints(wildRodTip.x, wildRodTip.y, wildRodTip.z, end.x, end.y + (wildFish.visible ? 0.05 : 0.18), end.z, sag);
     },
 
     stop() {
@@ -3683,6 +4744,7 @@ export function createAviationAndSportsSystem(
       mode = "none";
       droneCameraActive = false;
       droneRthActive = false;
+      concertPlayer.stop();
       stopFlightAudio();
       hideAllVisuals();
       const label = AVIATION_SPORT_CATALOG.find((c) => c.id === prev)?.name ?? "活动";
@@ -3819,9 +4881,15 @@ export function createAviationAndSportsSystem(
         sportsActionTimer = sportsActionDuration;
         combo += 1;
         score += 35;
+        const st = concertPlayer.getState();
+        if (!st.playing) {
+          const song = concertPlayer.play(st.currentSongId);
+          spawnVfxBurst(courtAnchor.x, courtAnchor.y + 2.8, courtAnchor.z - 4.5, 0xec4899, 24, 6.5, 2.5, 0xa855f7);
+          return { toast: `🎸 开始完整演奏《${song.title}》！+¥30（可在上方歌单随时切歌）`, scored: true, rewardYuan: 30, rewardMood: 15 };
+        }
         playSportActionSfx("guitar_chord");
         spawnVfxBurst(courtAnchor.x, courtAnchor.y + 2.8, courtAnchor.z - 4.5, 0xec4899, 24, 6.5, 2.5, 0xa855f7);
-        return { toast: `🎸 吉他弹唱粤语金曲《海阔天空》！霓虹音浪炸裂 +¥30！`, scored: true, rewardYuan: 30, rewardMood: 15 };
+        return { toast: `🎸 热情加花扫弦 +¥30！继续完整演奏中（按 1–8 可叠加即兴音符）`, scored: true, rewardYuan: 30, rewardMood: 15 };
       }
       if (mode === "scuba_diving") {
         sportsActionDuration = 0.78;
@@ -3893,26 +4961,49 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "wild_fishing") {
-        sportsActionDuration = 0.82;
-        sportsActionTimer = sportsActionDuration;
-        playSportActionSfx("splash");
-        ballFlightT = 0;
-        ballStart.set(0, 0.2, -3.6);
-        ballEnd.set(0, 0.8, 1.5);
-        const rare = baitBonus || Math.random() < 0.35;
-        baitBonus = false;
-        const yuan = rare ? 180 : 85;
-        combo += 1;
-        score += rare ? 50 : 25;
-        spawnVfxBurst(courtAnchor.x, courtAnchor.y + 0.4, courtAnchor.z - 3.6, 0x7dd3fc, 20, 6.5, 9, 0x38bdf8);
-        return {
-          toast: rare
-            ? `🐟 哇！野生大金鲳跃出水面！钓获珍稀鱼王 +¥${yuan}（累计 ${combo} 尾）`
-            : `🎣 提竿成功！钓起鲜活山溪鲈鱼 +¥${yuan}（累计 ${combo} 尾）`,
-          scored: true,
-          rewardYuan: yuan,
-          rewardMood: 12,
-        };
+        if (wfPhase === "ready" || wfPhase === "charging") {
+          wfLaunchCast(wfCastPower);
+          return { toast: lastEventText, scored: true };
+        }
+        if (wfPhase === "waiting") {
+          // Early retrieve -> pull line back to re-cast
+          wfResetToReady();
+          lastEventText = "🎣 已收回鱼线，A/D 调整角度后重新蓄力抛竿！";
+          return { toast: lastEventText };
+        }
+        if (wfPhase === "nibble" || wfPhase === "bite") {
+          // Hook set! Transition into active fish-fighting (遛鱼)!
+          const isBite = wfPhase === "bite";
+          const rare = baitBonus || (isBite && Math.random() < 0.42);
+          baitBonus = false;
+          wfSpecies = wfPickSpecies(rare);
+          wildFishRig.bodyMat.color.setHex(wfSpecies.color);
+          wfPhase = "fighting";
+          wfPhaseT = 0;
+          wfRodOnStand = false;
+          wfFightProgress = isBite ? 24 : 14;
+          wfLineTension = 32;
+          wfFishSurging = false;
+          wfSurgeTimer = 1.2 + Math.random() * 1.1;
+          wildFish.visible = true;
+          wildFish.position.set(bobber.position.x, wfWaterY() - 0.16, bobber.position.z);
+          bobber.visible = false;
+          sportsActionDuration = 0.55;
+          sportsActionTimer = sportsActionDuration;
+          playSportActionSfx("splash");
+          fishGroup.localToWorld(fishingSplash.copy(wildFish.position));
+          spawnVfxBurst(fishingSplash.x, fishingSplash.y + 0.12, fishingSplash.z, 0x7dd3fc, 22, 6.2, 8.5, 0x38bdf8);
+          lastEventText = `⚡ 刺鱼中钩！是「${wfSpecies.name}」！按住/连按空格收线遛鱼，红灯发力时注意松手卸力！`;
+          return { toast: lastEventText, scored: true };
+        }
+        if (wfPhase === "fighting") {
+          // Tap Space also gives a crisp reel pump during fighting
+          wfFightProgress = Math.min(100, wfFightProgress + (wfFishSurging ? 6 : 12));
+          wfLineTension = Math.min(100, wfLineTension + (wfFishSurging ? 18 : 9));
+          playSportActionSfx("splash");
+          return { toast: `🎣 收线遛鱼中（进度 ${Math.round(wfFightProgress)}% · 张力 ${Math.round(wfLineTension)}%）` };
+        }
+        return { toast: lastEventText };
       }
       if (mode === "wild_hiking") {
         sportsActionDuration = 0.72;
@@ -3945,27 +5036,12 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "hunting") {
-        sportsActionDuration = 0.78;
-        sportsActionTimer = sportsActionDuration;
-        playSportActionSfx("bow_twang");
-        ballFlightT = 0;
-        const target = preyTargets[combo % preyTargets.length]!;
-        ballStart.set(0, 1.4, 2.8);
-        ballEnd.set(target.position.x, target.position.y, target.position.z);
-        const hit = eagleEyeTimer > 0 || Math.random() < 0.82;
-        if (hit) {
-          combo += 1;
-          score += 50;
-          spawnVfxBurst(courtAnchor.x + target.position.x, courtAnchor.y + 1.2, courtAnchor.z + target.position.z, 0xfacc15, 22, 7.5, 6, 0xef4444);
-          return {
-            toast: `🏹 正中红心！精准命中丛林猎物目标（连中 x${combo}，赏金 +¥90）`,
-            scored: true,
-            rewardYuan: 90,
-            rewardMood: 12,
-          };
+        // Quick-tap Space fires a 68% power snap-shot; holding Space charges smoothly 0->100%!
+        if (!huntCharging) {
+          huntFireArrow(0.68, null, { x: courtAnchor.x, z: courtAnchor.z + 3.2 });
+          lastEventText = "🏹 嗖！箭矢破空而出！（按住空格蓄力满弓威力更大、射程更远）";
         }
-        combo = 0;
-        return { toast: "🏹 箭矢擦肩而过！按 F 开启鹰眼锁定再射一箭！" };
+        return { toast: lastEventText };
       }
 
       // Ball Sports Primary Shots
@@ -4829,44 +5905,642 @@ export function createAviationAndSportsSystem(
 
       // 4. Outdoor Wilderness Venue Animations
       if (mode === "camping") {
-        flameOuter.scale.set(1 + Math.sin(elapsed * 14) * 0.12, 0.9 + Math.abs(Math.sin(elapsed * 11)) * 0.35, 1 + Math.cos(elapsed * 13) * 0.12);
-        flameInner.scale.set(1, 0.85 + Math.abs(Math.cos(elapsed * 15)) * 0.3, 1);
+        camp.update(elapsed);
       } else if (mode === "wild_fishing") {
-        bobber.position.y = 0.12 + Math.sin(elapsed * 4.5) * 0.05;
-        const pLocalX = playerPos.x - courtAnchor.x;
-        const pLocalZ = playerPos.z - courtAnchor.z;
-        const endPt = wildFish.visible ? wildFish.position : bobber.position;
-        wildFishingLine.setEndpoints(pLocalX + 0.24, 2.25, pLocalZ - 1.15, endPt.x, endPt.y + (wildFish.visible ? 0.05 : 0.22), endPt.z);
-        wildFishRig.tailPivot.rotation.y = Math.sin(elapsed * 24) * 0.42;
+        const waterY = wfWaterY();
+        wfPhaseT += dt;
+
+        // Free cast aiming (A/D or Left/Right) while ready or charging
+        if ((wfPhase === "ready" || wfPhase === "charging") && wfAimInput !== 0) {
+          wfAimAngle = THREE.MathUtils.clamp(wfAimAngle + wfAimInput * dt * 1.15, -0.78, 0.78);
+        }
+        // Hold-to-charge Space cast flow (auto-bait first if unbaited -> charge power -> release -> cast!)
+        if (wfPhase === "ready" && wfHoldAction && !wfPrevHoldAction) {
+          if (!wfHasBait) {
+            wfStartBaiting(true);
+          } else {
+            wfPhase = "charging";
+            wfPhaseT = 0;
+            wfCastPower = 0.12;
+            wfCastDir = 1;
+          }
+        } else if (wfPhase === "baiting") {
+          // Show bobber+hook suspended in front of hands while player threads pink 3D shrimp bait onto hook!
+          const t = Math.min(1, wfPhaseT / 0.92);
+          bobber.visible = true;
+          const rHand = actorGroup ? mixamoBone(actorGroup, "RightHand") : undefined;
+          if (rHand) {
+            rHand.getWorldPosition(_playerHandWorld);
+            fishGroup.worldToLocal(wfHandLocal.copy(_playerHandWorld));
+            bobber.position.set(wfHandLocal.x, wfHandLocal.y + 0.56, wfHandLocal.z - 0.08);
+          } else {
+            bobber.position.set(0.02, 1.52, 1.05);
+          }
+          if (t >= 0.48 && !wfHasBait) {
+            wfHasBait = true;
+            wfSetHookBaitVisible(true);
+            fishGroup.localToWorld(fishingSplash.copy(bobber.position));
+            spawnVfxBurst(fishingSplash.x, fishingSplash.y - 0.55, fishingSplash.z, 0xfb7185, 8, 1.8, 3, 0xfde047);
+          }
+          if (t >= 1) {
+            bobber.visible = false;
+            if (wfAutoCastAfterBait) {
+              wfAutoCastAfterBait = false;
+              if (wfHoldAction) {
+                wfPhase = "charging";
+                wfPhaseT = 0;
+                wfCastPower = 0.15;
+                wfCastDir = 1;
+              } else {
+                wfLaunchCast(wfCastPower);
+              }
+            } else {
+              wfPhase = "ready";
+              wfPhaseT = 0;
+              lastEventText = "🪱 鲜活虾饵已挂钩！A/D 瞄准落点，按住空格蓄力抛竿！";
+            }
+          }
+        } else if (wfPhase === "charging") {
+          wfCastPower += wfCastDir * dt * 0.92;
+          if (wfCastPower >= 1) { wfCastPower = 1; wfCastDir = -1; }
+          if (wfCastPower <= 0.1) { wfCastPower = 0.1; wfCastDir = 1; }
+          if (!wfHoldAction) {
+            wfLaunchCast(wfCastPower);
+          }
+        }
+        wfPrevHoldAction = wfHoldAction;
+
+        // Update 3D water aim ring while ready/charging
+        castAimRing.visible = wfPhase === "ready" || wfPhase === "charging";
+        if (castAimRing.visible) {
+          const dist = 2.6 + wfCastPower * 6.6;
+          castAimRing.position.set(Math.sin(wfAimAngle) * dist, waterY + 0.03, -Math.cos(wfAimAngle) * dist);
+          const pulse = 1 + Math.sin(elapsed * 6) * 0.08;
+          castAimRing.scale.setScalar(pulse);
+          (castAimRing.material as THREE.MeshBasicMaterial).color.setHex(wfPhase === "charging" ? 0xfacc15 : 0x38bdf8);
+        }
+
+        if (wfPhase === "casting") {
+          const t = Math.min(1, wfPhaseT / 0.62);
+          bobber.visible = true;
+          bobber.position.set(
+            THREE.MathUtils.lerp(wfCastStart.x, wfCastTarget.x, t),
+            THREE.MathUtils.lerp(wfCastStart.y, wfCastTarget.y, t) + Math.sin(t * Math.PI) * 1.65,
+            THREE.MathUtils.lerp(wfCastStart.z, wfCastTarget.z, t),
+          );
+          if (t >= 1) {
+            wfPhase = "waiting";
+            wfPhaseT = 0;
+            wfWaitDuration = baitBonus ? 1.5 + Math.random() * 1.0 : 2.4 + Math.random() * 2.0;
+            wfRodOnStand = true; // Auto-rest rod neatly on the rod stand while waiting!
+            playSportActionSfx("splash");
+            fishGroup.localToWorld(fishingSplash.copy(bobber.position));
+            spawnVfxBurst(fishingSplash.x, fishingSplash.y + 0.06, fishingSplash.z, 0x7dd3fc, 12, 3.2, 6, 0x38bdf8);
+          }
+        } else if (wfPhase === "waiting") {
+          bobber.visible = true;
+          bobber.position.set(wfCastTarget.x, waterY + Math.sin(elapsed * 3.6) * 0.018, wfCastTarget.z);
+          bobberRipple.visible = true;
+          bobberRipple.position.set(bobber.position.x, waterY + 0.02, bobber.position.z);
+          const rp = (elapsed * 0.6) % 1;
+          bobberRipple.scale.setScalar(0.8 + rp * 1.2);
+          (bobberRipple.material as THREE.MeshBasicMaterial).opacity = (1 - rp) * 0.35;
+          if (wfPhaseT >= wfWaitDuration) {
+            wfPhase = "nibble";
+            wfPhaseT = 0;
+            lastEventText = "👀 浮漂轻轻点动了！准备提竿...";
+          }
+        } else if (wfPhase === "nibble") {
+          // 2 distinct realistic nibbles ("点漂") before the deep dunk ("黑漂")
+          const dip = Math.max(0, Math.sin(wfPhaseT * 10.5)) * 0.065;
+          bobber.position.set(wfCastTarget.x + Math.sin(wfPhaseT * 8) * 0.02, waterY - dip, wfCastTarget.z);
+          bobberRipple.visible = true;
+          bobberRipple.position.set(bobber.position.x, waterY + 0.02, bobber.position.z);
+          const rp = (wfPhaseT * 1.8) % 1;
+          bobberRipple.scale.setScalar(0.9 + rp * 2.2);
+          (bobberRipple.material as THREE.MeshBasicMaterial).opacity = (1 - rp) * 0.65;
+          if (wfPhaseT >= 1.15) {
+            wfPhase = "bite";
+            wfPhaseT = 0;
+            wfBiteWindow = 2.8;
+            playSportActionSfx("splash");
+            fishGroup.localToWorld(fishingSplash.copy(bobber.position));
+            spawnVfxBurst(fishingSplash.x, fishingSplash.y + 0.08, fishingSplash.z, 0x38bdf8, 16, 4.2, 7, 0xfacc15);
+            lastEventText = "⚡ 黑漂了！！浮漂被拖入水下，快按 [空格] 刺鱼！";
+          }
+        } else if (wfPhase === "bite") {
+          // REAL "黑漂" — bobber yanked deep underwater (-0.28m) and dragged sideways!
+          const yank = Math.min(1, wfPhaseT / 0.18);
+          bobber.position.set(
+            wfCastTarget.x + Math.sin(wfPhaseT * 14) * 0.10,
+            waterY - 0.28 * yank - Math.abs(Math.sin(wfPhaseT * 12)) * 0.05,
+            wfCastTarget.z - 0.18 * yank,
+          );
+          bobberRipple.visible = true;
+          bobberRipple.position.set(bobber.position.x, waterY + 0.03, bobber.position.z);
+          const rp = (wfPhaseT * 2.6) % 1;
+          bobberRipple.scale.setScalar(1.0 + rp * 3.4);
+          (bobberRipple.material as THREE.MeshBasicMaterial).opacity = (1 - rp) * 0.85;
+          if (wfPhaseT >= wfBiteWindow) {
+            // Missed bite -> bobber pops back up
+            wfPhase = "waiting";
+            wfPhaseT = 0;
+            wfWaitDuration = 2.0 + Math.random() * 1.5;
+            lastEventText = "😅 慢了一拍，鱼吃饵跑了！继续守漂等待下一口...";
+          }
+        } else if (wfPhase === "fighting") {
+          // Active fish fight (遛鱼): fish darts & surges; holding Space reels it toward the dock!
+          wfSurgeTimer -= dt;
+          if (wfSurgeTimer <= 0) {
+            wfFishSurging = !wfFishSurging;
+            wfSurgeTimer = wfFishSurging ? (0.85 + Math.random() * 0.65) : (1.25 + Math.random() * 0.9);
+          }
+          if (wfHoldAction) {
+            wfFightProgress = Math.min(100, wfFightProgress + (wfFishSurging ? 13 : 29) * dt);
+            wfLineTension = Math.min(100, wfLineTension + (wfFishSurging ? 48 : 17) * dt);
+          } else {
+            wfFightProgress = Math.max(0, wfFightProgress - (wfFishSurging ? 9 : 2.5) * dt);
+            wfLineTension = Math.max(6, wfLineTension - 34 * dt);
+          }
+          const frac = wfFightProgress / 100;
+          const curDist = THREE.MathUtils.lerp(Math.hypot(wfCastTarget.x, wfCastTarget.z), 1.35, frac);
+          const dart = Math.sin(elapsed * (wfFishSurging ? 7.2 : 3.4)) * (1 - frac * 0.65) * 1.35;
+          const fx = Math.sin(wfAimAngle) * curDist + Math.cos(wfAimAngle) * dart;
+          const fz = -Math.cos(wfAimAngle) * curDist + Math.sin(wfAimAngle) * dart;
+          const fy = waterY - 0.16 + Math.sin(elapsed * 9) * 0.11;
+          wildFish.visible = true;
+          wildFish.position.set(fx, fy, fz);
+          wildFish.rotation.set(0, Math.atan2(dart * 0.4, wfFishSurging ? -1 : 1), Math.sin(elapsed * 18) * 0.25);
+          bobberRipple.visible = true;
+          bobberRipple.position.set(fx, waterY + 0.03, fz);
+          const rp = (elapsed * 3.0) % 1;
+          bobberRipple.scale.setScalar(1.0 + rp * 3.2);
+          (bobberRipple.material as THREE.MeshBasicMaterial).opacity = (1 - rp) * 0.8;
+
+          if (wfLineTension >= 100) {
+            playSportActionSfx("whoosh");
+            wfResetToReady();
+            lastEventText = "💥 切线跑鱼了！大鱼发力变红时记得松开空格卸力！";
+          } else if (wfFightProgress >= 100) {
+            // Fish exhausted at dock edge -> launch 3D Landing Net scoop ("抄网动作")!
+            wfPhase = "netting";
+            wfPhaseT = 0;
+            wfFishStartPos.copy(wildFish.position);
+            wfNetStartPos.copy(fishNet.position);
+            playSportActionSfx("splash");
+            fishGroup.localToWorld(fishingSplash.copy(wildFish.position));
+            spawnVfxBurst(fishingSplash.x, fishingSplash.y + 0.15, fishingSplash.z, 0x7dd3fc, 20, 5.5, 8, 0x38bdf8);
+            lastEventText = `🥅 鱼已溜翻到岸边！正在伸出抄网抄起「${wfSpecies.name}」...`;
+          }
+        } else if (wfPhase === "netting") {
+          // Physical Hand-Bound Landing Net scooping fish from the water up to the pier!
+          const t = Math.min(1, wfPhaseT / 1.35);
+          bobberRipple.visible = false;
+          const lHand = actorGroup ? mixamoBone(actorGroup, "LeftHand") : undefined;
+          if (lHand) {
+            lHand.getWorldPosition(_playerHandWorld);
+            fishGroup.worldToLocal(wfHandLocal.copy(_playerHandWorld));
+          } else {
+            wfHandLocal.set(-0.22, 0.96, 1.15);
+          }
+          if (t < 0.48) {
+            // LeftHand grips net handle and plunges the aluminum hoop straight under the thrashing fish!
+            const u = THREE.MathUtils.smoothstep(t, 0, 0.48);
+            fishNet.position.lerpVectors(wfNetStartPos, wfHandLocal, u);
+            wfNetAimTarget.set(wfFishStartPos.x, waterY - 0.14, wfFishStartPos.z);
+            wfNetDir.subVectors(wfNetAimTarget, fishNet.position).normalize();
+            fishNet.quaternion.setFromUnitVectors(wfUpAxis, wfNetDir);
+            wildFish.position.set(wfFishStartPos.x, waterY - 0.08 + Math.sin(elapsed * 22) * 0.04, wfFishStartPos.z);
+          } else {
+            // LeftHand lifts the landing net smoothly up onto the dock with the fish nestled inside the hoop!
+            const u = THREE.MathUtils.smoothstep(t, 0.48, 1);
+            fishNet.position.copy(wfHandLocal);
+            wfNetAimTarget.set(
+              THREE.MathUtils.lerp(wfFishStartPos.x, wfHandLocal.x + 0.18, u),
+              THREE.MathUtils.lerp(waterY - 0.14, wfHandLocal.y + 0.24, u),
+              THREE.MathUtils.lerp(wfFishStartPos.z, wfHandLocal.z - 0.95, u),
+            );
+            wfNetDir.subVectors(wfNetAimTarget, fishNet.position).normalize();
+            fishNet.quaternion.setFromUnitVectors(wfUpAxis, wfNetDir);
+            // Position the caught fish right inside the moving net hoop!
+            wildFish.position.copy(fishNet.position).addScaledVector(wfNetDir, 1.36);
+            wildFish.position.y -= 0.08;
+            wildFish.rotation.set(0.15, Math.atan2(wfNetDir.x, wfNetDir.z), Math.sin(elapsed * 22) * 0.35);
+          }
+          if (t >= 1) {
+            wfPhase = "keepnet";
+            wfPhaseT = 0;
+            wfFishStartPos.copy(wildFish.position);
+            lastEventText = `🧺 提竿摘钩取鱼，正将「${wfSpecies.name}」放入下水鱼护...`;
+          }
+        } else if (wfPhase === "keepnet") {
+          // Hand-carried transfer from lifted net -> player turns right -> drops fish straight into keepnet!
+          const t = Math.min(1, wfPhaseT / 1.45);
+          // Smoothly set landing net back onto its dock resting rack
+          fishNet.position.lerp(fishNetRestPos, Math.min(1, dt * 4.5));
+          fishNet.rotation.set(
+            THREE.MathUtils.lerp(fishNet.rotation.x, fishNetRestRot.x, dt * 5),
+            THREE.MathUtils.lerp(fishNet.rotation.y, fishNetRestRot.y, dt * 5),
+            THREE.MathUtils.lerp(fishNet.rotation.z, fishNetRestRot.z, dt * 5),
+          );
+          const lHand = actorGroup ? mixamoBone(actorGroup, "LeftHand") : undefined;
+          if (lHand) {
+            lHand.getWorldPosition(_playerHandWorld);
+            fishGroup.worldToLocal(wfHandLocal.copy(_playerHandWorld));
+          } else {
+            wfHandLocal.set(0.35, 1.05, 0.95);
+          }
+          const hoopX = 1.32, hoopY = 0.08, hoopZ = -0.14;
+          if (t < 0.34) {
+            // Grab fish out of net into LeftHand
+            const u = THREE.MathUtils.smoothstep(t, 0, 0.34);
+            wildFish.position.lerpVectors(wfFishStartPos, wfHandLocal, u);
+            wildFish.rotation.set(0.2, 0.4, Math.sin(elapsed * 20) * 0.25);
+          } else if (t < 0.72) {
+            // Carry fish in LeftHand while leaning toward the keepnet mouth on the right
+            const u = THREE.MathUtils.smoothstep(t, 0.34, 0.72);
+            wildFish.position.set(
+              THREE.MathUtils.lerp(wfHandLocal.x, hoopX, u * 0.88),
+              THREE.MathUtils.lerp(wfHandLocal.y, hoopY + 0.48, u * 0.75) + Math.sin(u * Math.PI) * 0.16,
+              THREE.MathUtils.lerp(wfHandLocal.z, hoopZ, u * 0.88),
+            );
+            wildFish.rotation.set(0.35, u * Math.PI * 0.9, Math.sin(elapsed * 18) * 0.2);
+          } else {
+            // Release fish straight down through the open keepnet hoop into the water!
+            const u = THREE.MathUtils.smoothstep(t, 0.72, 1);
+            wildFish.position.set(hoopX, THREE.MathUtils.lerp(hoopY + 0.42, hoopY - 0.48, u), hoopZ);
+            wildFish.rotation.set(Math.PI * 0.48, 0, 0);
+          }
+          if (t >= 1) {
+            wfKeepnetCount += 1;
+            wfHasBait = false;
+            wfSetHookBaitVisible(false);
+            combo += 1;
+            score += wfSpecies.rare ? 50 : 25;
+            fishKeepnet.addCaughtFish(wfSpecies.color);
+            playSportActionSfx("splash");
+            fishGroup.localToWorld(fishingSplash.set(hoopX, hoopY, hoopZ));
+            spawnVfxBurst(fishingSplash.x, fishingSplash.y + 0.1, fishingSplash.z, 0x34d399, 16, 4.0, 6, 0x38bdf8);
+            wfPendingReward = {
+              toast: wfSpecies.rare
+                ? `🧺 已将珍稀「${wfSpecies.name}」放入鱼护！+¥${wfSpecies.yuan}（鱼护共 ${wfKeepnetCount} 尾）`
+                : `🧺 成功抄网取鱼并放入鱼护！「${wfSpecies.name}」+¥${wfSpecies.yuan}（鱼护共 ${wfKeepnetCount} 尾）`,
+              rewardYuan: wfSpecies.yuan,
+              rewardMood: 14,
+            };
+            lastEventText = wfPendingReward.toast;
+            wfResetToReady();
+          }
+        }
+
+        wildFishRig.tailPivot.rotation.y = Math.sin(elapsed * (wfPhase === "fighting" ? 32 : 20)) * 0.45;
         for (let i = 0; i < wildSwimFish.length; i++) {
           const sf = wildSwimFish[i]!;
           const ang = elapsed * sf.spd + sf.phase;
-          sf.rig.group.position.set(Math.cos(ang) * sf.r, -0.14 + Math.sin(elapsed * 2.4 + i) * 0.05, -3.2 + Math.sin(ang) * sf.r);
+          const targetX = (wfPhase === "waiting" || wfPhase === "nibble") ? bobber.position.x : 0;
+          const targetZ = (wfPhase === "waiting" || wfPhase === "nibble") ? bobber.position.z : -3.8;
+          const r = wfPhase === "nibble" ? sf.r * 0.42 : sf.r;
+          sf.rig.group.position.set(targetX + Math.cos(ang) * r, waterY - 0.28 + Math.sin(elapsed * 2.4 + i) * 0.05, targetZ + Math.sin(ang) * r);
           sf.rig.group.rotation.y = -ang + (sf.spd > 0 ? 0 : Math.PI);
           sf.rig.tailPivot.rotation.y = Math.sin(elapsed * 12 + i) * 0.32;
         }
       } else if (mode === "wild_hiking") {
         sunHalo.rotation.z = elapsed * 0.8;
       } else if (mode === "hunting") {
+        // 1. Align Olympic bullseye targets right onto the mountain slope!
         for (let i = 0; i < preyTargets.length; i++) {
           const pg = preyTargets[i]!;
-          pg.position.x = Math.sin(elapsed * (1.1 + i * 0.45) + i * 2.1) * 5.2;
+          const slow = eagleEyeTimer > 0 ? 0.35 : 1.0;
+          const tx = (i === 0 ? -3.0 : 3.0) + Math.sin(elapsed * (0.45 + i * 0.2) * slow + i * 2.1) * 1.4;
+          const tz = -8.5 - i * 3.5;
+          pg.position.set(tx, huntSlopeY(tx, tz), tz);
           const ring = pg.getObjectByName("eagle-ring");
           if (ring) ring.visible = eagleEyeTimer > 0;
         }
+
+        // 2. Update roaming Wutong Mountain wild boars, snakes & deer on live mountain terrain!
+        const timeScale = eagleEyeTimer > 0 ? 0.32 : 1.0;
+        for (let i = 0; i < huntAnimals.length; i++) {
+          const a = huntAnimals[i]!;
+          a.eagleRing.visible = eagleEyeTimer > 0 && a.deadTimer <= 0;
+          if (a.deadTimer > 0) {
+            a.deadTimer = Math.max(0, a.deadTimer - dt);
+            a.group.rotation.z = THREE.MathUtils.lerp(a.group.rotation.z, Math.PI * 0.48, Math.min(1, dt * 7));
+            if (a.deadTimer <= 0) {
+              a.hp = a.maxHp;
+              a.group.rotation.z = 0;
+              a.fleeTimer = 0;
+              a.phase = elapsed * a.speed + i * 1.9;
+            }
+            continue;
+          }
+          a.group.rotation.z = THREE.MathUtils.lerp(a.group.rotation.z, 0, Math.min(1, dt * 6));
+          if (a.fleeTimer > 0) {
+            a.fleeTimer = Math.max(0, a.fleeTimer - dt);
+            const nx = THREE.MathUtils.clamp(a.group.position.x + a.fleeDirX * 3.6 * dt * timeScale, -13, 13);
+            const nz = THREE.MathUtils.clamp(a.group.position.z + a.fleeDirZ * 3.6 * dt * timeScale, -22, -4.5);
+            a.group.position.set(nx, huntSlopeY(nx, nz), nz);
+            a.group.rotation.y = Math.atan2(a.fleeDirX, a.fleeDirZ);
+          } else {
+            a.phase += dt * a.speed * timeScale;
+            const nx = a.centerX + Math.cos(a.phase) * a.patrolR;
+            const nz = a.centerZ + Math.sin(a.phase * 0.72) * (a.patrolR * 0.62);
+            const vx = -Math.sin(a.phase) * a.patrolR;
+            const vz = Math.cos(a.phase * 0.72) * (a.patrolR * 0.62) * 0.72;
+            const bob = a.kind === "snake" ? 0 : Math.abs(Math.sin(elapsed * 7 + i)) * 0.04;
+            a.group.position.set(nx, huntSlopeY(nx, nz) + bob, nz);
+            a.group.rotation.y = Math.atan2(vx, vz) + (a.kind === "snake" ? Math.sin(elapsed * 8 + i) * 0.22 : 0);
+          }
+        }
+
+        // 3. Aim pitch + hold-to-charge bow draw + release physical arrow!
+        if (huntAimPitchDir !== 0) {
+          huntAimPitch = THREE.MathUtils.clamp(huntAimPitch + huntAimPitchDir * dt * 0.85, -0.26, 0.52);
+        }
+        if (huntHoldDraw) {
+          if (!huntWasHolding) {
+            huntCharging = true;
+            huntCharge = 0.08;
+          } else {
+            huntCharge = Math.min(1, huntCharge + dt * 1.05);
+          }
+        } else if (huntWasHolding && huntCharging) {
+          huntCharging = false;
+          huntFireArrow(huntCharge, actorGroup, playerPos);
+          huntCharge = 0;
+        }
+        huntWasHolding = huntHoldDraw;
+
+        // 4. Live 3D parabolic trajectory preview arc & target lock reticle
+        const aimYaw = actorGroup ? actorGroup.rotation.y : lastPlayerYaw;
+        const lHand = actorGroup ? mixamoBone(actorGroup, "LeftHand") : undefined;
+        if (lHand) {
+          lHand.getWorldPosition(_huntStart);
+          huntGroup.worldToLocal(_huntStart);
+        } else {
+          const lx = playerPos.x - courtAnchor.x;
+          const lz = playerPos.z - courtAnchor.z;
+          _huntStart.set(lx, huntSlopeY(lx, lz) + 1.42, lz);
+        }
+        const previewPower = huntCharging ? Math.max(0.25, huntCharge) : 0.68;
+        const previewSpeed = 18 + previewPower * 24;
+        const cosP = Math.cos(huntAimPitch);
+        const sinP = Math.sin(huntAimPitch);
+        _huntVel.set(Math.sin(aimYaw) * cosP * previewSpeed, sinP * previewSpeed, Math.cos(aimYaw) * cosP * previewSpeed);
+        huntLockedName = "";
+        let hitPreviewX = _huntStart.x;
+        let hitPreviewY = _huntStart.y;
+        let hitPreviewZ = _huntStart.z;
+        let hitLocked = false;
+        for (let k = 0; k < HUNT_ARC_PTS; k++) {
+          const tau = k * 0.065;
+          const px = _huntStart.x + _huntVel.x * tau;
+          const py = _huntStart.y + _huntVel.y * tau - 4.9 * tau * tau;
+          const pz = _huntStart.z + _huntVel.z * tau;
+          huntAimPositions[k * 3] = px;
+          huntAimPositions[k * 3 + 1] = py;
+          huntAimPositions[k * 3 + 2] = pz;
+          if (!hitLocked && k > 0) {
+            for (const a of huntAnimals) {
+              if (a.deadTimer > 0) continue;
+              const d = Math.hypot(px - a.group.position.x, py - (a.group.position.y + a.hitCenterY), pz - a.group.position.z);
+              if (d <= a.hitRadius * 1.25) {
+                hitLocked = true;
+                huntLockedName = a.name;
+                hitPreviewX = a.group.position.x;
+                hitPreviewY = a.group.position.y + a.hitCenterY;
+                hitPreviewZ = a.group.position.z;
+                break;
+              }
+            }
+            if (!hitLocked) {
+              for (const pg of preyTargets) {
+                const d = Math.hypot(px - pg.position.x, py - (pg.position.y + 1.18), pz - pg.position.z);
+                if (d <= 0.75) {
+                  hitLocked = true;
+                  huntLockedName = "奥运五环草靶";
+                  hitPreviewX = pg.position.x;
+                  hitPreviewY = pg.position.y + 1.18;
+                  hitPreviewZ = pg.position.z + 0.14;
+                  break;
+                }
+              }
+            }
+            if (!hitLocked) {
+              const gY = huntSlopeY(px, pz);
+              if (py <= gY + 0.06) {
+                hitLocked = true;
+                hitPreviewX = px;
+                hitPreviewY = gY + 0.08;
+                hitPreviewZ = pz;
+              }
+            }
+          }
+        }
+        huntAimGeo.attributes.position!.needsUpdate = true;
+        huntAimLine.visible = true;
+        huntAimMat.color.setHex(huntLockedName ? 0xef4444 : huntCharging ? 0xfacc15 : 0xfef08a);
+        huntAimReticle.visible = hitLocked;
+        if (hitLocked) {
+          huntAimReticle.position.set(hitPreviewX, hitPreviewY, hitPreviewZ);
+          huntAimReticle.lookAt(courtAnchor.x + _huntStart.x, courtAnchor.y + _huntStart.y, courtAnchor.z + _huntStart.z);
+          (huntAimReticle.material as THREE.MeshBasicMaterial).color.setHex(huntLockedName ? 0xef4444 : 0xfacc15);
+        }
+
+        // 5. Simulate all flying & stuck 3D arrows with real gravity & physical sticking!
+        for (let i = 0; i < huntArrows.length; i++) {
+          const ar = huntArrows[i]!;
+          if (ar.state === "idle") continue;
+          ar.life += dt;
+          if (ar.state === "stuck") {
+            if (ar.life > 18) {
+              ar.state = "idle";
+              ar.mesh.visible = false;
+              if (ar.mesh.parent !== huntGroup) huntGroup.add(ar.mesh);
+            }
+            continue;
+          }
+          const subSteps = 2;
+          const sdt = dt / subSteps;
+          let impacted = false;
+          for (let s = 0; s < subSteps && !impacted; s++) {
+            ar.vel.y -= 9.8 * sdt;
+            ar.pos.addScaledVector(ar.vel, sdt);
+            ar.mesh.position.copy(ar.pos);
+            ar.mesh.lookAt(
+              courtAnchor.x + ar.pos.x + ar.vel.x,
+              courtAnchor.y + ar.pos.y + ar.vel.y,
+              courtAnchor.z + ar.pos.z + ar.vel.z,
+            );
+
+            // Check hit against wild boars, snakes & deer!
+            for (const a of huntAnimals) {
+              if (a.deadTimer > 0) continue;
+              const d = Math.hypot(
+                ar.pos.x - a.group.position.x,
+                ar.pos.y - (a.group.position.y + a.hitCenterY),
+                ar.pos.z - a.group.position.z,
+              );
+              if (d <= a.hitRadius) {
+                impacted = true;
+                ar.state = "stuck";
+                ar.life = 0;
+                a.group.attach(ar.mesh);
+                const dmg = ar.power >= 0.72 || eagleEyeTimer > 0 ? 2 : 1;
+                a.hp -= dmg;
+                const wx = courtAnchor.x + a.group.position.x;
+                const wy = courtAnchor.y + a.group.position.y + a.hitCenterY;
+                const wz = courtAnchor.z + a.group.position.z;
+                if (a.hp <= 0) {
+                  a.deadTimer = 8.5;
+                  combo += 1;
+                  score += a.rewardYuan;
+                  if (a.kind === "boar") huntBoarsHit += 1;
+                  else if (a.kind === "snake") huntSnakesHit += 1;
+                  spawnVfxBurst(wx, wy, wz, 0xef4444, 24, 6.5, 6, 0xfacc15);
+                  const msg = `🏹 一箭猎杀「${a.name}」！赏金 +¥${a.rewardYuan}（连中 x${combo}）`;
+                  lastEventText = msg;
+                  huntPendingReward = { toast: msg, rewardYuan: a.rewardYuan, rewardMood: 14 };
+                } else {
+                  a.fleeTimer = 2.6;
+                  a.fleeDirX = ar.vel.x / Math.max(1, Math.hypot(ar.vel.x, ar.vel.z));
+                  a.fleeDirZ = ar.vel.z / Math.max(1, Math.hypot(ar.vel.x, ar.vel.z));
+                  spawnVfxBurst(wx, wy, wz, 0xf97316, 14, 5.0, 4, 0xfef08a);
+                  lastEventText = `🏹 命中「${a.name}」！蓄力满弓再补一箭即可猎杀！`;
+                }
+                break;
+              }
+            }
+            if (impacted) break;
+
+            // Check hit against Olympic bullseye straw targets!
+            for (const pg of preyTargets) {
+              const dx = ar.pos.x - pg.position.x;
+              const dy = ar.pos.y - (pg.position.y + 1.18);
+              const dz = ar.pos.z - pg.position.z;
+              if (Math.abs(dz) <= 0.45 && Math.hypot(dx, dy) <= 0.62) {
+                impacted = true;
+                ar.state = "stuck";
+                ar.life = 0;
+                pg.attach(ar.mesh);
+                const rDist = Math.hypot(dx, dy);
+                const rings = rDist < 0.14 ? 10 : rDist < 0.26 ? 9 : rDist < 0.38 ? 8 : 6;
+                const yuan = rings === 10 ? 90 : rings === 9 ? 70 : rings === 8 ? 55 : 40;
+                combo += 1;
+                score += rings * 10;
+                huntTargetsHit += 1;
+                spawnVfxBurst(
+                  courtAnchor.x + pg.position.x,
+                  courtAnchor.y + pg.position.y + 1.18,
+                  courtAnchor.z + pg.position.z + 0.15,
+                  0xfacc15, 20, 6.0, 5, 0xef4444,
+                );
+                const msg = rings === 10
+                  ? `🎯 正中十环红心！箭矢稳稳钉在草靶上 +¥${yuan}（连中 x${combo}）`
+                  : `🎯 命中草靶 ${rings} 环！+¥${yuan}（连中 x${combo}）`;
+                lastEventText = msg;
+                huntPendingReward = { toast: msg, rewardYuan: yuan, rewardMood: 10 };
+                break;
+              }
+            }
+            if (impacted) break;
+
+            // Check impact with mountain slope terrain
+            const gY = huntSlopeY(ar.pos.x, ar.pos.z);
+            if (ar.pos.y <= gY + 0.04 || ar.life > 4.0) {
+              impacted = true;
+              ar.state = "stuck";
+              ar.life = 0;
+              ar.pos.y = gY + 0.04;
+              ar.mesh.position.copy(ar.pos);
+              spawnVfxBurst(courtAnchor.x + ar.pos.x, courtAnchor.y + ar.pos.y + 0.1, courtAnchor.z + ar.pos.z, 0x84cc16, 8, 3.0, 4);
+              break;
+            }
+          }
+        }
       } else if (mode === "beach_concert") {
+        const ccState = concertPlayer.getState();
+        const grooveSpd = ccState.playing ? 6.4 : 2.6;
         for (let i = 0; i < eqBars.length; i++) {
-          const h = 0.7 + Math.abs(Math.sin(elapsed * (4.2 + i * 1.1) + i)) * 2.4;
+          const h = (ccState.playing ? 1.1 : 0.65) + Math.abs(Math.sin(elapsed * (grooveSpd + i * 1.1) + i)) * (ccState.playing ? 2.6 : 1.4);
           eqBars[i]!.scale.set(1, h, 1);
           eqBars[i]!.position.y = 0.45 + h;
         }
         for (let i = 0; i < stageSpots.length; i++) {
-          stageSpots[i]!.rotation.z = Math.sin(elapsed * 1.6 + i * 1.3) * 0.28;
+          stageSpots[i]!.rotation.z = Math.sin(elapsed * (ccState.playing ? 2.4 : 1.4) + i * 1.3) * 0.30;
+        }
+        // Sync 3D Drum Kit, Bass Rig, Keyboard Rig & live bandmates to bandMix toggles & beat!
+        drumKitGroup.visible = ccState.bandMix.drums;
+        bassRigGroup.visible = ccState.bandMix.bass;
+        keysRigGroup.visible = ccState.bandMix.keys;
+        for (let c = 0; c < concertCymbals.length; c++) {
+          const wobble = ccState.playing && ccState.bandMix.drums ? Math.sin(elapsed * 22 + c * 1.9) * 0.065 : 0;
+          concertCymbals[c]!.rotation.x = wobble;
+        }
+        const _bmTarget = new THREE.Vector3();
+        const _bmPole = new THREE.Vector3();
+        for (const bm of concertBandmates) {
+          const trackOn = bm.role === "vocal_guitar" ? true : ccState.bandMix[bm.role];
+          // Vacate whichever band slot the player is currently playing (NPC auto-fills all other 3 slots!)
+          bm.group.visible = trackOn && bm.role !== ccState.playerRole;
+          if (bm.group.visible) {
+            const beat = elapsed * grooveSpd;
+            const bob = ccState.playing ? Math.abs(Math.sin(beat + (bm.role === "bass" ? 1 : 0))) * 0.035 : 0;
+            bm.group.position.y = bm.baseY + bob;
+            bm.group.updateMatrixWorld(true);
+            // Real per-instrument 2-bone IK so NO bandmate ever T-poses or waves arms randomly!
+            const invS = 1 / Math.max(0.001, bm.group.scale.y);
+            const headB = mixamoBone(bm.group, "Head");
+            if (headB) headB.rotation.x = ccState.playing ? Math.sin(beat * 2) * 0.12 : 0.04;
+            if (bm.role === "drums") {
+              // Drummer: alternating left/right drumstick strikes over snare & toms (Soldier.glb faces -Z in local!)
+              const zSign = bm.group.rotation.y > 1.5 ? -1 : 1;
+              const hitL = ccState.playing ? Math.abs(Math.sin(beat * 2)) * 0.18 : 0.04;
+              const hitR = ccState.playing ? Math.abs(Math.cos(beat * 2)) * 0.20 : 0.04;
+              applyCyclingLimbIK(bm.group, "Left", "Arm", "ForeArm", "Hand", 1,
+                _bmTarget.set(0.16 * invS, (0.98 + hitL) * invS, zSign * 0.42 * invS),
+                _bmPole.set(0.42 * invS, 1.05 * invS, zSign * 0.08 * invS));
+              applyCyclingLimbIK(bm.group, "Right", "Arm", "ForeArm", "Hand", -1,
+                _bmTarget.set(-0.18 * invS, (0.98 + hitR) * invS, zSign * 0.42 * invS),
+                _bmPole.set(-0.42 * invS, 1.05 * invS, zSign * 0.08 * invS));
+            } else if (bm.role === "keys") {
+              // Keyboardist: both hands resting & playing chords across the 88-key digital keyboard!
+              const sway = ccState.playing ? Math.sin(beat) * 0.08 : 0;
+              const pressL = ccState.playing ? Math.sin(beat * 2) * 0.035 : 0;
+              const pressR = ccState.playing ? Math.cos(beat * 2) * 0.035 : 0;
+              applyCyclingLimbIK(bm.group, "Left", "Arm", "ForeArm", "Hand", 1,
+                _bmTarget.set((0.20 + sway) * invS, (0.98 + pressL) * invS, 0.42 * invS),
+                _bmPole.set(0.36 * invS, 1.00 * invS, 0.05 * invS));
+              applyCyclingLimbIK(bm.group, "Right", "Arm", "ForeArm", "Hand", -1,
+                _bmTarget.set((-0.20 + sway) * invS, (0.98 + pressR) * invS, 0.42 * invS),
+                _bmPole.set(-0.36 * invS, 1.00 * invS, 0.05 * invS));
+            } else {
+              // Bassist & NPC Vocal/Guitarist: left hand fretting neck, right hand strumming/plucking strings!
+              const pluck = ccState.playing ? Math.sin(beat * 2.5) * 0.065 : 0;
+              applyCyclingLimbIK(bm.group, "Left", "Arm", "ForeArm", "Hand", 1,
+                _bmTarget.set(0.26 * invS, 1.12 * invS, 0.34 * invS),
+                _bmPole.set(0.38 * invS, 0.92 * invS, 0.14 * invS));
+              applyCyclingLimbIK(bm.group, "Right", "Arm", "ForeArm", "Hand", -1,
+                _bmTarget.set(-0.08 * invS, (0.98 + pluck) * invS, 0.32 * invS),
+                _bmPole.set(-0.44 * invS, 1.12 * invS, 0.18 * invS));
+            }
+          }
         }
       } else if (mode === "scuba_diving") {
-        const ang = elapsed * 0.55;
-        seaTurtle.position.set(Math.cos(ang) * 4.5, 2.2 + Math.sin(elapsed * 1.6) * 0.45, -2.0 + Math.sin(ang) * 4.5);
+        const ang = elapsed * 0.62;
+        const forwardX = Math.sin(scubaYaw), forwardZ = Math.cos(scubaYaw);
+        const cx = reefSwimCenter.x = THREE.MathUtils.damp(reefSwimCenter.x, scubaOffset.x + forwardX * 4.4, 1.25, dt);
+        const cz = reefSwimCenter.y = THREE.MathUtils.damp(reefSwimCenter.y, scubaOffset.y + forwardZ * 4.4, 1.25, dt);
+        seaTurtle.position.set(cx + Math.cos(ang) * 1.6, 3.7 + Math.sin(ang) * 0.35, cz + Math.sin(ang) * 1.6);
         seaTurtle.rotation.y = -ang;
+        for (let i = 0; i < reefFish.length; i++) {
+          const fish = reefFish[i]!;
+          const phase = ang * 1.9 + i * 0.27;
+          const orbit = 1.0 + (i % 3) * 0.35;
+          fish.group.position.set(cx + Math.cos(phase) * orbit, 3.4 + (i % 4) * 0.24 + Math.sin(phase) * 0.23, cz + Math.sin(phase) * orbit);
+          fish.group.rotation.y = -phase;
+          fish.tailPivot.rotation.y = Math.sin(elapsed * 18 + i) * 0.35;
+        }
         const flap = Math.sin(elapsed * 3.4) * 0.38;
         if (turtleFrontFlippers[0]) turtleFrontFlippers[0].rotation.z = flap;
         if (turtleFrontFlippers[1]) turtleFrontFlippers[1].rotation.z = -flap;
@@ -5118,8 +6792,13 @@ export function createAviationAndSportsSystem(
             wildFish.rotation.z = t * Math.PI * 2;
           } else if (mode === "hunting") {
             const by = ballStart.y + (ballEnd.y - ballStart.y) * t + Math.sin(t * Math.PI) * 1.2;
+            const tn = Math.min(1, t + 0.04);
+            const nx = ballStart.x + (ballEnd.x - ballStart.x) * tn;
+            const nz = ballStart.z + (ballEnd.z - ballStart.z) * tn;
+            const ny = ballStart.y + (ballEnd.y - ballStart.y) * tn + Math.sin(tn * Math.PI) * 1.2;
             arrowMesh.visible = true;
             arrowMesh.position.set(bx, by, bz);
+            arrowMesh.lookAt(courtAnchor.x + nx, courtAnchor.y + ny, courtAnchor.z + nz);
           }
         }
       } else {
@@ -5201,22 +6880,108 @@ export function createAviationAndSportsSystem(
         };
       }
       if (mode === "wild_fishing") {
+        const reward = wfPendingReward;
+        wfPendingReward = null;
+        const pose = wfPhase === "baiting"
+          ? "fishing_bait"
+          : wfPhase === "casting" || wfPhase === "charging"
+            ? "fishing_cast"
+            : wfPhase === "fighting"
+              ? "fishing_fight"
+              : wfPhase === "netting"
+                ? "fishing_net"
+                : wfPhase === "keepnet"
+                  ? "fishing_keepnet"
+                  : "fishing_hold";
+        const poseT = wfPhase === "baiting"
+          ? Math.min(1, wfPhaseT / 0.92)
+          : wfPhase === "charging"
+            ? wfCastPower * 0.34
+            : wfPhase === "fighting"
+              ? wfLineTension / 100
+              : wfPhase === "netting"
+                ? Math.min(1, wfPhaseT / 1.35)
+                : wfPhase === "keepnet"
+                  ? Math.min(1, wfPhaseT / 1.45)
+                  : actionT;
         return {
-          sportsPose: sportsActionTimer > 0 || (ballFlightT >= 0 && ballFlightT < 0.5) ? "fishing_cast" : "fishing_hold",
-          sportsActionT: actionT,
+          sportsPose: pose,
+          sportsActionT: poseT,
+          ...(reward ? reward : {}),
         };
       }
       if (mode === "hunting") {
-        return { sportsPose: "archery_draw", sportsActionT: actionT };
+        const reward = huntPendingReward;
+        huntPendingReward = null;
+        const huntPoseT = huntCharging ? 0.04 + huntCharge * 0.38 : (sportsActionTimer > 0 ? 0.44 + actionT * 0.56 : 0);
+        return {
+          sportsPose: "archery_draw",
+          sportsActionT: huntPoseT,
+          ...(reward ? reward : {}),
+        };
       }
       if (mode === "beach_concert") {
-        return { sportsPose: "guitar_play", sportsActionT: actionT };
+        concertPlayer.update(dt);
+        const ccState = concertPlayer.getState();
+        const spot = CONCERT_ROLE_SPOTS[ccState.playerRole];
+        return {
+          overridePlayerPos: {
+            x: courtAnchor.x + spot.x,
+            y: courtAnchor.y + spot.y,
+            z: courtAnchor.z + spot.z,
+            yaw: spot.yaw,
+          },
+          sportsPose: (ccState.playerRole === "vocal_guitar" || ccState.playerRole === "bass") ? "guitar_play" : "none",
+          sportsActionT: actionT,
+        };
+      }
+      if (mode === "scuba_diving") {
+        const turn = input.yawInput ?? 0;
+        scubaYaw += turn * dt * 1.24;
+        const sin = Math.sin(scubaYaw), cos = Math.cos(scubaYaw);
+        if (input.ascend) {
+          scubaGrounded = false;
+          scubaLandingRequested = false;
+        }
+        const vertical = Number(input.ascend) - Number(!input.ascend && (input.descend || scubaLandingRequested));
+        const maxSpeed = scubaGrounded ? 1.35 : 1.65;
+        scubaVelocity.x = THREE.MathUtils.damp(scubaVelocity.x, (cos * input.moveX + sin * input.moveZ) * maxSpeed, 3.6, dt);
+        scubaVelocity.y = THREE.MathUtils.damp(scubaVelocity.y, vertical < 0 ? vertical * 1.45 : vertical * 0.95, 2.8, dt);
+        scubaVelocity.z = THREE.MathUtils.damp(scubaVelocity.z, (-sin * input.moveX + cos * input.moveZ) * maxSpeed, 3.6, dt);
+        scubaOffset.x += scubaVelocity.x * dt;
+        scubaOffset.y += scubaVelocity.z * dt;
+        scubaOffset.clampLength(0, 8);
+        const nextDepth = scubaDepth + scubaVelocity.y * dt;
+        const bootClearance = 0.09;
+        const bottom = scubaSeabedY + bootClearance;
+        scubaDepth = THREE.MathUtils.clamp(nextDepth, bottom, -0.95);
+        if (!input.ascend && scubaDepth <= bottom + 0.001) {
+          scubaGrounded = true;
+          scubaLandingRequested = false;
+        }
+        if (nextDepth !== scubaDepth) scubaVelocity.y = 0;
+        scubaRoll = THREE.MathUtils.damp(scubaRoll, -turn * 0.18 + input.moveX * 0.12, 4, dt);
+        return {
+          overridePlayerPos: { x: courtAnchor.x + scubaOffset.x, y: scubaDepth, z: courtAnchor.z + scubaOffset.y, yaw: scubaYaw },
+          scubaMotion: {
+            effort: Math.min(1, scubaVelocity.length() / maxSpeed),
+            grounded: scubaGrounded,
+            floorY: scubaSeabedY,
+            pitch: -scubaVelocity.y * 0.36,
+            roll: scubaRoll,
+          },
+        };
       }
       if (mode === "wild_hiking" || mode === "expedition") {
         return { sportsPose: "hiking_pole", sportsActionT: actionT };
       }
       if (mode === "camping") {
-        return { sportsPose: "camp_roast", sportsActionT: actionT };
+        if (campEatTimer > 0) {
+          campEatTimer = Math.max(0, campEatTimer - dt);
+          const eatT = THREE.MathUtils.clamp(1 - campEatTimer / CAMP_EAT_DUR, 0, 1);
+          return { sportsPose: campEatPose, sportsActionT: eatT };
+        }
+        return { sportsPose: sportsActionTimer > 0 ? "camp_roast" : "none", sportsActionT: actionT };
       }
       return {};
     },
@@ -5231,6 +6996,20 @@ export function createAviationAndSportsSystem(
         combo,
         droneCameraActive,
         airlinerModel,
+        ...(mode === "wild_fishing" ? {
+          wildFishing: {
+            phase: wfPhase,
+            castPower: Math.round(wfCastPower * 100),
+            aimAngleDeg: Math.round((wfAimAngle * 180) / Math.PI),
+            fightProgress: Math.round(wfFightProgress),
+            lineTension: Math.round(wfLineTension),
+            fishSurging: wfFishSurging,
+            keepnetCount: wfKeepnetCount,
+            rodOnStand: wfRodOnStand,
+            hasBait: wfHasBait,
+            speciesName: wfSpecies.name,
+          },
+        } : {}),
         ...(mode === "airplane" || mode === "helicopter" || mode === "flying_car" || mode === "drone" ||
           mode === "hot_air_balloon" || mode === "paraglider"
           ? { flightPosition: { x: craftPos.x, z: craftPos.z, yaw: craftYaw } } : {}),
@@ -5270,13 +7049,69 @@ export function createAviationAndSportsSystem(
             },
           };
         })() : {}),
+        ...(mode === "beach_concert" ? { concert: concertPlayer.getState() } : {}),
+        ...(mode === "hunting" ? {
+          hunting: {
+            charging: huntCharging,
+            chargePct: Math.round(huntCharge * 100),
+            aimPitchDeg: Math.round((huntAimPitch * 180) / Math.PI),
+            eagleEye: eagleEyeTimer > 0,
+            boarsHit: huntBoarsHit,
+            snakesHit: huntSnakesHit,
+            targetsHit: huntTargetsHit,
+            lockedName: huntLockedName,
+          },
+        } : {}),
+        ...(mode === "camping" ? { campTableItems: camp.getTableItems() } : {}),
         lastEventText,
       };
     },
 
+    playConcertSong(songId?: string) {
+      const song = concertPlayer.play(songId);
+      score += 20;
+      spawnVfxBurst(courtAnchor.x, courtAnchor.y + 2.8, courtAnchor.z - 4.5, 0xfacc15, 20, 6.0, 2.0, 0xec4899);
+      return { title: song.title, toast: `🎵 正在完整演奏《${song.title}》（${song.artistStyle} · ${song.bpm} BPM）` };
+    },
+    toggleConcertSong() {
+      const playingNow = concertPlayer.toggle();
+      return { playing: playingNow, toast: playingNow ? "▶️ 已继续演奏歌曲！" : "⏸️ 已暂停伴奏，可随时继续或换歌。" };
+    },
+    nextConcertSong() {
+      const song = concertPlayer.next();
+      spawnVfxBurst(courtAnchor.x, courtAnchor.y + 2.8, courtAnchor.z - 4.5, 0x38bdf8, 18, 5.5, 2.0, 0xa855f7);
+      return { title: song.title, toast: `⏭️ 已切换下一首：《${song.title}》` };
+    },
+    toggleConcertBandPart(part: keyof ConcertBandMix) {
+      const bandMix = concertPlayer.toggleBandPart(part);
+      const label = part === "drums" ? "🥁 架子鼓手" : part === "bass" ? "🎸 电贝斯手" : part === "keys" ? "🎹 键盘手" : "🎤 主旋律";
+      return {
+        bandMix,
+        toast: bandMix[part] ? `${label} 已加入舞台合奏！` : `${label} 已静音休整（可随时重新开启）`,
+      };
+    },
+    setConcertBandRole(role: ConcertBandRole) {
+      concertPlayer.setPlayerRole(role);
+      const label =
+        role === "vocal_guitar" ? "🎸 吉他主唱（舞台 C 位）"
+          : role === "drums" ? "🥁 架子鼓手（舞台后中鼓台）"
+            : role === "bass" ? "🎸 电贝斯手（舞台左侧音箱位）"
+              : "🎹 键盘手（舞台右侧合成器位）";
+      return {
+        role,
+        toast: `🎵 你已切换担任 ${label}！其余 3 个乐队位置已由 NPC 乐手自动补位（联机时好友可共同选位合奏）！`,
+      };
+    },
+    addConcertCustomSong(name: string, objectUrl: string) {
+      const meta = concertPlayer.addCustomFile(name, objectUrl);
+      return { title: meta.title, toast: `🎧 已导入并开始现场播放本地歌曲：《${meta.title}》！` };
+    },
+
     dispose() {
+      camp.clear();
       clearPortableGoal();
       disposed = true;
+      concertPlayer.stop();
       stopFlightAudio();
       if (propBlurTex) {
         propBlurTex.dispose();
