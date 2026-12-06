@@ -7,7 +7,7 @@ interface Aircraft {
   group: THREE.Group;
   center: { x: number; z: number };
   elapsed: number;
-  rotors: THREE.Object3D[];
+  rotors: Array<{ node: THREE.Object3D; axis: "x" | "y" | "z" }>;
 }
 
 const AIRCRAFT: { kind: AircraftKind; url: string; length: number }[] = [
@@ -50,7 +50,14 @@ export function createAerialTraffic(
         const mesh = object as THREE.Mesh;
         if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
         const name = object.name.toLowerCase();
-        if (/prop|rotor/.test(name)) actor.rotors.push(object);
+        // Match ONLY dedicated propeller/rotor sub-nodes — never the fuselage root `propeller-plane*`!
+        if (name === "propeller") {
+          actor.rotors.push({ node: object, axis: "z" });
+        } else if (name === "tail-rotor") {
+          actor.rotors.push({ node: object, axis: "x" });
+        } else if (name === "main-rotor" || /^rotor[-_]/.test(name)) {
+          actor.rotors.push({ node: object, axis: "y" });
+        }
       });
       const attach = () => {
         if (disposed) { disposeModel(model); return; }
@@ -69,19 +76,19 @@ export function createAerialTraffic(
         actor.elapsed += Math.min(0.1, dt);
         if (actor.kind === "drone") {
           const t = actor.elapsed * 0.24;
-          actor.group.position.set(actor.center.x + Math.cos(t) * 28, 16 + Math.sin(t * 1.7) * 1.2, actor.center.z + Math.sin(t) * 28);
+          actor.group.position.set(actor.center.x + Math.cos(t) * 36, 68 + Math.sin(t * 1.7) * 1.8, actor.center.z + Math.sin(t) * 36);
           actor.group.rotation.y = -t;
-          for (const rotor of actor.rotors) rotor.rotation.y += dt * 24;
+          for (const rotor of actor.rotors) rotor.node.rotation[rotor.axis] += dt * 24;
         } else if (actor.kind === "helicopter") {
           const t = actor.elapsed * 0.035;
-          actor.group.position.set(actor.center.x + Math.cos(t) * 120, 74 + Math.sin(t * 2) * 2.5, actor.center.z + Math.sin(t) * 120);
+          actor.group.position.set(actor.center.x + Math.cos(t) * 145, 165 + Math.sin(t * 2) * 3.0, actor.center.z + Math.sin(t) * 145);
           actor.group.rotation.y = -t + Math.PI / 2;
-          for (const rotor of actor.rotors) rotor.rotation.y += dt * 18;
+          for (const rotor of actor.rotors) rotor.node.rotation[rotor.axis] += dt * 18;
         } else {
           const across = (actor.elapsed * 44) % 1400 - 700;
-          actor.group.position.set(actor.center.x + across, 185 + Math.sin(actor.elapsed * 0.15) * 2, actor.center.z - 210);
+          actor.group.position.set(actor.center.x + across, 260 + Math.sin(actor.elapsed * 0.15) * 2, actor.center.z - 210);
           actor.group.rotation.y = Math.PI / 2;
-          for (const rotor of actor.rotors) rotor.rotation.z += dt * 40;
+          for (const rotor of actor.rotors) rotor.node.rotation[rotor.axis] += dt * 40;
         }
         const distance = Math.hypot(actor.group.position.x - focus.x, actor.group.position.z - focus.z);
         actor.group.visible = distance < 740 && actor.group.children.length > 0;

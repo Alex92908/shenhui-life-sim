@@ -21,6 +21,7 @@ import type { Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
 import * as schema from "../server/src/schema";
 import { openMeteoWeather } from "./weather";
+import { synthesizeNeuralTts } from "./tts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /* keys and settings live in standalone/.env (git-ignored; see .env.example and docs/LAUNCH-SETUP.md) */
@@ -313,9 +314,33 @@ const throttled = (req: IncomingMessage): boolean => {
 };
 setInterval(() => { const now = Date.now(); for (const [ip, h] of hits) if (now - h.at > RATE_WINDOW_MS) hits.delete(ip); }, 60_000).unref();
 
+async function handleTts(req: IncomingMessage, res: ServerResponse) {
+  try {
+    const url = new URL(req.url ?? "/api/tts", "http://127.0.0.1");
+    const text = (url.searchParams.get("text") ?? "").trim();
+    const voice = url.searchParams.get("voice") ?? undefined;
+    const rate = Number(url.searchParams.get("rate") ?? "0");
+    if (!text) return send(res, 400, { ok: false, error: "missing text" });
+    const mp3 = await synthesizeNeuralTts(text, voice, Number.isFinite(rate) ? rate : 0);
+    res.writeHead(200, {
+      "content-type": "audio/mpeg",
+      "content-length": mp3.length,
+      "cache-control": "public, max-age=86400",
+    });
+    res.end(mp3);
+  } catch (err) {
+    console.warn("[tts] neural synthesis unavailable:", err instanceof Error ? err.message : err);
+    send(res, 503, { ok: false, error: "tts unavailable" });
+  }
+}
+
 createServer((req, res) => {
   const path = (req.url ?? "/").split("?")[0]!;
   if (req.method === "POST" && path === "/stripe/webhook") void handleStripe(req, res);
+  else if (req.method === "GET" && path === "/api/tts") {
+    if (throttled(req)) send(res, 429, { ok: false, error: "too many requests" });
+    else void handleTts(req, res);
+  }
   else if (req.method === "POST" && path.endsWith("/actions")) {
     if (throttled(req)) send(res, 429, { ok: false, error: "too many requests" });
     else void handleAction(req, res);

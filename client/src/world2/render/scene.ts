@@ -903,13 +903,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     // visibly above the buildings in third-person street view.
     moonDir.set(-sunAzimuth * 0.72, THREE.MathUtils.clamp(-sunElevation * 0.36 + 0.16, 0.22, 0.34), -0.58).normalize();
 
-    renderer.toneMappingExposure = 0.96 - night * 0.08 + twilight * 0.06;
+    renderer.toneMappingExposure = 1.04 - night * 0.14 + twilight * 0.05;
 
-    // Sky palette: realistic South China coastal azure day -> warm golden dusk -> midnight indigo
-    const zenithDay = new THREE.Color(0x246ec8);
+    // Sky palette: crisp South China coastal azure day (vibrant Shenzhen sunlit look) -> golden dusk -> midnight indigo
+    const zenithDay = new THREE.Color(0x1b74dc);
     const zenithTwilight = new THREE.Color(0x213a68);
     const zenithNight = new THREE.Color(0x050914);
-    const horizonDay = new THREE.Color(0xcbe3f6);
+    const horizonDay = new THREE.Color(0xd6ecfc);
     const horizonTwilight = new THREE.Color(dawnGlow >= duskGlow ? 0xf5bc7e : 0xea985f);
     const horizonNight = new THREE.Color(0x0d192b);
 
@@ -939,35 +939,33 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     terrainMesh?.setAtmosphere?.(daylight, twilight, curHorizon);
     fog.color.copy(rainEnabled ? new THREE.Color(0x8795a2) : curHorizon);
     aerialFog.color.copy(rainEnabled ? new THREE.Color(0x8d9fab) : curHorizon);
-    // Crisp clear subtropical air (3x clearer than before so distant buildings stay vivid instead of ink-wash grey)
-    aerialFog.density = mode === "map" ? 0.00008 : rainEnabled ? 0.0012 : 0.00022 + twilight * 0.00012 + night * 0.00016;
+    // Ultra-crisp clear coastal air so skyline towers and avenues read with vivid sunlit contrast
+    aerialFog.density = mode === "map" ? 0.00006 : rainEnabled ? 0.0012 : 0.00014 + twilight * 0.00012 + night * 0.00016;
     scene.fog = mode === "map" && mapTilt < 0.2 ? null : aerialFog;
 
     // Warm-Key / Cool-Shadow photographic balance:
-    // Crisp sky-blue shadow fill against warm sunlit facades with controlled exposure
-    // so white stone doesn't blow out and shadows have rich outdoor depth.
-    hemi.color.copy(new THREE.Color(0x4264a0).lerp(new THREE.Color(0xc4daf0), daylight).lerp(new THREE.Color(0xffb480), twilight * 0.55));
-    hemi.groundColor.copy(new THREE.Color(0x3a2e24).lerp(new THREE.Color(0xc4b092), daylight));
-    hemi.intensity = 0.58 + daylight * 0.56 + twilight * 0.22;
-    cityFill.intensity = 0.26 + daylight * 0.16;
+    // Crisp sky-blue shadow fill against bright warm sunlight so rooftops & facades pop with 3D depth.
+    hemi.color.copy(new THREE.Color(0x4264a0).lerp(new THREE.Color(0xb8dcf8), daylight).lerp(new THREE.Color(0xffb480), twilight * 0.55));
+    hemi.groundColor.copy(new THREE.Color(0x3a2e24).lerp(new THREE.Color(0x9ea8b2), daylight));
+    hemi.intensity = 0.54 + daylight * 0.52 + twilight * 0.22;
+    cityFill.intensity = 0.20 + daylight * 0.10;
 
     if (daylight > 0.08) {
-      sun.intensity = 0.48 + daylight * 2.72;
-      sun.color.set(0xff8e4a).lerp(new THREE.Color(0xfff2dc), THREE.MathUtils.smoothstep(daylight, 0.18, 0.72));
+      sun.intensity = 0.48 + daylight * 3.18;
+      sun.color.set(0xff8e4a).lerp(new THREE.Color(0xfff5e4), THREE.MathUtils.smoothstep(daylight, 0.18, 0.72));
     } else {
       // GTA 6 crisp coastal moonlight + warm urban street bounce so roads, cars & facades stay vivid at night
       sun.intensity = 0.64;
       sun.color.set(0x9ac0f5);
     }
-    // Real Poly Haven 1K HDRI has true high-dynamic-range sky luminance, so keep
-    // environmentIntensity calibrated (0.20..0.48) for deep filmic contrast instead of milky washout!
-    scene.environmentIntensity = 0.18 + daylight * (rainEnabled ? 0.28 : 0.34) + twilight * 0.16;
+    // Calibrated HDRI reflections so glass curtain walls reflect bright blue sky without washing out shadows
+    scene.environmentIntensity = 0.18 + daylight * (rainEnabled ? 0.28 : 0.44) + twilight * 0.16;
 
     sunDisc.visible = daylight > 0.04;
     (sunDisc.material as THREE.MeshBasicMaterial).color.set(0xff773d).lerp(new THREE.Color(0xfff4c8), THREE.MathUtils.smoothstep(daylight, 0.1, 0.65));
     (sunCorona.material as THREE.MeshBasicMaterial).opacity = Math.min(1, 0.45 + twilight * 0.55) * (rainEnabled ? 0.35 : 1);
     cloudMat.color.copy(new THREE.Color(0x28364e).lerp(new THREE.Color(0xffffff), daylight).lerp(new THREE.Color(0xff9c6b), twilight * 0.85));
-    cloudMat.opacity = (0.32 + daylight * 0.38 + twilight * 0.22) * (rainEnabled ? 0.85 : 1);
+    cloudMat.opacity = (0.36 + daylight * 0.48 + twilight * 0.22) * (rainEnabled ? 0.85 : 1);
 
     // Stars, moon, and sky searchlights only emerge after true astronomical twilight (after ~19:15),
     // never during golden sunset / dusk!

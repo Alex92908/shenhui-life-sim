@@ -133,16 +133,48 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
     }
   };
 
+  const makeSoftPuffTex = (inner: string, mid: string, outer: string) => {
+    if (typeof document === "undefined") return null;
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    const g = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+    g.addColorStop(0, inner);
+    g.addColorStop(0.52, mid);
+    g.addColorStop(1, outer);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const smokePuffTex = makeSoftPuffTex("rgba(28,32,38,0.72)", "rgba(42,46,54,0.34)", "rgba(42,46,54,0)");
+  const flamePuffTex = makeSoftPuffTex("rgba(255,220,110,0.92)", "rgba(255,105,24,0.58)", "rgba(255,80,10,0)");
+
   const ensureHoodSmoke = (root: THREE.Object3D, st: TrackedVehicleState) => {
     if (st.smokeGroup) return;
     const g = new THREE.Group();
     g.name = "vehicle-engine-fire-smoke";
     g.position.set(0, 1.05, 1.35);
-    const smokeMat = new THREE.MeshBasicMaterial({ color: 0x2a2d32, transparent: true, opacity: 0.72, depthWrite: false });
-    const flameMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.88, depthWrite: false, toneMapped: false });
+    const smokeMat = new THREE.SpriteMaterial({
+      ...(smokePuffTex ? { map: smokePuffTex } : { color: 0x2a2d32 }),
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const flameMat = new THREE.SpriteMaterial({
+      ...(flamePuffTex ? { map: flamePuffTex } : { color: 0xff6b1a }),
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
     for (let i = 0; i < 5; i++) {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.26 + i * 0.09, 8, 6), i < 2 ? flameMat : smokeMat);
-      puff.position.set((Math.random() - 0.5) * 0.35, i * 0.36, (Math.random() - 0.5) * 0.35);
+      const puff = new THREE.Sprite(i < 2 ? flameMat : smokeMat);
+      puff.position.set((Math.random() - 0.5) * 0.28, i * 0.28, (Math.random() - 0.5) * 0.28);
+      puff.scale.setScalar(i < 2 ? 0.55 : 0.75 + i * 0.14);
       puff.userData.phase = i * 1.1;
       g.add(puff);
     }
@@ -329,6 +361,8 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
       sparkMat.dispose();
       fireballGeo.dispose();
       ringGeo.dispose();
+      smokePuffTex?.dispose();
+      flamePuffTex?.dispose();
       fxRoot.removeFromParent();
     },
   };

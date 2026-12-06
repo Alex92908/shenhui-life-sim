@@ -189,8 +189,8 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
       if (length < 7) { yield null; continue; }
       const ux = dx / length;
       const uz = dz / length;
-      const interval = road.kind === "primary" || road.kind === "secondary" ? 17 : 14;
-      const offset = roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 1.8;
+      const interval = road.kind === "primary" || road.kind === "secondary" ? 13 : 12;
+      const offset = roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 1.45;
       // Repeated roadside planting follows the measured OSM polyline, with
       // deterministic gaps at junctions rather than scattering trees in lots.
       for (let d = 6 + (hash(`${road.id}:${i}`) % 4); d < length - 3 && placements.length < ROADSIDE_PLANTING_CAP; d += interval) {
@@ -205,7 +205,7 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
         if (!obstructsWay && !onOpenGround(x, z) && !alongsideFixture(x, z) && !insideBuilding(x, z, buildings) && clearance >= 1.4
           && !occupied.some(([px, pz]) => Math.hypot(px - x, pz - z) < 7)) {
           const key = hash(`${road.id}:${i}:${Math.floor(d / interval)}:asset`);
-          const shrub = clearance < 5 || d < 18 || length - d < 18 || key % 5 < 3;
+          const shrub = clearance < 3.6 || d < 14 || length - d < 14 || key % 5 < 2;
           const bedLength = /^(primary|secondary|tertiary|residential)$/.test(road.kind)
             && clearance > 2.0 && d > 7 && length - d > 7 ? (shrub ? 6.5 : 3.2) : undefined;
           occupied.push([x, z]);
@@ -450,6 +450,96 @@ export function createWorldProps(
     syncHdBeds(lastBedSyncList);
   }).catch(() => {});
 
+  // 1-Draw-Call Dappled Street-Tree Canopy Contact Shadows + Granite Square Tree Pits
+  // Gives every visible street tree crisp ground shade & architectural tree-pit framing (0 shadow-map cost!)
+  const MAX_TREE_SHADES = 128;
+  const shadeTex = (() => {
+    if (typeof document === "undefined") return null;
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 128, 128);
+    const lobes = [
+      { x: 64, y: 64, r: 54, a: 0.34 },
+      { x: 46, y: 52, r: 30, a: 0.22 },
+      { x: 82, y: 58, r: 28, a: 0.22 },
+      { x: 58, y: 80, r: 28, a: 0.20 },
+      { x: 76, y: 76, r: 24, a: 0.18 },
+    ];
+    for (const l of lobes) {
+      const g = ctx.createRadialGradient(l.x, l.y, 4, l.x, l.y, l.r);
+      g.addColorStop(0, `rgba(18, 28, 36, ${l.a})`);
+      g.addColorStop(0.65, `rgba(22, 34, 42, ${l.a * 0.45})`);
+      g.addColorStop(1, "rgba(22, 34, 42, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  })();
+  const treeShadeGeo = new THREE.PlaneGeometry(1, 1);
+  treeShadeGeo.rotateX(-Math.PI / 2);
+  const treeShadeMat = new THREE.MeshBasicMaterial({
+    map: shadeTex ?? undefined,
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const treeShadeInst = new THREE.InstancedMesh(treeShadeGeo, treeShadeMat, MAX_TREE_SHADES);
+  treeShadeInst.count = 0;
+  treeShadeInst.frustumCulled = false;
+  treeShadeInst.renderOrder = 3;
+  treeShadeInst.name = "street-tree-canopy-shade";
+  hdBedRoot.add(treeShadeInst);
+
+  const treePitGeo = new THREE.BoxGeometry(1.48, 0.08, 1.48);
+  const treePitMat = new THREE.MeshStandardMaterial({ color: 0x5c5346, roughness: 0.96 });
+  const treePitInst = new THREE.InstancedMesh(treePitGeo, treePitMat, MAX_TREE_SHADES);
+  treePitInst.count = 0;
+  treePitInst.frustumCulled = false;
+  treePitInst.castShadow = false;
+  treePitInst.receiveShadow = false;
+  treePitInst.name = "street-tree-pits";
+  hdBedRoot.add(treePitInst);
+  const shadeDummy = new THREE.Object3D();
+  const syncTreeShades = (list: Actor[]) => {
+    let sc = 0;
+    let pc = 0;
+    for (let i = 0; i < list.length && sc < MAX_TREE_SHADES; i++) {
+      const a = list[i]!;
+      if (!a.installed || a.asset >= SHRUB) continue;
+      const gy = groundHeight?.(a.x, a.z) ?? 0;
+      const s = a.group.children[0]?.scale.x ?? 1;
+      shadeDummy.position.set(a.x + 1.15, gy + 0.068, a.z + 0.85);
+      shadeDummy.rotation.set(0, a.group.rotation.y, 0);
+      shadeDummy.scale.set(5.4 * s, 1, 5.4 * s);
+      shadeDummy.updateMatrix();
+      treeShadeInst.setMatrixAt(sc++, shadeDummy.matrix);
+      if (pc < MAX_TREE_SHADES && a.bedLength) {
+        shadeDummy.position.set(a.x, gy + 0.048, a.z);
+        shadeDummy.rotation.set(0, a.group.rotation.y, 0);
+        shadeDummy.scale.set(1, 1, 1);
+        shadeDummy.updateMatrix();
+        treePitInst.setMatrixAt(pc++, shadeDummy.matrix);
+      }
+    }
+    treeShadeInst.count = sc;
+    treeShadeInst.visible = sc > 0;
+    treeShadeInst.instanceMatrix.needsUpdate = true;
+    treePitInst.count = pc;
+    treePitInst.visible = pc > 0;
+    treePitInst.instanceMatrix.needsUpdate = true;
+  };
+
   const work = placementsForSteps(city, placementFocus, groundHeight);
   const addPlacement = (p: PropPlacement) => {
     if (!clearPoints.every((point) => Math.hypot(p.x - point.x, p.z - point.z) > point.radius)) return;
@@ -576,10 +666,11 @@ export function createWorldProps(
             discarded.push(mesh);
             return;
           }
-          if (material.transparent && /leaf|foliage/i.test(material.name)) {
+          if (material.transparent || /leaf|leaves|frond|foliage/i.test(material.name)) {
             material.transparent = false;
             material.alphaTest = Math.max(material.alphaTest, 0.44);
             material.depthWrite = true;
+            material.depthTest = true;
           }
         });
         for (const object of discarded) object.removeFromParent();
@@ -589,15 +680,18 @@ export function createWorldProps(
         template.scale.multiplyScalar(factor);
         const fitted = new THREE.Box3().setFromObject(template);
         template.position.set(-fitted.getCenter(new THREE.Vector3()).x, -fitted.min.y, -fitted.getCenter(new THREE.Vector3()).z);
-        // Ensure alpha-cutout foliage renders crisp double-sided without slow alpha-blend sorting
+        // Ensure alpha-cutout foliage renders crisp double-sided with depthWrite=true (prevents
+        // GLTF alphaMode:BLEND fronds such as PalmFrond / olive-leaves from rendering behind distant buildings)
         template.traverse((child) => {
           if (child instanceof THREE.Mesh) {
             const mats = Array.isArray(child.material) ? child.material : [child.material];
             for (const m of mats) {
               const std = m as THREE.MeshStandardMaterial;
-              if (std && std.map && (std.transparent || /leaf|frond|foliage/i.test(std.name))) {
+              if (std && std.map && (std.transparent || /leaf|leaves|frond|foliage/i.test(std.name))) {
                 std.transparent = false;
-                std.alphaTest = 0.42;
+                std.alphaTest = Math.max(std.alphaTest, 0.42);
+                std.depthWrite = true;
+                std.depthTest = true;
                 std.side = THREE.DoubleSide;
                 std.needsUpdate = true;
               }
@@ -659,6 +753,7 @@ export function createWorldProps(
       const shadowSet = new Set(nearby.filter(({ actor }) => actor.asset < SHRUB).slice(0, 3).map(({ actor }) => actor));
       const nearbySet = new Set(nearby.map(({ actor }) => actor));
       syncHdBeds(nearby.map(({ actor }) => actor));
+      syncTreeShades(nearby.map(({ actor }) => actor));
       installQueue = nearby.flatMap(({ actor }) => actor.installed ? [] : [actor]);
       if (shopfrontGroup && shopfrontTemplate) {
         shopfrontGroup.visible = Math.hypot(shopfrontGroup.position.x - focus.x, shopfrontGroup.position.z - focus.z) < 96;
@@ -709,6 +804,11 @@ export function createWorldProps(
         p.mesh.removeFromParent();
       }
       hdBedParts = [];
+      treeShadeGeo.dispose();
+      treeShadeMat.dispose();
+      shadeTex?.dispose();
+      treePitGeo.dispose();
+      treePitMat.dispose();
       hdBedRoot.removeFromParent();
       if (shopfrontGroup) scene.remove(shopfrontGroup);
       // Shared vegetation templates outlive individual tile-streamer swaps.

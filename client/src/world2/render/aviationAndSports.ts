@@ -382,6 +382,18 @@ export interface AviationSportUpdateResult {
   rewardYuan?: number;
 }
 
+export interface SportRigState {
+  mode: AviationSportMode;
+  speedMps: number;
+  roll: number;
+  crankAngle: number;
+  strideZ: number;
+  paddle: THREE.Object3D | null;
+  skiPoles: readonly THREE.Object3D[];
+  trickTimer: number;
+  elapsed: number;
+}
+
 export interface AviationAndSportsSystem {
   start(
     mode: Exclude<AviationSportMode, "none">,
@@ -396,6 +408,8 @@ export interface AviationAndSportsSystem {
   cycleAirlinerModel?(): { model: "b787" | "a350" | "a380"; toast: string };
   /** Returns the rigid child seatSocket (Ferris-Wheel-grade motion binding, ZERO 1-frame jitter!). */
   getMountSeatSocket(): THREE.Object3D | null;
+  /** Returns live sport rig telemetry (crank angle, paddle, ski poles, stride) for real-time 2-bone IK binding. */
+  getSportRigState?(): SportRigState;
   update(
     dt: number,
     playerPos: { x: number; z: number },
@@ -1263,11 +1277,14 @@ export function createAviationAndSportsSystem(
       rig.noiseFilter.frequency.setTargetAtTime(280 + load * 190, now, 0.08);
       rig.master.gain.setTargetAtTime(0.12 + load * 0.04, now, 0.08);
     } else if (kind === "flying_car") {
-      rig.osc1.frequency.setTargetAtTime(142 * pitchMul, now, 0.07);
-      rig.osc2.frequency.setTargetAtTime(284 * pitchMul, now, 0.07);
-      rig.osc3.frequency.setTargetAtTime(680 * pitchMul, now, 0.07);
-      rig.noiseFilter.frequency.setTargetAtTime(580 + load * 420, now, 0.07);
-      rig.master.gain.setTargetAtTime(0.085 + load * 0.035, now, 0.08);
+      // Lower-pitched EV drivetrain hum when driving on asphalt (distAtten < 0.5),
+      // transitioning smoothly into full multi-rotor eVTOL tone when airborne.
+      const groundPitch = distAtten < 0.5 ? 0.58 : 1.0;
+      rig.osc1.frequency.setTargetAtTime(142 * pitchMul * groundPitch, now, 0.07);
+      rig.osc2.frequency.setTargetAtTime(284 * pitchMul * groundPitch, now, 0.07);
+      rig.osc3.frequency.setTargetAtTime(680 * pitchMul * (distAtten < 0.5 ? 0.52 : 1.0), now, 0.07);
+      rig.noiseFilter.frequency.setTargetAtTime((distAtten < 0.5 ? 320 : 580) + load * 420, now, 0.07);
+      rig.master.gain.setTargetAtTime((0.085 + load * 0.035) * Math.min(1, Math.max(0.15, distAtten)), now, 0.08);
     } else {
       rig.osc1.frequency.setTargetAtTime(92 * (1 + load * 0.28), now, 0.1);
       rig.osc2.frequency.setTargetAtTime(184 * (1 + load * 0.28), now, 0.1);
@@ -1468,9 +1485,8 @@ export function createAviationAndSportsSystem(
   skateGroup.visible = false;
   root.add(skateGroup);
   const skateSeatSocket = new THREE.Object3D();
-  // Authentic sideways goofy/regular skateboard stance cleanly elevated on the deck
-  skateSeatSocket.position.set(0, 0.158, 0);
-  skateSeatSocket.rotation.y = Math.PI * 0.34;
+  // Unified origin socket at deck ground; full-body sideways surf/skate IK runs in motionBinding.ts
+  skateSeatSocket.position.set(0, 0, 0);
   const deckMat = new THREE.MeshPhysicalMaterial({ color: 0xf97316, roughness: 0.22, metalness: 0.12, clearcoat: 0.88 });
   const gripMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.92 });
   // Full-size street maple deck (0.26m x 0.86m) clearly elevated at y=0.145m above asphalt
@@ -1514,8 +1530,8 @@ export function createAviationAndSportsSystem(
   rollerGroup.visible = false;
   root.add(rollerGroup);
   const rollerSeatSocket = new THREE.Object3D();
-  // Lift skater cleanly onto the inline skate boots & 4 wheels so boots wrap directly over the feet
-  rollerSeatSocket.position.set(0, 0.115, 0);
+  // Unified origin socket at ground; left/right feet lock directly inside the two inline skate boots via 2-bone IK
+  rollerSeatSocket.position.set(0, 0, 0);
   const neonWheelMat = new THREE.MeshPhysicalMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 0.45, roughness: 0.2, clearcoat: 0.7 });
   const skateBootMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.24, metalness: 0.2, clearcoat: 0.8 });
   const skateStrapMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35 });
@@ -1553,9 +1569,8 @@ export function createAviationAndSportsSystem(
   surfGroup.visible = false;
   root.add(surfGroup);
   const surfSeatSocket = new THREE.Object3D();
-  // Authentic sideways surf carving stance on the fiberglass deck
-  surfSeatSocket.position.set(0, 0.148, 0.02);
-  surfSeatSocket.rotation.y = Math.PI * 0.36;
+  // Unified origin socket at water/board base; sideways surf carving IK locks feet onto the deck
+  surfSeatSocket.position.set(0, 0, 0);
   // Sculpted fiberglass shortboard with pointed nose, swallow tail, clearcoat & 3 thruster fins
   const surfShape = new THREE.Shape();
   surfShape.moveTo(0, 1.24); // pointed nose
@@ -1591,26 +1606,56 @@ export function createAviationAndSportsSystem(
   }
   surfGroup.add(surfBoard, surfStripe, surfSeatSocket);
 
-  // Subtle flat water wake foam trailing behind kayak & surfboard (NO giant blue wave cylinder!)
+  // Soft feathered radial V-wake & foam spray trailing behind kayak & surfboard (NO hard geometric circle/rectangle!)
   const surfWaveGroup = new THREE.Group();
   surfWaveGroup.visible = false;
   root.add(surfWaveGroup);
-  const wakeRingGeo = new THREE.RingGeometry(0.45, 1.15, 28);
-  wakeRingGeo.rotateX(-Math.PI / 2);
+  let wakeFoamTex: THREE.CanvasTexture | null = null;
+  if (typeof document !== "undefined") {
+    const wc = document.createElement("canvas");
+    wc.width = 256;
+    wc.height = 512;
+    const wctx = wc.getContext("2d");
+    if (wctx) {
+      wctx.clearRect(0, 0, 256, 512);
+      const drawPlume = (x0: number, y0: number, x1: number, y1: number, w: number, alpha: number) => {
+        const g = wctx.createLinearGradient(x0, y0, x1, y1);
+        g.addColorStop(0, `rgba(240, 250, 255, ${alpha})`);
+        g.addColorStop(0.55, `rgba(215, 242, 255, ${alpha * 0.5})`);
+        g.addColorStop(1, "rgba(215, 242, 255, 0)");
+        wctx.strokeStyle = g;
+        wctx.lineWidth = w;
+        wctx.lineCap = "round";
+        wctx.beginPath();
+        wctx.moveTo(x0, y0);
+        wctx.quadraticCurveTo((x0 + x1) * 0.5, (y0 + y1) * 0.48, x1, y1);
+        wctx.stroke();
+      };
+      drawPlume(128, 70, 42, 480, 38, 0.42);
+      drawPlume(128, 70, 214, 480, 38, 0.42);
+      drawPlume(128, 120, 128, 495, 58, 0.28);
+      const rg = wctx.createRadialGradient(128, 110, 10, 128, 120, 96);
+      rg.addColorStop(0, "rgba(245, 252, 255, 0.48)");
+      rg.addColorStop(0.55, "rgba(220, 244, 255, 0.16)");
+      rg.addColorStop(1, "rgba(220, 244, 255, 0)");
+      wctx.fillStyle = rg;
+      wctx.fillRect(0, 0, 256, 260);
+      wakeFoamTex = new THREE.CanvasTexture(wc);
+      wakeFoamTex.colorSpace = THREE.SRGBColorSpace;
+    }
+  }
   const wakeMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f2fe,
+    map: wakeFoamTex ?? undefined,
+    color: 0xffffff,
     transparent: true,
-    opacity: 0.38,
+    opacity: 0.48,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const wakeRipple = new THREE.Mesh(wakeRingGeo, wakeMat);
-  wakeRipple.scale.set(0.85, 1, 2.1);
-  wakeRipple.position.set(0, 0.04, -0.35);
-  const wakeTail = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 2.8), wakeMat);
+  const wakeTail = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5.4), wakeMat);
   wakeTail.rotation.x = -Math.PI / 2;
-  wakeTail.position.set(0, 0.035, -1.9);
-  surfWaveGroup.add(wakeRipple, wakeTail);
+  wakeTail.position.set(0, 0.035, -1.55);
+  surfWaveGroup.add(wakeTail);
 
   // ---------------------------------------------------------------------------
   // 6. 🏀 Basketball / ⚽ Football / 🏓 Ping-Pong / 🏸 Badminton 3D Courts
@@ -2432,94 +2477,122 @@ export function createAviationAndSportsSystem(
   }
   paragliderGroup.add(paraWing, paraSeatSocket);
 
-  // 8c. 🛶 Authentic Open-Cockpit Sea Touring Kayak + Recessed Seat Well + Double-Bladed Paddle
+  // 8c. 🛶 Sleek Sculpted Sea-Touring Kayak + Contoured Coaming + Curved Spoon Paddle
   const kayakGroup = new THREE.Group();
   kayakGroup.visible = false;
   root.add(kayakGroup);
   const kayakSeatSocket = new THREE.Object3D();
-  // Seat paddler DEEP inside the recessed open cockpit (butt at y≈0.20m, torso rising cleanly from rim y=0.38m)
-  kayakSeatSocket.position.set(0, -0.30, -0.06);
-  // Sleek beveled touring kayak planform extruded cleanly with rocker profile
+  // Unified origin socket at waterline; motionBinding.ts seats paddler deep inside cockpit & IK-locks hands to paddle
+  kayakSeatSocket.position.set(0, 0, 0);
+  // Sculpted double-ended sea-kayak hull with upturned bow/stern rocker & hydrodynamic V-chine
   const kShape = new THREE.Shape();
-  kShape.moveTo(0, 2.32); // sharp upturned bow
-  kShape.bezierCurveTo(0.28, 1.75, 0.46, 0.85, 0.44, 0.0);
-  kShape.bezierCurveTo(0.44, -0.85, 0.26, -1.75, 0, -2.28); // tapered stern
-  kShape.bezierCurveTo(-0.26, -1.75, -0.44, -0.85, -0.44, 0.0);
-  kShape.bezierCurveTo(-0.46, 0.85, -0.28, 1.75, 0, 2.32);
+  kShape.moveTo(0, 2.48); // razor-tapered bow
+  kShape.bezierCurveTo(0.18, 1.98, 0.39, 1.05, 0.38, 0.05);
+  kShape.bezierCurveTo(0.37, -0.95, 0.20, -1.92, 0, -2.42); // sleek tapered stern
+  kShape.bezierCurveTo(-0.20, -1.92, -0.37, -0.95, -0.38, 0.05);
+  kShape.bezierCurveTo(-0.39, 1.05, -0.18, 1.98, 0, 2.48);
   const kHullGeo = new THREE.ExtrudeGeometry(kShape, {
-    depth: 0.24,
+    depth: 0.22,
     bevelEnabled: true,
-    bevelThickness: 0.08,
-    bevelSize: 0.06,
-    bevelSegments: 5,
-    curveSegments: 24,
+    bevelThickness: 0.095,
+    bevelSize: 0.055,
+    bevelSegments: 6,
+    curveSegments: 28,
   });
   kHullGeo.rotateX(-Math.PI / 2);
-  const kayakHull = new THREE.Mesh(
-    kHullGeo,
-    new THREE.MeshPhysicalMaterial({ color: 0x0284c7, roughness: 0.16, metalness: 0.08, clearcoat: 0.95 }),
-  );
-  kayakHull.position.y = 0.06;
-  // Crisp white/amber sport deck stripe & bow/stern deck hatch covers
-  const deckStripe = new THREE.Mesh(
-    new THREE.BoxGeometry(0.14, 0.02, 3.8),
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28 }),
-  );
-  deckStripe.position.set(0, 0.375, 0.02);
-  const bowHatch = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.16, 0.17, 0.03, 18),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 }),
-  );
-  bowHatch.position.set(0, 0.38, 1.15);
-  const sternHatch = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.18, 0.19, 0.03, 18),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 }),
-  );
-  sternHatch.scale.set(0.95, 1, 1.25);
-  sternHatch.position.set(0, 0.38, -1.18);
-  // Recessed dark cockpit coaming rim, interior well & ergonomic padded backrest
+  // Apply subtle upward bow/stern rocker curve so the kayak slices waves cleanly instead of looking flat
+  const kPos = kHullGeo.getAttribute("position") as THREE.BufferAttribute;
+  for (let i = 0; i < kPos.count; i++) {
+    const px = kPos.getX(i);
+    const py = kPos.getY(i);
+    const pz = kPos.getZ(i);
+    const absZ = Math.abs(pz);
+    const rocker = Math.max(0, (absZ - 1.15) / 1.35);
+    const crown = py > 0.14 ? (1 - Math.min(1, (px * px) / 0.16)) * 0.055 : 0;
+    const vBottom = py < 0.06 ? Math.abs(px) * 0.14 : 0;
+    kPos.setY(i, py + rocker * rocker * 0.16 + crown + vBottom);
+  }
+  kHullGeo.computeVertexNormals();
+  const kayakHullMat = new THREE.MeshPhysicalMaterial({ color: 0x0284c7, roughness: 0.14, metalness: 0.12, clearcoat: 1.0, clearcoatRoughness: 0.06 });
+  const kayakHull = new THREE.Mesh(kHullGeo, kayakHullMat);
+  kayakHull.position.y = 0.05;
+  // Crisp white shearline accent trim & tapered racing stripe along bow/stern decks
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.24 });
+  const bowStripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.012, 1.45), trimMat);
+  bowStripe.position.set(0, 0.415, 1.25);
+  bowStripe.rotation.x = -0.05;
+  const sternStripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.012, 1.38), trimMat);
+  sternStripe.position.set(0, 0.41, -1.25);
+  sternStripe.rotation.x = 0.05;
+  // Flush rubberized dry-storage hatches (bow & stern) + elastic deck bungee cords
+  const hatchMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.55 });
+  const bowHatch = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.155, 0.025, 20), hatchMat);
+  bowHatch.position.set(0, 0.418, 1.24);
+  const sternHatch = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.175, 0.025, 20), hatchMat);
+  sternHatch.scale.set(0.92, 1, 1.28);
+  sternHatch.position.set(0, 0.412, -1.24);
+  const bungeeMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.5 });
+  for (const bz of [0.82, 1.56, -0.86, -1.58]) {
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.44, 6), bungeeMat);
+    cord.rotation.z = Math.PI / 2;
+    cord.position.set(0, 0.425, bz);
+    kayakGroup.add(cord);
+  }
+  // Contoured recessed cockpit coaming, dark interior well & curved ergonomic seatback
   const coaming = new THREE.Mesh(
-    new THREE.TorusGeometry(0.36, 0.042, 12, 28),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45 }),
+    new THREE.TorusGeometry(0.32, 0.036, 14, 32),
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42 }),
   );
   coaming.rotation.x = Math.PI / 2;
-  coaming.scale.set(0.84, 1.48, 1);
-  coaming.position.set(0, 0.40, -0.04);
+  coaming.scale.set(0.84, 1.44, 1);
+  coaming.position.set(0, 0.42, -0.05);
   const kayakWell = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.30, 0.28, 0.22, 20),
-    new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.92 }),
+    new THREE.CylinderGeometry(0.28, 0.26, 0.24, 24),
+    new THREE.MeshStandardMaterial({ color: 0x070b14, roughness: 0.94 }),
   );
-  kayakWell.scale.set(0.82, 1, 1.46);
-  kayakWell.position.set(0, 0.29, -0.04);
+  kayakWell.scale.set(0.80, 1, 1.40);
+  kayakWell.position.set(0, 0.30, -0.05);
+  // Curved half-cylinder ergonomic backrest (replaces boxy orange brick!)
   const kayakBackrest = new THREE.Mesh(
-    new THREE.BoxGeometry(0.38, 0.24, 0.07),
-    new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 }),
+    new THREE.CylinderGeometry(0.22, 0.23, 0.22, 18, 1, true, Math.PI * 0.72, Math.PI * 0.56),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6, side: THREE.DoubleSide }),
   );
-  kayakBackrest.position.set(0, 0.46, -0.44);
-  kayakBackrest.rotation.x = -0.18;
-  // Double-bladed carbon kayak paddle held at chest height
+  kayakBackrest.position.set(0, 0.44, -0.18);
+  // Double-bladed carbon kayak paddle with drip rings & sculpted asymmetric spoon blades
   const kayakPaddle = new THREE.Group();
-  kayakPaddle.position.set(0, 0.68, 0.34);
-  const paddleShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 2.24, 10), engineMetal);
+  kayakPaddle.position.set(0, 0.78, 0.34);
+  const paddleShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 2.18, 12), engineMetal);
   paddleShaft.rotation.z = Math.PI / 2;
-  const bladeColorMat = new THREE.MeshPhysicalMaterial({ color: 0xf97316, roughness: 0.24, clearcoat: 0.7 });
+  const bladeColorMat = new THREE.MeshPhysicalMaterial({ color: 0xf97316, roughness: 0.2, metalness: 0.08, clearcoat: 0.85 });
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0, -0.018);
+  bladeShape.bezierCurveTo(0.14, -0.085, 0.36, -0.098, 0.48, -0.045);
+  bladeShape.quadraticCurveTo(0.52, 0, 0.48, 0.045);
+  bladeShape.bezierCurveTo(0.36, 0.098, 0.14, 0.085, 0, 0.018);
+  bladeShape.closePath();
+  const spoonGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.012, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.004, bevelSegments: 2, curveSegments: 14 });
+  spoonGeo.translate(0, 0, -0.006);
+  const dripRingGeo = new THREE.TorusGeometry(0.026, 0.007, 8, 16);
+  dripRingGeo.rotateY(Math.PI / 2);
   for (const side of [-1, 1] as const) {
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.16, 0.022), bladeColorMat);
-    blade.position.set(side * 1.20, 0, 0);
-    blade.rotation.x = side > 0 ? 0.38 : -0.38;
-    kayakPaddle.add(blade);
+    const blade = new THREE.Mesh(spoonGeo, bladeColorMat);
+    blade.position.set(side * 0.88, 0, 0);
+    if (side < 0) blade.rotation.y = Math.PI;
+    blade.rotation.x = side > 0 ? 0.36 : -0.36;
+    const drip = new THREE.Mesh(dripRingGeo, hatchMat);
+    drip.position.set(side * 0.76, 0, 0);
+    kayakPaddle.add(blade, drip);
   }
   kayakPaddle.add(paddleShaft);
-  kayakGroup.add(kayakHull, deckStripe, bowHatch, sternHatch, coaming, kayakWell, kayakBackrest, kayakPaddle, kayakSeatSocket);
+  kayakGroup.add(kayakHull, bowStripe, sternStripe, bowHatch, sternHatch, coaming, kayakWell, kayakBackrest, kayakPaddle, kayakSeatSocket);
 
   // 8d. 🚴 Carbon-Fiber Diamond-Frame Road Bike + Spoked Wheels + Rotating Crankset & Pedals
   const bikeGroup = new THREE.Group();
   bikeGroup.visible = false;
   root.add(bikeGroup);
   const bikeSeatSocket = new THREE.Object3D();
-  // Seat rider's hips squarely ON the saddle (y≈0.92..0.94) and feet right ON the bottom-bracket pedals (y≈0.42, z≈0.02)
-  bikeSeatSocket.position.set(0, 0.40, -0.26);
-  bikeSeatSocket.rotation.x = 0.22;
+  // Unified origin socket at bike ground; motionBinding.ts locks hips to saddle, hands to bars, feet to rotating pedals!
+  bikeSeatSocket.position.set(0, 0, 0);
   const bikeFrameMat = new THREE.MeshPhysicalMaterial({ color: 0x10b981, metalness: 0.55, roughness: 0.22, clearcoat: 0.9 });
   const bikeTube = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, r = 0.024, mat: THREE.Material = bikeFrameMat) => {
     const s = new THREE.Vector3(ax, ay, az);
@@ -2640,9 +2713,8 @@ export function createAviationAndSportsSystem(
   skiGroup.visible = false;
   root.add(skiGroup);
   const skiSeatSocket = new THREE.Object3D();
-  // Authentic downhill skiing forward athletic lean, elevated cleanly on the alpine ski bindings
-  skiSeatSocket.position.set(0, 0.08, -0.02);
-  skiSeatSocket.rotation.x = 0.26;
+  // Unified origin socket at snow base; motionBinding.ts locks feet inside ski boots & hands onto ski pole grips!
+  skiSeatSocket.position.set(0, 0, 0);
   skiGroup.add(skiSeatSocket);
   const skiMat = new THREE.MeshPhysicalMaterial({ color: 0x0284c7, roughness: 0.16, metalness: 0.35, clearcoat: 0.95 });
   const skiStripeMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.25 });
@@ -2693,6 +2765,18 @@ export function createAviationAndSportsSystem(
     pole.position.set((i % 2 === 0 ? -4.2 : 4.2), 1.0, 4.0 - i * 4.2);
     skiSlopeGroup.add(pole);
   }
+
+  const sportRigState: SportRigState = {
+    mode: "none",
+    speedMps: 0,
+    roll: 0,
+    crankAngle: 0,
+    strideZ: 0,
+    paddle: null,
+    skiPoles: skiPoleGroups,
+    trickTimer: 0,
+    elapsed: 0,
+  };
 
   // Projectile flight state for ball sports, wild fish & hunting arrows
   let ballFlightT = -1;
@@ -3093,6 +3177,19 @@ export function createAviationAndSportsSystem(
       if (mode === "surfing") return surfSeatSocket;
       if (mode === "skiing") return skiSeatSocket;
       return null;
+    },
+
+    getSportRigState() {
+      sportRigState.mode = mode;
+      sportRigState.speedMps = craftSpeedMps;
+      sportRigState.roll = flightRoll;
+      sportRigState.crankAngle = bikeCrankGroup.rotation.x;
+      sportRigState.strideZ = rollerBoots.length === 2 ? rollerBoots[1]!.position.z - 0.03 : 0;
+      sportRigState.paddle = mode === "kayak" ? kayakPaddle : null;
+      sportRigState.skiPoles = skiPoleGroups;
+      sportRigState.trickTimer = trickTimer;
+      sportRigState.elapsed = elapsed;
+      return sportRigState;
     },
 
     triggerDescend() {
@@ -3594,6 +3691,8 @@ export function createAviationAndSportsSystem(
         const evtolOnGround = mode === "flying_car" && craftAltOffset <= 0.35;
         const forwardX = Math.sin(craftYaw);
         const forwardZ = Math.cos(craftYaw);
+        let nextX = craftPos.x;
+        let nextZ = craftPos.z;
         if (isHelicopter) {
           const magnitude = Math.max(1, Math.hypot(input.moveX, input.moveZ));
           const ahead = (input.moveZ > 0 ? -input.moveZ * 15 : targetSpeed) / magnitude;
@@ -3603,14 +3702,14 @@ export function createAviationAndSportsSystem(
           helicopterVelocity.x = THREE.MathUtils.damp(helicopterVelocity.x, forwardX * ahead - forwardZ * across, 2.2, dt);
           helicopterVelocity.y = THREE.MathUtils.damp(helicopterVelocity.y, forwardZ * ahead + forwardX * across, 2.2, dt);
           craftSpeedMps = helicopterVelocity.length();
-          craftPos.x += helicopterVelocity.x * dt;
-          craftPos.z += helicopterVelocity.y * dt;
+          nextX += helicopterVelocity.x * dt;
+          nextZ += helicopterVelocity.y * dt;
         } else {
-          craftPos.x += forwardX * craftSpeedMps * dt;
-          craftPos.z += forwardZ * craftSpeedMps * dt;
+          nextX += forwardX * craftSpeedMps * dt;
+          nextZ += forwardZ * craftSpeedMps * dt;
         }
-        const groundBelow = groundHeightAt(craftPos.x, craftPos.z);
-        craftPos.y = isSurface
+        const groundBelow = groundHeightAt(nextX, nextZ);
+        let nextY = isSurface
           ? groundBelow + trickLiftY + (
               mode === "kayak"
                 ? 0.05 + Math.sin(elapsed * 3.0) * 0.035
@@ -3623,6 +3722,54 @@ export function createAviationAndSportsSystem(
           : evtolOnGround
             ? groundBelow
             : groundBelow + craftAltOffset + Math.sin(elapsed * 1.8) * 0.14;
+
+        // Solid building collision for all aircraft & flying cars (airliner, helicopter, eVTOL, balloon, paraglider)
+        // so they NEVER clip through skyscrapers or sink through rooftops!
+        if (!isSurface && castBuildingRay) {
+          const craftRadius =
+            mode === "airplane" ? 11.5
+            : mode === "helicopter" ? 5.2
+            : mode === "flying_car" ? 2.4
+            : 3.2;
+          const rayY = Math.max(craftPos.y + 0.9, groundBelow + 1.1);
+          droneNextPosition.set(nextX, Math.max(nextY + 0.9, groundBelow + 1.1), nextZ);
+          droneTravelDirection.set(droneNextPosition.x - craftPos.x, droneNextPosition.y - rayY, droneNextPosition.z - craftPos.z);
+          const travel = droneTravelDirection.length();
+          const forwardHit = travel > 0.001
+            ? castBuildingRay(
+                droneNextPosition.set(craftPos.x, rayY, craftPos.z),
+                droneTravelDirection.divideScalar(travel),
+                travel + craftRadius,
+              )
+            : null;
+          if (forwardHit !== null) {
+            nextX = craftPos.x;
+            nextZ = craftPos.z;
+            if (isHelicopter) {
+              helicopterVelocity.set(0, 0);
+              craftSpeedMps = 0;
+            } else if (isPlane) {
+              // Auto-climb cleanly over skyscrapers instead of clipping or stalling
+              craftAltOffset = Math.min(280, craftAltOffset + 36 * dt);
+              nextY = groundHeightAt(nextX, nextZ) + craftAltOffset;
+            } else {
+              craftSpeedMps = 0;
+            }
+          }
+          // Roof clearance check: prevent aircraft from descending inside a building mass
+          const probeTopY = Math.max(nextY + 45, groundBelow + 180);
+          const roofDist = castBuildingRay(droneNextPosition.set(nextX, probeTopY, nextZ), down, probeTopY - groundBelow);
+          if (roofDist !== null) {
+            const roofY = probeTopY - roofDist;
+            const roofMargin = mode === "airplane" ? 8.5 : mode === "helicopter" ? 2.6 : 0.35;
+            if (nextY < roofY + roofMargin && (craftPos.y >= roofY - 1.5 || !evtolOnGround)) {
+              nextY = roofY + roofMargin;
+              craftAltOffset = Math.max(craftAltOffset, nextY - groundHeightAt(nextX, nextZ));
+              if (isHelicopter && helicopterClimbMps < 0) helicopterClimbMps = 0;
+            }
+          }
+        }
+        craftPos.set(nextX, nextY, nextZ);
 
         const bankRoll = input.moveX * (isHelicopter ? 0.29 : isPlane || isPara ? -0.34 : isGliderSport ? -0.24 : isSurface ? -0.14 : -0.2);
         const wheeliePitch = trickTimer > 0 && mode === "coastal_cycling" ? -0.45 : 0;
@@ -3677,7 +3824,12 @@ export function createAviationAndSportsSystem(
             arm.blurDisc.visible = evtolArmDeploy > 0.15;
           }
           if (airborne || evtolArmDeploy > 0.1) {
-            updateFlightAudio("flying_car", Math.abs(craftSpeedMps) / 80, input.ascend ? 1 : input.descend ? -0.6 : 0, boostTimer > 0, Math.max(0.25, evtolArmDeploy));
+            updateFlightAudio("flying_car", Math.abs(craftSpeedMps) / 80, input.ascend ? 1 : input.descend ? -0.6 : 0, boostTimer > 0, Math.max(0.55, evtolArmDeploy));
+          } else if (Math.abs(craftSpeedMps) > 0.25 || Math.abs(input.moveZ) > 0.05) {
+            // Ground EV drivetrain motor hum + inverter whine scaled smoothly by road speed
+            const groundSpeedRatio = Math.min(1.2, Math.abs(craftSpeedMps) / 26);
+            const groundGain = Math.min(0.46, 0.18 + groundSpeedRatio * 0.28);
+            updateFlightAudio("flying_car", groundSpeedRatio, 0, boostTimer > 0, groundGain);
           } else {
             stopFlightAudio();
           }
@@ -3691,12 +3843,20 @@ export function createAviationAndSportsSystem(
         } else if (mode === "kayak") {
           kayakGroup.position.copy(craftPos);
           kayakGroup.rotation.set(0, craftYaw + (trickTimer > 0 ? (1 - trickTimer / 0.75) * Math.PI * 2 : 0), flightRoll);
-          const paddleFreq = Math.abs(craftSpeedMps) > 0.6 ? (boostTimer > 0 ? 11 : 6.5) : 1.8;
-          kayakPaddle.rotation.y = Math.sin(elapsed * paddleFreq) * (Math.abs(craftSpeedMps) > 0.6 ? 0.72 : 0.18);
-          kayakPaddle.rotation.z = Math.cos(elapsed * paddleFreq) * (Math.abs(craftSpeedMps) > 0.6 ? 0.22 : 0.04);
+          const paddling = Math.abs(craftSpeedMps) > 0.45;
+          const paddleFreq = paddling ? (boostTimer > 0 ? 8.2 : 5.2) : 1.5;
+          const phase = elapsed * paddleFreq;
+          // Realistic alternating figure-8 sea-kayak stroke: dip left blade & sweep back, then dip right blade & sweep back
+          kayakPaddle.position.set(
+            Math.sin(phase) * (paddling ? 0.10 : 0.02),
+            0.76 + Math.abs(Math.sin(phase)) * (paddling ? 0.05 : 0.01),
+            0.34 + Math.cos(phase * 2) * (paddling ? 0.06 : 0.01),
+          );
+          kayakPaddle.rotation.y = Math.sin(phase) * (paddling ? 0.62 : 0.14);
+          kayakPaddle.rotation.z = Math.cos(phase) * (paddling ? 0.42 : 0.06);
           surfWaveGroup.position.set(craftPos.x, groundBelow, craftPos.z);
           surfWaveGroup.rotation.y = craftYaw;
-          wakeMat.opacity = Math.min(0.55, 0.18 + Math.abs(craftSpeedMps) * 0.035);
+          wakeMat.opacity = Math.min(0.62, 0.16 + Math.abs(craftSpeedMps) * 0.045);
         } else if (mode === "skateboard") {
           skateGroup.position.copy(craftPos);
           skateGroup.rotation.set(trickTimer > 0 ? Math.sin(trickSpin) * 0.35 : 0, craftYaw + trickSpin, flightRoll);

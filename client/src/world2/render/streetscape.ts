@@ -3,7 +3,8 @@ import { ShapeUtils } from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { SliceCity, SliceFixture, SliceRoad, SliceStreetLine } from "../cityData";
 import { createCurbPlacement } from "./curbPlacement";
-import { findIntersections, polylineRibbon, roadWidth, sidewalkWidth } from "./roads";
+import type { PhysicsWorld } from "../physics";
+import { findIntersections, isElevatedRoad, polylineRibbon, roadWidth, sidewalkWidth } from "./roads";
 import { coverKind, surfaceCanvas } from "./surfaceKit";
 import { attachTidewaterGrassShader } from "./tidewaterGrass";
 
@@ -519,9 +520,45 @@ export function roadsideLampPoints(road: SliceRoad): { x: number; z: number; yaw
 
 function mappedRoadLampPoints(city: SliceCity, junctions: { x: number; z: number }[]) {
   const mappedLamps = (city.fixtures ?? []).filter((fixture) => fixture.kind === "street_lamp");
+  // Exclude any base-slice lamp pole that would poke up through an elevated bridge, overpass stair, or stair landing!
+  const stepEndKeys = new Set<string>();
+  const ptKey = (p: [number, number]) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
+  for (const r of city.roads) {
+    if (r.kind === "steps" || r.bridge || (r.layer ?? 0) > 0) {
+      if (r.points.length) {
+        stepEndKeys.add(ptKey(r.points[0]!));
+        stepEndKeys.add(ptKey(r.points[r.points.length - 1]!));
+      }
+    }
+  }
+  const elevSegs: Array<{ ax: number; az: number; bx: number; bz: number; halfW: number }> = [];
+  for (const r of city.roads) {
+    const connectedLanding =
+      /footway|path|cycleway|pedestrian/i.test(r.kind) &&
+      r.points.length >= 2 &&
+      (stepEndKeys.has(ptKey(r.points[0]!)) || stepEndKeys.has(ptKey(r.points[r.points.length - 1]!)));
+    if (r.kind !== "steps" && !r.bridge && (r.layer ?? 0) <= 0 && !connectedLanding) continue;
+    const halfW = Math.max(2.0, roadWidth(r.kind, r.widthM) * 0.5);
+    for (let i = 1; i < r.points.length; i++) {
+      const [ax, az] = r.points[i - 1]!, [bx, bz] = r.points[i]!;
+      elevSegs.push({ ax, az, bx, bz, halfW });
+    }
+  }
+  const hitsElevOrStair = (px: number, pz: number) => {
+    for (let i = 0; i < elevSegs.length; i++) {
+      const s = elevSegs[i]!;
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz;
+      const t = l2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / l2, 0, 1) : 0;
+      const lim = s.halfW + 2.8;
+      if ((px - (s.ax + dx * t)) ** 2 + (pz - (s.az + dz * t)) ** 2 < lim * lim) return true;
+    }
+    return false;
+  };
   return city.roads.flatMap(roadsideLampPoints).filter(({ x, z }) =>
     !junctions.some((junction) => (junction.x - x) ** 2 + (junction.z - z) ** 2 < 5 ** 2) &&
-    !mappedLamps.some(({ position }) => (position[0] - x) ** 2 + (position[1] - z) ** 2 < 6 ** 2));
+    !mappedLamps.some(({ position }) => (position[0] - x) ** 2 + (position[1] - z) ** 2 < 6 ** 2) &&
+    !hitsElevOrStair(x, z));
 }
 
 /** Real OSM greens/fixtures plus street hardware placed along mapped roads. */
@@ -529,8 +566,10 @@ export function createStreetscape(
   scene: THREE.Scene,
   city: SliceCity,
   warmObject?: (object: THREE.Object3D, onReady: () => void) => void,
+  physics?: PhysicsWorld,
 ) {
   const junctions = findIntersections(city.roads);
+  const ownedColliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[] = [];
   const root = new THREE.Group();
   root.name = "world2-streetscape";
   scene.add(root);
@@ -862,6 +901,38 @@ export function createStreetscape(
     // Keep the shelter and its nameboard on the same side of the street.
     const markerX = x + Math.cos(yaw) * 2.45;
     const markerZ = z - Math.sin(yaw) * 2.45;
+    // Solid hollow U-shaped Rapier colliders for the bus shelter (back glass wall, left/right side panels, bench & sign pole)
+    // so players can walk into the open front from the road, while NEVER walking/driving through the shelter walls!
+    if (physics) {
+      const vx = Math.cos(yaw), vz = -Math.sin(yaw);
+      const nx = Math.sin(yaw), nz = Math.cos(yaw);
+      const qRot = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+      // Back glass wall (sidewalk side, +nx/+nz offset)
+      ownedColliders.push(physics.world.createCollider(
+        physics.rapier.ColliderDesc.cuboid(2.12, 1.32, 0.14)
+          .setTranslation(x + nx * 0.56, 1.32, z + nz * 0.56)
+          .setRotation(qRot),
+      ));
+      // Left & right side glass/ad panels
+      for (const side of [-1, 1] as const) {
+        ownedColliders.push(physics.world.createCollider(
+          physics.rapier.ColliderDesc.cuboid(0.14, 1.32, 0.72)
+            .setTranslation(x + vx * side * 2.06, 1.32, z + vz * side * 2.06)
+            .setRotation(qRot),
+        ));
+      }
+      // Bus shelter bench
+      ownedColliders.push(physics.world.createCollider(
+        physics.rapier.ColliderDesc.cuboid(0.92, 0.28, 0.22)
+          .setTranslation(x - vx * 0.65 + nx * 0.30, 0.28, z - vz * 0.65 + nz * 0.30)
+          .setRotation(qRot),
+      ));
+      // Bus stop sign pole
+      ownedColliders.push(physics.world.createCollider(
+        physics.rapier.ColliderDesc.cylinder(1.45, 0.12)
+          .setTranslation(markerX, 1.45, markerZ),
+      ));
+    }
     addMesh(pole, lampMat, new THREE.Vector3(markerX, 1.45, markerZ), yaw).scale.y = 2.9;
     addMesh(box, busSignMat, new THREE.Vector3(markerX, 2.85, markerZ), yaw).scale.set(0.66, 0.82, 0.09);
     const boardGeometry = new THREE.PlaneGeometry(0.57, 0.74);
@@ -897,7 +968,8 @@ export function createStreetscape(
       const shelter = template.clone(true);
       shelter.name = `Polyfork bus shelter — ${fixture.name ?? fixture.id}`;
       shelter.position.set(x, 0, z);
-      shelter.rotation.y = yaw;
+      // Orient the shelter's open front & bench toward the road (180° opposite the sidewalk-facing sign yaw)
+      shelter.rotation.y = yaw + Math.PI;
       shelter.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (mesh.isMesh) { mesh.castShadow = false; mesh.receiveShadow = false; }
@@ -978,10 +1050,36 @@ export function createStreetscape(
     });
   };
 
+  // Pre-collect elevated bridges, viaducts & pedestrian staircases so ground-level
+  // street lamps, stop signs, power poles, and fire hydrants NEVER clip through them!
+  const elevatedAndStairSegs: Array<{ ax: number; az: number; bx: number; bz: number; halfW: number }> = [];
+  for (const r of city.roads) {
+    if (!isElevatedRoad(r) && !r.bridge && r.kind !== "steps") continue;
+    const halfW = Math.max(1.8, roadWidth(r.kind, r.widthM) * 0.5);
+    for (let i = 1; i < r.points.length; i++) {
+      const [ax, az] = r.points[i - 1]!, [bx, bz] = r.points[i]!;
+      elevatedAndStairSegs.push({ ax, az, bx, bz, halfW });
+    }
+  }
+  const nearElevatedOrStair = (px: number, pz: number, pad = 2.4): boolean => {
+    for (let i = 0; i < elevatedAndStairSegs.length; i++) {
+      const s = elevatedAndStairSegs[i]!;
+      const lim = s.halfW + pad;
+      if (px < Math.min(s.ax, s.bx) - lim || px > Math.max(s.ax, s.bx) + lim ||
+          pz < Math.min(s.az, s.bz) - lim || pz > Math.max(s.az, s.bz) + lim) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz;
+      const t = l2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / l2, 0, 1) : 0;
+      if ((px - (s.ax + dx * t)) ** 2 + (pz - (s.az + dz * t)) ** 2 < lim * lim) return true;
+    }
+    return false;
+  };
+
   // OSM crossing nodes supplement the existing intersection zebra crossings.
   for (const fixture of city.fixtures ?? []) {
     if (fixture.kind === "street_lamp") {
       const [x, z] = fixture.position;
+      if (nearElevatedOrStair(x, z, 2.5)) continue;
       const yaw = nearestRoadYaw(fixture, city);
       const g = new THREE.Group();
       g.position.set(x, 0, z);
@@ -1029,6 +1127,7 @@ export function createStreetscape(
     }
     if (fixture.kind === "fire_hydrant") {
       const [x, z] = fixture.position;
+      if (nearElevatedOrStair(x, z, 2.5)) continue;
       addMesh(cylinder(0.13, 0.17, 0.52, 10), redFixtureMat, new THREE.Vector3(x, 0.29, z));
       addMesh(sphere(0.15, 9, 7), redFixtureMat, new THREE.Vector3(x, 0.57, z));
       for (const side of [-1, 1]) addMesh(cylinder(0.07, 0.09, 0.14, 8), redFixtureMat, new THREE.Vector3(x + side * 0.16, 0.34, z), Math.PI / 2);
@@ -1043,6 +1142,7 @@ export function createStreetscape(
     }
     if (fixture.kind === "stop_sign" || fixture.kind === "give_way") {
       const [x, z] = fixture.position;
+      if (nearElevatedOrStair(x, z, 2.4)) continue;
       const yaw = nearestRoadYaw(fixture, city);
       addMesh(slimPole, lampMat, new THREE.Vector3(x, 1.15, z), yaw).scale.y = 2.3;
       const signGeo = cylinder(0.28, 0.28, 0.055, fixture.kind === "stop_sign" ? 8 : 3);
@@ -1056,6 +1156,7 @@ export function createStreetscape(
     const [x, z] = fixture.position;
     const yaw = nearestRoadYaw(fixture, city);
     if (fixture.kind === "power_pole") {
+      if (nearElevatedOrStair(x, z, 2.6)) continue;
       addMesh(slimPole, lampMat, new THREE.Vector3(x, 4.2, z), yaw).scale.y = 8.4;
       const crossarm = addMesh(box, lampMat, new THREE.Vector3(x, 7.3, z), yaw);
       crossarm.scale.set(1.35, 0.09, 0.09);
@@ -1281,6 +1382,10 @@ export function createStreetscape(
     },
     dispose() {
       disposed = true;
+      if (physics) {
+        for (const c of ownedColliders) physics.world.removeCollider(c, true);
+        ownedColliders.length = 0;
+      }
       scene.remove(root);
       streetBarriers.dispose();
       for (const light of lampLights) scene.remove(light);

@@ -151,6 +151,7 @@ export interface CharacterActor {
   triggerWeaponAction?(kind: "fire" | "melee"): void;
   /** Play a real Mixamo upper-body gesture (wave/cheer/clap/greet/text/look) over locomotion. */
   playGesture?(gesture: UpperGestureId, loop?: boolean): void;
+  stopGesture?(): void;
   /** Drop a held gesture and return to idle. */
   stopGesture?(): void;
   setSelfiePose?(active: boolean): void;
@@ -249,15 +250,28 @@ function rotateBoneToward(
   root.updateMatrixWorld(true);
 }
 
+const mixamoBoneCache = new WeakMap<THREE.Object3D, Map<string, THREE.Object3D | null>>();
+
 export function mixamoBone(root: THREE.Object3D, name: string): THREE.Object3D | undefined {
+  // O(1) cached lookup per skeleton root — eliminates 100+ recursive scene-graph DFS
+  // traversals per frame during jump, roll, crouch, prone, emotes & weapon stances!
+  let cache = mixamoBoneCache.get(root);
+  if (!cache) {
+    cache = new Map<string, THREE.Object3D | null>();
+    mixamoBoneCache.set(root, cache);
+  }
+  const suffix = name.replace(/^mixamorig:?/, "");
+  const cached = cache.get(suffix);
+  if (cached !== undefined) return cached ?? undefined;
   // GLTFLoader strips the namespace colon from the exported Mixamo names;
   // Ara 3D Gen / Athletic Man uses bare Mixamo bone names ("Hips", "Head", "RightHand").
-  const suffix = name.replace(/^mixamorig:?/, "");
-  return (
+  const found =
+    root.getObjectByName(suffix) ??
     root.getObjectByName(`mixamorig${suffix}`) ??
     root.getObjectByName(`mixamorig:${suffix}`) ??
-    root.getObjectByName(suffix)
-  );
+    null;
+  cache.set(suffix, found);
+  return found ?? undefined;
 }
 
 let iphoneScreenTexture: THREE.CanvasTexture | null = null;
@@ -512,7 +526,16 @@ function iphoneScreenMap(): THREE.CanvasTexture {
   return iphoneScreenTexture;
 }
 
-/** Two-bone IK places the wrist/ankle on a measured bike contact point. */
+const _ikStart = new THREE.Vector3();
+const _ikElbow = new THREE.Vector3();
+const _ikWrist = new THREE.Vector3();
+const _ikTarget = new THREE.Vector3();
+const _ikToTarget = new THREE.Vector3();
+const _ikPolePt = new THREE.Vector3();
+const _ikPole = new THREE.Vector3();
+const _ikElbowTarget = new THREE.Vector3();
+
+/** Two-bone IK places the wrist/ankle on a measured bike contact point (zero per-call Vector3 allocations). */
 export function applyCyclingLimbIK(
   root: THREE.Object3D,
   side: "Left" | "Right",
@@ -528,26 +551,26 @@ export function applyCyclingLimbIK(
   const end = mixamoBone(root, `${side}${endLimb}`);
   if (!upper || !fore || !end) return;
   root.updateMatrixWorld(true);
-  const start = upper.getWorldPosition(new THREE.Vector3());
-  const elbow = fore.getWorldPosition(new THREE.Vector3());
-  const wrist = end.getWorldPosition(new THREE.Vector3());
+  const start = upper.getWorldPosition(_ikStart);
+  const elbow = fore.getWorldPosition(_ikElbow);
+  const wrist = end.getWorldPosition(_ikWrist);
   const upperLength = start.distanceTo(elbow);
   const foreLength = elbow.distanceTo(wrist);
   if (upperLength < 0.01 || foreLength < 0.01) return;
-  const target = root.localToWorld(localTarget.clone());
-  const toTarget = target.clone().sub(start);
+  const target = root.localToWorld(_ikTarget.copy(localTarget));
+  const toTarget = _ikToTarget.copy(target).sub(start);
   const distance = Math.max(0.001, toTarget.length());
   const direction = toTarget.multiplyScalar(1 / distance);
   const reach = THREE.MathUtils.clamp(distance, Math.abs(upperLength - foreLength) + 0.005, upperLength + foreLength - 0.005);
   if (distance !== reach) target.copy(start).addScaledVector(direction, reach);
   const along = (upperLength * upperLength - foreLength * foreLength + reach * reach) / (2 * reach);
   const bend = Math.sqrt(Math.max(0, upperLength * upperLength - along * along));
-  const polePoint = root.localToWorld(bendPole.clone().setX(Math.abs(bendPole.x) * sideSign));
-  const pole = polePoint.sub(start);
+  const polePoint = root.localToWorld(_ikPolePt.copy(bendPole).setX(Math.abs(bendPole.x) * sideSign));
+  const pole = _ikPole.copy(polePoint).sub(start);
   pole.addScaledVector(direction, -pole.dot(direction));
   if (pole.lengthSq() < 1e-8) pole.set(sideSign, -0.5, -0.5);
   pole.normalize();
-  const elbowTarget = start.clone().addScaledVector(direction, along).addScaledVector(pole, bend);
+  const elbowTarget = _ikElbowTarget.copy(start).addScaledVector(direction, along).addScaledVector(pole, bend);
   rotateBoneToward(root, upper, fore, elbowTarget);
   rotateBoneToward(root, fore, end, target);
 }
@@ -649,10 +672,11 @@ function createGlbActor(
       m.castShadow = false;
       return;
     }
-    // Never run a duplicate 200k-vert WebGL skinned shadow pass on athletic_man.glb;
-    // a dedicated contact-shadow disc beneath the hero's feet gives silky-smooth
-    // 60-90+ FPS walking with zero periodic shadow-pass stutter.
-    m.castShadow = !isAthleticMesh;
+    // Never run a duplicate high-vertex WebGL skinned shadow pass on hero SkinnedMeshes
+    // (> 6k verts per primitive or athletic_man.glb); contact shadows keep 120 FPS walking
+    // silky smooth with zero skinned shadow-map stalls.
+    const vertCount = (m.geometry as THREE.BufferGeometry | undefined)?.getAttribute("position")?.count ?? 0;
+    m.castShadow = !isAthleticMesh && !(m instanceof THREE.SkinnedMesh && vertCount > 6000);
     const recolor = (material: THREE.Material) => {
       let clone = materialClones.get(material);
       if (!clone) {
@@ -859,6 +883,26 @@ function createGlbActor(
   const runUprightAxis = new THREE.Vector3(1, 0, 0);
   let runUprightBlend = 0;
   let smoothedFootLift = 0;
+  let idleMixerAccum = 0;
+  let footGroundAccum = 0;
+  let cachedFootLiftTarget: number | null = null;
+  // Pre-cached sit IK bone references & scratch vectors (zero per-frame tree traversal or GC churn)
+  const sitLFoot = mixamoBone(model, "LeftFoot");
+  const sitRFoot = mixamoBone(model, "RightFoot");
+  const sitLToe = mixamoBone(model, "LeftToeBase");
+  const sitRToe = mixamoBone(model, "RightToeBase");
+  const sitLHip = mixamoBone(model, "LeftUpLeg");
+  const sitLKnee = mixamoBone(model, "LeftLeg");
+  const sitRHip = mixamoBone(model, "RightUpLeg");
+  const sitRKnee = mixamoBone(model, "RightLeg");
+  const sitTmpA = new THREE.Vector3();
+  const sitTmpB = new THREE.Vector3();
+  const sitTmpC = new THREE.Vector3();
+  const sitTmpD = new THREE.Vector3();
+  const sitPoleLLeg = new THREE.Vector3(0.18, 0.56, 0.72);
+  const sitPoleRLeg = new THREE.Vector3(-0.18, 0.56, 0.72);
+  const sitPoleLArm = new THREE.Vector3(0.48, 0.72, -0.32);
+  const sitPoleRArm = new THREE.Vector3(-0.48, 0.72, -0.32);
   const first = actions.get("idle") ?? actions.values().next().value;
   if (first) first.play();
 
@@ -1160,6 +1204,19 @@ function createGlbActor(
       const hand = mixamoBone(group, "RightHand");
       if (hand) selfieHold = createSelfieHold(group, hand);
     },
+    stopGesture() {
+      gestureTimer = 0;
+      selfieHold = false;
+      weaponActionTimer = 0;
+      dodgeRollTimer = 0;
+      if (activeMocapAction) {
+        activeMocapAction.fadeOut(0.12);
+        activeMocapAction = null;
+      }
+      if (current === "sit" || current === "jump") {
+        crossfadeTo("idle");
+      }
+    },
     playGesture(gesture: UpperGestureId, loop = false) {
       const serial = ++gestureSerial;
       if (gesture === "sit") {
@@ -1255,21 +1312,20 @@ function createGlbActor(
     },
     playDodgeRoll() {
       if (dodgeRollTimer > 0) return;
-      // Athletic forward combat evade leap using verified Jump.glb at 1.48x speed + soft landing cushion
+      // Crisp 360° tactical forward roll (0.56s) with brief jump tuck — zero frame drops!
       const jump = actions.get("jump");
       if (jump) {
-        if (activeMocapAction) { activeMocapAction.fadeOut(0.1); activeMocapAction = null; gestureTimer = 0; }
+        if (activeMocapAction) { activeMocapAction.fadeOut(0.08); activeMocapAction = null; gestureTimer = 0; }
         jump.reset().setLoop(THREE.LoopOnce, 1);
         jump.clampWhenFinished = false;
-        jump.timeScale = 1.48;
+        jump.timeScale = 1.65;
         const prev = actions.get(current);
-        if (prev && prev !== jump) prev.crossFadeTo(jump, 0.10, false);
+        if (prev && prev !== jump) prev.crossFadeTo(jump, 0.08, false);
         jump.play();
         current = "jump";
-        const dur = ((jump.getClip().duration || 0.65) / 1.48) * 0.92;
-        jumpTimer = dur;
-        dodgeRollTimer = dur;
+        jumpTimer = 0.56;
       }
+      dodgeRollTimer = 0.56;
     },
     notifyLanded(impactSpeed: number) {
       landSquashTimer = 0.22;
@@ -1299,6 +1355,19 @@ function createGlbActor(
       bikeContacts = contacts;
     },
     update(dt: number, alignSeat?: () => void) {
+      // On 120Hz displays, cap AnimationMixer + procedural bone/IK evaluation to smooth 60Hz
+      // for ALL unmounted on-foot states (camera & world position still run at full 120Hz!),
+      // eliminating the 120 -> 50 FPS drop during jumps, rolls, gestures, and weapon actions!
+      if (!alignSeat && bikeCadence === 0) {
+        idleMixerAccum += dt;
+        const stepInterval = 1 / 60;
+        if (idleMixerAccum < stepInterval) return;
+        dt = Math.min(0.1, idleMixerAccum);
+        idleMixerAccum = 0;
+      } else if (idleMixerAccum > 0) {
+        dt += idleMixerAccum;
+        idleMixerAccum = 0;
+      }
       mixer.update(dt);
       // athletic_man.glb's embedded Run clip pitches Spine ~+20 deg forward compared
       // to Walk (+66.8 deg vs +46.9 deg). Gently counter-pitch Spine when running so
@@ -1315,13 +1384,18 @@ function createGlbActor(
       const sitActionActive = current === "sit" || (activeMocapAction !== null && activeMocapAction === actions.get("sit"));
       if (!alignSeat && !isAthleticHero && current !== "jump" && footBones.length) {
         // A retargeted clip (especially Mixamo sittingidle) can move hips below y=0.
-        // Keep feet grounded cleanly on the street/bench when sitting or walking!
-        const maxLift = sitActionActive ? 1.25 : 0.65;
-        const targetLift = THREE.MathUtils.clamp(bindFootHeight - lowestFoot(), 0, maxLift);
-        smoothedFootLift += (targetLift - smoothedFootLift) * Math.min(1, dt * 18);
+        // Sample lowestFoot() at 60Hz instead of 120Hz to halve full-hierarchy worldMatrix inversions.
+        footGroundAccum += dt;
+        if (footGroundAccum >= 1 / 60 || cachedFootLiftTarget === null) {
+          footGroundAccum = 0;
+          const maxLift = sitActionActive ? 1.25 : 0.65;
+          cachedFootLiftTarget = THREE.MathUtils.clamp(bindFootHeight - lowestFoot(), 0, maxLift);
+        }
+        smoothedFootLift += (cachedFootLiftTarget - smoothedFootLift) * Math.min(1, dt * 18);
         model.position.y += smoothedFootLift;
       } else {
         smoothedFootLift = 0;
+        cachedFootLiftTarget = null;
       }
       alignSeat?.();
       // Natural seated feet-on-ground + hand placement on benches (when not riding a custom vehicle/coaster seat):
@@ -1329,43 +1403,41 @@ function createGlbActor(
       if (sitActionActive && bikeCadence === 0) {
         if (!alignSeat) {
           group.updateMatrixWorld(true);
-          const lFoot = mixamoBone(group, "LeftFoot");
-          const rFoot = mixamoBone(group, "RightFoot");
-          const lToe = mixamoBone(group, "LeftToeBase");
-          const rToe = mixamoBone(group, "RightToeBase");
-          if (lFoot && rFoot) {
-            const lf = group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3()));
-            const rf = group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3()));
-            const lFootTarget = new THREE.Vector3(lf.x, 0.09, Math.max(0.32, lf.z + 0.04));
-            const rFootTarget = new THREE.Vector3(rf.x, 0.09, Math.max(0.32, rf.z + 0.04));
-            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, lFootTarget, new THREE.Vector3(0.18, 0.56, 0.72));
-            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, rFootTarget, new THREE.Vector3(-0.18, 0.56, 0.72));
+          if (sitLFoot && sitRFoot) {
+            group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
+            group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
+            sitTmpC.set(sitTmpA.x, 0.09, Math.max(0.32, sitTmpA.z + 0.04));
+            sitTmpD.set(sitTmpB.x, 0.09, Math.max(0.32, sitTmpB.z + 0.04));
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, sitTmpC, sitPoleLLeg);
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, sitTmpD, sitPoleRLeg);
             group.updateMatrixWorld(true);
-            if (lToe) {
-              const lfNow = group.worldToLocal(lFoot.getWorldPosition(new THREE.Vector3()));
-              rotateBoneToward(group, lFoot, lToe, group.localToWorld(new THREE.Vector3(lfNow.x, 0.03, lfNow.z + 0.14)));
+            if (sitLToe) {
+              group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
+              sitTmpC.set(sitTmpA.x, 0.03, sitTmpA.z + 0.14);
+              rotateBoneToward(group, sitLFoot, sitLToe, group.localToWorld(sitTmpC));
             }
-            if (rToe) {
-              const rfNow = group.worldToLocal(rFoot.getWorldPosition(new THREE.Vector3()));
-              rotateBoneToward(group, rFoot, rToe, group.localToWorld(new THREE.Vector3(rfNow.x, 0.03, rfNow.z + 0.14)));
+            if (sitRToe) {
+              group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
+              sitTmpD.set(sitTmpB.x, 0.03, sitTmpB.z + 0.14);
+              rotateBoneToward(group, sitRFoot, sitRToe, group.localToWorld(sitTmpD));
             }
           }
         }
         if (gestureTimer <= 0 && !selfieHold && weaponPosture === "none") {
           group.updateMatrixWorld(true);
-          const lHip = mixamoBone(group, "LeftUpLeg");
-          const lKnee = mixamoBone(group, "LeftLeg");
-          const rHip = mixamoBone(group, "RightUpLeg");
-          const rKnee = mixamoBone(group, "RightLeg");
-          if (lHip && lKnee && rHip && rKnee) {
-            const lh = group.worldToLocal(lHip.getWorldPosition(new THREE.Vector3()));
-            const lk = group.worldToLocal(lKnee.getWorldPosition(new THREE.Vector3()));
-            const rh = group.worldToLocal(rHip.getWorldPosition(new THREE.Vector3()));
-            const rk = group.worldToLocal(rKnee.getWorldPosition(new THREE.Vector3()));
-            const lTarget = lh.clone().lerp(lk, 0.56).add(new THREE.Vector3(0.02, 0.11, 0));
-            const rTarget = rh.clone().lerp(rk, 0.56).add(new THREE.Vector3(-0.02, 0.11, 0));
-            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, lTarget, new THREE.Vector3(0.48, 0.72, -0.32));
-            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rTarget, new THREE.Vector3(-0.48, 0.72, -0.32));
+          if (sitLHip && sitLKnee && sitRHip && sitRKnee) {
+            group.worldToLocal(sitLHip.getWorldPosition(sitTmpA));
+            group.worldToLocal(sitLKnee.getWorldPosition(sitTmpB));
+            group.worldToLocal(sitRHip.getWorldPosition(sitTmpC));
+            group.worldToLocal(sitRKnee.getWorldPosition(sitTmpD));
+            sitTmpA.lerp(sitTmpB, 0.56);
+            sitTmpA.x += 0.02;
+            sitTmpA.y += 0.11;
+            sitTmpC.lerp(sitTmpD, 0.56);
+            sitTmpC.x -= 0.02;
+            sitTmpC.y += 0.11;
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, sitTmpA, sitPoleLArm);
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, sitTmpC, sitPoleRArm);
           }
         }
       }
@@ -1430,6 +1502,17 @@ function createGlbActor(
           applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
             footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), kneePole);
         }
+      }
+      if (dodgeRollTimer > 0) {
+        dodgeRollTimer = Math.max(0, dodgeRollTimer - dt);
+        const rollDur = 0.56;
+        const p = THREE.MathUtils.clamp(1 - dodgeRollTimer / rollDur, 0, 1);
+        // Smooth 360° athletic forward somersault tuck around hip pivot (0 -> 2π)
+        const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+        model.rotation.x = ease * Math.PI * 2;
+        model.position.y = modelBaseY + Math.sin(p * Math.PI) * 0.38;
+      } else if (Math.abs(model.rotation.x) > 1e-4) {
+        model.rotation.x = 0;
       }
       if (weaponActionTimer > 0) weaponActionTimer = Math.max(0, weaponActionTimer - dt);
       // Physical head-clearance ducking / crouch posture (0 = upright, 0.5 = low-ceiling duck, 1.0 = deep crouch)

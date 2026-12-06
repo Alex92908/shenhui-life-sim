@@ -14,6 +14,7 @@ import * as THREE from "three";
 import type { SliceRoad } from "../cityData";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import { findIntersections, isElevatedRoad, roadWidth } from "./roads";
+import type { PhysicsWorld } from "../physics";
 
 export interface StreetMicroEcology {
   update(focus: { x: number; z: number }, roads: ReadonlyArray<SliceRoad>, visible: boolean, dt?: number): void;
@@ -90,10 +91,17 @@ export function createStreetMicroEcology(
   scene: THREE.Scene,
   groundHeightAt: (x: number, z: number) => number,
   baseSignals: ReadonlyArray<{ x: number; z: number }> = [],
+  physics?: PhysicsWorld,
 ): StreetMicroEcology {
   const root = new THREE.Group();
   root.name = "world2-street-micro-ecology";
   scene.add(root);
+  const poleColliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[] = [];
+  const clearPoleColliders = () => {
+    if (!physics) return;
+    for (const c of poleColliders) physics.world.removeCollider(c, true);
+    poleColliders.length = 0;
+  };
 
   let disposed = false;
   let bollardParts: InstancedPart[] = [];
@@ -361,10 +369,57 @@ export function createStreetMicroEcology(
         return false;
       };
 
-      // Pass 2: place sidewalk bollards, planters & hydrants strictly OFF all motor carriageways
+      // Collect nearby elevated bridges, overpasses, and pedestrian staircases BEFORE Pass 2
+      // so fire hydrants, planters, bollards, and 6.2m traffic gantries NEVER land on overpass
+      // stairs or poke up through elevated highway decks!
+      const elevatedSegs: Array<{ ax: number; az: number; bx: number; bz: number; halfW: number }> = [];
+      const stairAndBridgeSegs: Array<{ ax: number; az: number; bx: number; bz: number; halfW: number }> = [];
+      for (const r of roads) {
+        if (r.points.length < 2) continue;
+        const elev = isElevatedRoad(r);
+        const isStairOrBridge = elev || r.kind === "steps" || Boolean(r.bridge);
+        if (!isStairOrBridge) continue;
+        const p0 = r.points[0]!;
+        if ((p0[0] - focus.x) ** 2 + (p0[1] - focus.z) ** 2 > (STREAM_RADIUS_M + 260) ** 2) continue;
+        const halfW = Math.max(1.8, roadWidth(r.kind, r.widthM) * 0.5);
+        for (let i = 1; i < r.points.length; i++) {
+          const [ax, az] = r.points[i - 1]!;
+          const [bx, bz] = r.points[i]!;
+          const seg = { ax, az, bx, bz, halfW };
+          stairAndBridgeSegs.push(seg);
+          if (elev) elevatedSegs.push(seg);
+        }
+      }
+      const isNearSegList = (
+        segs: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; halfW: number }>,
+        px: number,
+        pz: number,
+        extraMargin: number,
+      ): boolean => {
+        for (let i = 0; i < segs.length; i++) {
+          const s = segs[i]!;
+          const lim = s.halfW + extraMargin;
+          if (
+            px < Math.min(s.ax, s.bx) - lim || px > Math.max(s.ax, s.bx) + lim ||
+            pz < Math.min(s.az, s.bz) - lim || pz > Math.max(s.az, s.bz) + lim
+          ) continue;
+          const dx = s.bx - s.ax, dz = s.bz - s.az;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / l2, 0, 1) : 0;
+          if ((px - (s.ax + dx * t)) ** 2 + (pz - (s.az + dz * t)) ** 2 < lim * lim) return true;
+        }
+        return false;
+      };
+      const isNearElevatedBridge = (px: number, pz: number, extraMargin = 2.4): boolean =>
+        isNearSegList(elevatedSegs, px, pz, extraMargin);
+      const isOnStairOrBridge = (px: number, pz: number, extraMargin = 2.6): boolean =>
+        isNearSegList(stairAndBridgeSegs, px, pz, extraMargin);
+
+      // Pass 2: place sidewalk bollards, planters & hydrants strictly OFF all motor carriageways,
+      // pedestrian overpass staircases, and bridge ramps
       for (const road of localMotorRoads) {
         const halfW = roadWidth(road.kind, road.widthM) * 0.5;
-        const curbOffset = halfW + 1.35;
+        const curbOffset = halfW + 1.55;
 
         for (let i = 0; i < road.points.length - 1; i++) {
           const a = road.points[i]!;
@@ -388,16 +443,19 @@ export function createStreetMicroEcology(
           for (let s = 1; s <= steps; s++) {
             const t = s / (steps + 1);
             // Keep clear of intersection crosswalk zones near segment endpoints
-            if (t * segLen < 6.5 || (1 - t) * segLen < 6.5) continue;
+            if (t * segLen < 7.5 || (1 - t) * segLen < 7.5) continue;
             const sx = a[0] + dx * t;
             const sz = a[1] + dz * t;
             const side = (s + i) % 2 === 0 ? 1 : -1;
-            const px = sx + nx * curbOffset * side;
-            const pz = sz + nz * curbOffset * side;
-            if (isOnAnyMotorRoad(px, pz, 0.75)) continue;
+            const hash = Math.abs(Math.round((sx + nx * curbOffset * side) * 3 + (sz + nz * curbOffset * side) * 7)) % 5;
+            // Set fire hydrants deeper onto the inner sidewalk so turning cars don't clip them
+            const offset = hash === 2 ? halfW + 2.25 : curbOffset;
+            const px = sx + nx * offset * side;
+            const pz = sz + nz * offset * side;
+            if (isOnAnyMotorRoad(px, pz, hash === 2 ? 1.45 : 0.95)) continue;
+            if (isOnStairOrBridge(px, pz, 2.8)) continue;
             const py = groundHeightAt(px, pz);
 
-            const hash = Math.abs(Math.round(px * 3 + pz * 7)) % 5;
             if (hash <= 1 && planterMatrices.length < MAX_PLANTERS) {
               dummy.position.set(px, py, pz);
               dummy.rotation.set(0, yaw, 0);
@@ -426,35 +484,6 @@ export function createStreetMicroEcology(
       syncParts(hydrantParts, hydrantMatrices);
 
       // ── Streamed Dual-Type Intersection Traffic Lights across ALL 11 GBA cities ──
-      // Collect nearby elevated bridges/overpasses so 6.2m ground-level overhead traffic light
-      // cantilevers NEVER poke up through 5.3m elevated highway decks!
-      const elevatedSegs: Array<{ ax: number; az: number; bx: number; bz: number; halfW: number }> = [];
-      for (const r of roads) {
-        if (!isElevatedRoad(r) || r.points.length < 2) continue;
-        const p0 = r.points[0]!;
-        if ((p0[0] - focus.x) ** 2 + (p0[1] - focus.z) ** 2 > (STREAM_RADIUS_M + 260) ** 2) continue;
-        const halfW = roadWidth(r.kind, r.widthM) * 0.5;
-        for (let i = 1; i < r.points.length; i++) {
-          const [ax, az] = r.points[i - 1]!;
-          const [bx, bz] = r.points[i]!;
-          elevatedSegs.push({ ax, az, bx, bz, halfW });
-        }
-      }
-      const isNearElevatedBridge = (px: number, pz: number, extraMargin = 2.4): boolean => {
-        for (let i = 0; i < elevatedSegs.length; i++) {
-          const s = elevatedSegs[i]!;
-          const lim = s.halfW + extraMargin;
-          if (
-            px < Math.min(s.ax, s.bx) - lim || px > Math.max(s.ax, s.bx) + lim ||
-            pz < Math.min(s.az, s.bz) - lim || pz > Math.max(s.az, s.bz) + lim
-          ) continue;
-          const dx = s.bx - s.ax, dz = s.bz - s.az;
-          const l2 = dx * dx + dz * dz;
-          const t = l2 > 1e-4 ? THREE.MathUtils.clamp(((px - s.ax) * dx + (pz - s.az) * dz) / l2, 0, 1) : 0;
-          if ((px - (s.ax + dx * t)) ** 2 + (pz - (s.az + dz * t)) ** 2 < lim * lim) return true;
-        }
-        return false;
-      };
 
       const roadById = new Map<string, SliceRoad>();
       for (const r of localMotorRoads) roadById.set(r.id, r);
@@ -641,14 +670,14 @@ export function createStreetMicroEcology(
         if (bothSignalRoads && (isArterial(ra) || isArterial(rb))) {
           // True arterial-to-arterial / tertiary intersection: Clean 4-corner alternating layout —
           // 2 diagonal Overhead L-Cantilever vehicle gantries + 2 opposite ground-level
-          // standing pedestrian crosswalk signals!
+          // standing pedestrian crosswalk signals facing perpendicular ACROSS the zebra crossing (±nx, ±nz)!
           tryCorner(1, 1, -nx, -nz, 0);
           tryCorner(-1, -1, nx, nz, 0);
-          tryPedCorner(-1, 1, -ux, -uz, 1);
-          tryPedCorner(1, -1, ux, uz, 1);
+          tryPedCorner(-1, 1, nx, nz, 1);
+          tryPedCorner(1, -1, -nx, -nz, 1);
         } else {
           // Branch / secondary crossing: 2 diagonal ground-level standing pedestrian crosswalk
-          // signals only (no bulky overhead gantries!).
+          // signals facing perpendicular ACROSS the main road zebra crossing!
           tryPedCorner(1, 1, -nx, -nz, 1);
           tryPedCorner(-1, -1, nx, nz, 1);
         }
@@ -680,6 +709,22 @@ export function createStreetMicroEcology(
         pedLenses[axis].red.instanceMatrix.needsUpdate = true;
         pedLenses[axis].green.instanceMatrix.needsUpdate = true;
       }
+      // Sync solid Rapier static cylinder colliders for nearby signal poles, hydrants & bollards (within 68m)
+      if (physics) {
+        clearPoleColliders();
+        const colR2 = 68 * 68;
+        for (let i = 0; i < activePoles.length; i++) {
+          const p = activePoles[i]!;
+          if ((p.x - focus.x) ** 2 + (p.z - focus.z) ** 2 > colR2) continue;
+          const gy = groundHeightAt(p.x, p.z);
+          const halfH = p.r >= 0.2 ? 1.5 : 0.55;
+          poleColliders.push(
+            physics.world.createCollider(
+              physics.rapier.ColliderDesc.cylinder(halfH, Math.max(0.14, p.r)).setTranslation(p.x, gy + halfH, p.z),
+            ),
+          );
+        }
+      }
     },
     isPoleBlocked(x: number, z: number, radius = 0.85): boolean {
       for (let i = 0; i < activePoles.length; i++) {
@@ -699,6 +744,7 @@ export function createStreetMicroEcology(
     },
     dispose() {
       disposed = true;
+      clearPoleColliders();
       for (const parts of [bollardParts, planterParts, hydrantParts]) {
         for (const p of parts) {
           p.geometry.dispose();

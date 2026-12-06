@@ -203,6 +203,8 @@ export interface NpcGroupOpts {
   memories?: MemMap;
   onTalk?: (name: string, action: ChatAction, outcome: ChatOutcome) => void;
   onBrawlHit?: (event: NpcBrawlEvent) => void;
+  /** Fired when a vehicle knocks down & injures a pedestrian so 120 ambulance can dispatch. */
+  onNpcVehicleInjured?: (info: { name: string; x: number; z: number; severe: boolean }) => void;
 }
 
 export interface NpcCombatTarget {
@@ -253,6 +255,8 @@ export interface NpcGroup {
   setPlayerName(name: string): void;
   /** Rebase ambient pedestrians onto the currently streamed city's local roads. */
   setLocalRoads(roads: readonly SliceRoad[], focus: Vec3Like, crossings?: readonly SliceFixture[]): boolean;
+  /** Called when 120 ambulance finishes on-site treatment & transports an injured NPC to hospital. */
+  resolveInjuredNear(x: number, z: number, radius?: number): string | null;
   dispose(): void;
 }
 
@@ -314,8 +318,8 @@ function loadCourierScooterTemplate(): Promise<THREE.Group | null> {
       model.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (mesh.isMesh) {
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
         }
       });
       const root = new THREE.Group();
@@ -334,7 +338,7 @@ function createCourierDeliveryBox(brandColor: number): THREE.Group {
   const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
   const mainBox = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.44), boxMat);
   mainBox.position.set(0, 0.23, 0);
-  mainBox.castShadow = true;
+  mainBox.castShadow = false;
   const lid = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.055, 0.46), trimMat);
   lid.position.set(0, 0.445, 0);
   const rack = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.04, 0.42), trimMat);
@@ -616,6 +620,12 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   let localNodes = new Map<string, { point: Vec3Like; neighbors: Set<string> }>();
   let localCrossings: [number, number][] = [];
 
+  const npcVisScratch: Array<{ n: LiveNpc; d2: number }> = [];
+  const npcVisibleSet = new Set<LiveNpc>();
+  const npcAnimAcc = new WeakMap<LiveNpc, number>();
+  const MAX_VISIBLE_NPCS = 12;
+  const NPC_VIEW_RADIUS = 68;
+
   const rigs = opts.rigs && opts.rigs.length > 0 ? opts.rigs : [opts.rig];
   const femaleRig = rigs.find((r) => r.variant === "athletic_man" || r.variant === "michelle");
   const bossRig = rigs.find((r) => r.variant === "npc_boss");
@@ -726,12 +736,26 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       person.collisionBody = rigid;
       opts.physics.onVehicleImpact(shape, (direction, speed) => {
         if (person.fall) return;
+        const nowMs = performance.now();
+        const severe = speed >= 3.2;
+        const downMs = severe ? 24_000 : 2_600;
         person.fall = {
-          until: performance.now() + 3_000,
-          x: direction.x * Math.min(3, speed * 0.4),
-          z: direction.z * Math.min(3, speed * 0.4),
+          until: nowMs + downMs,
+          x: direction.x * Math.min(4.2, speed * 0.45),
+          z: direction.z * Math.min(4.2, speed * 0.45),
           angle: Math.sign(direction.x * Math.cos(actor.group.rotation.y) - direction.z * Math.sin(actor.group.rotation.y)) || 1,
         };
+        if (severe) {
+          person.hp = Math.max(0, person.hp - Math.round(speed * 12));
+          person.deadUntil = nowMs + downMs;
+          person.collisionBody?.setEnabled(false);
+          opts.onNpcVehicleInjured?.({
+            name: person.entry.npc.name,
+            x: person.pos.x,
+            z: person.pos.z,
+            severe: true,
+          });
+        }
         person.target = null;
         person.lastSpeed = 0;
       });
@@ -992,6 +1016,30 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     update(dt: number, focus?: Vec3Like) {
       if (!localNetworkMode) opts.crowd?.update(dt);
       const nowMs = performance.now();
+      // Hard budget on simultaneously visible SkinnedMesh NPCs (closest 12 within 68m)
+      // prevents sudden 120 -> 30-40 FPS draw-call cliffs when stepping onto busy avenues!
+      npcVisibleSet.clear();
+      if (focus) {
+        npcVisScratch.length = 0;
+        const maxR2 = NPC_VIEW_RADIUS * NPC_VIEW_RADIUS;
+        for (let i = 0; i < live.length; i++) {
+          const item = live[i]!;
+          const dx = item.pos.x - focus.x;
+          const dz = item.pos.z - focus.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 <= maxR2) {
+            const prio = (item.injuredUntil > nowMs || item.speakingUntil > nowMs) ? d2 * 0.25 : d2;
+            npcVisScratch.push({ n: item, d2: prio });
+          }
+        }
+        if (npcVisScratch.length > MAX_VISIBLE_NPCS) {
+          npcVisScratch.sort((a, b) => a.d2 - b.d2);
+          npcVisScratch.length = MAX_VISIBLE_NPCS;
+        }
+        for (let i = 0; i < npcVisScratch.length; i++) {
+          npcVisibleSet.add(npcVisScratch[i]!.n);
+        }
+      }
       for (const n of live) {
         const actorGroup = n.actor.group;
         const beforeX = n.pos.x, beforeZ = n.pos.z;
@@ -1295,10 +1343,10 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           const next = pickNextTarget(n);
           if (next) setTarget(n, next);
         }
-        // --- distance culling & animation LOD (zero people removed; culls off-range NPCs > 78m to save ~350 draw calls!) ---
+        // --- distance culling & hard visible budget (caps SkinnedMesh draw calls on busy streets!) ---
         const distToFocus = focus ? Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) : 0;
         const barredCourier = Boolean(n.courierScooter) && isInsideTicketedScenicPark(n.pos.x, n.pos.z);
-        const inViewRange = !barredCourier && (!focus || distToFocus <= 78);
+        const inViewRange = !barredCourier && (!focus || npcVisibleSet.has(n));
         if (n.courierScooter) n.courierScooter.visible = inViewRange;
         n.actor.group.visible = inViewRange;
         n.collisionBody?.setEnabled(!barredCourier);
@@ -1306,9 +1354,12 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: (opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0) + 0.79, z: n.pos.z });
           continue;
         }
-        // --- animation + placement ---
+        // --- animation LOD & placement (60Hz <22m, 30Hz 22-44m, 15Hz 44-68m) ---
         const isFleeing = n.fleeUntil > nowMs && Boolean(n.fleeDir);
         const groundY = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
+        const animInterval = distToFocus < 22 ? 1 / 60 : distToFocus < 44 ? 1 / 30 : 1 / 15;
+        const acc = (npcAnimAcc.get(n) ?? animInterval) + dt;
+        const shouldTickAnim = acc >= animInterval;
         let seatAlign: (() => void) | undefined;
         if (n.courierScooter) {
           // Transfer any world yaw written by setFacing() onto the scooter root, keeping rider local yaw = 0
@@ -1322,15 +1373,18 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             n.actor.group.rotation.y = 0;
           }
           n.courierScooter.position.set(n.pos.x, groundY, n.pos.z);
-          n.courierScooter.updateMatrixWorld(true);
-          if (n.courierBindings?.contacts && n.courierBindings.seat) {
-            const contacts = sampleRideContacts(n.courierBindings.contacts);
-            const seat = n.courierBindings.seat;
-            n.actor.setBikePedaling(1, "电动车", contacts);
-            seatAlign = () => alignRideSeat(n.actor.group, seat);
-          } else {
-            n.actor.setState("sit");
-            n.actor.group.position.set(0, 0.14, -0.18);
+          if (shouldTickAnim) {
+            if (distToFocus < 26 && n.courierBindings?.contacts && n.courierBindings.seat) {
+              n.courierScooter.updateMatrixWorld(true);
+              const contacts = sampleRideContacts(n.courierBindings.contacts);
+              const seat = n.courierBindings.seat;
+              n.actor.setBikePedaling(1, "电动车", contacts);
+              seatAlign = () => alignRideSeat(n.actor.group, seat);
+            } else {
+              n.actor.setBikePedaling(0);
+              n.actor.setState("sit");
+              n.actor.group.position.set(0, 0.14, -0.18);
+            }
           }
         } else {
           if (n.actor.group.parent !== opts.scene) opts.scene.add(n.actor.group);
@@ -1339,7 +1393,12 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           n.actor.group.position.set(n.pos.x, groundY, n.pos.z);
         }
         n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: groundY + 0.79, z: n.pos.z });
-        n.actor.update(dt, seatAlign);
+        if (shouldTickAnim) {
+          npcAnimAcc.set(n, 0);
+          n.actor.update(Math.min(0.1, acc), seatAlign);
+        } else {
+          npcAnimAcc.set(n, acc);
+        }
         if (n.head) {
           if (nowMs < n.speakingUntil) {
             n.headBaseRotation ??= n.head.rotation.clone();
@@ -1498,6 +1557,32 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         if (next) setTarget(n, next);
       }
       return true;
+    },
+    resolveInjuredNear(x: number, z: number, radius = 16) {
+      let rescued: LiveNpc | null = null;
+      let bestD = radius;
+      for (const n of live) {
+        if (!n.fall && n.deadUntil <= 0) continue;
+        const d = Math.hypot(n.pos.x - x, n.pos.z - z);
+        if (d < bestD) {
+          bestD = d;
+          rescued = n;
+        }
+      }
+      if (!rescued) return null;
+      // Patient loaded into 120 ambulance & transported: reset safely onto a distant sidewalk node
+      rescued.fall = null;
+      rescued.deadUntil = 0;
+      rescued.hp = 100;
+      rescued.actor.group.rotation.z = 0;
+      rescued.collisionBody?.setEnabled(true);
+      const farNode = [...localNodes.values()].find((nd) => Math.hypot(nd.point.x - x, nd.point.z - z) > 45);
+      if (farNode) {
+        rescued.pos.x = farNode.point.x;
+        rescued.pos.z = farNode.point.z;
+        rescued.target = null;
+      }
+      return rescued.entry.npc.name;
     },
     dispose() {
       for (const n of live) {

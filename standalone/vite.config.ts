@@ -118,6 +118,9 @@ export default defineConfig({
     host: true,
     port: 5173,
     strictPort: true,
-    proxy: { "/actions": `http://127.0.0.1:${PORT}` },
+    proxy: {
+      "/actions": `http://127.0.0.1:${PORT}`,
+      "/api/tts": `http://127.0.0.1:${PORT}`,
+    },
   },
 });

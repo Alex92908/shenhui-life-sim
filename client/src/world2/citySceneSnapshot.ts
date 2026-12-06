@@ -163,6 +163,117 @@ export function nearbyStreetName(roads: SliceCity["roads"], x: number, z: number
   return name;
 }
 
+/** Open mapped guard rails, walls, and fences that cross or intrude onto a drivable ground-level carriageway. */
+export function clearGroundRoadGuardRails(city: SliceCity): SliceCity {
+  if (!city.streetLines?.some((line) => line.kind !== "hedge")) return city;
+  const cell = 64;
+  type Segment = { x: number; z: number; dx: number; dz: number; width: number };
+  const roads = new Map<string, Segment[]>();
+  for (const road of city.roads) {
+    if (road.bridge || road.tunnel || (road.layer ?? 0) !== 0 || !PUBLIC_MOTOR_ROAD_RE.test(road.kind)) continue;
+    const width = roadWidth(road.kind, road.widthM);
+    for (let i = 1; i < road.points.length; i++) {
+      const [x, z] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
+      if (!Number.isFinite(x + z + bx + bz)) continue;
+      const segment = { x, z, dx: bx - x, dz: bz - z, width };
+      const margin = width / 2 + 0.45;
+      for (let gx = Math.floor((Math.min(x, bx) - margin) / cell); gx <= Math.floor((Math.max(x, bx) + margin) / cell); gx++) {
+        for (let gz = Math.floor((Math.min(z, bz) - margin) / cell); gz <= Math.floor((Math.max(z, bz) + margin) / cell); gz++) {
+          const key = `${gx},${gz}`;
+          const bucket = roads.get(key);
+          if (bucket) bucket.push(segment);
+          else roads.set(key, [segment]);
+        }
+      }
+    }
+  }
+  const distSqToRoadSeg = (px: number, pz: number, road: Segment): number => {
+    const l2 = road.dx * road.dx + road.dz * road.dz;
+    const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((px - road.x) * road.dx + (pz - road.z) * road.dz) / l2)) : 0;
+    const rx = road.x + road.dx * t;
+    const rz = road.z + road.dz * t;
+    return (px - rx) ** 2 + (pz - rz) ** 2;
+  };
+  const streetLines = city.streetLines.map((line) => {
+    if (line.kind === "hedge") return line;
+    type Point = [number, number];
+    const runs: Point[][] = [];
+    let changed = false;
+    for (const points of line.runs ?? [line.points]) {
+      let run: Point[] = [];
+      for (let i = 1; i < points.length; i++) {
+        const [x, z] = points[i - 1]!, [bx, bz] = points[i]!;
+        const dx = bx - x, dz = bz - z, length = Math.hypot(dx, dz);
+        if (!Number.isFinite(length) || length === 0) continue;
+        const nearby = new Set<Segment>();
+        for (let gx = Math.floor(Math.min(x, bx) / cell); gx <= Math.floor(Math.max(x, bx) / cell); gx++) {
+          for (let gz = Math.floor(Math.min(z, bz) / cell); gz <= Math.floor(Math.max(z, bz) / cell); gz++) {
+            for (const segment of roads.get(`${gx},${gz}`) ?? []) nearby.add(segment);
+          }
+        }
+        const cuts: [number, number][] = [];
+        for (const road of nearby) {
+          const roadLength = Math.hypot(road.dx, road.dz);
+          if (!roadLength) continue;
+          const clearance = road.width / 2 + 0.4;
+          const clearanceSq = clearance * clearance;
+          const cross = dx * road.dz - dz * road.dx;
+          if (Math.abs(cross) >= 0.45 * length * roadLength) {
+            const ox = road.x - x, oz = road.z - z;
+            const at = (ox * road.dz - oz * road.dx) / cross;
+            const streetAt = (ox * dz - oz * dx) / cross;
+            if (streetAt >= -0.05 && streetAt <= 1.05) {
+              const gap = clearance * roadLength / Math.abs(cross);
+              if (at + gap > 0 && at - gap < 1) cuts.push([Math.max(0, at - gap), Math.min(1, at + gap)]);
+              continue;
+            }
+          }
+          // Also cut oblique, acute-angle, or short segments whose body/endpoints intrude inside
+          // the ground motor carriageway (e.g. viaduct noise walls/rails projected onto an underpass),
+          // while leaving legitimate roadside rails outside `road.width / 2 + 0.4` completely untouched.
+          if (
+            Math.max(x, bx) < Math.min(road.x, road.x + road.dx) - clearance ||
+            Math.min(x, bx) > Math.max(road.x, road.x + road.dx) + clearance ||
+            Math.max(z, bz) < Math.min(road.z, road.z + road.dz) - clearance ||
+            Math.min(z, bz) > Math.max(road.z, road.z + road.dz) + clearance
+          ) continue;
+          const steps = Math.max(2, Math.ceil(length / 1.0));
+          let inStart = -1;
+          for (let s = 0; s <= steps; s++) {
+            const t = s / steps;
+            const inside = distSqToRoadSeg(x + dx * t, z + dz * t, road) < clearanceSq;
+            if (inside && inStart < 0) inStart = Math.max(0, (s - 1) / steps);
+            else if (!inside && inStart >= 0) {
+              cuts.push([inStart, Math.min(1, t)]);
+              inStart = -1;
+            }
+          }
+          if (inStart >= 0) cuts.push([inStart, 1]);
+        }
+        const emit = (from: number, to: number) => {
+          if (to <= from) return;
+          if (!run.length) {
+            run = [[x + dx * from, z + dz * from]];
+            runs.push(run);
+          }
+          run.push([x + dx * to, z + dz * to]);
+        };
+        let cursor = 0;
+        for (const [start, end] of cuts.sort((a, b) => a[0] - b[0])) {
+          if (end <= cursor) continue;
+          emit(cursor, start);
+          cursor = end;
+          run = [];
+          changed = true;
+        }
+        emit(cursor, 1);
+      }
+    }
+    return changed ? { ...line, runs } : line;
+  });
+  return { ...city, streetLines };
+}
+
 export function createCitySceneSnapshot(
   base: SliceCity,
   detailTiles: readonly SliceCity[],
@@ -171,10 +282,10 @@ export function createCitySceneSnapshot(
 ): CitySceneSnapshot {
   const rawDetailCity = mergeFullCityTiles(createEmptySliceCity(), detailTiles);
   const rawCity = mergeFullCityTiles(base, detailTiles);
-  const city: SliceCity = {
+  const city: SliceCity = clearGroundRoadGuardRails({
     ...rawCity,
     buildings: filterRoadBlockingBuildings(rawCity.buildings, rawCity.roads),
-  };
+  });
   const detailCity: SliceCity = {
     ...rawDetailCity,
     buildings: filterRoadBlockingBuildings(rawDetailCity.buildings, rawCity.roads),

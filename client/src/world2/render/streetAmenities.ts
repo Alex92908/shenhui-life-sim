@@ -5,6 +5,7 @@ import { officialBusHops, type MappedBusRoute } from "../data/busRoutes";
 import type { PhysicsWorld } from "../physics";
 import { roadsideLampPoints } from "./streetscape";
 import { createCurbPlacement } from "./curbPlacement";
+import { isElevatedRoad, roadWidth } from "./roads";
 
 const BIN = 64;
 const key = (x: number, z: number) => `${Math.floor(x / BIN)},${Math.floor(z / BIN)}`;
@@ -111,6 +112,8 @@ export function createStreetAmenities(
   let entranceCount = 0;
   const gateColliders = new Map<Gate, RAPIER.Collider[]>();
   const furnitureColliders = new Map<Furniture, RAPIER.Collider>();
+  const stopColliders = new Map<BusStop, RAPIER.Collider[]>();
+  const lampColliders = new Map<Lamp, RAPIER.Collider>();
   const streetLabels = new Map<StreetLabel, LabelObject>();
   const labelPlane = new THREE.PlaneGeometry(1, 1);
   const gateLabels = new Map<Gate, StreetLabel>();
@@ -157,36 +160,58 @@ export function createStreetAmenities(
       return name;
     }
     function* index() {
-      // Build O(1) spatial grid of all ground-level motor road carriageways so NO street lamp pole
-      // can EVER land on a crossing road, ramp merge, or parallel auxiliary lane!
+      // Build O(1) spatial grids of ground motor carriageways AND elevated bridges/viaducts so
+      // NO 7m street lamp pole can EVER land on a crossing road or poke up through an elevated deck!
       const ROAD_CELL = 48;
       type MotorSeg = { ax: number; az: number; bx: number; bz: number; halfW: number };
       const motorGrid = new Map<string, MotorSeg[]>();
+      const elevatedGrid = new Map<string, MotorSeg[]>();
+      const addToGrid = (grid: Map<string, MotorSeg[]>, seg: MotorSeg, pad: number) => {
+        const x0 = Math.floor((Math.min(seg.ax, seg.bx) - seg.halfW - pad) / ROAD_CELL);
+        const x1 = Math.floor((Math.max(seg.ax, seg.bx) + seg.halfW + pad) / ROAD_CELL);
+        const z0 = Math.floor((Math.min(seg.az, seg.bz) - seg.halfW - pad) / ROAD_CELL);
+        const z1 = Math.floor((Math.max(seg.az, seg.bz) + seg.halfW + pad) / ROAD_CELL);
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gz = z0; gz <= z1; gz++) {
+            const k = `${gx},${gz}`;
+            const b = grid.get(k);
+            if (b) b.push(seg);
+            else grid.set(k, [seg]);
+          }
+        }
+      };
+      const stepEndKeys = new Set<string>();
+      const ptKey = (p: [number, number]) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
+      for (const r of city.roads) {
+        if (isElevatedRoad(r) || r.bridge || r.kind === "steps") {
+          if (r.points.length) {
+            stepEndKeys.add(ptKey(r.points[0]!));
+            stepEndKeys.add(ptKey(r.points[r.points.length - 1]!));
+          }
+        }
+      }
       for (const road of city.roads) {
         placement.addRoad(road);
-        if ((road.layer ?? 0) === 0 && !road.bridge && !/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(road.kind)) {
-          const halfW = (road.widthM && road.widthM > 0 ? road.widthM : road.kind === "primary" || road.kind === "trunk" ? 14 : road.kind === "secondary" ? 10 : 7) * 0.5;
+        const halfW = roadWidth(road.kind, road.widthM) * 0.5;
+        const connectedLanding =
+          /footway|path|cycleway|pedestrian/i.test(road.kind) &&
+          road.points.length >= 2 &&
+          (stepEndKeys.has(ptKey(road.points[0]!)) || stepEndKeys.has(ptKey(road.points[road.points.length - 1]!)));
+        if (isElevatedRoad(road) || road.bridge || road.kind === "steps" || connectedLanding) {
           for (let i = 1; i < road.points.length; i++) {
             const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
-            const seg: MotorSeg = { ax, az, bx, bz, halfW };
-            const x0 = Math.floor((Math.min(ax, bx) - halfW - 2) / ROAD_CELL);
-            const x1 = Math.floor((Math.max(ax, bx) + halfW + 2) / ROAD_CELL);
-            const z0 = Math.floor((Math.min(az, bz) - halfW - 2) / ROAD_CELL);
-            const z1 = Math.floor((Math.max(az, bz) + halfW + 2) / ROAD_CELL);
-            for (let gx = x0; gx <= x1; gx++) {
-              for (let gz = z0; gz <= z1; gz++) {
-                const k = `${gx},${gz}`;
-                const b = motorGrid.get(k);
-                if (b) b.push(seg);
-                else motorGrid.set(k, [seg]);
-              }
-            }
+            addToGrid(elevatedGrid, { ax, az, bx, bz, halfW: Math.max(2.0, halfW) }, 3.0);
+          }
+        } else if ((road.layer ?? 0) === 0 && !/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(road.kind)) {
+          for (let i = 1; i < road.points.length; i++) {
+            const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
+            addToGrid(motorGrid, { ax, az, bx, bz, halfW }, 2.0);
           }
         }
         yield;
       }
-      const isClearOfAllMotorRoads = (px: number, pz: number, pad = 1.15): boolean => {
-        const bucket = motorGrid.get(`${Math.floor(px / ROAD_CELL)},${Math.floor(pz / ROAD_CELL)}`);
+      const isClearOfGrid = (grid: Map<string, MotorSeg[]>, px: number, pz: number, pad: number): boolean => {
+        const bucket = grid.get(`${Math.floor(px / ROAD_CELL)},${Math.floor(pz / ROAD_CELL)}`);
         if (!bucket) return true;
         for (let i = 0; i < bucket.length; i++) {
           const s = bucket[i]!;
@@ -198,10 +223,14 @@ export function createStreetAmenities(
         }
         return true;
       };
+      const isClearOfAllMotorRoads = (px: number, pz: number, pad = 1.15): boolean =>
+        isClearOfGrid(motorGrid, px, pz, pad);
+      const isClearOfElevatedBridges = (px: number, pz: number, pad = 2.6): boolean =>
+        isClearOfGrid(elevatedGrid, px, pz, pad);
       for (const fixture of city.fixtures ?? []) {
         if (fixture.kind === "street_lamp") {
           const point = { ...placement.pose(fixture), height: 7 };
-          if (!isClearOfAllMotorRoads(point.x, point.z, 1.15)) { yield; continue; }
+          if (!isClearOfAllMotorRoads(point.x, point.z, 1.15) || !isClearOfElevatedBridges(point.x, point.z, 2.6)) { yield; continue; }
           append(occupancy, point);
           if (!baseLamps.has(fixture.id)) append(nextLamps, point);
         } else if (fixture.kind === "barrier" && (fixture.subkind === "gate" || fixture.subkind === "lift_gate")) {
@@ -214,7 +243,7 @@ export function createStreetAmenities(
           if (!nearby(nextStops, stop.x, stop.z, 1).some((other) => (other.x - stop.x) ** 2 + (other.z - stop.z) ** 2 < 6 ** 2)) append(nextStops, stop);
         } else if ((fixture.kind === "bench" || fixture.kind === "waste_basket") && !baseFurniture.has(fixture.id)) {
           const pose = placement.pose(fixture);
-          if (!isClearOfAllMotorRoads(pose.x, pose.z, 0.9)) { yield; continue; }
+          if (!isClearOfAllMotorRoads(pose.x, pose.z, 0.9) || !isClearOfElevatedBridges(pose.x, pose.z, 1.6)) { yield; continue; }
           append(nextFurniture, { x: pose.x, z: pose.z, yaw: fixture.yaw ?? pose.yaw + Math.PI / 2, kind: fixture.kind });
         }
         yield;
@@ -223,6 +252,7 @@ export function createStreetAmenities(
         if (baseRoads.has(road.id)) { yield; continue; }
         for (const point of roadsideLampPoints(road)) {
           if (!isClearOfAllMotorRoads(point.x, point.z, 1.15)) continue;
+          if (!isClearOfElevatedBridges(point.x, point.z, 2.6)) continue;
           if (nearby(occupancy, point.x, point.z, 1).some((lamp) => (point.x - lamp.x) ** 2 + (point.z - lamp.z) ** 2 < 12 ** 2)) continue;
           append(occupancy, point);
           append(nextLamps, point);
@@ -420,9 +450,23 @@ export function createStreetAmenities(
         .sort((a, b) => distance(a) - distance(b))
         .slice(0, 150);
       activeLampList = list;
+      const solidLamps = new Set(list.filter((lamp) => distance(lamp) < 48 ** 2));
+      for (const [lamp, col] of lampColliders) {
+        if (solidLamps.has(lamp)) continue;
+        physics.world.removeCollider(col, true);
+        lampColliders.delete(lamp);
+      }
       list.forEach((lamp, i) => {
         const dx = Math.cos(lamp.yaw), dz = -Math.sin(lamp.yaw);
         const ground = groundHeight(lamp.x, lamp.z);
+        if (solidLamps.has(lamp) && !lampColliders.has(lamp)) {
+          lampColliders.set(
+            lamp,
+            physics.world.createCollider(
+              RAPIER.ColliderDesc.cylinder(lamp.height / 2, 0.14).setTranslation(lamp.x, ground + lamp.height / 2, lamp.z),
+            ),
+          );
+        }
         const hx = lamp.x + dx * 1.17;
         const hz = lamp.z + dz * 1.17;
         instance(poles, i, lamp.x, ground + lamp.height / 2, lamp.z, 1, lamp.height, 1, lamp.yaw);
@@ -490,10 +534,43 @@ export function createStreetAmenities(
       const labelled = new Set<StreetLabel>([...nearbyStops, ...gateLabels.values()].filter((entry) => distance(entry) < 100 ** 2));
       for (const [entry, label] of streetLabels) if (!labelled.has(entry)) removeLabel(entry, label);
       pendingLabels = [...labelled].filter((entry) => !streetLabels.has(entry));
+      const solidStops = new Set(nearbyStops.filter((p) => distance(p) < 55 ** 2));
+      for (const [stop, cols] of stopColliders) {
+        if (solidStops.has(stop)) continue;
+        for (const c of cols) physics.world.removeCollider(c, true);
+        stopColliders.delete(stop);
+      }
       for (const stop of nearbyStops) {
         const vx = Math.cos(stop.yaw), vz = -Math.sin(stop.yaw);
         const nx = Math.sin(stop.yaw), nz = Math.cos(stop.yaw);
         const floor = groundHeight(stop.x, stop.z);
+        if (solidStops.has(stop) && !stopColliders.has(stop)) {
+          const qRot = { x: 0, y: Math.sin(stop.yaw / 2), z: 0, w: Math.cos(stop.yaw / 2) };
+          const cols: RAPIER.Collider[] = [
+            // Hollow U-shape: solid back wall, 2 end columns & bench (open road-facing front)
+            physics.world.createCollider(
+              RAPIER.ColliderDesc.cuboid(2.12, 1.32, 0.14)
+                .setTranslation(stop.x + nx * 0.56, floor + 1.32, stop.z + nz * 0.56)
+                .setRotation(qRot),
+            ),
+            physics.world.createCollider(
+              RAPIER.ColliderDesc.cuboid(0.14, 1.32, 0.68)
+                .setTranslation(stop.x + vx * 2.02, floor + 1.32, stop.z + vz * 2.02)
+                .setRotation(qRot),
+            ),
+            physics.world.createCollider(
+              RAPIER.ColliderDesc.cuboid(0.14, 1.32, 0.68)
+                .setTranslation(stop.x - vx * 2.02, floor + 1.32, stop.z - vz * 2.02)
+                .setRotation(qRot),
+            ),
+            physics.world.createCollider(
+              RAPIER.ColliderDesc.cuboid(1.12, 0.28, 0.22)
+                .setTranslation(stop.x, floor + 0.28, stop.z)
+                .setRotation(qRot),
+            ),
+          ];
+          stopColliders.set(stop, cols);
+        }
         instance(shelters, shelterCount++, stop.x, floor + 2.63, stop.z, 4.4, 0.16, 1.43, stop.yaw);
         for (const side of [-1, 1]) {
           instance(shelters, shelterCount++, stop.x + vx * side * 2.02 + nx * 0.45, floor + 1.29,
@@ -555,6 +632,10 @@ export function createStreetAmenities(
       gateColliders.clear();
       for (const collider of furnitureColliders.values()) physics.world.removeCollider(collider, true);
       furnitureColliders.clear();
+      for (const cols of stopColliders.values()) for (const c of cols) physics.world.removeCollider(c, true);
+      stopColliders.clear();
+      for (const col of lampColliders.values()) physics.world.removeCollider(col, true);
+      lampColliders.clear();
       for (const [entry, label] of streetLabels) removeLabel(entry, label);
       labelPlane.dispose();
       for (const light of lampLights) scene.remove(light);

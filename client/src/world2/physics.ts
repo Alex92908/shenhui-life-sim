@@ -61,7 +61,7 @@ const GROUNDED_RAY_LENGTH = PLAYER_HALF_HEIGHT + PLAYER_RADIUS + 0.08;
 export const VEHICLE_MAX_SPEED_KMH = 40;
 export const VEHICLE_MAX_SPEED = VEHICLE_MAX_SPEED_KMH / 3.6;
 /** Reverse is capped well below forward speed. */
-const VEHICLE_MAX_REVERSE = 5 / 3.6;
+const VEHICLE_MAX_REVERSE = 22 / 3.6;
 const VEHICLE_BRAKE_DECEL = 12; // m/s^2
 const VEHICLE_COAST_DECEL = 3; // m/s^2 when no throttle
 const VEHICLE_DECEL = 8; // m/s^2 when easing off the throttle
@@ -779,7 +779,7 @@ export function createVehicle(
         const target =
           throttle >= 0
             ? throttle * (spec.maxSpeedKmh / 3.6) * (boost ? 1.38 : 1)
-            : Math.max(throttle * (spec.maxSpeedKmh / 3.6), -Math.min(VEHICLE_MAX_REVERSE, spec.maxSpeedKmh / 18));
+            : Math.max(throttle * (spec.maxSpeedKmh / 3.6), -Math.min(VEHICLE_MAX_REVERSE, Math.max(4.5, spec.maxSpeedKmh / 4.5)));
         const rate =
           target > speed
             ? spec.acceleration * (boost && throttle > 0 ? 1.55 : 1)
@@ -804,12 +804,12 @@ export function createVehicle(
       let vy = v.y;
       // Move tangent to walkable bridge/terrain ramps so the horizontal rotation-locked
       // vehicle collider glides smoothly without ramming into 1.35m ramp facets or bouncing.
-      if (Math.abs(speed) > 0.2) {
+      if (Math.abs(speed) > 0.05) {
         const p = body.translation();
-        const rayRange = spec.height * 0.5 + 0.75;
+        const rayRange = spec.height * 0.5 + 0.85;
         const leadDist = Math.sign(speed) * spec.length * 0.35;
-        const frontNormal = w.slopeBelow({ x: p.x + f.x * leadDist, y: p.y + 0.18, z: p.z + f.z * leadDist }, rayRange + 0.18);
-        const centerNormal = w.slopeBelow({ x: p.x, y: p.y + 0.18, z: p.z }, rayRange + 0.18);
+        const frontNormal = w.slopeBelow({ x: p.x + f.x * leadDist, y: p.y + 0.22, z: p.z + f.z * leadDist }, rayRange + 0.22);
+        const centerNormal = w.slopeBelow({ x: p.x, y: p.y + 0.22, z: p.z }, rayRange + 0.22);
         const isRamp = (n: { x: number; y: number; z: number } | null): n is { x: number; y: number; z: number } =>
           Boolean(n && n.y > 0.55 && n.y < 0.999);
         const computeSlopeVy = (n: { x: number; y: number; z: number }) =>
@@ -823,11 +823,11 @@ export function createVehicle(
           // Smooth target slope velocity across 1.35m trimesh facet seams
           smoothedSlopeVy += (rawSlopeVy - smoothedSlopeVy) * Math.min(1, dt * 16);
           if (smoothedSlopeVy > 0) {
-            vy = Math.min(8, smoothedSlopeVy);
+            vy = Math.min(8, smoothedSlopeVy + 0.12);
           } else {
             vy = Math.max(v.y, smoothedSlopeVy - 0.15);
           }
-          vy = Math.min(vy, Math.max(0, smoothedSlopeVy) + 0.22);
+          vy = Math.min(vy, Math.max(0, smoothedSlopeVy) + 0.28);
         } else if (frontNormal || centerNormal) {
           smoothedSlopeVy += (0 - smoothedSlopeVy) * Math.min(1, dt * 14);
           if (vy > 0.22) vy = 0.22;

@@ -34,6 +34,13 @@ export interface ProBlocksManifest {
   blocks: ProBlockMeta[];
 }
 
+export interface ExcludedBuildingBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface GbaProBlocksLayer {
   update(
     focus: { x: number; z: number },
@@ -41,6 +48,7 @@ export interface GbaProBlocksLayer {
     enabledRegions?: ReadonlySet<WorldRegionId> | null,
   ): void;
   setRoadCorridors?(roads: readonly SliceRoad[], revision: number): void;
+  setExcludedBuildings?(boxes: readonly ExcludedBuildingBox[], revision: number): void;
   hasActiveBlockNear(x: number, z: number): boolean;
   setNightFactor(night: number): void;
   dispose(): void;
@@ -290,6 +298,11 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
   const vertOwner = new Map<string, number>();
   const triHitsRoad = new Uint8Array(totalTris);
   const triMinY = new Float32Array(totalTris);
+  const triMaxY = new Float32Array(totalTris);
+  const triMinX = new Float32Array(totalTris);
+  const triMaxX = new Float32Array(totalTris);
+  const triMinZ = new Float32Array(totalTris);
+  const triMaxZ = new Float32Array(totalTris);
   let anyHit = false;
 
   for (const entry of entries) {
@@ -328,6 +341,11 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
 
         const minY = Math.min(wya, wyb, wyc);
         triMinY[globalTri] = minY;
+        triMaxY[globalTri] = Math.max(wya, wyb, wyc);
+        triMinX[globalTri] = Math.min(wxa, wxb, wxc);
+        triMaxX[globalTri] = Math.max(wxa, wxb, wxc);
+        triMinZ[globalTri] = Math.min(wza, wzb, wzc);
+        triMaxZ[globalTri] = Math.max(wza, wzb, wzc);
         if (minY < 5.5) {
           const mcx = (wxa + wxb + wxc) / 3;
           const mcz = (wza + wzb + wzc) / 3;
@@ -349,15 +367,71 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
   }
   if (!anyHit) return;
 
-  // Pass 2: Propagate road-hit & minY to component roots so whole colliding buildings (walls + roofs)
-  // are removed cleanly while true elevated skybridges (compMinY >= 5.5m) are preserved intact.
+  // Pass 2: Propagate road-hit & bounds to component roots so whole colliding buildings (walls + roofs)
+  // are removed cleanly while true thick elevated skybridges (compMinY >= 5.5m) are preserved intact.
   const compTouchesRoad = new Uint8Array(totalTris);
   const compMinY = new Float32Array(totalTris);
+  const compMaxY = new Float32Array(totalTris);
+  const compMinX = new Float32Array(totalTris);
+  const compMaxX = new Float32Array(totalTris);
+  const compMinZ = new Float32Array(totalTris);
+  const compMaxZ = new Float32Array(totalTris);
   compMinY.fill(Infinity);
+  compMaxY.fill(-Infinity);
+  compMinX.fill(Infinity);
+  compMaxX.fill(-Infinity);
+  compMinZ.fill(Infinity);
+  compMaxZ.fill(-Infinity);
+  const rootsSet = new Set<number>();
   for (let i = 0; i < totalTris; i++) {
     const r = find(i);
+    rootsSet.add(r);
     if (triMinY[i]! < compMinY[r]!) compMinY[r] = triMinY[i]!;
+    if (triMaxY[i]! > compMaxY[r]!) compMaxY[r] = triMaxY[i]!;
+    if (triMinX[i]! < compMinX[r]!) compMinX[r] = triMinX[i]!;
+    if (triMaxX[i]! > compMaxX[r]!) compMaxX[r] = triMaxX[i]!;
+    if (triMinZ[i]! < compMinZ[r]!) compMinZ[r] = triMinZ[i]!;
+    if (triMaxZ[i]! > compMaxZ[r]!) compMaxZ[r] = triMaxZ[i]!;
     if (triHitsRoad[i]) compTouchesRoad[r] = 1;
+  }
+
+  // Pass 2b: Also remove detached floating roof/parapet slabs (thin horizontal plates whose walls
+  // were punched out on a road corridor or that hover directly above a road with no walls beneath).
+  const removedBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  const compRemove = new Uint8Array(totalTris);
+  for (const r of rootsSet) {
+    if (compTouchesRoad[r] && compMinY[r]! < 5.5) {
+      compRemove[r] = 1;
+      removedBoxes.push({
+        minX: compMinX[r]! - 1.2,
+        maxX: compMaxX[r]! + 1.2,
+        minZ: compMinZ[r]! - 1.2,
+        maxZ: compMaxZ[r]! + 1.2,
+      });
+    }
+  }
+  for (const r of rootsSet) {
+    if (compRemove[r]) continue;
+    const thickness = compMaxY[r]! - compMinY[r]!;
+    if (compMinY[r]! >= 3.0) {
+      const cx = (compMinX[r]! + compMaxX[r]!) * 0.5;
+      const cz = (compMinZ[r]! + compMaxZ[r]!) * 0.5;
+      const overRemoved = removedBoxes.some(
+        (b) => cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ,
+      );
+      // Remove ANY detached roof slab OR rooftop mechanical penthouse (even 3-6m tall!) above a removed building,
+      // and thin floating slabs hovering directly above a road corridor.
+      if (
+        overRemoved ||
+        (thickness < 2.2 && (
+          pointOnRoadCorridor(cx, cz, grid) ||
+          pointOnRoadCorridor(compMinX[r]!, compMinZ[r]!, grid) ||
+          pointOnRoadCorridor(compMaxX[r]!, compMaxZ[r]!, grid)
+        ))
+      ) {
+        compRemove[r] = 1;
+      }
+    }
   }
 
   // Pass 3: Rebuild each mesh's index buffer keeping only intact non-colliding building components
@@ -374,7 +448,588 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
       const groupStart = kept.length;
       for (let t = 0; t < triCount; t++, globalTri++) {
         const r = find(globalTri);
-        if (compTouchesRoad[r] && compMinY[r]! < 5.5) {
+        if (compRemove[r]) {
+          removedAny = true;
+          continue;
+        }
+        kept.push(
+          triAt(startTri + t, 0),
+          triAt(startTri + t, 1),
+          triAt(startTri + t, 2),
+        );
+      }
+      const count = kept.length - groupStart;
+      if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
+    }
+    if (!removedAny) continue;
+    if (kept.length === 0) {
+      node.visible = false;
+      continue;
+    }
+    geom.setIndex(kept);
+    geom.clearGroups();
+    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  }
+}
+
+/**
+ * One-time load-time pass that eliminates coplanar wall & roof Z-fighting inside a baked
+ * Pro Block GLB (e.g. OSM outer `building` + inner `building:part` footprints sharing the
+ * exact same facade plane, or adjacent `doubleSided` party walls).
+ * Only touches panels that actually overlap on the same plane; non-overlapping walls stay untouched.
+ */
+function deZFightProBlockWalls(root: THREE.Object3D): void {
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    const geom = node.geometry as THREE.BufferGeometry | undefined;
+    if (!geom) return;
+    const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!pos || pos.count < 3) return;
+    const index = geom.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    if (triCount < 2) return;
+    const idxAt = (i: number) => (index ? index.getX(i) : i);
+
+    type WallPanel = {
+      verts: Set<number>;
+      cnx: number;
+      cnz: number;
+      minT: number;
+      maxT: number;
+      minY: number;
+      maxY: number;
+    };
+    type RoofPanel = {
+      verts: Set<number>;
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+    };
+
+    const wallBuckets = new Map<string, WallPanel[]>();
+    const roofBuckets = new Map<number, RoofPanel[]>();
+
+    for (let t = 0; t < triCount; t++) {
+      const ia = idxAt(t * 3);
+      const ib = idxAt(t * 3 + 1);
+      const ic = idxAt(t * 3 + 2);
+      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+      const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+
+      const abx = bx - ax, aby = by - ay, abz = bz - az;
+      const acx = cx - ax, acy = cy - ay, acz = cz - az;
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen < 1e-4) continue;
+      const unx = nx / nLen;
+      const uny = ny / nLen;
+      const unz = nz / nLen;
+
+      if (Math.abs(uny) < 0.25) {
+        // Vertical wall triangle — canonicalize normal so opposite-facing doubleSided walls share a bucket
+        const hLen = Math.hypot(unx, unz);
+        if (hLen < 1e-4) continue;
+        let cnx = unx / hLen;
+        let cnz = unz / hLen;
+        if (cnx < -1e-4 || (Math.abs(cnx) <= 1e-4 && cnz < 0)) {
+          cnx = -cnx;
+          cnz = -cnz;
+        }
+        const d = cnx * ax + cnz * az;
+        const key = `${Math.round(cnx * 32)},${Math.round(cnz * 32)},${Math.round(d * 10)}`;
+        const ta = -cnz * ax + cnx * az;
+        const tb = -cnz * bx + cnx * bz;
+        const tc = -cnz * cx + cnx * cz;
+        const minT = Math.min(ta, tb, tc);
+        const maxT = Math.max(ta, tb, tc);
+        const minY = Math.min(ay, by, cy);
+        const maxY = Math.max(ay, by, cy);
+
+        let list = wallBuckets.get(key);
+        if (!list) {
+          list = [];
+          wallBuckets.set(key, list);
+        }
+        // Merge triangles that share a vertex index into the same wall panel (e.g. 2 tris of a quad)
+        let merged: WallPanel | null = null;
+        for (let i = list.length - 1; i >= 0; i--) {
+          const p = list[i]!;
+          if (p.verts.has(ia) || p.verts.has(ib) || p.verts.has(ic)) {
+            merged = p;
+            break;
+          }
+        }
+        if (merged) {
+          merged.verts.add(ia);
+          merged.verts.add(ib);
+          merged.verts.add(ic);
+          if (minT < merged.minT) merged.minT = minT;
+          if (maxT > merged.maxT) merged.maxT = maxT;
+          if (minY < merged.minY) merged.minY = minY;
+          if (maxY > merged.maxY) merged.maxY = maxY;
+        } else {
+          list.push({ verts: new Set([ia, ib, ic]), cnx, cnz, minT, maxT, minY, maxY });
+        }
+      } else if (Math.abs(uny) > 0.85 && ay > 1.0) {
+        // Horizontal roof triangle
+        const yKey = Math.round(((ay + by + cy) / 3) * 10);
+        const minX = Math.min(ax, bx, cx);
+        const maxX = Math.max(ax, bx, cx);
+        const minZ = Math.min(az, bz, cz);
+        const maxZ = Math.max(az, bz, cz);
+        let list = roofBuckets.get(yKey);
+        if (!list) {
+          list = [];
+          roofBuckets.set(yKey, list);
+        }
+        let merged: RoofPanel | null = null;
+        for (let i = list.length - 1; i >= 0; i--) {
+          const p = list[i]!;
+          if (p.verts.has(ia) || p.verts.has(ib) || p.verts.has(ic)) {
+            merged = p;
+            break;
+          }
+        }
+        if (merged) {
+          merged.verts.add(ia);
+          merged.verts.add(ib);
+          merged.verts.add(ic);
+          if (minX < merged.minX) merged.minX = minX;
+          if (maxX > merged.maxX) merged.maxX = maxX;
+          if (minZ < merged.minZ) merged.minZ = minZ;
+          if (maxZ > merged.maxZ) merged.maxZ = maxZ;
+        } else {
+          list.push({ verts: new Set([ia, ib, ic]), minX, maxX, minZ, maxZ });
+        }
+      }
+    }
+
+    let modified = false;
+    const movedVerts = new Uint8Array(pos.count);
+    const WALL_STEP_M = 0.036;
+
+    for (const panels of wallBuckets.values()) {
+      if (panels.length < 2) continue;
+      // Taller / wider panels take priority at slot 0; overlapping coplanar peers step cleanly off the plane
+      panels.sort((a, b) => (b.maxY - a.maxY) || ((b.maxT - b.minT) - (a.maxT - a.minT)));
+      const slot = new Int16Array(panels.length);
+      for (let i = 1; i < panels.length; i++) {
+        const pi = panels[i]!;
+        let usedMask = 0;
+        let hasOverlap = false;
+        for (let j = 0; j < i; j++) {
+          const pj = panels[j]!;
+          const overlapT = Math.min(pi.maxT, pj.maxT) - Math.max(pi.minT, pj.minT);
+          const overlapY = Math.min(pi.maxY, pj.maxY) - Math.max(pi.minY, pj.minY);
+          if (overlapT > 0.12 && overlapY > 0.12) {
+            hasOverlap = true;
+            usedMask |= 1 << (slot[j]! + 8);
+          }
+        }
+        if (!hasOverlap) continue;
+        // Pick smallest unused non-zero signed rank: +1, -1, +2, -2, +3, -3...
+        let chosen = 1;
+        for (let step = 1; step <= 6; step++) {
+          if ((usedMask & (1 << (step + 8))) === 0) { chosen = step; break; }
+          if ((usedMask & (1 << (-step + 8))) === 0) { chosen = -step; break; }
+        }
+        slot[i] = chosen;
+        const delta = chosen * WALL_STEP_M;
+        const dx = pi.cnx * delta;
+        const dz = pi.cnz * delta;
+        for (const vi of pi.verts) {
+          if (movedVerts[vi]) continue;
+          movedVerts[vi] = 1;
+          pos.setXYZ(vi, pos.getX(vi) + dx, pos.getY(vi), pos.getZ(vi) + dz);
+          modified = true;
+        }
+      }
+    }
+
+    const ROOF_STEP_M = 0.025;
+    for (const panels of roofBuckets.values()) {
+      if (panels.length < 2) continue;
+      const slot = new Int16Array(panels.length);
+      for (let i = 1; i < panels.length; i++) {
+        const pi = panels[i]!;
+        let usedMask = 0;
+        let hasOverlap = false;
+        for (let j = 0; j < i; j++) {
+          const pj = panels[j]!;
+          const overlapX = Math.min(pi.maxX, pj.maxX) - Math.max(pi.minX, pj.minX);
+          const overlapZ = Math.min(pi.maxZ, pj.maxZ) - Math.max(pi.minZ, pj.minZ);
+          if (overlapX > 0.15 && overlapZ > 0.15) {
+            hasOverlap = true;
+            usedMask |= 1 << (slot[j]! + 8);
+          }
+        }
+        if (!hasOverlap) continue;
+        let chosen = 1;
+        for (let step = 1; step <= 4; step++) {
+          if ((usedMask & (1 << (step + 8))) === 0) { chosen = step; break; }
+          if ((usedMask & (1 << (-step + 8))) === 0) { chosen = -step; break; }
+        }
+        slot[i] = chosen;
+        const dy = chosen * ROOF_STEP_M;
+        for (const vi of pi.verts) {
+          if (movedVerts[vi]) continue;
+          movedVerts[vi] = 1;
+          pos.setY(vi, pos.getY(vi) + dy);
+          modified = true;
+        }
+      }
+    }
+
+    if (modified) {
+      pos.needsUpdate = true;
+    }
+  });
+}
+
+/**
+ * Punch out Pro Block prisms that overlap buildings rendered by `buildings.ts`
+ * (enterable interiors, Huaqiao street pilot buildings, ancestral halls) so the two
+ * layers never share coplanar walls and Z-fight.
+ */
+function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBuildingBox[]): void {
+  if (!boxes.length) return;
+  root.updateMatrixWorld(true);
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+
+  type MeshEntry = {
+    node: THREE.Mesh;
+    geom: THREE.BufferGeometry;
+    pos: THREE.BufferAttribute;
+    index: THREE.BufferAttribute | null;
+    groups: Array<{ start: number; count: number; materialIndex?: number }>;
+    baseTri: number;
+    triCount: number;
+    matWorld: THREE.Matrix4;
+  };
+  const entries: MeshEntry[] = [];
+  let totalTris = 0;
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    const geom = node.geometry as THREE.BufferGeometry | undefined;
+    if (!geom) return;
+    const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+    const index = geom.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    if (triCount <= 0) return;
+    const groups = geom.groups.length
+      ? geom.groups.map((g) => ({ ...g }))
+      : [{ start: 0, count: triCount * 3, materialIndex: 0 }];
+    entries.push({ node, geom, pos, index, groups, baseTri: totalTris, triCount, matWorld: node.matrixWorld });
+    totalTris += triCount;
+  });
+  if (totalTris === 0) return;
+
+  // Quick AABB reject against the tile's boxes
+  let minBX = Infinity, maxBX = -Infinity, minBZ = Infinity, maxBZ = -Infinity;
+  for (const b of boxes) {
+    if (b.minX < minBX) minBX = b.minX;
+    if (b.maxX > maxBX) maxBX = b.maxX;
+    if (b.minZ < minBZ) minBZ = b.minZ;
+    if (b.maxZ > maxBZ) maxBZ = b.maxZ;
+  }
+
+  const parent = new Int32Array(totalTris);
+  for (let i = 0; i < totalTris; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r]!;
+    while (parent[x] !== r) {
+      const next = parent[x]!;
+      parent[x] = r;
+      x = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  const vertOwner = new Map<string, number>();
+  const triHitsBox = new Uint8Array(totalTris);
+  let anyHit = false;
+
+  for (const entry of entries) {
+    const { pos, index, groups, matWorld } = entry;
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    let globalTri = entry.baseTri;
+    for (const group of groups) {
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      for (let t = 0; t < triCount; t++, globalTri++) {
+        const ia = triAt(startTri + t, 0);
+        const ib = triAt(startTri + t, 1);
+        const ic = triAt(startTri + t, 2);
+        vA.set(pos.getX(ia), pos.getY(ia), pos.getZ(ia)).applyMatrix4(matWorld);
+        vB.set(pos.getX(ib), pos.getY(ib), pos.getZ(ib)).applyMatrix4(matWorld);
+        vC.set(pos.getX(ic), pos.getY(ic), pos.getZ(ic)).applyMatrix4(matWorld);
+
+        const ka = `${Math.round(vA.x * 20)},${Math.round(vA.y * 20)},${Math.round(vA.z * 20)}`;
+        const kb = `${Math.round(vB.x * 20)},${Math.round(vB.y * 20)},${Math.round(vB.z * 20)}`;
+        const kc = `${Math.round(vC.x * 20)},${Math.round(vC.y * 20)},${Math.round(vC.z * 20)}`;
+        for (const k of [ka, kb, kc]) {
+          const prev = vertOwner.get(k);
+          if (prev !== undefined) union(globalTri, prev);
+          else vertOwner.set(k, globalTri);
+        }
+
+        const cx = (vA.x + vB.x + vC.x) / 3;
+        const cz = (vA.z + vB.z + vC.z) / 3;
+        if (cx >= minBX && cx <= maxBX && cz >= minBZ && cz <= maxBZ) {
+          for (let i = 0; i < boxes.length; i++) {
+            const b = boxes[i]!;
+            if (cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ) {
+              triHitsBox[globalTri] = 1;
+              anyHit = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!anyHit) return;
+
+  const compRemove = new Uint8Array(totalTris);
+  for (let i = 0; i < totalTris; i++) {
+    if (triHitsBox[i]) compRemove[find(i)] = 1;
+  }
+
+  for (const entry of entries) {
+    const { node, geom, index, groups } = entry;
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    const kept: number[] = [];
+    const nextGroups: Array<{ start: number; count: number; materialIndex?: number }> = [];
+    let removedAny = false;
+    let globalTri = entry.baseTri;
+    for (const group of groups) {
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      const groupStart = kept.length;
+      for (let t = 0; t < triCount; t++, globalTri++) {
+        if (compRemove[find(globalTri)]) {
+          removedAny = true;
+          continue;
+        }
+        kept.push(
+          triAt(startTri + t, 0),
+          triAt(startTri + t, 1),
+          triAt(startTri + t, 2),
+        );
+      }
+      const count = kept.length - groupStart;
+      if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
+    }
+    if (!removedAny) continue;
+    if (kept.length === 0) {
+      node.visible = false;
+      continue;
+    }
+    geom.setIndex(kept);
+    geom.clearGroups();
+    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  }
+}
+
+/**
+ * Remove any orphaned/floating elevated rooftop slabs or mechanical penthouses
+ * (`minY >= 3.0m`) that have NO grounded supporting building beneath them in the
+ * same Pro Block tile (e.g. after road punching, WOW Park punching, or excluded-building punching).
+ */
+function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
+  root.updateMatrixWorld(true);
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+
+  type MeshEntry = {
+    node: THREE.Mesh;
+    geom: THREE.BufferGeometry;
+    pos: THREE.BufferAttribute;
+    index: THREE.BufferAttribute | null;
+    groups: Array<{ start: number; count: number; materialIndex?: number }>;
+    mats: THREE.Material[];
+    baseTri: number;
+    triCount: number;
+    matWorld: THREE.Matrix4;
+  };
+  const entries: MeshEntry[] = [];
+  let totalTris = 0;
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    const geom = node.geometry as THREE.BufferGeometry | undefined;
+    if (!geom) return;
+    const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+    const index = geom.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    if (triCount <= 0) return;
+    const groups = geom.groups.length
+      ? geom.groups.map((g) => ({ ...g }))
+      : [{ start: 0, count: triCount * 3, materialIndex: 0 }];
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    entries.push({ node, geom, pos, index, groups, mats, baseTri: totalTris, triCount, matWorld: node.matrixWorld });
+    totalTris += triCount;
+  });
+  if (totalTris === 0) return;
+
+  const parent = new Int32Array(totalTris);
+  for (let i = 0; i < totalTris; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r]!;
+    while (parent[x] !== r) {
+      const next = parent[x]!;
+      parent[x] = r;
+      x = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  const vertOwner = new Map<string, number>();
+  const triMinY = new Float32Array(totalTris);
+  const triMaxY = new Float32Array(totalTris);
+  const triMinX = new Float32Array(totalTris);
+  const triMaxX = new Float32Array(totalTris);
+  const triMinZ = new Float32Array(totalTris);
+  const triMaxZ = new Float32Array(totalTris);
+  const triIsRoofMat = new Uint8Array(totalTris);
+
+  for (const entry of entries) {
+    const { pos, index, groups, mats, matWorld } = entry;
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    let globalTri = entry.baseTri;
+    for (const group of groups) {
+      const mat = mats[group.materialIndex ?? 0];
+      const matName = (mat?.name || "").toLowerCase();
+      const isRoofMat = matName.includes("roof") || matName.includes("cap") || matName.includes("slab") ? 1 : 0;
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      for (let t = 0; t < triCount; t++, globalTri++) {
+        const ia = triAt(startTri + t, 0);
+        const ib = triAt(startTri + t, 1);
+        const ic = triAt(startTri + t, 2);
+        vA.set(pos.getX(ia), pos.getY(ia), pos.getZ(ia)).applyMatrix4(matWorld);
+        vB.set(pos.getX(ib), pos.getY(ib), pos.getZ(ib)).applyMatrix4(matWorld);
+        vC.set(pos.getX(ic), pos.getY(ic), pos.getZ(ic)).applyMatrix4(matWorld);
+
+        const ka = `${Math.round(vA.x * 10)},${Math.round(vA.y * 10)},${Math.round(vA.z * 10)}`;
+        const kb = `${Math.round(vB.x * 10)},${Math.round(vB.y * 10)},${Math.round(vB.z * 10)}`;
+        const kc = `${Math.round(vC.x * 10)},${Math.round(vC.y * 10)},${Math.round(vC.z * 10)}`;
+        for (const k of [ka, kb, kc]) {
+          const prev = vertOwner.get(k);
+          if (prev !== undefined) union(globalTri, prev);
+          else vertOwner.set(k, globalTri);
+        }
+
+        triMinY[globalTri] = Math.min(vA.y, vB.y, vC.y);
+        triMaxY[globalTri] = Math.max(vA.y, vB.y, vC.y);
+        triMinX[globalTri] = Math.min(vA.x, vB.x, vC.x);
+        triMaxX[globalTri] = Math.max(vA.x, vB.x, vC.x);
+        triMinZ[globalTri] = Math.min(vA.z, vB.z, vC.z);
+        triMaxZ[globalTri] = Math.max(vA.z, vB.z, vC.z);
+        triIsRoofMat[globalTri] = isRoofMat;
+      }
+    }
+  }
+
+  const compMinY = new Float32Array(totalTris);
+  const compMaxY = new Float32Array(totalTris);
+  const compMinX = new Float32Array(totalTris);
+  const compMaxX = new Float32Array(totalTris);
+  const compMinZ = new Float32Array(totalTris);
+  const compMaxZ = new Float32Array(totalTris);
+  const compHasNonRoof = new Uint8Array(totalTris);
+  compMinY.fill(Infinity);
+  compMaxY.fill(-Infinity);
+  compMinX.fill(Infinity);
+  compMaxX.fill(-Infinity);
+  compMinZ.fill(Infinity);
+  compMaxZ.fill(-Infinity);
+  const rootsSet = new Set<number>();
+
+  for (let i = 0; i < totalTris; i++) {
+    const r = find(i);
+    rootsSet.add(r);
+    if (triMinY[i]! < compMinY[r]!) compMinY[r] = triMinY[i]!;
+    if (triMaxY[i]! > compMaxY[r]!) compMaxY[r] = triMaxY[i]!;
+    if (triMinX[i]! < compMinX[r]!) compMinX[r] = triMinX[i]!;
+    if (triMaxX[i]! > compMaxX[r]!) compMaxX[r] = triMaxX[i]!;
+    if (triMinZ[i]! < compMinZ[r]!) compMinZ[r] = triMinZ[i]!;
+    if (triMaxZ[i]! > compMaxZ[r]!) compMaxZ[r] = triMaxZ[i]!;
+    if (!triIsRoofMat[i]) compHasNonRoof[r] = 1;
+  }
+
+  const grounded: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; maxY: number }> = [];
+  for (const r of rootsSet) {
+    if (compMinY[r]! < 3.0) {
+      grounded.push({
+        minX: compMinX[r]! - 1.5,
+        maxX: compMaxX[r]! + 1.5,
+        minZ: compMinZ[r]! - 1.5,
+        maxZ: compMaxZ[r]! + 1.5,
+        maxY: compMaxY[r]!,
+      });
+    }
+  }
+
+  const compRemove = new Uint8Array(totalTris);
+  let anyRemoved = false;
+  for (const r of rootsSet) {
+    if (compMinY[r]! < 3.0) continue;
+    const cx = (compMinX[r]! + compMaxX[r]!) * 0.5;
+    const cz = (compMinZ[r]! + compMaxZ[r]!) * 0.5;
+    const baseY = compMinY[r]!;
+    const supported = grounded.some(
+      (g) => cx >= g.minX && cx <= g.maxX && cz >= g.minZ && cz <= g.maxZ && g.maxY >= baseY - 2.0,
+    );
+    if (supported) continue;
+    const isRoofOnly = compHasNonRoof[r] === 0;
+    const thickness = compMaxY[r]! - baseY;
+    const spanX = compMaxX[r]! - compMinX[r]!;
+    const spanZ = compMaxZ[r]! - compMinZ[r]!;
+    if (isRoofOnly || thickness < 2.4 || (spanX < 22 && spanZ < 22)) {
+      compRemove[r] = 1;
+      anyRemoved = true;
+    }
+  }
+  if (!anyRemoved) return;
+
+  for (const entry of entries) {
+    const { node, geom, index, groups } = entry;
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    const kept: number[] = [];
+    const nextGroups: Array<{ start: number; count: number; materialIndex?: number }> = [];
+    let removedAny = false;
+    let globalTri = entry.baseTri;
+    for (const group of groups) {
+      const startTri = Math.floor(group.start / 3);
+      const triCount = Math.floor(group.count / 3);
+      const groupStart = kept.length;
+      for (let t = 0; t < triCount; t++, globalTri++) {
+        if (compRemove[find(globalTri)]) {
           removedAny = true;
           continue;
         }
@@ -441,9 +1096,12 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       loading: boolean;
       lastUsed: number;
       punchedRoadRev: number;
+      punchedExclRev: number;
     }
   >();
   let roadGrid: RoadCorridorGrid | null = null;
+  let excludedBoxes: readonly ExcludedBuildingBox[] = [];
+  let excludedRev = -1;
 
   let cellSizeM = 2000;
   let disposed = false;
@@ -512,6 +1170,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         const isCommercial = !isRoof && /commercial|retail|mall|shop/.test(name);
         const isEmerald = !isRoof && (name.includes("emerald") || isCommercial);
         const isGlass = !isRoof && !isEmerald && (name.includes("glass") || name.includes("curtain") || name.includes("window") || name.includes("office"));
+        const isCoolStone = !isRoof && !isEmerald && !isGlass && name.includes("cool");
         // Distinct depth-bias tiers per material class eliminate Z-fighting where adjacent
         // OSM building/podium footprints share coplanar walls (e.g. Elements mall + Sorrento).
         std.polygonOffset = true;
@@ -524,14 +1183,17 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         } else if (isEmerald) {
           std.polygonOffsetFactor = -1.2;
           std.polygonOffsetUnits = -4;
+        } else if (isCoolStone) {
+          std.polygonOffsetFactor = -0.9;
+          std.polygonOffsetUnits = -2.5;
         } else {
-          std.polygonOffsetFactor = -0.8;
+          std.polygonOffsetFactor = -0.6;
           std.polygonOffsetUnits = -1;
         }
         if (isRoof) {
           std.color.setHex(0x6c7785);
-          std.roughness = 0.72;
-          std.metalness = 0.10;
+          std.roughness = 0.62;
+          std.metalness = 0.18;
           std.needsUpdate = true;
           continue;
         }
@@ -547,8 +1209,8 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
           std.roughnessMap = pack.roughnessMap;
           std.metalnessMap = null;
           std.roughness = 1.0; // driven per-pixel by roughnessMap (glossy glass vs matte concrete mullions)
-          std.metalness = isGlass ? 0.48 : isEmerald ? 0.36 : 0.14;
-          std.envMapIntensity = isGlass ? 1.62 : isEmerald ? 1.38 : 0.92;
+          std.metalness = isGlass ? 0.62 : isEmerald ? 0.48 : 0.16;
+          std.envMapIntensity = isGlass ? 2.15 : isEmerald ? 1.75 : 1.05;
           std.needsUpdate = true;
         }
         attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry");
@@ -626,6 +1288,12 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
             punchRoadCorridors(targetEntry.holder, roadGrid);
             targetEntry.punchedRoadRev = roadGrid.revision;
           }
+          if (excludedBoxes.length) {
+            punchExcludedBuildings(targetEntry.holder, excludedBoxes);
+            targetEntry.punchedExclRev = excludedRev;
+          }
+          pruneFloatingRooftopComponents(targetEntry.holder);
+          deZFightProBlockWalls(gltf.scene);
           targetEntry.loaded = true;
           evictIfNeeded();
           pumpQueue();
@@ -649,7 +1317,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       holder.position.set(meta.originX, 0, meta.originZ);
       holder.visible = true;
       root.add(holder);
-      entry = { meta, holder, loaded: false, loading: false, lastUsed: tickSeq, punchedRoadRev: -1 };
+      entry = { meta, holder, loaded: false, loading: false, lastUsed: tickSeq, punchedRoadRev: -1, punchedExclRev: -1 };
       loadedEntries.set(key, entry);
     }
     entry.holder.visible = true;
@@ -730,6 +1398,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         if (!next) return;
         if (next.holder.visible && next.punchedRoadRev !== revision) {
           punchRoadCorridors(next.holder, gridSnapshot);
+          pruneFloatingRooftopComponents(next.holder);
           next.punchedRoadRev = revision;
         }
         if (pendingBlocks.length && typeof requestAnimationFrame === "function") {
@@ -738,6 +1407,18 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       };
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(runOne);
       else while (pendingBlocks.length) runOne();
+    },
+    setExcludedBuildings(boxes: readonly ExcludedBuildingBox[], revision: number) {
+      if (excludedRev === revision) return;
+      excludedBoxes = boxes;
+      excludedRev = revision;
+      if (!boxes.length) return;
+      for (const entry of loadedEntries.values()) {
+        if (!entry.loaded || !entry.holder.visible || entry.punchedExclRev === revision) continue;
+        punchExcludedBuildings(entry.holder, boxes);
+        pruneFloatingRooftopComponents(entry.holder);
+        entry.punchedExclRev = revision;
+      }
     },
     hasActiveBlockNear(x: number, z: number): boolean {
       if (!root.visible || !manifestLoaded) return false;

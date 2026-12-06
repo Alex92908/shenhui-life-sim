@@ -178,10 +178,12 @@ export function clipPolylineToRect(
   return runs;
 }
 
-const ASPHALT = 0x4c5156;
-const SIDEWALK = 0xd5cdc0;
-const MARKING = 0xf5f4ee;
-const CENTER_LINE = 0xecc846;
+const ASPHALT = 0x3b414a;
+const SIDEWALK = 0xe0e4e8;
+const MARKING = 0xfafbfc;
+const CENTER_LINE = 0xf4ce4a;
+const CURB_STONE = 0xc6ccd2;
+const MEDIAN_GRASS = 0x4b7d3b;
 
 /** Layer heights above the ground plane (y = 0): stacked to avoid z-fighting. */
 export const ROAD_Y = 0.042;
@@ -784,8 +786,32 @@ export function buildRoads(
           }
           const curb = offsetPolyline(run, (w / 2 + 0.08) * side);
           for (const span of outsideJunctions(curb, junctions)) {
-            const geometry = ribbonGeometry(span, 0.16, SIDEWALK_Y + 0.075, 0x888b88);
+            const geometry = ribbonGeometry(span, 0.18, SIDEWALK_Y + 0.08, CURB_STONE);
             if (geometry) curbs.push(geometry);
+          }
+        }
+      }
+      // Crisp white roadside edge lines on major arteries & highways (Shenzhen boulevard look)
+      if (fullDetail && /^(motorway|trunk|primary|secondary)$/.test(road.kind) && w >= 8) {
+        const junctions = intersections.filter((junction) => junction.roadIds.includes(road.id)).map((junction) => {
+          const other = byId.get(junction.roadIds.find((id) => id !== road.id) ?? "");
+          const halfCrossing = (other ? roadWidth(other.kind, other.widthM) : 5) / 2 + 2.8;
+          return { ...junction, radius: Math.hypot(w / 2, halfCrossing) };
+        });
+        for (const side of [1, -1]) {
+          const edge = offsetPolyline(run, (w / 2 - 0.24) * side);
+          for (const span of outsideJunctions(edge, junctions)) {
+            const edgePaint = ribbonGeometry(span, 0.13, MARKING_Y + 0.001, MARKING);
+            if (edgePaint) markings.push(edgePaint);
+          }
+        }
+        // Wide two-way boulevards (>= 13m) get a manicured green central median strip with stone edging
+        if (!road.oneway && w >= 13) {
+          for (const span of outsideJunctions(run, junctions)) {
+            const medianBase = ribbonGeometry(span, 1.35, ROAD_Y + 0.09, CURB_STONE);
+            if (medianBase) curbs.push(medianBase);
+            const medianGreen = ribbonGeometry(span, 1.05, ROAD_Y + 0.14, MEDIAN_GRASS);
+            if (medianGreen) curbs.push(medianGreen);
           }
         }
       }
@@ -909,6 +935,26 @@ export function buildRoads(
       const b = point(width / 2 - 0.16, crossingDepth / 2 + 1.25, 0);
       const line = ribbonGeometry([[a[0], a[2]], [b[0], b[2]]], 0.24, MARKING_Y + 0.003, MARKING);
       if (line) markings.push(line);
+      // Paint crisp white directional straight arrows (↑) in each incoming lane before the stop line
+      const laneW = 3.2;
+      const startU = incomingSide ? 0.4 : -width / 2 + 0.35;
+      const endU = width / 2 - 0.35;
+      const laneSpan = endU - startU;
+      const arrowCount = Math.max(1, Math.min(4, Math.floor(laneSpan / laneW)));
+      for (let li = 0; li < arrowCount; li++) {
+        const u = startU + ((li + 0.5) / arrowCount) * laneSpan;
+        const shaftRear = point(u, crossingDepth / 2 + 6.4, 0);
+        const shaftFront = point(u, crossingDepth / 2 + 3.9, 0);
+        const shaft = ribbonGeometry([[shaftRear[0], shaftRear[2]], [shaftFront[0], shaftFront[2]]], 0.22, MARKING_Y + 0.003, MARKING);
+        if (shaft) markings.push(shaft);
+        const tip = point(u, crossingDepth / 2 + 3.2, 0);
+        const wingL = point(u - 0.52, crossingDepth / 2 + 4.35, 0);
+        const wingR = point(u + 0.52, crossingDepth / 2 + 4.35, 0);
+        const headL = ribbonGeometry([[wingL[0], wingL[2]], [tip[0], tip[2]]], 0.20, MARKING_Y + 0.003, MARKING);
+        const headR = ribbonGeometry([[wingR[0], wingR[2]], [tip[0], tip[2]]], 0.20, MARKING_Y + 0.003, MARKING);
+        if (headL) markings.push(headL);
+        if (headR) markings.push(headR);
+      }
     }
     const sidewalk = sidewalkWidth(road.kind);
     if (sidewalk <= 0) return;

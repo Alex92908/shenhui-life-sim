@@ -682,8 +682,10 @@ export function createLivingDiorama(
         }
 
         const pose = samplePolyline(actor.points, actor.distance);
-        // Cull distant miniature transit actors in street mode to save draw calls & tris
-        const inRange = dioramaActive || Math.hypot(pose.x - focus.x, pose.z - focus.z) <= 180;
+        // Ghost miniature diorama fleet (RoboTaxi pods, buses & soap-bar cruisers) belong strictly
+        // to Map Overview / 3D Diorama mode — never float around as un-boardable toys in street mode!
+        const streetHiddenGhost = !isMapMode;
+        const inRange = !streetHiddenGhost && (dioramaActive || Math.hypot(pose.x - focus.x, pose.z - focus.z) <= 180);
         actor.mesh.visible = inRange;
         if (!inRange) continue;
         const heading = actor.direction === 1 ? pose.yaw : pose.yaw + Math.PI;

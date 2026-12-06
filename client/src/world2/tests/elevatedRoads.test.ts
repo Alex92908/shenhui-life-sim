@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import type { SliceRoad } from "../cityData";
-import { createPhysicsWorld, createPlayerCapsule } from "../physics";
+import { createEmptySliceCity, type SliceRoad } from "../cityData";
+import { clearGroundRoadGuardRails } from "../citySceneSnapshot";
+import { addGroundPlane, addStreetLineColliders, createPhysicsWorld, createPlayerCapsule, createVehicle } from "../physics";
 import { buildElevatedRoadGeometry, createElevatedRoads, planElevatedRoads } from "../render/elevatedRoads";
 
 const way = (id: string, kind: string, points: [number, number][], bridge: string | null, layer: number): SliceRoad =>
@@ -80,3 +81,44 @@ bentBridges.dispose();
 bentPlayer.dispose?.();
 bentWorld.dispose();
 console.log("PASS shared-node stair access, clear railing opening and physical ascent");
+
+const crossing = way("surface-highway", "primary", [[0, -30], [0, 30]], null, 0);
+const raised = way("crossing-viaduct", "motorway", [[-20, 0], [20, 0]], "yes", 1);
+const clearStreet = clearGroundRoadGuardRails({
+  ...createEmptySliceCity(), roads: [crossing, raised],
+  streetLines: [
+    { id: "cross-lanes", osmId: 1, kind: "guard_rail", points: [[-18, 0], [18, 0]] },
+    { id: "parallel-rail", osmId: 2, kind: "guard_rail", points: [[8, -12], [8, 12]] },
+  ],
+});
+assert.equal(clearStreet.streetLines?.[0]?.runs?.length, 2);
+assert.equal(clearStreet.streetLines?.[1]?.runs, undefined, "parallel rails remain continuous");
+const crossingWorld = await createPhysicsWorld();
+try {
+  addStreetLineColliders(crossingWorld, clearStreet.streetLines ?? []);
+  crossingWorld.step(1 / 60);
+  const ray = (x: number, z: number, dx: number, dz: number) =>
+    crossingWorld.world.castRay(new crossingWorld.rapier.Ray({ x, y: 0.5, z }, { x: dx, y: 0, z: dz }), 6, true);
+  assert.equal(ray(0, -3, 0, 1), null, "traffic under the viaduct can cross the old rail position");
+  assert.ok(ray(-12, -3, 0, 1), "the outer rail survives");
+  assert.ok(ray(6, 5, 1, 0), "the parallel roadside rail remains solid");
+  addGroundPlane(crossingWorld, 40);
+  const car = createVehicle(crossingWorld, 0, -8, Math.PI / 2);
+  for (let frame = 0; frame < 150; frame++) {
+    car.drive(0, 1, false);
+    crossingWorld.step(1 / 60);
+  }
+  assert.ok(car.position().z > 3, "the vehicle crosses the old barrier in normal driving physics");
+} finally { crossingWorld.dispose(); }
+
+const ramp = way("ramp", "motorway_link", [[0, 0], [0, 12]], "yes", 1);
+const rampMesh = buildElevatedRoadGeometry({
+  road: ramp, heights: [4, 7], widths: [4, 4], stairs: false,
+  approaches: [{ x: 0, z: 0, dx: 0, dz: 1, width: 5, height: 4, grade: 0.25, length: 8 }],
+});
+assert.ok(rampMesh.rails.length > 0, "rails outside the merge stay in place");
+assert.deepEqual(rampMesh.railColliders, rampMesh.rails, "visible rails and collision use the same geometry");
+for (let i = 0; i < rampMesh.rails.length; i += 18) {
+  assert.ok(rampMesh.rails[i + 2]! >= 7.8, "sloped junction mouth stays open");
+}
+console.log("PASS underpass carriageway, connected ramp opening, and matching rail colliders");

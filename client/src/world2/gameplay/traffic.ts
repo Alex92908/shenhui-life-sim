@@ -247,13 +247,40 @@ function pointOnRoute(route: Route, distance: number, lane: number): { x: number
 /** Ambient road traffic for the playable slice, using the shipped Kenney vehicles. */
 export interface TrafficSignal { x: number; z: number; yaw: number }
 
+export interface TrafficBlockedEvent {
+  stage: "honk" | "bypass" | "confront";
+  modelId: string;
+  x: number;
+  z: number;
+  message: string;
+}
+
 export function createTraffic(
   scene: THREE.Scene,
   roads: SliceRoad[],
   signals: TrafficSignal[] = [],
-  options: { warmObject?: (object: THREE.Object3D, onReady: () => void) => void; physics?: PhysicsWorld } = {},
+  options: {
+    warmObject?: (object: THREE.Object3D, onReady: () => void) => void;
+    physics?: PhysicsWorld;
+    onTrafficBlocked?: (ev: TrafficBlockedEvent) => void;
+  } = {},
 ) {
   let elapsed = 0;
+  let lastGlobalBlockMsgAt = -10;
+  const HONK_LINES = [
+    "📢 「嘀嘀——！靓仔你点停车嘎？挡住成条路啦，快啲挪开！」",
+    "📢 「嘀嘀！兄弟车停路中间干嘛呢？后面堵一长排了！」",
+    "📢 「嘀嘀——！急着接单呢，麻烦让一下道行不行！」",
+    "📢 「喂！马路不是你家停车场啊，快点开走！」",
+  ];
+  const TWO_WHEEL_HONK_LINES = [
+    "🛵 「大哥借过借过！外卖超时要扣钱啦！」",
+    "🛵 「嘀嘀！让个缝嘛靓仔，赶着送单呢！」",
+  ];
+  const CONFRONT_LINES = [
+    "🤬 车主拉手刹推门下车理论：「喂！你到底走不走啊？再堵路我拍视频举报违停啦！」",
+    "🤬 司机气冲冲下车敲窗：「靓仔你搞乜嘢啊？成条大路畀你顶死晒，快啲移车！」",
+  ];
   let activeSignals = signals;
   let { directions, nextRoute } = createRouteGraph(roads);
   const count = Math.min(13, Math.max(4, directions.length));
@@ -303,6 +330,14 @@ export function createTraffic(
       stoppedAtEnd: 0,
       fallUntil: 0,
       fallSide: 1,
+      blockedSec: 0,
+      bypassOffset: 0,
+      targetBypassOffset: 0,
+      bypassClearSec: 0,
+      lastHonkAt: -10,
+      bypassAnnounced: false,
+      confronting: false,
+      confrontAnnounced: false,
       modelId,
       rider: null as CharacterActor | null,
       driverSilhouette: null as THREE.Group | null,
@@ -659,16 +694,42 @@ export function createTraffic(
     update(dt: number, focus?: { x: number; y?: number; z: number }, exterior = true, pedestrians: readonly { x: number; z: number }[] = [], hour = 12, _scenicRide = false) {
       elapsed += Math.max(0, dt);
       const isNight = hour < 6.3 || hour >= 17.7;
-      // Limit dynamic vehicle shadows to a single nearby traffic actor.
-      // The player vehicle retains its own shadow independent of this budget.
+      const trafficFrameSeq = Math.floor(elapsed * 60);
+      // Hard budget on simultaneously visible traffic vehicles (closest 14 within 82m) + max 3 detailed SkinnedMesh cabin drivers (<18m)
+      // eliminates sudden 120 -> 30-40 FPS cliffs when stepping onto busy multi-lane avenues!
       let closest = Infinity;
       let shadowActor: (typeof actors)[number] | null = null;
-      for (const actor of actors) {
-        if (!actor.group.visible || !focus) continue;
-        const square = (actor.group.position.x - focus.x) ** 2 + (actor.group.position.z - focus.z) ** 2;
-        if (square < Math.min(closest, 24 ** 2)) { closest = square; shadowActor = actor; }
+      const visibleBudgetSet = new Set<(typeof actors)[number]>();
+      const detailedDriverSet = new Set<(typeof actors)[number]>();
+      if (focus) {
+        const candidates: Array<{ actor: (typeof actors)[number]; d2: number }> = [];
+        const maxR2 = 82 * 82;
+        for (const actor of actors) {
+          if (!actor.route || !actor.loaded) continue;
+          const d2 = (actor.group.position.x - focus.x) ** 2 + (actor.group.position.z - focus.z) ** 2;
+          if (d2 <= maxR2) {
+            candidates.push({ actor, d2 });
+            if (actor.group.visible && d2 < Math.min(closest, 24 ** 2)) {
+              closest = d2;
+              shadowActor = actor;
+            }
+          }
+        }
+        candidates.sort((a, b) => a.d2 - b.d2);
+        const visCap = Math.min(14, candidates.length);
+        let detailedDrivers = 0;
+        for (let i = 0; i < visCap; i++) {
+          const c = candidates[i]!;
+          visibleBudgetSet.add(c.actor);
+          if (c.actor.cabinDriver && c.d2 < 18 * 18 && detailedDrivers < 3) {
+            detailedDriverSet.add(c.actor);
+            detailedDrivers++;
+          }
+        }
       }
+      let actorIdx = 0;
       for (const actor of actors) {
+        actorIdx++;
         if (!actor.route || !actor.loaded) continue;
         const fallen = actor.fallUntil > elapsed;
         actor.group.rotation.z = THREE.MathUtils.damp(actor.group.rotation.z, fallen ? actor.fallSide * 1.14 : 0, fallen ? 7 : 3.5, dt);
@@ -679,7 +740,7 @@ export function createTraffic(
         const cx = actor.connector.x, cz = actor.connector.y;
         const previousX = actor.group.position.x, previousZ = actor.group.position.z;
         const previousYaw = actor.group.rotation.y;
-        const pose = pointOnRoute(actor.route, actor.distance, laneFor(actor.route, actor.cycle));
+        const pose = pointOnRoute(actor.route, actor.distance, laneFor(actor.route, actor.cycle) + actor.bypassOffset);
         const previousSpeed = actor.currentSpeed;
         let targetSpeed = actor.speed;
         let clearDistance = Infinity;
@@ -805,21 +866,33 @@ export function createTraffic(
         }
         const route = actor.route;
         if (!route) continue;
-        const p = pointOnRoute(route, actor.distance, laneFor(route, actor.cycle));
+        actor.bypassOffset = THREE.MathUtils.damp(actor.bypassOffset, actor.targetBypassOffset, 2.8, dt);
+        const p = pointOnRoute(route, actor.distance, laneFor(route, actor.cycle) + actor.bypassOffset);
         const blend = 1 - THREE.MathUtils.smoothstep(actor.distance, 0, 5);
         const roadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.056 : 0.044;
         actor.group.position.set(p.x + actor.connector.x * blend, roadY, p.z + actor.connector.y * blend);
         const yawDelta = actor.turnFromYaw === null ? 0 : Math.atan2(Math.sin(actor.turnFromYaw - p.yaw), Math.cos(actor.turnFromYaw - p.yaw));
-        actor.group.rotation.y = p.yaw + yawDelta * blend;
+        const bypassYaw = THREE.MathUtils.clamp((actor.targetBypassOffset - actor.bypassOffset) * 0.14, -0.32, 0.32);
+        actor.group.rotation.y = p.yaw + yawDelta * blend + bypassYaw;
         const distanceSquared = focus
           ? (actor.group.position.x - focus.x) ** 2 + (actor.group.position.z - focus.z) ** 2 : 0;
         const requiresRider = Boolean(TWO_WHEEL_NAMES[actor.modelId]);
         // Match STREET_FOG_FAR (88m) both on street and on elevated scenic rides so coastal
         // boulevard traffic stays lively right below the Ferris Wheel without popping in at 60m,
         // while still culling all fog-hidden 88m–128m vehicles.
-        const maxTrafficDist = 88;
-        let show = exterior && distanceSquared <= maxTrafficDist ** 2 && (!requiresRider || actor.rider !== null);
-        if (actor.collisionBody && options.physics && actor.blocker && show) {
+        const maxTrafficDist = 82;
+        let show =
+          exterior &&
+          distanceSquared <= maxTrafficDist ** 2 &&
+          (!focus || visibleBudgetSet.has(actor)) &&
+          (!requiresRider || actor.rider !== null);
+        // Stagger Rapier WASM intersection queries beyond 20m (1-in-3 frames) to cut physics spikes by 3x on busy avenues!
+        const shouldCheckPhysics =
+          !actor.collisionEnabled ||
+          distanceSquared <= 20 * 20 ||
+          ((trafficFrameSeq + actorIdx) % 3 === 0);
+        let blockedByObstacle = false;
+        if (actor.collisionBody && options.physics && actor.blocker && show && shouldCheckPhysics) {
           const yaw = actor.group.rotation.y;
           const position = { x: actor.group.position.x, y: actor.height / 2 + 0.12, z: actor.group.position.z };
           const rotation = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
@@ -834,6 +907,7 @@ export function createTraffic(
               return (from.x - previousX) * moveX + (from.z - previousZ) * moveZ >= 0;
             });
           if (blocked) {
+            blockedByObstacle = true;
             actor.currentSpeed = 0;
             if (actor.collisionEnabled) {
               actor.route = previousRoute;
@@ -847,6 +921,96 @@ export function createTraffic(
               // Move the pending spawn along the road and retry next frame.
               actor.distance = Math.min(route.length, actor.distance + 1.4);
               show = false;
+            }
+          }
+        }
+        // 3-Stage Realistic Blockage Reaction (only when blocked by a parked car/player, NOT red lights!):
+        // Stage 1 (1.2s): Honk horn & shout Cantonese/Bay Area complaint
+        // Stage 2 (2.2s): Probe left/right lane & smoothly steer around the blocking obstacle
+        // Stage 3 (5.2s still pinned): Driver exits car door & stands outside arguing/gesturing!
+        const stalledByBlocker = show && (blockedByObstacle || (yieldingToPerson && actor.currentSpeed < 0.25));
+        if (stalledByBlocker) {
+          actor.blockedSec += dt;
+          actor.bypassClearSec = 0;
+          const nearPlayer = Boolean(focus) && distanceSquared <= 28 * 28;
+          // Stage 1: Honk & shout
+          if (actor.blockedSec >= 1.2 && nearPlayer && elapsed - actor.lastHonkAt > 6.5 && elapsed - lastGlobalBlockMsgAt > 3.2) {
+            actor.lastHonkAt = elapsed;
+            lastGlobalBlockMsgAt = elapsed;
+            const pool = TWO_WHEEL_NAMES[actor.modelId] ? TWO_WHEEL_HONK_LINES : HONK_LINES;
+            const msg = pool[Math.floor(elapsed * 7 + actorIdx) % pool.length]!;
+            options.onTrafficBlocked?.({
+              stage: "honk",
+              modelId: actor.modelId,
+              x: actor.group.position.x,
+              z: actor.group.position.z,
+              message: msg,
+            });
+          }
+          // Stage 2: Intelligent lane-change detour around the blocking vehicle
+          if (actor.blockedSec >= 2.2 && Math.abs(actor.targetBypassOffset) < 0.5 && options.physics && actor.blocker) {
+            const bypassStep = TWO_WHEEL_NAMES[actor.modelId] ? 1.9 : 2.9;
+            for (const dir of [1, -1] as const) {
+              const testOff = dir * bypassStep;
+              const testPose = pointOnRoute(route, Math.min(route.length, actor.distance + 1.6), laneFor(route, actor.cycle) + testOff);
+              const testRot = { x: 0, y: Math.sin(testPose.yaw / 2), z: 0, w: Math.cos(testPose.yaw / 2) };
+              const hitSide = options.physics.world.intersectionWithShape(
+                { x: testPose.x, y: actor.height / 2 + 0.12, z: testPose.z },
+                testRot,
+                actor.blocker,
+                undefined,
+                undefined,
+                undefined,
+                actor.collisionBody ?? undefined,
+              );
+              if (!hitSide) {
+                actor.targetBypassOffset = testOff;
+                if (nearPlayer && !actor.bypassAnnounced && elapsed - lastGlobalBlockMsgAt > 2.4) {
+                  actor.bypassAnnounced = true;
+                  lastGlobalBlockMsgAt = elapsed;
+                  options.onTrafficBlocked?.({
+                    stage: "bypass",
+                    modelId: actor.modelId,
+                    x: actor.group.position.x,
+                    z: actor.group.position.z,
+                    message: TWO_WHEEL_NAMES[actor.modelId]
+                      ? "🛵 骑手按了两声喇叭，灵巧地绕开了你的车！"
+                      : "🚗 车主骂了两句，打转向灯变道绕开了你的车！",
+                  });
+                }
+                break;
+              }
+            }
+          }
+          // Stage 3: Completely pinned (> 5.2s) -> driver steps out beside the door to confront!
+          if (actor.blockedSec >= 5.2 && nearPlayer && actor.cabinDriver) {
+            actor.confronting = true;
+            if (!actor.confrontAnnounced && elapsed - lastGlobalBlockMsgAt > 2.5) {
+              actor.confrontAnnounced = true;
+              lastGlobalBlockMsgAt = elapsed;
+              const msg = CONFRONT_LINES[actorIdx % CONFRONT_LINES.length]!;
+              options.onTrafficBlocked?.({
+                stage: "confront",
+                modelId: actor.modelId,
+                x: actor.group.position.x,
+                z: actor.group.position.z,
+                message: msg,
+              });
+            }
+          }
+        } else {
+          actor.blockedSec = Math.max(0, actor.blockedSec - dt * 1.5);
+          if (actor.blockedSec < 0.2) {
+            actor.confronting = false;
+            actor.confrontAnnounced = false;
+            actor.bypassAnnounced = false;
+          }
+          if (Math.abs(actor.targetBypassOffset) > 0.1 && actor.currentSpeed > 1.2) {
+            actor.bypassClearSec += dt;
+            // After cruising smoothly past the obstacle for 2.6s, merge cleanly back into normal lane
+            if (actor.bypassClearSec >= 2.6) {
+              actor.targetBypassOffset = 0;
+              actor.bypassClearSec = 0;
             }
           }
         }
@@ -866,10 +1030,29 @@ export function createTraffic(
           const braking = actor.currentSpeed < 0.35 || previousSpeed - actor.currentSpeed > dt * 0.8;
           for (const lamp of actor.tailLamps) lamp.material = braking ? brakeLampMat : tailLampMat;
         }
-        const detailedDriver = actor.cabinDriver && show && distanceSquared < 35 ** 2;
+        const detailedDriver = actor.cabinDriver && show && (actor.confronting || (focus ? detailedDriverSet.has(actor) : distanceSquared < 18 ** 2));
         if (detailedDriver) attachTrafficRider(actor);
-        if (actor.cabinDriver && actor.rider) actor.rider.group.visible = detailedDriver;
-        if (actor.driverSilhouette) actor.driverSilhouette.visible = !actor.rider?.group.visible;
+        if (actor.cabinDriver && actor.rider) {
+          actor.rider.group.visible = detailedDriver;
+          if (actor.confronting) {
+            // Driver steps outside the left driver door, stands upright, faces the blocking player & gestures!
+            actor.rider.setState("idle");
+            actor.rider.group.position.set(-1.38, 0.0, 0.22);
+            if (focus) {
+              const worldYaw = Math.atan2(focus.x - actor.group.position.x, focus.z - actor.group.position.z);
+              actor.rider.group.rotation.y = worldYaw - actor.group.rotation.y;
+            }
+            if (Math.floor(elapsed * 2) % 4 === 0) actor.rider.playGesture?.("wave");
+            actor.rider.update(dt);
+          } else if (actor.rider.group.position.x < -0.9) {
+            // Driver hops back into the driver seat once the blockage clears
+            actor.rider.setState("sit");
+            actor.rider.group.position.set(-0.36, 0.34, 0.08);
+            actor.rider.group.rotation.y = 0;
+            actor.rider.update(0.2);
+          }
+        }
+        if (actor.driverSilhouette) actor.driverSilhouette.visible = !actor.rider?.group.visible && !actor.confronting;
         const castsShadow = actor === shadowActor && show;
         if (castsShadow !== actor.castsShadow) {
           actor.castsShadow = castsShadow;
@@ -897,7 +1080,8 @@ export function createTraffic(
           continue;
         }
         actor.animationElapsed += dt;
-        if (distanceSquared > 40 ** 2 && actor.animationElapsed < 1 / 15) continue;
+        const riderInterval = distanceSquared <= 24 ** 2 ? 1 / 30 : distanceSquared <= 48 ** 2 ? 1 / 15 : 1 / 6;
+        if (actor.animationElapsed < riderInterval) continue;
         const animationDt = actor.animationElapsed;
         actor.animationElapsed = 0;
         const turn = THREE.MathUtils.clamp(-yawDelta * blend, -0.28, 0.28);

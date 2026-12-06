@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { speakChineseLine, stopSpeech } from "../gameplay/speech";
 import {
   instantiateLandmarkModel,
   loadLandmarkTemplates,
@@ -71,27 +72,24 @@ export function Panorama360View({
 
   useEffect(() => {
     return () => {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeech();
     };
   }, [spot.name]);
 
   const toggleNarration = () => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     if (speaking) {
-      window.speechSynthesis.cancel();
+      stopSpeech();
       setSpeaking(false);
       return;
     }
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(`${spot.name}。${meta.narration}`);
-    utter.lang = "zh-CN";
-    utter.rate = 1.02;
-    utter.onend = () => setSpeaking(false);
-    utter.onerror = () => setSpeaking(false);
     setSpeaking(true);
-    window.speechSynthesis.speak(utter);
+    speakChineseLine(`${spot.name}。${meta.narration}`, {
+      gender: "female",
+      locale: spot.region === "hk" || spot.region === "mo" ? "zh-HK" : "zh-CN",
+      rate: 1.03,
+      onEnd: () => setSpeaking(false),
+      onError: () => setSpeaking(false),
+    });
   };
 
   useEffect(() => {

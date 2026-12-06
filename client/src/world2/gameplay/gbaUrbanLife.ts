@@ -1398,116 +1398,12 @@ export function createGbaUrbanLife(
       const y = groundAt(midX, midZ);
       const yaw = Math.atan2(tx, tz);
 
-      // Every 4th eligible road: 24h Smart Vending Kiosk + Smart Parcel Locker + Police Patrol Post
-      if (r % 4 === 0 && propCount < 28) {
-        propCount++;
-        const vending = new THREE.Mesh(boxGeo, lockerMat);
-        vending.scale.set(1.18, 2.1, 0.84);
-        vending.position.set(midX, y + 1.05, midZ);
-        vending.rotation.y = yaw;
-        venueGroup.add(vending);
+      // Low-poly untextured BoxGeometry sidewalk vending/locker/booth blocks intentionally removed
+      // (zero-collider pass-through boxes violated AGENTS.md clean real-world street standard)
+      void propCount;
 
-        const screen = new THREE.Mesh(boxGeo, vendingScreenMat);
-        screen.scale.set(0.9, 1.28, 0.88);
-        screen.position.set(midX, y + 1.2, midZ);
-        screen.rotation.y = yaw;
-        venueGroup.add(screen);
-
-        // Smart parcel locker (丰巢快递柜)
-        const locker = new THREE.Mesh(boxGeo, metalMat);
-        locker.scale.set(2.45, 1.98, 0.68);
-        locker.position.set(midX + tx * 2.15, y + 0.99, midZ + tz * 2.15);
-        locker.rotation.y = yaw;
-        venueGroup.add(locker);
-
-        // Police & Emergency Patrol Outpost with flashing Red/Blue beacons every 8th prop site
-        if (propCount % 3 === 0) {
-          const px = midX - tx * 2.4;
-          const pz = midZ - tz * 2.4;
-          const py = groundAt(px, pz);
-          const booth = new THREE.Mesh(boxGeo, lockerMat);
-          booth.scale.set(1.85, 2.35, 1.85);
-          booth.position.set(px, py + 1.18, pz);
-          booth.rotation.y = yaw;
-          const pSign = new THREE.Mesh(boxGeo, policeSignMat);
-          pSign.scale.set(1.9, 0.55, 0.14);
-          pSign.position.set(px, py + 2.55, pz);
-          pSign.rotation.y = yaw;
-          const redBeacon = new THREE.Mesh(sphereGeo, sirenRedMat);
-          redBeacon.scale.setScalar(0.16);
-          redBeacon.position.set(px - 0.55, py + 2.45, pz);
-          const blueBeacon = new THREE.Mesh(sphereGeo, sirenBlueMat);
-          blueBeacon.scale.setScalar(0.16);
-          blueBeacon.position.set(px + 0.55, py + 2.45, pz);
-          venueGroup.add(booth, pSign, redBeacon, blueBeacon);
-          sirenPairs.push({ red: redBeacon, blue: blueBeacon });
-        }
-      }
-
-      // Every 6th road: High-Res Night Market / Dai Pai Dong open-air food stall (active 17:30 - 05:30)
-      if (r % 6 === 1 && stallCount < 18) {
-        stallCount++;
-        const sx = midX - tx * 3.5;
-        const sz = midZ - tz * 3.5;
-        const sy = groundAt(sx, sz);
-
-        // 4 canopy support poles + pitched awning + high-res Cantonese neon signboard + warm lanterns
-        for (const [px, pz] of [
-          [-1.7, -1.3],
-          [1.7, -1.3],
-          [-1.7, 1.3],
-          [1.7, 1.3],
-        ] as const) {
-          const post = new THREE.Mesh(cylGeo, metalMat);
-          post.scale.set(0.05, 2.55, 0.05);
-          post.position.set(sx + px, sy + 1.27, sz + pz);
-          nightMarketGroup.add(post);
-        }
-
-        const canopy = new THREE.Mesh(boxGeo, canopyMat);
-        canopy.scale.set(3.8, 0.16, 3.0);
-        canopy.position.set(sx, sy + 2.58, sz);
-        canopy.rotation.y = yaw;
-        nightMarketGroup.add(canopy);
-
-        const signBand = new THREE.Mesh(boxGeo, daipaidongSignMat);
-        signBand.scale.set(3.6, 0.82, 0.14);
-        signBand.position.set(sx, sy + 3.05, sz);
-        signBand.rotation.y = yaw;
-        nightMarketGroup.add(signBand);
-
-        // Glowing hanging lanterns under the awning
-        for (const lx of [-1.2, 0, 1.2]) {
-          const lantern = new THREE.Mesh(sphereGeo, neonAmberMat);
-          lantern.scale.set(0.18, 0.22, 0.18);
-          lantern.position.set(sx + lx, sy + 2.32, sz);
-          nightMarketGroup.add(lantern);
-        }
-
-        // Stainless steel wok cooking cart + red folding table & stools
-        const wokCart = new THREE.Mesh(boxGeo, chromeMat);
-        wokCart.scale.set(1.45, 0.92, 0.75);
-        wokCart.position.set(sx - 1.1, sy + 0.46, sz - 0.8);
-        wokCart.rotation.y = yaw;
-        nightMarketGroup.add(wokCart);
-
-        const table = new THREE.Mesh(cylGeo, redPlasticMat);
-        table.scale.set(0.78, 0.76, 0.78);
-        table.position.set(sx + 0.65, sy + 0.38, sz + 0.35);
-        nightMarketGroup.add(table);
-
-        for (const [ox, oz] of [
-          [1.05, 0],
-          [-1.05, 0],
-          [0, 1.05],
-          [0, -1.05],
-        ] as const) {
-          const stool = new THREE.Mesh(cylGeo, redPlasticMat);
-          stool.scale.set(0.2, 0.46, 0.2);
-          stool.position.set(sx + 0.65 + ox, sy + 0.23, sz + 0.35 + oz);
-          nightMarketGroup.add(stool);
-        }
-      }
+      // Low-poly roadside box-stall canopies intentionally omitted so streets stay clean & unobstructed
+      void stallCount;
 
       // Spawn interactive GTA6 / Sleeping Dogs street encounters along major streets
       if (r % 7 === 2 && encounterIdx < 16) {

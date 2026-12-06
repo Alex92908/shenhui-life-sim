@@ -43,6 +43,7 @@ import { MetroMapModal } from "../MetroMap";
 import { MusicMenu } from "../MusicMenu";
 import { LivehouseModal } from "../Livehouse";
 import { PlacesMapModal } from "../PlacesMap";
+import { speakChineseLine, stopSpeech } from "./gameplay/speech";
 import { loadMeta, saveMeta, bump, rollWeek, touchStreak, streakReward, dateKey, checkAchievements, ACHIEVEMENTS, WEEKLY_GOALS } from "../meta";
 import { deviceId } from "../analytics";
 import { defaultLifestyleState, sanitizeLifestyleState, JOB_LADDER, COURSES, COUNSELOR_ROUTES, INTERVIEW_QUESTIONS } from "../round2/lifestyles";
@@ -90,7 +91,7 @@ import {
 } from "./render/streaming";
 import type { ChunkStreamer } from "./render/streaming";
 import { FullCityTileStreamer } from "./fullCityTiles";
-import { cityMapLabels, createCitySceneSnapshot, nearbyStreetName, type CityMapLabel } from "./citySceneSnapshot";
+import { cityMapLabels, clearGroundRoadGuardRails, createCitySceneSnapshot, nearbyStreetName, type CityMapLabel } from "./citySceneSnapshot";
 import { createPerfHud } from "./render/hud";
 import type { PerfHud } from "./render/hud";
 import { createWorld2Scene } from "./render/scene";
@@ -235,6 +236,7 @@ import {
   mountActorToSocket,
   unmountActorFromSocket,
   updateHelicopterPilot,
+  updateSportRiderPose,
   type MountedActorState,
 } from "./gameplay/motionBinding";
 import {
@@ -947,6 +949,7 @@ interface GameRef {
   enterFilmSet?(preset: { id: string; name: string; layout: CommercialLayout; role: "office" | "shop" | "lobby" | "home"; w: number; d: number; h: number }): boolean;
   /** GTA-style carjacking of the nearest ambient NPC vehicle within 6.2 m. */
   hijackNearestCar?(pos: { x: number; z: number }): { label: string } | null;
+  resetVehicleDamage?(): void;
   regionalStationLines?(): string[];
   switchRegionalMetroLine?(line: string): boolean;
   metroEntranceFor?(station: string, x: number, z: number): CityMapLabel | null;
@@ -1029,19 +1032,13 @@ function nearPoint(p: Vec3Like, q: Vec3Like, r: number): boolean {
   return Math.hypot(p.x - q.x, p.z - q.z) <= r;
 }
 
-/** Use the browser's installed Mandarin voice when available; captions remain the reliable fallback. */
-function speakNpcLine(npcs: NpcGroup, id: string, line: string): void {
-  if (!line || !soundOn() || typeof window.speechSynthesis === "undefined") return;
-  const utterance = new SpeechSynthesisUtterance(line);
-  utterance.lang = "zh-CN";
-  utterance.rate = 0.96;
-  utterance.pitch = 1.02;
-  const chineseVoice = window.speechSynthesis.getVoices().find((voice) => voice.lang.toLowerCase().startsWith("zh"));
-  if (chineseVoice) utterance.voice = chineseVoice;
-  window.speechSynthesis.cancel();
+/** Use Neural human TTS (/api/tts) with de-stuttered, novelty-filtered Web Speech fallback. */
+function speakNpcLine(npcs: NpcGroup, id: string, line: string, speakerName?: string, cityId?: string): void {
+  if (!line || !soundOn()) return;
   const duration = Math.max(1.4, Math.min(10, line.length / 4.2));
   npcs.speak(id, duration);
-  window.speechSynthesis.speak(utterance);
+  const locale = cityId === "hk" || cityId === "mo" ? "zh-HK" : "zh-CN";
+  speakChineseLine(line, { speakerName, locale, rate: 1.04 });
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,6 +1370,7 @@ export function World2App() {
     setContinuousForward(active);
   };
   const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement));
+  const [hudCollapsed, setHudCollapsed] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [keybindsOpen, setKeybindsOpen] = useState(false);
   const [keyBindings, setKeyBindings] = useState<KeyBindingsMap>(() => getKeyBindings());
@@ -1882,6 +1880,8 @@ export function World2App() {
   );
   const [combatPadOpen, setCombatPadOpen] = useState(false);
   const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
+  const [quickWeaponListOpen, setQuickWeaponListOpen] = useState(false);
+  const [unarmedPeaceful, setUnarmedPeaceful] = useState(true);
   const [headlightMode, setHeadlightMode] = useState<"off" | "low" | "high">("low");
   const [wipersOn, setWipersOn] = useState(false);
   const [doorOpen, setDoorOpen] = useState(false);
@@ -2963,6 +2963,7 @@ export function World2App() {
             const outDoor = game.interiors.exit();
             if (outDoor) respawnPlayer(outDoor.x, outDoor.z, 0);
             game.vehicle.selectType("前海超跑 GT");
+            game.resetVehicleDamage?.();
             setHud((h) => ({ ...h, toast: `🏎️ 已从 4S 展厅提车「前海超跑 GT」并停在门口，按 E 直接试驾！` }));
             return;
           }
@@ -3026,6 +3027,18 @@ export function World2App() {
         enterBuilding(game, nearbyDoor);
         return;
       }
+      const nearestPoliceDist = game.cityLaw?.nearestPoliceUnitDistance?.(playerPos) ?? Infinity;
+      const ownCarPos = game.vehicle.carGroup.position;
+      const ownCarDist = Math.hypot(ownCarPos.x - playerPos.x, ownCarPos.z - playerPos.z);
+      // If a police cruiser is closer than the player's own parked car (and within 6.8m), hijack the police cruiser first!
+      if (nearestPoliceDist < 6.8 && nearestPoliceDist < ownCarDist) {
+        const hijacked = game.hijackNearestCar?.(playerPos);
+        if (hijacked) {
+          body?.setMounted?.(true);
+          setHud((h) => ({ ...h, toast: `🚔 强行抢夺【${hijacked.label}】！警笛拉响 · 全城通缉升级 ★★` }));
+          return;
+        }
+      }
       if (game.vehicle.tryEnter()) {
         body?.setMounted?.(true);
         return;
@@ -3074,7 +3087,7 @@ export function World2App() {
       const near = game.npcs.nearest(playerPos, 2.5);
       if (near) {
         const greet = game.npcs.greet(near.id);
-        if (greet) speakNpcLine(game.npcs, near.id, greet);
+        if (greet) speakNpcLine(game.npcs, near.id, greet, near.name, regionIdRef.current);
         setTalk({
           npc: near,
           lines: greet ? [{ who: near.name, text: greet }] : [],
@@ -3656,10 +3669,9 @@ export function World2App() {
       const metroEntrances = createMetroEntrances(scene, railStations, metroAccess, scene2.groundHeightAt,
         (x, z) => isCoastalWater(coastData, x, z));
       const baseMetroCity = metroEntrances.prepareCity(city);
-      city = renderCity = baseMetroCity.city;
+      city = renderCity = clearGroundRoadGuardRails(baseMetroCity.city);
       liveRoadsRef.current = baseMetroCity.city.roads;
       metroEntrances.setCity(city, baseMetroCity.sites);
-      const baseStreetLineIds = new Set((city.streetLines ?? []).map((line) => line.id));
       const baseAreaIds = new Set((city.greenAreas ?? []).map((area) => area.id));
       const baseWaterwayIds = new Set((city.waterways ?? []).map((waterway) => waterway.id));
       const baseFixtureIds = new Set((city.fixtures ?? []).map((fixture) => fixture.id));
@@ -3808,7 +3820,8 @@ export function World2App() {
           ),
         );
       }
-      const streetscape = createStreetscape(scene, city, scene2.warmObject);
+      const streetscape = createStreetscape(scene, { ...city, streetLines: [] }, scene2.warmObject, w);
+      streamedStreetBarriers = createStreamedStreetBarriers(scene, city.streetLines ?? [], undefined, true);
       const mappedSigns = createMappedStreetSigns(scene, w, city, materials.nameLabels);
       const elevatedRoads = createElevatedRoads(scene, w, city.roads);
       let mountainHeightFn: ((x: number, z: number) => number | null) | null = null;
@@ -3836,6 +3849,13 @@ export function World2App() {
       const traffic = createTraffic(scene, city.roads, streetscape.signals, {
         warmObject: scene2.warmObject,
         physics: w,
+        onTrafficBlocked: (ev) => {
+          if (ev.stage === "honk") {
+            sfx("horn");
+            worldEventBus.emit({ type: "vehicle_honk", pos: { x: ev.x, z: ev.z }, radius: 22, severity: 0.35 });
+          }
+          setHud((h) => ({ ...h, toast: ev.message }));
+        },
       });
       trafficCongestionRef.current = () => traffic.getCongestionZones();
       roadNav = new RoadNavGraph();
@@ -3875,7 +3895,8 @@ export function World2App() {
           const prepared = tiles.map((tile) => metroEntrances.prepareCity(tile));
           const detailTiles = prepared.map(({ city }) => city);
           const metroSites = new Map([...baseMetroCity.sites, ...prepared.flatMap(({ sites }) => sites)].map((site) => [site.id, site]));
-          const snapshot = createCitySceneSnapshot(cityId === regionId ? city : createEmptySliceCity(), detailTiles, ++citySceneRevision, _center);
+          const includeBaseCity = cityId === regionIdRef.current && Math.hypot(focus.x, focus.z) < 2500;
+          const snapshot = createCitySceneSnapshot(includeBaseCity ? city : createEmptySliceCity(), detailTiles, ++citySceneRevision, _center);
           // From this point on, all tile-driven systems read this exact city
           // snapshot. No subsystem independently merges the detail cells.
           renderCity = snapshot.city;
@@ -3949,7 +3970,7 @@ export function World2App() {
             }],
             ["barriers", () => {
               streamedStreetBarriers?.dispose();
-              streamedStreetBarriers = tiles.length ? createStreamedStreetBarriers(scene, snapshot.city.streetLines ?? [], cityId === regionId ? baseStreetLineIds : undefined, true) : null;
+              streamedStreetBarriers = createStreamedStreetBarriers(scene, snapshot.city.streetLines ?? [], undefined, true);
             }],
             ["worldProps", () => {
               streamedWorldProps?.dispose();
@@ -4244,6 +4265,14 @@ export function World2App() {
             setHud((h) => ({ ...h, toast: `🥊 街头火拼：${ev.attackerName} 用${ev.weapon === "pistol" ? "手枪" : ev.weapon === "knife" ? "双刀" : ev.weapon === "staff" ? "长棍" : "拳脚"}击倒了 ${ev.targetName}！` }));
           }
         },
+        onNpcVehicleInjured: (info) => {
+          npcs.triggerCombatPanic({ x: info.x, z: info.z }, 16, false);
+          g.cityLaw?.dispatchAmbulance({ x: info.x, z: info.z }, "npc");
+          setHud((h) => ({
+            ...h,
+            toast: `🚑 市民【${info.name}】被撞倒受伤无法起身！路人已紧急拨打 120，救护车正闪灯赶赴现场！`,
+          }));
+        },
       });
       streamedNpcGroup = npcs;
       if (fullCityTileIndex || !nav) {
@@ -4281,7 +4310,8 @@ export function World2App() {
           setMetroLiftTravel(null);
         }, 2100);
       };
-      const market = createNightMarket(scene, city.roads, anchors.shop);
+      // Low-poly roadside box stalls & block-figure vendors intentionally removed (AGENTS.md clean street standard)
+      const market: NightMarket | null = null;
       g.market = market;
       const urbanLife = createGbaUrbanLife(scene, city, scene2.groundHeightAt, npcRigs);
       g.urbanLife = urbanLife;
@@ -4294,7 +4324,7 @@ export function World2App() {
       // Pass empty baseSignals so `streetMicroEcology` renders clean sidewalk-mounted Shenzhen
       // overhead L-cantilever gantries (with 3D LED countdowns) + pedestrian signals uniformly
       // across ALL intersections including the Nanshan High-Tech Park base slice!
-      const streetMicroEcology = createStreetMicroEcology(scene, scene2.groundHeightAt, []);
+      const streetMicroEcology = createStreetMicroEcology(scene, scene2.groundHeightAt, [], w);
       const isInsideAnyBuilding = (x: number, z: number, pad = 1.4): boolean => {
         for (const b of renderCity.buildings) {
           const fp = b.footprint;
@@ -4431,6 +4461,14 @@ export function World2App() {
         }
         body?.setMounted?.(false);
         respawnPlayer(safeX, safeZ);
+        // Keep active GBA city badge synchronized on every teleport (scenic, HSR, aviation, etc.)
+        const nearestCity = INTERCITY_DESTINATIONS.reduce((best, item) =>
+          (item.x - safeX) ** 2 + (item.z - safeZ) ** 2 < (best.x - safeX) ** 2 + (best.z - safeZ) ** 2 ? item : best,
+        INTERCITY_DESTINATIONS[0]!);
+        if (regionIdRef.current !== nearestCity.id) {
+          regionIdRef.current = nearestCity.id;
+          setRegionId(nearestCity.id);
+        }
       };
       let careerEvalAcc = 0;
       // Systemic World Reaction Subscribers (GTA 6 / RDR2 Event-Driven Architecture + AI-Town Social Memory + Civic Ethics):
@@ -4472,6 +4510,7 @@ export function World2App() {
       });
       const escortPoseRef: { current: { x: number; y: number; z: number; yaw: number } | null } = { current: null };
       const cityLaw: CityLawSystem = createCityLawSystem(scene, scene2.groundHeightAt, {
+        physics: w,
         isWater: (x, z) => {
           // Fast-path: check O(1) coastal polygon & local waterways FIRST; only scan motor roads
           // as a culvert/bridge override if the point actually lies inside water (avoids scanning
@@ -4585,17 +4624,29 @@ export function World2App() {
           }
           return best;
         },
+        onPoliceDispatching(reason, stars) {
+          setHud((h) => ({
+            ...h,
+            toast: `📞 现场目击者已拨打 110 报警（${reason} · ${"★".repeat(stars)}），警车正鸣笛赶赴现场…`,
+          }));
+        },
+        onChaseEscaped() {
+          setHud((h) => ({
+            ...h,
+            toast: "🏃 你成功甩开了徒步追捕的警员！警车正重新合围搜捕…",
+          }));
+        },
         onCuffingStart(stars, officerX, officerZ) {
-          if (vehicle.driving) vehicle.exit();
-          // Turn player face-to-face with the approaching officer — player keeps their weapon and CAN fight back / resist arrest
-          // right up until the handcuffs physically snap shut!
+          if (vehicle.driving && vehicle.body.speedKmh() < 9) vehicle.exit();
+          // Player keeps full freedom: stand still to surrender, sprint (Shift) to outrun the chasing officer,
+          // or fight back (Left Click / J) to resist arrest!
           const pp = body?.position();
-          if (pp && actor) {
+          if (pp && actor && !vehicle.driving) {
             actor.setFacing(Math.atan2(officerX - pp.x, officerZ - pp.z));
           }
           setHud((h) => ({
             ...h,
-            toast: `👮 警察已下车逼近 (${"★".repeat(stars)})！站着配合戴手铐，或按左键 / J 立即开枪反抗！`,
+            toast: `👮 警员已下车徒步追捕 (${"★".repeat(stars)})！原地不动可配合调查，按 Shift 疾跑逃脱或按左键 / J 反抗！`,
           }));
         },
         onCuffsLocked() {
@@ -4756,6 +4807,18 @@ export function World2App() {
           sfx("chime");
           setHud((h) => ({ ...h, toast: `🚑 120 急救车已抵达现场！紧急救治恢复 +${healAmount} HP（当前 ${nextHp}/100）` }));
         },
+        onAmbulanceArrivedAtNpc() {
+          setHud((h) => ({ ...h, toast: "🚑 120 救护车已抵达事故现场，医护人员正在为受伤市民紧急止血固定…" }));
+        },
+        onAmbulanceNpcRescued(rx, rz) {
+          const rescuedName = npcs.resolveInjuredNear(rx, rz, 18);
+          setHud((h) => ({
+            ...h,
+            toast: rescuedName
+              ? `🏥 受伤市民【${rescuedName}】已稳妥转运上 120 救护车送往医院救治`
+              : "🏥 伤者已由 120 救护车稳妥送往附近医院救治",
+          }));
+        },
       });
       const currentPlayerFocus = () => {
         const p = vehicle.driving ? vehicle.body.position() : body?.position();
@@ -4842,10 +4905,25 @@ export function World2App() {
         setHud((h) => ({ ...h, toast: `🎬 已进入室内片场【${preset.name}】· 走到门口按 E 返回街头` }));
         return true;
       };
+      g.resetVehicleDamage = () => {
+        vehicleDamage.resetVehicle(vehicle.carGroup);
+      };
+      let recentMeleeHits = 0;
+      let recentMeleeResetAt = 0;
       g.hijackNearestCar = (pos) => {
         if (vehicle.driving || interiors.inside || passengerActive.current || !body) return null;
+        // Allow GTA-style hijacking of nearby police cruisers & 110 patrol cars too!
+        const stolenPolice = cityLaw.hijackNearestPoliceUnit?.(pos, 6.8);
+        if (stolenPolice) {
+          vehicleDamage.resetVehicle(vehicle.carGroup);
+          const ok = vehicle.boardAtPose(stolenPolice.x, stolenPolice.z, stolenPolice.heading, stolenPolice.rideTypeName);
+          if (!ok) return null;
+          npcs.triggerCombatPanic({ x: stolenPolice.x, z: stolenPolice.z }, 24, false);
+          return { label: stolenPolice.label };
+        }
         const stolen = traffic.hijackNearestVehicle(pos, 6.2);
         if (stolen) {
+          vehicleDamage.resetVehicle(vehicle.carGroup);
           const ok = vehicle.boardAtPose(stolen.x, stolen.z, stolen.heading, stolen.rideTypeName);
           if (!ok) return null;
           npcs.triggerCombatPanic({ x: stolen.x, z: stolen.z }, 20, false);
@@ -4854,6 +4932,7 @@ export function World2App() {
         }
         const scooter = npcs.hijackCourierScooter(pos, 5.2);
         if (scooter) {
+          vehicleDamage.resetVehicle(vehicle.carGroup);
           const ok = vehicle.boardAtPose(scooter.x, scooter.z, scooter.heading, "电动车");
           if (!ok) return null;
           npcs.triggerCombatPanic({ x: scooter.x, z: scooter.z }, 16, false);
@@ -4883,6 +4962,7 @@ export function World2App() {
       landmarkMeshSource = gbaLandmarks;
       let landmarkColliderRetryAt = 0;
       const gbaProBlocks = createGbaProBlocksLayer(scene);
+      let proExcludedRev = -1;
       removeCustomGlbRef.current = (id) => {
         gbaLandmarks.removeCustomGlb(id);
         void deleteCustomGlbRecord(id);
@@ -5890,18 +5970,25 @@ export function World2App() {
             setHud((h) => ({ ...h, toast: `🔥 车辆引擎冒烟起火（剩余耐久 ${carHit.hp}%），即将爆炸！` }));
           } else {
             worldBus.emit({ type: "vehicle_damage", pos: carHit.hitPoint ?? playerPos, radius: 14, severity: 0.45 });
-            cityLaw.reportOffense(1, "街头恶意打砸/枪击车辆 · 110 接警", carHit.hitPoint ?? playerPos);
+            // Minor melee taps on a car don't summon armed police immediately; gunfire or repeated heavy damage does.
+            if (isGunAction || carHit.hp <= 65) {
+              cityLaw.reportOffense(1, isGunAction ? "当街枪击车辆 · 110 接警" : "持续暴力砸车 · 路人报警", carHit.hitPoint ?? playerPos);
+            }
           }
         }
-        // Allow resisting arrest / shooting police officers & cruisers (breaks cuffing & escalates to 5★!)
-        const resistTarget = strike.hitPoint ?? { x: playerPos.x + fwdX * 3.5, z: playerPos.z + fwdZ * 3.5 };
-        const resist = cityLaw.resistArrest(resistTarget, strike.weapon.damage);
+        // Allow fighting / knocking out police officers & disabling police cruisers (real HP + 12s escape head-start!)
+        const resistTarget = strike.hitPoint ?? { x: playerPos.x + fwdX * 2.4, z: playerPos.z + fwdZ * 2.4 };
+        const meleeReachPt = { x: playerPos.x + fwdX * 1.6, z: playerPos.z + fwdZ * 1.6 };
+        const resist = cityLaw.resistArrest(resistTarget, strike.damage, meleeReachPt);
         if (resist.hit) {
+          playCombatSfx("hit");
           setHud((h) => ({
             ...h,
-            toast: resist.brokeCuffing
-              ? `🔥 反抗袭警成功挣脱拘捕！通缉升级至 ${"★".repeat(resist.newStars)}，增援警力正在合围！`
-              : `🔥 开火袭警！通缉升级至 ${"★".repeat(resist.newStars)}！`,
+            toast: resist.officerDefeated
+              ? `💥 击倒追捕警员！120 正赶来救护 · 趁增援未到赶紧跑脱或按 F 抢警车逃离！（${"★".repeat(resist.newStars)}）`
+              : resist.cruiserDisabled
+                ? `🔥 击毁【${resist.targetLabel}】！119 消防出动 · 趁乱冲刺逃离追捕范围即可消星！（${"★".repeat(resist.newStars)}）`
+                : `🎯 命中【${resist.targetLabel}】(-${strike.damage} HP · 剩余 ${resist.remainingHp} HP) · 通缉 ${"★".repeat(resist.newStars)}`,
           }));
         }
         // Broadcast gunfire/melee stimulus on the World Event Bus so nearby NPCs panic & react
@@ -6018,11 +6105,19 @@ export function World2App() {
           }));
         } else if (hitCount > 0) {
           playCombatSfx("hit");
-          cityLaw.reportOffense(
-            isMinigun || killCount > 0 ? 2 : 1,
-            killCount > 0 ? "重伤市民 · 警方通缉" : isMinigun ? "街头重机枪扫射 · 警方通缉" : "街头伤人斗殴",
-            playerPos,
-          );
+          const nowHit = performance.now();
+          if (nowHit > recentMeleeResetAt) recentMeleeHits = 0;
+          recentMeleeHits += hitCount;
+          recentMeleeResetAt = nowHit + 18000;
+          // Casual 1-2 light melee taps don't summon 110 immediately; only gunfire, KO/kill, or sustained street brawl (3+ hits) does!
+          const isSeriousAssault = strike.weapon.category === "firearm" || killCount > 0 || recentMeleeHits >= 3;
+          if (isSeriousAssault) {
+            cityLaw.reportOffense(
+              isMinigun || killCount > 0 ? 2 : 1,
+              killCount > 0 ? "重伤市民 · 警方通缉" : isMinigun ? "街头重机枪扫射 · 警方通缉" : "街头持续斗殴伤人 · 市民报警",
+              playerPos,
+            );
+          }
           if (strike.weapon.id === "shotgun_m870" && strike.hitPoint) {
             cityLaw.igniteFire(strike.hitPoint);
           }
@@ -6078,17 +6173,16 @@ export function World2App() {
       triggerHeavyAttackRef.current = () => triggerPlayerAttack(true);
       triggerDodgeRollRef.current = () => {
         if (cancelled || wastedRef.current || interiors.inside || vehicle.driving || !body) return;
-        actor?.playDodgeRoll?.();
         const now = performance.now();
-        if (now < dodgeInvulnUntilRef.current + 350) return;
-        dodgeInvulnUntilRef.current = now + 480;
+        if (now < dodgeInvulnUntilRef.current + 280) return;
+        dodgeInvulnUntilRef.current = now + 520;
         const yaw = scene2.getCameraYaw();
         const p = body.position();
         urbanLife.spawnDodgeDust?.(p);
-        body.move(-Math.sin(yaw), -Math.cos(yaw), 18.5);
-        actor?.playJump();
-        scene2.addCameraShake?.(0.18, 0);
-        setHud((h) => ({ ...h, toast: "🤸 战术翻滚闪避！（短暂无敌帧）" }));
+        body.move(-Math.sin(yaw), -Math.cos(yaw), 19.5);
+        actor?.playDodgeRoll?.();
+        scene2.addCameraShake?.(0.14, 0);
+        setHud((h) => ({ ...h, toast: "🤸 360° 战术翻滚闪避！（短暂无敌帧）" }));
       };
 
       let prevCamDistBeforeAim: number | null = null;
@@ -6817,6 +6911,15 @@ export function World2App() {
                   avSnapNow.mode === "surfing" ||
                   avSnapNow.mode === "skiing"
                 );
+              const isActiveSportMount =
+                isAvMount && (
+                  avSnapNow.mode === "coastal_cycling" ||
+                  avSnapNow.mode === "skateboard" ||
+                  avSnapNow.mode === "roller_skates" ||
+                  avSnapNow.mode === "surfing" ||
+                  avSnapNow.mode === "kayak" ||
+                  avSnapNow.mode === "skiing"
+                );
               const isStandingDeck =
                 (isAvMount && (avSnapNow.mode === "hot_air_balloon" || isGliderStance)) ||
                 (!isAvMount && ((curScenicMode === "cruise" && !isCruiseCabin) || curScenicMode === "fireworks"));
@@ -6827,6 +6930,8 @@ export function World2App() {
                   pose: isStandingDeck ? "idle" : "sit",
                   enclosedCabin: isAvMount && (avSnapNow.mode === "airplane" || avSnapNow.mode === "flying_car"),
                 });
+                // Flush animation crossfade immediately on mount so standing sports never freeze mid-sit!
+                actor.update(0.35);
               }
               body?.setMounted?.(true);
               if (actor.group.visible) {
@@ -6847,14 +6952,22 @@ export function World2App() {
                     pilotPoseSettling -= pilotPoseTime;
                     pilotPoseTime = 0;
                   }
-                } else if (mountChanged) actor.update(dt);
+                } else if (isActiveSportMount) {
+                  const rigState = aviationSports.getSportRigState?.();
+                  if (rigState) {
+                    const rider = actor;
+                    timed("sportRiderIK", () => updateSportRiderPose(rider, rigState, dt));
+                  } else {
+                    actor.update(dt);
+                  }
+                } else if (mountChanged) {
+                  actor.update(dt);
+                }
               }
-              // Auto head-clearance ducking for enclosed rides, plus athletic slight knee-bend crouch for board/skate gliding
-              const tallExcess = isGliderStance
-                ? (avSnapNow.mode === "skiing" ? 0.34 : avSnapNow.mode === "surfing" ? 0.22 : 0.16)
-                : isStandingDeck || isAvMount
-                  ? 0
-                  : Math.max(0, (actor.group.scale.y - 1.02) * 2.5);
+              // Auto head-clearance ducking for enclosed rides (active sports use full-body 2-bone IK directly)
+              const tallExcess = isActiveSportMount || isStandingDeck || isAvMount
+                ? 0
+                : Math.max(0, (actor.group.scale.y - 1.02) * 2.5);
               actor.setDuckAmount?.(Math.min(0.65, tallExcess));
               activeSeatSocket.updateWorldMatrix(true, false);
               const followRider = !isAvMount && ((curScenicMode === "cruise" && !isCruiseCabin) || curScenicMode === "ferris");
@@ -6981,6 +7094,22 @@ export function World2App() {
             gbaProBlocks.update(fullDetailFocus, proActive, disp.enabledRegions);
             if (proActive) {
               gbaProBlocks.setRoadCorridors?.(renderCity.roads, citySceneRevision);
+              if (proExcludedRev !== citySceneRevision) {
+                proExcludedRev = citySceneRevision;
+                const exclBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+                for (const b of renderCity.buildings) {
+                  if (excludeKitBuilding(b) || b.footprint.length < 3) continue;
+                  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+                  for (const [bx, bz] of b.footprint) {
+                    if (bx < minX) minX = bx;
+                    if (bx > maxX) maxX = bx;
+                    if (bz < minZ) minZ = bz;
+                    if (bz > maxZ) maxZ = bz;
+                  }
+                  exclBoxes.push({ minX: minX - 0.6, maxX: maxX + 0.6, minZ: minZ - 0.6, maxZ: maxZ + 0.6 });
+                }
+                gbaProBlocks.setExcludedBuildings?.(exclBoxes, citySceneRevision);
+              }
               gbaProBlocks.setNightFactor(nightFactor);
             }
             gbaLandmarks.setNightFactor?.(nightFactor);
@@ -7210,6 +7339,14 @@ export function World2App() {
               : nextLaw,
           );
           mapZoomRef.current = scene2.getMapZoom();
+          // Keep top-bar city badge in sync when driving/flying across GBA city boundaries
+          const liveNearestCity = INTERCITY_DESTINATIONS.reduce((best, item) =>
+            (item.x - focus.x) ** 2 + (item.z - focus.z) ** 2 < (best.x - focus.x) ** 2 + (best.z - focus.z) ** 2 ? item : best,
+          INTERCITY_DESTINATIONS[0]!);
+          if (regionIdRef.current !== liveNearestCity.id) {
+            regionIdRef.current = liveNearestCity.id;
+            setRegionId(liveNearestCity.id);
+          }
           const streetName = interiors.inside ? null : nearbyStreetName(renderCity.roads, focus.x, focus.z);
           const nextPrompt = computePrompt(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits);
           const nextCard = computeCard(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits);
@@ -7474,7 +7611,7 @@ export function World2App() {
     if (!game?.npcs || !talk) return;
     const res = game.npcs.talk(talk.npc.id, action);
     if (!res) return;
-    speakNpcLine(game.npcs, talk.npc.id, res.reply);
+    speakNpcLine(game.npcs, talk.npc.id, res.reply, talk.npc.name, regionIdRef.current);
     const def = CHAT_ACTIONS.find((a) => a.id === action);
     setTalk((t) =>
       t
@@ -8041,6 +8178,7 @@ export function World2App() {
       return;
     }
     const selected = game.vehicle.selectType(name);
+    game.resetVehicleDamage?.();
     if (!selected) {
       setHud((h) => ({ ...h, toast: game.vehicle?.driving ? "先下车再更换交通工具" : "附近没有足够空间停车，走到开阔处再试" }));
       return;
@@ -11265,40 +11403,70 @@ export function World2App() {
         ] as const).map(([icon, label, onClick]) => <button key={label} type="button" aria-label={label} onClick={onClick} style={worldRailButton}><span>{icon}</span><small>{label}</small></button>)}
       </nav>
 
-      {/* Floating Exit-Fullscreen pill when in fullscreen mode */}
-      {fullscreen && (
-        <button
-          type="button"
-          aria-label="退出全屏"
-          title="退出全屏 (Esc)"
-          onClick={() => {
-            if (typeof document !== "undefined" && document.fullscreenElement) {
-              void document.exitFullscreen().catch(() => {});
-            }
-            setFullscreen(false);
-          }}
+      {/* Floating Expand-HUD pill when top bar is collapsed (works in both normal & fullscreen modes) */}
+      {hudCollapsed && (
+        <div
           style={{
             position: "absolute",
             right: 14,
             top: 10,
             zIndex: 45,
-            height: 34,
-            padding: "0 12px",
-            borderRadius: 999,
-            border: "1px solid rgba(255,255,255,0.24)",
-            background: "rgba(10, 16, 26, 0.72)",
-            color: "#f8fafc",
-            fontSize: 12,
-            fontWeight: 800,
-            cursor: "pointer",
-            }}
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+          }}
         >
-          ⛶ 退出全屏
-        </button>
+          <button
+            type="button"
+            aria-label="展开顶部按钮"
+            title="一键展开顶部按钮与状态栏"
+            onClick={() => setHudCollapsed(false)}
+            style={{
+              height: 34,
+              padding: "0 12px",
+              borderRadius: 999,
+              border: "1px solid rgba(56,189,248,0.5)",
+              background: "rgba(10, 16, 26, 0.78)",
+              color: "#f8fafc",
+              fontSize: 12,
+              fontWeight: 800,
+              cursor: "pointer",
+              boxShadow: "0 4px 14px rgba(0,0,0,0.28)",
+            }}
+          >
+            👁️ 展开按钮
+          </button>
+          {fullscreen && (
+            <button
+              type="button"
+              aria-label="退出全屏"
+              title="退出全屏 (Esc)"
+              onClick={() => {
+                if (typeof document !== "undefined" && document.fullscreenElement) {
+                  void document.exitFullscreen().catch(() => {});
+                }
+                setFullscreen(false);
+              }}
+              style={{
+                height: 34,
+                padding: "0 12px",
+                borderRadius: 999,
+                border: "1px solid rgba(255,255,255,0.24)",
+                background: "rgba(10, 16, 26, 0.72)",
+                color: "#f8fafc",
+                fontSize: 12,
+                fontWeight: 800,
+                cursor: "pointer",
+              }}
+            >
+              ⛶ 退出全屏
+            </button>
+          )}
+        </div>
       )}
 
-      {/* GTA 6 / Genshin Immersive Floating Glass Top Bar (Zero solid white strip — sky fills 100% of top edge!) */}
-      <div hidden={fullscreen} style={{ position: "absolute", inset: "0 0 auto", zIndex: 30, pointerEvents: "none", color: "#f8fafc" }}>
+      {/* GTA 6 / Genshin Immersive Floating Glass Top Bar (Zero solid white strip — visible in both normal & fullscreen, collapsible in 1 click) */}
+      <div hidden={hudCollapsed} style={{ position: "absolute", inset: "0 0 auto", zIndex: 30, pointerEvents: "none", color: "#f8fafc" }}>
         <div style={{ padding: "10px 14px", display: "flex", alignItems: "center", gap: 8, pointerEvents: "none" }}>
           {/* Left: Single Translucent Floating Status Pill */}
           <div style={{ position: "relative", pointerEvents: "auto", display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 13px", borderRadius: 999, background: "rgba(10, 16, 26, 0.72)", border: "1px solid rgba(255,255,255,0.16)", fontSize: 12, fontWeight: 800, boxShadow: "0 4px 18px rgba(0,0,0,0.22)", flexShrink: 0 }}>
@@ -11478,8 +11646,8 @@ export function World2App() {
 
             <button
               type="button"
-              aria-label="全屏显示"
-              title="切换全屏显示"
+              aria-label={fullscreen ? "退出全屏" : "全屏显示"}
+              title={fullscreen ? "退出全屏 (Esc)" : "切换全屏显示"}
               onClick={() => {
                 if (typeof document !== "undefined") {
                   if (document.fullscreenElement) {
@@ -11493,9 +11661,19 @@ export function World2App() {
                   setFullscreen((v) => !v);
                 }
               }}
-              style={{ width: 34, height: 34, borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 14, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)", display: "grid", placeItems: "center" }}
+              style={{ width: 34, height: 34, borderRadius: 999, border: fullscreen ? "1px solid rgba(56,189,248,0.85)" : "1px solid rgba(255,255,255,0.18)", background: fullscreen ? "rgba(2,132,199,0.75)" : "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 14, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)", display: "grid", placeItems: "center" }}
             >
               ⛶
+            </button>
+
+            <button
+              type="button"
+              aria-label="一键收起顶部按钮"
+              title="一键收起顶部按钮与状态栏"
+              onClick={() => { setHudCollapsed(true); setDockExpanded(false); setPartialMenuOpen(false); }}
+              style={{ height: 34, padding: "0 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)", background: "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
+            >
+              ▲ 收起
             </button>
 
             {/* Unified All-in-One Toolbox Dropdown */}
@@ -12545,69 +12723,253 @@ export function World2App() {
         >
           {emoteMenuOpen && (
             <div
+              role="menu"
+              aria-label="动作列表"
               style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                gap: 6,
-                padding: 8,
-                borderRadius: 14,
+                width: 288,
+                padding: 10,
+                borderRadius: 16,
                 border: "1px solid rgba(255,255,255,0.18)",
-                background: "rgba(10,16,26,0.88)",
-                boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
+                background: "linear-gradient(180deg, rgba(15,23,42,0.92), rgba(9,13,24,0.95))",
+                boxShadow: "0 14px 36px rgba(0,0,0,0.52), inset 0 1px 0 rgba(255,255,255,0.12)",
+                backdropFilter: "blur(14px)",
               }}
             >
-              {([
-                ["sit", "🪑", "坐下"],
-                ["wave", "👋", "挥手 (G)"],
-                ["cheer", "🙌", "欢呼 (H)"],
-                ["clap", "👏", "鼓掌"],
-                ["greet", "🤝", "问好"],
-                ["text", "📱", "看手机"],
-                ["photo", "📸", "举机拍照"],
-                ["look", "👀", "环顾"],
-              ] as const).map(([id, icon, label]) => (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, padding: "0 2px" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: "#93c5fd", letterSpacing: 0.3 }}>👋 动作列表（点选即做）</span>
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => {
-                    if (id === "photo") {
-                      const act = gameRef.current?.playerActor;
-                      act?.setSelfiePose?.(true);
-                      window.setTimeout(() => act?.setSelfiePose?.(false), 3200);
-                      setHud((h) => ({ ...h, toast: "📸 举起手机拍照打卡中！" }));
-                    } else if (id === "sit") {
-                      const benchRes = gameRef.current?.sitOnNearestBench?.() ?? "none";
-                      if (benchRes === "seated") {
-                        setHud((h) => ({ ...h, toast: "🪑 已坐在长椅上歇息（移动方向键或再点坐下即可起身）" }));
-                      } else if (benchRes === "stood") {
-                        setHud((h) => ({ ...h, toast: "🚶 已从长椅起身" }));
-                      } else {
-                        gameRef.current?.playerActor?.playGesture?.("sit");
-                      }
-                    } else {
-                      gameRef.current?.playerActor?.playGesture?.(id);
-                    }
-                    setEmoteMenuOpen(false);
-                  }}
-                  style={{
-                    padding: "7px 9px",
-                    borderRadius: 10,
-                    border: "1px solid rgba(255,255,255,0.14)",
-                    background: "rgba(30,41,59,0.82)",
-                    color: "#f8fafc",
-                    fontSize: 12,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                  }}
+                  onClick={() => setEmoteMenuOpen(false)}
+                  style={{ border: "none", background: "transparent", color: "#94a3b8", fontSize: 12, cursor: "pointer", padding: "0 4px" }}
                 >
-                  {icon} {label}
+                  ✕
                 </button>
-              ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = gameRef.current?.playerActor;
+                  act?.stopGesture?.();
+                  act?.setSelfiePose?.(false);
+                  act?.setState("idle");
+                  setEmoteMenuOpen(false);
+                  setHud((h) => ({ ...h, toast: "🧍 已停止当前动作，恢复自然站立" }));
+                }}
+                style={{
+                  width: "100%",
+                  marginBottom: 7,
+                  padding: "7px 10px",
+                  borderRadius: 10,
+                  border: "1px solid rgba(56,189,248,0.45)",
+                  background: "rgba(14,116,144,0.28)",
+                  color: "#bae6fd",
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  textAlign: "center",
+                }}
+              >
+                🧍 无动作 / 停止当前动作（自然站立）
+              </button>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 6 }}>
+                {([
+                  ["jump", "⬆️", "跳跃", "Space"],
+                  ["roll", "🤸", "战术翻滚", "C"],
+                  ["sit", "🪑", "坐下歇息", ""],
+                  ["wave", "👋", "挥手打招呼", "G"],
+                  ["cheer", "🙌", "举手欢呼", "H"],
+                  ["clap", "👏", "鼓掌喝彩", ""],
+                  ["greet", "🤝", "拱手问好", ""],
+                  ["text", "📱", "低头看手机", ""],
+                  ["photo", "📸", "举机拍照", ""],
+                  ["look", "👀", "左右环顾", ""],
+                ] as const).map(([id, icon, label, hotkey]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      if (id === "jump") {
+                        window.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+                        window.setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: " " })), 60);
+                      } else if (id === "roll") {
+                        triggerDodgeRollRef.current();
+                      } else if (id === "photo") {
+                        const act = gameRef.current?.playerActor;
+                        act?.setSelfiePose?.(true);
+                        window.setTimeout(() => act?.setSelfiePose?.(false), 3200);
+                        setHud((h) => ({ ...h, toast: "📸 举起手机拍照打卡中！" }));
+                      } else if (id === "sit") {
+                        const benchRes = gameRef.current?.sitOnNearestBench?.() ?? "none";
+                        if (benchRes === "seated") {
+                          setHud((h) => ({ ...h, toast: "🪑 已坐在长椅上歇息（移动方向键或再点坐下即可起身）" }));
+                        } else if (benchRes === "stood") {
+                          setHud((h) => ({ ...h, toast: "🚶 已从长椅起身" }));
+                        } else {
+                          gameRef.current?.playerActor?.playGesture?.("sit");
+                        }
+                      } else {
+                        gameRef.current?.playerActor?.playGesture?.(id);
+                      }
+                      setEmoteMenuOpen(false);
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      padding: "7px 9px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(148,163,184,0.2)",
+                      background: "rgba(30,41,59,0.78)",
+                      color: "#f8fafc",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <span>{icon} {label}</span>
+                    {hotkey && !mobileUi && (
+                      <kbd style={{ fontSize: 9.5, padding: "1px 4px", borderRadius: 4, background: "rgba(255,255,255,0.1)", color: "#94a3b8", fontFamily: "inherit" }}>
+                        {hotkey}
+                      </kbd>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {quickWeaponListOpen && (
+            <div
+              role="menu"
+              aria-label="武器与器械列表"
+              style={{
+                width: 312,
+                maxHeight: "52vh",
+                overflowY: "auto",
+                padding: 10,
+                borderRadius: 16,
+                border: "1px solid rgba(251,146,60,0.34)",
+                background: "linear-gradient(180deg, rgba(15,23,42,0.93), rgba(9,13,24,0.96))",
+                boxShadow: "0 14px 36px rgba(0,0,0,0.54), inset 0 1px 0 rgba(255,255,255,0.12)",
+                backdropFilter: "blur(14px)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, padding: "0 2px" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: "#fdba74", letterSpacing: 0.3 }}>⚔️ 器械与武器列表（直接点选）</span>
+                <button
+                  type="button"
+                  onClick={() => setQuickWeaponListOpen(false)}
+                  style={{ border: "none", background: "transparent", color: "#94a3b8", fontSize: 12, cursor: "pointer", padding: "0 4px" }}
+                >
+                  ✕
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  gameRef.current?.urbanLife?.setEquippedWeapon("wing_chun", gameRef.current?.playerActor?.group);
+                  gameRef.current?.playerActor?.setWeaponPosture?.("none");
+                  setEquippedWeaponId("wing_chun");
+                  setUnarmedPeaceful(true);
+                  setCombatPadOpen(false);
+                  setQuickWeaponListOpen(false);
+                  setHud((h) => ({ ...h, toast: "🕊️ 已收起全部器械，恢复空手和平逛街模式" }));
+                }}
+                style={{
+                  width: "100%",
+                  marginBottom: 8,
+                  padding: "7px 10px",
+                  borderRadius: 10,
+                  border: `1px solid ${unarmedPeaceful ? "rgba(52,211,153,0.9)" : "rgba(148,163,184,0.28)"}`,
+                  background: unarmedPeaceful
+                    ? "linear-gradient(180deg, rgba(6,95,70,0.75), rgba(6,78,59,0.88))"
+                    : "rgba(30,41,59,0.72)",
+                  color: unarmedPeaceful ? "#d1fae5" : "#e2e8f0",
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  textAlign: "center",
+                }}
+              >
+                🕊️ 不装备器械 / 空手和平逛街 {unarmedPeaceful ? "✓" : ""}
+              </button>
+              {([
+                ["melee", "🥋 武术与冷兵器器械"],
+                ["firearm", "🔫 战术枪械与重武器"],
+              ] as const).map(([cat, title]) => {
+                const items = GBA_WEAPONS.filter((w) => (cat === "firearm" ? w.category === "firearm" : w.category !== "firearm"));
+                if (!items.length) return null;
+                return (
+                  <div key={cat} style={{ marginBottom: cat === "melee" ? 9 : 0 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#94a3b8", marginBottom: 5, paddingLeft: 2 }}>{title}</div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 6 }}>
+                      {items.map((w) => {
+                        const active = !unarmedPeaceful && w.id === equippedWeaponId;
+                        const idx = GBA_WEAPONS.findIndex((x) => x.id === w.id);
+                        const keyLabel = idx < 9 ? String(idx + 1) : idx === 9 ? "0" : idx === 10 ? "-" : "=";
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => {
+                              gameRef.current?.urbanLife?.setEquippedWeapon(w.id, gameRef.current?.playerActor?.group);
+                              setEquippedWeaponId(w.id);
+                              setUnarmedPeaceful(false);
+                              const a = gameRef.current?.urbanLife?.getAmmoState();
+                              if (a) setAmmoUi({ ammo: a.ammo, maxAmmo: a.maxAmmo, reloading: a.reloading });
+                              setCombatPadOpen(true);
+                              setQuickWeaponListOpen(false);
+                              setHud((h) => ({ ...h, toast: `${w.emoji} 已装备【${w.name}】` }));
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 4,
+                              padding: "7px 8px",
+                              borderRadius: 10,
+                              border: `1px solid ${active ? "rgba(251,146,60,0.9)" : "rgba(148,163,184,0.2)"}`,
+                              background: active
+                                ? "linear-gradient(180deg, rgba(194,65,12,0.72), rgba(124,45,18,0.85))"
+                                : "rgba(30,41,59,0.78)",
+                              color: active ? "#fff7ed" : "#f8fafc",
+                              fontSize: 11.5,
+                              fontWeight: active ? 800 : 700,
+                              cursor: "pointer",
+                              textAlign: "left",
+                              overflow: "hidden",
+                            }}
+                          >
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{w.emoji} {w.name}</span>
+                            {!mobileUi && (
+                              <kbd style={{ fontSize: 9.5, padding: "1px 4px", borderRadius: 4, background: "rgba(255,255,255,0.12)", color: active ? "#fed7aa" : "#94a3b8", fontFamily: "inherit", flexShrink: 0 }}>
+                                {keyLabel}
+                              </kbd>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
           {!(combatPadOpen || equippedWeapon.category === "firearm") ? (
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <div
+              style={{
+                display: "flex",
+                gap: 6,
+                alignItems: "center",
+                padding: "5px 7px",
+                borderRadius: 18,
+                background: "linear-gradient(180deg, rgba(15,23,42,0.82), rgba(9,13,24,0.88))",
+                border: "1px solid rgba(255,255,255,0.16)",
+                boxShadow: "0 10px 28px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.12)",
+                backdropFilter: "blur(12px)",
+              }}
+            >
               <button
                 type="button"
                 title="跳跃 (Space，支持起跳缓冲与落地屈膝缓冲)"
@@ -12616,42 +12978,74 @@ export function World2App() {
                   window.setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: " " })), 60);
                 }}
                 style={{
-                  padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)",
-                  background: "rgba(10,16,26,0.72)", color: "#e2e8f0", fontSize: 12, fontWeight: 700, cursor: "pointer", }}
+                  display: "inline-flex", alignItems: "center", gap: 5,
+                  padding: "7px 11px", borderRadius: 12,
+                  border: "1px solid rgba(148,163,184,0.24)",
+                  background: "linear-gradient(180deg, rgba(30,41,59,0.78), rgba(15,23,42,0.88))",
+                  color: "#f1f5f9", fontSize: 12, fontWeight: 800, cursor: "pointer",
+                  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.08)",
+                }}
               >
-                ⬆️ 跳
+                <span>⬆️</span>
+                <span>跳跃</span>
+                {!mobileUi && <kbd style={{ fontSize: 9.5, padding: "1px 4px", borderRadius: 4, background: "rgba(255,255,255,0.1)", color: "#94a3b8", fontFamily: "inherit" }}>Space</kbd>}
               </button>
               <button
                 type="button"
-                title="360° 战术翻滚闪避 (快捷键 C)"
+                title="360° 战术翻滚闪避 (快捷键 C · 短暂无敌帧)"
                 onClick={() => triggerDodgeRollRef.current()}
                 style={{
-                  padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(167,243,208,0.35)",
-                  background: "rgba(10,16,26,0.72)", color: "#a7f3d0", fontSize: 12, fontWeight: 700, cursor: "pointer", }}
+                  display: "inline-flex", alignItems: "center", gap: 5,
+                  padding: "7px 11px", borderRadius: 12,
+                  border: "1px solid rgba(52,211,153,0.42)",
+                  background: "linear-gradient(180deg, rgba(6,78,59,0.58), rgba(6,55,44,0.78))",
+                  color: "#a7f3d0", fontSize: 12, fontWeight: 800, cursor: "pointer",
+                  boxShadow: "inset 0 1px 0 rgba(167,243,208,0.16)",
+                }}
               >
-                🤸 翻滚
+                <span>🤸</span>
+                <span>翻滚</span>
+                {!mobileUi && <kbd style={{ fontSize: 9.5, padding: "1px 4px", borderRadius: 4, background: "rgba(52,211,153,0.16)", color: "#6ee7b7", fontFamily: "inherit" }}>C</kbd>}
               </button>
               <button
                 type="button"
-                title="动作与手势轮盘（支持边走边跑叠加上半身动作）"
+                title="展开动作列表（点选即做）"
                 aria-expanded={emoteMenuOpen}
-                onClick={() => setEmoteMenuOpen((v) => !v)}
+                onClick={() => { setQuickWeaponListOpen(false); setEmoteMenuOpen((v) => !v); }}
                 style={{
-                  padding: "7px 11px", borderRadius: 999, border: `1px solid ${emoteMenuOpen ? "rgba(56,189,248,0.7)" : "rgba(255,255,255,0.18)"}`,
-                  background: emoteMenuOpen ? "rgba(2,132,199,0.82)" : "rgba(10,16,26,0.72)",
-                  color: "#f8fafc", fontSize: 12, fontWeight: 700, cursor: "pointer", }}
+                  display: "inline-flex", alignItems: "center", gap: 5,
+                  padding: "7px 11px", borderRadius: 12,
+                  border: `1px solid ${emoteMenuOpen ? "rgba(56,189,248,0.8)" : "rgba(148,163,184,0.24)"}`,
+                  background: emoteMenuOpen
+                    ? "linear-gradient(180deg, rgba(2,132,199,0.88), rgba(3,105,161,0.92))"
+                    : "linear-gradient(180deg, rgba(30,41,59,0.78), rgba(15,23,42,0.88))",
+                  color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer",
+                  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.1)",
+                }}
               >
-                👋 动作 {emoteMenuOpen ? "▴" : "▾"}
+                <span>👋</span>
+                <span>动作</span>
+                <span style={{ fontSize: 10, opacity: 0.78 }}>{emoteMenuOpen ? "▴" : "▾"}</span>
               </button>
               <button
                 type="button"
-                title="展开武器与战斗操控 (快捷键 Q 切枪)"
-                onClick={() => { setEmoteMenuOpen(false); setCombatPadOpen(true); }}
+                title="展开器械与武器列表（直接点选，无需逐个轮换）"
+                aria-expanded={quickWeaponListOpen}
+                onClick={() => { setEmoteMenuOpen(false); setQuickWeaponListOpen((v) => !v); }}
                 style={{
-                  padding: "7px 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)",
-                  background: "rgba(10,16,26,0.72)", color: "#e2e8f0", fontSize: 12, fontWeight: 700, cursor: "pointer", }}
+                  display: "inline-flex", alignItems: "center", gap: 5,
+                  padding: "7px 11px", borderRadius: 12,
+                  border: `1px solid ${quickWeaponListOpen ? "rgba(251,146,60,0.9)" : "rgba(251,146,60,0.42)"}`,
+                  background: quickWeaponListOpen
+                    ? "linear-gradient(180deg, rgba(194,65,12,0.86), rgba(124,45,18,0.92))"
+                    : "linear-gradient(180deg, rgba(124,45,18,0.52), rgba(67,20,7,0.72))",
+                  color: "#fed7aa", fontSize: 12, fontWeight: 800, cursor: "pointer",
+                  boxShadow: "inset 0 1px 0 rgba(253,186,116,0.15)",
+                }}
               >
-                ⚔️ 武器
+                <span>⚔️</span>
+                <span>器械</span>
+                <span style={{ fontSize: 10, opacity: 0.78 }}>{quickWeaponListOpen ? "▴" : "▾"}</span>
               </button>
             </div>
           ) : (
@@ -12662,10 +13056,13 @@ export function World2App() {
                   title="收起战斗按键（和平逛街模式）"
                   onClick={() => {
                     setCombatPadOpen(false);
+                    setQuickWeaponListOpen(false);
+                    setUnarmedPeaceful(true);
                     if (equippedWeapon.category === "firearm") {
                       gameRef.current?.urbanLife?.setEquippedWeapon("wing_chun", gameRef.current?.playerActor?.group);
                       setEquippedWeaponId("wing_chun");
                     }
+                    gameRef.current?.playerActor?.setWeaponPosture?.("none");
                   }}
                   style={{
                     padding: "7px 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.18)",
@@ -12675,13 +13072,16 @@ export function World2App() {
                 </button>
                 <button
                   type="button"
-                  title="切换武器 (快捷键 Q / 1-9)"
-                  onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "q" }))}
+                  title="打开器械与武器列表（直接选择，无需轮换）"
+                  aria-expanded={quickWeaponListOpen}
+                  onClick={() => { setEmoteMenuOpen(false); setQuickWeaponListOpen((v) => !v); }}
                   style={{
-                    padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.22)",
-                    background: "rgba(15,23,42,0.86)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", }}
+                    padding: "7px 11px", borderRadius: 999,
+                    border: `1px solid ${quickWeaponListOpen ? "rgba(251,146,60,0.9)" : "rgba(251,146,60,0.45)"}`,
+                    background: quickWeaponListOpen ? "rgba(154,52,18,0.92)" : "rgba(15,23,42,0.86)",
+                    color: "#fed7aa", fontSize: 12, fontWeight: 800, cursor: "pointer", }}
                 >
-                  🔀 切枪 (Q)
+                  {equippedWeapon.emoji} {equippedWeapon.name} {quickWeaponListOpen ? "▴" : "▾"}
                 </button>
             {ammoUi.maxAmmo > 0 && (
               <button
@@ -13861,7 +14261,7 @@ export function World2App() {
         </div>
       </World2Popup>}
 
-      {talk && <World2Popup title={`${talk.npc.emoji} ${talk.npc.name}`} onClose={() => setTalk(null)} mobileUi={mobileUi} width={480}>
+      {talk && <World2Popup title={`${talk.npc.emoji} ${talk.npc.name}`} onClose={() => { stopSpeech(); setTalk(null); }} mobileUi={mobileUi} width={480}>
         <div style={{ display: "grid", gap: 8 }}>
           <div aria-live="polite" style={{ display: "grid", gap: 7, maxHeight: 300, overflowY: "auto" }}>
             {talk.lines.map((line, index) => <article key={`${index}-${line.who}`} style={legacyCardStyle}>
@@ -14786,7 +15186,7 @@ export function World2App() {
       )}
 
       {hud.toast && (
-        <div style={{ position: "absolute", top: fullscreen ? 14 : 168, left: "50%", transform: "translateX(-50%)", zIndex: 32, maxWidth: "min(420px, calc(100vw - 180px))", background: "var(--surface)", color: "var(--text)", border: "2px solid var(--border)", borderRadius: 14, boxShadow: "3px 3px 0 var(--border)", padding: "7px 14px", fontSize: 12.5, fontWeight: 800, pointerEvents: "none" }}>
+        <div style={{ position: "absolute", top: hudCollapsed ? 14 : 168, left: "50%", transform: "translateX(-50%)", zIndex: 32, maxWidth: "min(420px, calc(100vw - 180px))", background: "var(--surface)", color: "var(--text)", border: "2px solid var(--border)", borderRadius: 14, boxShadow: "3px 3px 0 var(--border)", padding: "7px 14px", fontSize: 12.5, fontWeight: 800, pointerEvents: "none" }}>
           {hud.toast}
         </div>
       )}
