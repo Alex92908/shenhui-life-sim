@@ -935,7 +935,7 @@ interface GameRef {
   aviationAndSports?: AviationAndSportsSystem | null;
   groundHeightAt?: (x: number, z: number) => number;
   teleportTo?: (x: number, z: number, floorY?: number) => void;
-  findOutdoorVenue?: (mode: "camping" | "wild_fishing" | "scuba_diving", origin: OutdoorPoint) =>
+  findOutdoorVenue?: (mode: "camping" | "beach_concert" | "wild_fishing" | "scuba_diving", origin: OutdoorPoint) =>
     Promise<(OutdoorPoint & { yaw: number; returnPoint?: OutdoorPoint }) | null>;
   findClearVenueAnchor?: (x: number, z: number, clearance?: number) => { x: number; z: number };
   interactCamping?: () => string | null;
@@ -4775,7 +4775,7 @@ export function World2App() {
           return site ? { ...site, returnPoint: nearestCoastalLand(coastData, origin.x, origin.z) ?? undefined } : null;
         }
         if (!fullCityTileIndex) return null;
-        if (mode === "camping") {
+        if (mode === "camping" || mode === "beach_concert") {
           const land = nearestCoastalLand(coastData, origin.x, origin.z);
           if (!land) return null;
           origin = land;
@@ -4799,7 +4799,11 @@ export function World2App() {
         };
         const roads = tiles.flatMap((tile) => tile.roads).filter((road) => overlapsSearch(road.points));
         const buildings = tiles.flatMap((tile) => tile.buildings).filter((building) => overlapsSearch(building.footprint));
-        return findOutdoorVenue(mode, origin, roads, water, (x, z, radius) =>
+        const car = mode === "beach_concert" && g.vehicle && !g.vehicle.isStowed?.()
+          ? g.vehicle.carGroup.position.clone()
+          : null;
+        return findOutdoorVenue(mode === "beach_concert" ? "camping" : mode, origin, roads, water, (x, z, radius) =>
+          (car !== null && Math.hypot(x - car.x, z - car.z) < radius + 3) ||
           buildings.some(({ footprint }) => ringContains(footprint, x, z) || ringDistance(footprint, x, z) < radius));
       };
       g.findClearVenueAnchor = (x: number, z: number, clearance = 13.5) => {
@@ -11285,7 +11289,7 @@ export function World2App() {
             const baseOrigin = outdoorSpotEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
             const requiresOutdoorSite = nextMode === "camping" || nextMode === "wild_fishing" || nextMode === "scuba_diving" || nextMode === "beach_concert";
             const site = requiresOutdoorSite
-              ? await game.findOutdoorVenue?.(nextMode === "beach_concert" ? "camping" : nextMode, baseOrigin)
+              ? await game.findOutdoorVenue?.(nextMode, baseOrigin)
               : null;
             if (request !== outdoorStartRequest.current || game !== gameRef.current) return false;
             if (requiresOutdoorSite && !site) {

@@ -6,7 +6,7 @@ import type { PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { applyCyclingLimbIK, mixamoBone } from "../gameplay/character";
+import { applyCyclingLimbIK, mixamoBone, rotateBoneToward } from "../gameplay/character";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import {
   CONCERT_SONG_LIST,
@@ -3645,9 +3645,9 @@ export function createAviationAndSportsSystem(
   const floorTomHead = new THREE.Mesh(new THREE.CircleGeometry(0.23, 20), drumHeadMat);
   floorTomHead.rotation.x = -Math.PI / 2;
   floorTomHead.position.set(0.54, 0.655, -0.18);
-  const concertCymbals: THREE.Mesh[] = [];
+  const hiHatStrike = new THREE.Vector3(0.33, 0.96, -0.14);
   for (const [cx, cy, cz, cr, tilt] of [
-    [-0.68, 0.96, -0.14, 0.19, 0.04],
+    [0.46, 0.96, -0.14, 0.19, 0.04],
     [-0.52, 1.32, 0.16, 0.24, 0.22],
     [0.64, 1.24, 0.12, 0.27, -0.18],
   ] as const) {
@@ -3657,7 +3657,6 @@ export function createAviationAndSportsSystem(
     cym.position.set(cx, cy, cz);
     cym.rotation.z = tilt;
     drumKitGroup.add(pole, cym);
-    concertCymbals.push(cym);
   }
   const throneSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.07, 16), ampBlackMat);
   throneSeat.position.set(0, 0.52, -0.78);
@@ -3732,12 +3731,160 @@ export function createAviationAndSportsSystem(
     wedge.rotation.x = -0.42;
     concertGroup.add(wedge);
   }
-  const concertBandmates: Array<{ role: ConcertBandRole; group: THREE.Group; baseY: number }> = [];
+  const concertBandmates: Array<{
+    role: ConcertBandRole;
+    group: THREE.Group;
+    instrument?: THREE.Group;
+    sticks?: THREE.Mesh[];
+  }> = [];
+  const bandWrist = new THREE.Vector3();
+  const bandPole = new THREE.Vector3();
+  const bandAcross = new THREE.Vector3();
+  const bandForward = new THREE.Vector3();
+  const bandNormal = new THREE.Vector3();
+  const bandBasis = new THREE.Matrix4();
+  const bandRotation = new THREE.Quaternion();
+  const bandParentRotation = new THREE.Quaternion();
+  const bandContact = new THREE.Vector3();
+  const bandStickAxis = new THREE.Vector3();
+  const drumImpactAngle = -0.42;
+  const drumStickLength = 0.40;
+  const drumStickTipReach = drumStickLength * 2 / 3;
+  const drumStickImpact = new THREE.Vector3(0, Math.sin(drumImpactAngle), Math.cos(drumImpactAngle));
+  const drumGripDirection = new THREE.Vector3();
+  const drumPalm = new THREE.Vector3();
+  const drumGripWorld = new THREE.Vector3();
+  const drumThumbWorld = new THREE.Vector3();
+  const drumGripOffset = new THREE.Vector3();
+  const drumGrips = new WeakMap<THREE.Object3D, {
+    fulcrum: THREE.Vector3;
+    upperRest: THREE.Quaternion;
+    foreRest: THREE.Quaternion;
+  }>();
+  const stickUp = new THREE.Vector3(0, 1, 0);
+  const poseBandHand = (
+    actor: THREE.Group, side: "Left" | "Right", instrument: THREE.Object3D,
+    contact: THREE.Vector3, forward: THREE.Vector3, palm: THREE.Vector3, curl: number,
+  ) => {
+    const hand = mixamoBone(actor, `${side}Hand`);
+    const knuckle = mixamoBone(actor, `${side}HandMiddle1`);
+    if (!hand?.parent || !knuckle) return;
+    const sign = side === "Left" ? 1 : -1;
+    instrument.updateWorldMatrix(true, false);
+    bandForward.copy(forward).transformDirection(instrument.matrixWorld);
+    bandNormal.copy(palm).transformDirection(instrument.matrixWorld);
+    bandAcross.crossVectors(bandForward, bandNormal).normalize();
+    bandNormal.crossVectors(bandAcross, bandForward);
+    const palmLength = hand.getWorldPosition(bandWrist).distanceTo(knuckle.getWorldPosition(bandPole));
+    bandWrist.copy(contact).applyMatrix4(instrument.matrixWorld).addScaledVector(bandForward, -palmLength);
+    actor.worldToLocal(bandWrist);
+    const invScale = 1 / actor.scale.y;
+    applyCyclingLimbIK(actor, side, "Arm", "ForeArm", "Hand", sign, bandWrist,
+      bandPole.set(sign * 0.48 * invScale, 0.90 * invScale, 0.10 * invScale));
+    bandBasis.makeBasis(bandAcross, bandForward, bandNormal);
+    bandRotation.setFromRotationMatrix(bandBasis);
+    hand.parent.getWorldQuaternion(bandParentRotation);
+    hand.quaternion.copy(bandParentRotation.invert().multiply(bandRotation));
+    for (const finger of ["Index", "Middle", "Ring", "Pinky", "Thumb"]) {
+      for (const joint of [1, 2, 3]) {
+        const bone = mixamoBone(actor, `${side}Hand${finger}${joint}`);
+        if (!bone) continue;
+        const rest = (bone.userData.concertRestX ??= bone.rotation.x) as number;
+        bone.rotation.x = rest + curl * (finger === "Thumb" ? 0.45 : joint === 1 ? 0.75 : 1);
+      }
+    }
+  };
+  const seatConcertDrummer = (actor: THREE.Group) => {
+    const hips = mixamoBone(actor, "Hips");
+    if (!hips) return;
+    const hipWorld = new THREE.Vector3();
+    const seatWorld = drumKitGroup.localToWorld(throneSeat.position.clone().add(new THREE.Vector3(0, 0.145, 0)));
+    const hipLocal = concertGroup.worldToLocal(hips.getWorldPosition(hipWorld));
+    actor.position.add(concertGroup.worldToLocal(seatWorld).sub(hipLocal));
+    actor.updateMatrixWorld(true);
+    for (const side of ["Left", "Right"] as const) {
+      const sign = side === "Left" ? 1 : -1;
+      const ankle = new THREE.Vector3(side === "Right" ? -0.10 : 0.22, 0.095, -0.40);
+      const knee = ankle.clone().setY(0.57).setZ(-0.30);
+      actor.worldToLocal(drumKitGroup.localToWorld(knee));
+      actor.worldToLocal(drumKitGroup.localToWorld(ankle));
+      applyCyclingLimbIK(actor, side, "UpLeg", "Leg", "Foot", sign, ankle, knee);
+      const foot = mixamoBone(actor, `${side}Foot`);
+      const toe = mixamoBone(actor, `${side}ToeBase`);
+      if (foot && toe) {
+        const toeTarget = foot.getWorldPosition(new THREE.Vector3());
+        toeTarget.add(new THREE.Vector3(0, -0.055, 0.16).transformDirection(drumKitGroup.matrixWorld));
+        rotateBoneToward(actor, foot, toe, toeTarget);
+      }
+    }
+  };
+  const poseDrumGrip = (
+    actor: THREE.Group, side: "Left" | "Right", lift: number, stickAngle: number,
+  ) => {
+    const hand = mixamoBone(actor, `${side}Hand`);
+    const upper = mixamoBone(actor, `${side}Arm`);
+    const fore = mixamoBone(actor, `${side}ForeArm`);
+    const index = mixamoBone(actor, `${side}HandIndex2`);
+    const thumb = mixamoBone(actor, `${side}HandThumb3`);
+    if (!hand?.parent || !upper || !fore || !index || !thumb) return;
+    const sign = side === "Left" ? 1 : -1;
+    const pitch = -0.10 + (stickAngle - drumImpactAngle) * 0.64;
+    // The stick exits toward the thumb; the butt runs diagonally toward the heel of the palm.
+    drumGripDirection.set(0.48 * sign, Math.sin(pitch), Math.cos(pitch));
+    drumPalm.set(0.13 * sign, -1, 0);
+    drumKitGroup.updateWorldMatrix(true, false);
+    for (const finger of ["Index", "Middle", "Ring", "Pinky", "Thumb"]) {
+      for (const joint of [1, 2, 3]) {
+        const bone = mixamoBone(actor, `${side}Hand${finger}${joint}`);
+        if (!bone) continue;
+        const rest = (bone.userData.concertRestX ??= bone.rotation.x) as number;
+        const support = finger !== "Thumb" && finger !== "Index";
+        const curl = support ? 1.15 - lift * 0.18 : finger === "Thumb" ? 0.44 : 1.02;
+        bone.rotation.x = rest + curl * (joint === 1 ? 0.92 : joint === 2 ? 1 : 0.52);
+      }
+    }
+
+    let grip = drumGrips.get(hand);
+    if (!grip) {
+      index.getWorldPosition(drumGripWorld).lerp(thumb.getWorldPosition(drumThumbWorld), 0.35);
+      grip = {
+        fulcrum: hand.worldToLocal(drumGripWorld.clone()),
+        upperRest: upper.quaternion.clone(),
+        foreRest: fore.quaternion.clone(),
+      };
+      drumGrips.set(hand, grip);
+    }
+    bandForward.copy(drumGripDirection).transformDirection(drumKitGroup.matrixWorld);
+    bandNormal.copy(drumPalm).transformDirection(drumKitGroup.matrixWorld);
+    bandAcross.crossVectors(bandForward, bandNormal).normalize();
+    bandNormal.crossVectors(bandAcross, bandForward);
+    bandBasis.makeBasis(bandAcross, bandForward, bandNormal);
+    bandRotation.setFromRotationMatrix(bandBasis);
+
+    // Start from the same arm pose each frame so IK cannot accumulate twist.
+    upper.quaternion.copy(grip.upperRest);
+    fore.quaternion.copy(grip.foreRest);
+    drumGripOffset.copy(grip.fulcrum).multiply(hand.getWorldScale(drumThumbWorld)).applyMatrix4(bandBasis);
+    bandWrist.copy(bandContact).applyMatrix4(drumKitGroup.matrixWorld).sub(drumGripOffset);
+    actor.worldToLocal(bandWrist);
+    const invScale = 1 / actor.scale.y;
+    applyCyclingLimbIK(actor, side, "Arm", "ForeArm", "Hand", sign, bandWrist,
+      bandPole.set(sign * 0.25 * invScale, 0.63 * invScale, 0.055 * invScale));
+    hand.parent.getWorldQuaternion(bandParentRotation);
+    hand.quaternion.copy(bandParentRotation.invert().multiply(bandRotation));
+    hand.localToWorld(drumGripWorld.copy(grip.fulcrum));
+    drumKitGroup.worldToLocal(bandContact.copy(drumGripWorld));
+  };
+  const keysForward = new THREE.Vector3(0, -0.22, 1);
+  const downwardPalm = new THREE.Vector3(0, -1, 0);
+  const fretForward = new THREE.Vector3(-0.45, 1, 0.20);
+  const fretPalm = new THREE.Vector3(0, 0, -1);
+  const pluckForward = new THREE.Vector3(0.85, -0.50, -0.15);
   const CONCERT_ROLE_SPOTS: Record<ConcertBandRole, { x: number; y: number; z: number; yaw: number }> = {
     vocal_guitar: { x: 0, y: stageY, z: -2.15, yaw: 0 },
     drums: { x: 0, y: stageY - 0.14, z: -5.52, yaw: 0 },
     bass: { x: -2.35, y: stageY, z: -3.20, yaw: 0.30 },
-    keys: { x: 2.55, y: stageY, z: -3.98, yaw: -0.30 },
+    keys: { x: 2.67, y: stageY, z: -3.80, yaw: -0.32 },
   };
 
   // 8f. 🤿 Dapeng Coral Reef Scuba Diving (Articulated Sea Turtle + Branching Corals + Swaying Kelp + Caustics)
@@ -4068,9 +4215,9 @@ export function createAviationAndSportsSystem(
           accessory?: "shades" | "glasses" | "headphones";
         }> = [
           { role: "vocal_guitar", x: 0, y: stageY, z: -2.15, ry: 0, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x141414, skinTint: 0xfff0e4, heightScale: 1.00, widthScale: 0.98, accessory: "shades" },
-          { role: "drums", x: 0, y: stageY, z: -5.52, ry: 0, top: 0xb91c1c, bottom: 0x1e293b, hair: 0x0f0f12, skinTint: 0xf2d3ba, heightScale: 1.04, widthScale: 1.06, accessory: "headphones" },
+          { role: "drums", x: 0, y: stageY, z: -5.52, ry: 0, top: 0xb91c1c, bottom: 0x1e293b, hair: 0x0f0f12, skinTint: 0xf2d3ba, heightScale: 1.04, widthScale: 1.00, accessory: "headphones" },
           { role: "bass", x: -2.35, y: stageY, z: -3.20, ry: 0.30, top: 0x1e293b, bottom: 0x334155, hair: 0x2d1e15, skinTint: 0xffede0, heightScale: 1.01, widthScale: 1.00 },
-          { role: "keys", x: 2.55, y: stageY, z: -3.98, ry: -0.30, top: 0x0284c7, bottom: 0x1e293b, hair: 0x3d2417, skinTint: 0xf8e2ce, heightScale: 0.96, widthScale: 0.94, accessory: "glasses" },
+          { role: "keys", x: 2.67, y: stageY, z: -3.80, ry: -0.32, top: 0x0284c7, bottom: 0x1e293b, hair: 0x3d2417, skinTint: 0xf8e2ce, heightScale: 0.96, widthScale: 0.94, accessory: "glasses" },
         ];
         for (const bd of bandDefs) {
           const mate = cloneSkinned(gltf.scene) as THREE.Group;
@@ -4079,23 +4226,16 @@ export function createAviationAndSportsSystem(
           mate.position.set(bd.x, groundY, bd.z);
           mate.rotation.y = bd.ry;
           styleNpc(mate, bd);
-          // Attach real 3D wooden drumsticks to Drummer's hands!
+          let instrument: THREE.Group | undefined;
+          let sticks: THREE.Mesh[] | undefined;
           if (bd.role === "drums") {
-            const stickMat = new THREE.MeshStandardMaterial({ color: 0xe6c896, roughness: 0.55 });
-            for (const handName of ["LeftHand", "RightHand"] as const) {
-              const hBone = mixamoBone(mate, handName);
-              if (hBone) {
-                const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.007, 0.36, 8), stickMat);
-                const invS = 1 / Math.max(0.001, sc * bd.heightScale);
-                stick.scale.setScalar(invS);
-                stick.position.set(0, 0.16 * invS, 0.04 * invS);
-                stick.rotation.x = Math.PI * 0.42;
-                hBone.add(stick);
-              }
-            }
+            const material = new THREE.MeshStandardMaterial({ color: 0xe6c896, roughness: 0.55 });
+            const geometry = new THREE.CylinderGeometry(0.005, 0.007, drumStickLength, 12);
+            sticks = [new THREE.Mesh(geometry, material), new THREE.Mesh(geometry, material)];
+            drumKitGroup.add(...sticks);
           }
           if (bd.role === "bass" || bd.role === "vocal_guitar") {
-            const bassG = new THREE.Group();
+            const bassG = instrument = new THREE.Group();
             const bBody = new THREE.Mesh(
               new THREE.CylinderGeometry(0.17, 0.18, 0.045, 18),
               new THREE.MeshPhysicalMaterial({ color: bd.role === "bass" ? 0x0f172a : 0xd97706, roughness: 0.18, clearcoat: 0.9 }),
@@ -4107,15 +4247,17 @@ export function createAviationAndSportsSystem(
               new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.45 }),
             );
             bNeck.rotation.z = -0.95;
-            bNeck.position.set(0.36, 0.22, 0.01);
+            const neckHalfLength = bd.role === "bass" ? 0.36 : 0.29;
+            bNeck.position.set(0.12 + Math.sin(0.95) * neckHalfLength, 0.08 + Math.cos(0.95) * neckHalfLength, 0.01);
             bassG.add(bBody, bNeck);
             const invSc = 1 / Math.max(0.001, sc * bd.heightScale);
             bassG.scale.setScalar(invSc);
-            bassG.position.set(-0.08 * invSc, 1.02 * invSc, 0.24 * invSc);
+            bassG.position.set(-0.08 * invSc, 1.02 * invSc, 0.29 * invSc);
             mate.add(bassG);
           }
           concertGroup.add(mate);
-          concertBandmates.push({ role: bd.role, group: mate, baseY: mate.position.y });
+          if (bd.role === "drums") seatConcertDrummer(mate);
+          concertBandmates.push({ role: bd.role, group: mate, instrument, sticks });
         }
       }).catch(() => {});
 
@@ -6461,6 +6603,7 @@ export function createAviationAndSportsSystem(
       } else if (mode === "beach_concert") {
         const ccState = concertPlayer.getState();
         const grooveSpd = ccState.playing ? 6.4 : 2.6;
+        const drumBeat = ccState.elapsedSec * (CONCERT_SONG_LIST.find((song) => song.id === ccState.currentSongId)?.bpm ?? 108) / 60;
         for (let i = 0; i < eqBars.length; i++) {
           const h = (ccState.playing ? 1.1 : 0.65) + Math.abs(Math.sin(elapsed * (grooveSpd + i * 1.1) + i)) * (ccState.playing ? 2.6 : 1.4);
           eqBars[i]!.scale.set(1, h, 1);
@@ -6473,56 +6616,48 @@ export function createAviationAndSportsSystem(
         drumKitGroup.visible = ccState.bandMix.drums;
         bassRigGroup.visible = ccState.bandMix.bass;
         keysRigGroup.visible = ccState.bandMix.keys;
-        for (let c = 0; c < concertCymbals.length; c++) {
-          const wobble = ccState.playing && ccState.bandMix.drums ? Math.sin(elapsed * 22 + c * 1.9) * 0.065 : 0;
-          concertCymbals[c]!.rotation.x = wobble;
-        }
-        const _bmTarget = new THREE.Vector3();
-        const _bmPole = new THREE.Vector3();
         for (const bm of concertBandmates) {
           const trackOn = bm.role === "vocal_guitar" ? true : ccState.bandMix[bm.role];
           // Vacate whichever band slot the player is currently playing (NPC auto-fills all other 3 slots!)
           bm.group.visible = trackOn && bm.role !== ccState.playerRole;
-          if (bm.group.visible) {
-            const beat = elapsed * grooveSpd;
-            const bob = ccState.playing ? Math.abs(Math.sin(beat + (bm.role === "bass" ? 1 : 0))) * 0.035 : 0;
-            bm.group.position.y = bm.baseY + bob;
-            bm.group.updateMatrixWorld(true);
-            // Real per-instrument 2-bone IK so NO bandmate ever T-poses or waves arms randomly!
-            const invS = 1 / Math.max(0.001, bm.group.scale.y);
-            const headB = mixamoBone(bm.group, "Head");
-            if (headB) headB.rotation.x = ccState.playing ? Math.sin(beat * 2) * 0.12 : 0.04;
-            if (bm.role === "drums") {
-              // Drummer: alternating left/right drumstick strikes over snare & toms (Soldier.glb faces -Z in local!)
-              const zSign = bm.group.rotation.y > 1.5 ? -1 : 1;
-              const hitL = ccState.playing ? Math.abs(Math.sin(beat * 2)) * 0.18 : 0.04;
-              const hitR = ccState.playing ? Math.abs(Math.cos(beat * 2)) * 0.20 : 0.04;
-              applyCyclingLimbIK(bm.group, "Left", "Arm", "ForeArm", "Hand", 1,
-                _bmTarget.set(0.16 * invS, (0.98 + hitL) * invS, zSign * 0.42 * invS),
-                _bmPole.set(0.42 * invS, 1.05 * invS, zSign * 0.08 * invS));
-              applyCyclingLimbIK(bm.group, "Right", "Arm", "ForeArm", "Hand", -1,
-                _bmTarget.set(-0.18 * invS, (0.98 + hitR) * invS, zSign * 0.42 * invS),
-                _bmPole.set(-0.42 * invS, 1.05 * invS, zSign * 0.08 * invS));
+          for (const stick of bm.sticks ?? []) stick.visible = bm.group.visible;
+          if (!bm.group.visible) continue;
+          const beat = elapsed * grooveSpd;
+          const head = mixamoBone(bm.group, "Head");
+          if (head) {
+            const nod = bm.sticks ? Math.sin(drumBeat * Math.PI * 2) * 0.018 : Math.sin(beat * 2) * 0.09;
+            head.rotation.x = THREE.MathUtils.damp(head.rotation.x, 0.04 + (ccState.playing ? nod : 0), 10, dt);
+          }
+          for (const side of ["Left", "Right"] as const) {
+            const left = side === "Left";
+            const phase = beat * 2 + (left ? 0 : Math.PI);
+            if (bm.sticks) {
+              const lift = concertPlayer.drumStrokeLift(left ? "hat" : "snare");
+              const angle = drumImpactAngle + lift * (left ? 0.59 : 1.32);
+              bandContact.copy(left ? hiHatStrike : snareHead.position);
+              if (!left) {
+                bandContact.x += 0.08;
+                bandContact.z += 0.05;
+              }
+              bandContact.y += 0.006 + lift * (left ? 0.018 : 0.058);
+              bandContact.z -= lift * (left ? 0.005 : 0.023);
+              bandContact.addScaledVector(drumStickImpact, -drumStickTipReach);
+              bandStickAxis.set(0, Math.sin(angle), Math.cos(angle));
+              poseDrumGrip(bm.group, side, lift, angle);
+              const stick = bm.sticks[left ? 0 : 1]!;
+              stick.position.copy(bandContact).addScaledVector(bandStickAxis, drumStickTipReach - drumStickLength / 2);
+              stick.quaternion.setFromUnitVectors(stickUp, bandStickAxis);
             } else if (bm.role === "keys") {
-              // Keyboardist: both hands resting & playing chords across the 88-key digital keyboard!
-              const sway = ccState.playing ? Math.sin(beat) * 0.08 : 0;
-              const pressL = ccState.playing ? Math.sin(beat * 2) * 0.035 : 0;
-              const pressR = ccState.playing ? Math.cos(beat * 2) * 0.035 : 0;
-              applyCyclingLimbIK(bm.group, "Left", "Arm", "ForeArm", "Hand", 1,
-                _bmTarget.set((0.20 + sway) * invS, (0.98 + pressL) * invS, 0.42 * invS),
-                _bmPole.set(0.36 * invS, 1.00 * invS, 0.05 * invS));
-              applyCyclingLimbIK(bm.group, "Right", "Arm", "ForeArm", "Hand", -1,
-                _bmTarget.set((-0.20 + sway) * invS, (0.98 + pressR) * invS, 0.42 * invS),
-                _bmPole.set(-0.36 * invS, 1.00 * invS, 0.05 * invS));
-            } else {
-              // Bassist & NPC Vocal/Guitarist: left hand fretting neck, right hand strumming/plucking strings!
-              const pluck = ccState.playing ? Math.sin(beat * 2.5) * 0.065 : 0;
-              applyCyclingLimbIK(bm.group, "Left", "Arm", "ForeArm", "Hand", 1,
-                _bmTarget.set(0.26 * invS, 1.12 * invS, 0.34 * invS),
-                _bmPole.set(0.38 * invS, 0.92 * invS, 0.14 * invS));
-              applyCyclingLimbIK(bm.group, "Right", "Arm", "ForeArm", "Hand", -1,
-                _bmTarget.set(-0.08 * invS, (0.98 + pluck) * invS, 0.32 * invS),
-                _bmPole.set(-0.44 * invS, 1.12 * invS, 0.18 * invS));
+              const lift = ccState.playing ? (1 + Math.cos(phase)) * 0.013 : 0.014;
+              const shift = ccState.playing ? Math.sin(beat) * 0.045 : 0;
+              poseBandHand(bm.group, side, whiteKeys, bandContact.set((left ? 0.22 : -0.22) + shift, 0.052 + lift, 0.032),
+                keysForward, downwardPalm, 0.22);
+            } else if (bm.instrument) {
+              const slide = ccState.playing ? Math.sin(beat * 0.65) * 0.065 : 0;
+              const pluck = ccState.playing ? Math.sin(phase) * 0.025 : 0;
+              bandContact.set(left ? 0.35 + slide : -0.015, left ? 0.24 + slide * 0.72 : 0.02 + pluck, left ? 0.041 : 0.063);
+              poseBandHand(bm.group, side, bm.instrument, bandContact,
+                left ? fretForward : pluckForward, fretPalm, left ? 0.57 : 0.49);
             }
           }
         }

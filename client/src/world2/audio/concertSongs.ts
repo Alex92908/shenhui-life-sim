@@ -212,6 +212,12 @@ function midiToHz(midi: number): number {
   return 440 * 2 ** ((midi - 69) / 12);
 }
 
+// One bit per eighth-note subdivision of a four-beat bar.
+function drumHandPattern(sparse: boolean, kind: "snare" | "hat"): number {
+  if (kind === "snare") return sparse ? 0b00010000 : 0b01000100;
+  return sparse ? 0b01010101 : 0b11111111;
+}
+
 export function createConcertSongPlayer(options: {
   getAudioCtx: () => AudioContext | null;
   onStrum?: (intensity: number) => void;
@@ -568,24 +574,12 @@ export function createConcertSongPlayer(options: {
 
     // 4. Genre-specific Acoustic Drum Kit (center)
     if (bandMix.drums) {
-      if (style === "funk") {
-        if (eighth % 2 === 0) playDrum(ctx, b.drums, "kick", now);
-        if (eighth === 2 || eighth === 6) playDrum(ctx, b.drums, "snare", now);
-        playDrum(ctx, b.drums, "hat", now);
-      } else if (style === "ballad" || style === "minor_folk") {
-        if (eighth === 0) playDrum(ctx, b.drums, "kick", now);
-        if (eighth === 4) playDrum(ctx, b.drums, "snare", now);
-        if (eighth % 2 === 0) playDrum(ctx, b.drums, "hat", now);
-      } else {
-        if (eighth === 0) {
-          playDrum(ctx, b.drums, "kick", now);
-          if (barIdx % 4 === 0) playDrum(ctx, b.drums, "crash", now);
-        } else if (eighth === 2 || eighth === 6) {
-          playDrum(ctx, b.drums, "snare", now);
-        } else if (eighth === 5) {
-          playDrum(ctx, b.drums, "kick", now);
-        }
-        playDrum(ctx, b.drums, "hat", now);
+      const sparse = style === "ballad" || style === "minor_folk";
+      const kick = style === "funk" ? eighth % 2 === 0 : eighth === 0 || (!sparse && eighth === 5);
+      if (kick) playDrum(ctx, b.drums, "kick", now);
+      if (style !== "funk" && !sparse && eighth === 0 && barIdx % 4 === 0) playDrum(ctx, b.drums, "crash", now);
+      for (const kind of ["snare", "hat"] as const) {
+        if (drumHandPattern(sparse, kind) & (1 << eighth)) playDrum(ctx, b.drums, kind, now);
       }
     }
 
@@ -770,6 +764,25 @@ export function createConcertSongPlayer(options: {
       else if (role === "keys") bandMix.keys = true;
       syncBusGains();
       return playerRole;
+    },
+    drumStrokeLift(kind: "snare" | "hat"): number {
+      if (!playing || !bandMix.drums) return 0.45;
+      // Recorded songs have no isolated drum track. Follow the tempo grid of
+      // the recording, using the same hand pattern as the synthesized score.
+      const eighthSec = 30 / (activeCustomId ? 108 : currentScore.bpm);
+      const step = playingRealAudio ? elapsedSec / eighthSec : Math.max(0, stepIndex - 1) + stepAccum / eighthSec;
+      const pattern = drumHandPattern(!activeCustomId && (currentScore.style === "ballad" || currentScore.style === "minor_folk"), kind);
+      const current = Math.floor(step);
+      let lift = 1;
+      for (let offset = 0; offset <= 1; offset++) {
+        const tick = current + offset;
+        if (!(pattern & (1 << (tick % 8)))) continue;
+        const seconds = (step - tick) * eighthSec;
+        const duration = seconds < 0 ? (kind === "snare" ? 0.135 : 0.075) : (kind === "snare" ? 0.09 : 0.085);
+        const travel = Math.min(1, Math.abs(seconds) / duration);
+        lift = Math.min(lift, travel * (2 - travel));
+      }
+      return lift;
     },
     getState(): ConcertPlayerState {
       if (activeCustomId) {
