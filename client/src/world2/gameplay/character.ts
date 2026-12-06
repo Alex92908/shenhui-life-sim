@@ -174,7 +174,7 @@ export interface CharacterActor {
   /** Real procedural swimming stroke skeleton animation (overrides running clip in water). */
   setSwimPose?(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke"): void;
   updateTrekkingPole?(groundHeightAt: (x: number, z: number) => number, moving: boolean): void;
-  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
+  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
   /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
   setSlopeGrade?(slopeDeg: number): void;
   /** Align the character's pelvis/hips flush onto a bench/chair seat surface (world Y in metres). */
@@ -271,12 +271,19 @@ export function mixamoBone(root: THREE.Object3D, name: string): THREE.Object3D |
   const cached = cache.get(suffix);
   if (cached !== undefined) return cached ?? undefined;
   // GLTFLoader strips the namespace colon from the exported Mixamo names;
-  // Ara 3D Gen / Athletic Man uses bare Mixamo bone names ("Hips", "Head", "RightHand").
-  const found =
+  // Ara 3D Gen / Athletic Man uses bare Mixamo bone names ("Hips", "Head", "RightHand");
+  // Sketchfab Mixamo exports append a numeric joint suffix (e.g. "mixamorigLeftArm_09").
+  let found: THREE.Object3D | null =
     root.getObjectByName(suffix) ??
     root.getObjectByName(`mixamorig${suffix}`) ??
     root.getObjectByName(`mixamorig:${suffix}`) ??
     null;
+  if (!found) {
+    const re = new RegExp(`^(?:mixamorig:?)?${suffix}(?:_\\d+)?$`);
+    root.traverse((obj) => {
+      if (!found && obj.name && re.test(obj.name)) found = obj;
+    });
+  }
   cache.set(suffix, found);
   return found ?? undefined;
 }
@@ -972,7 +979,7 @@ function createGlbActor(
   const propWorldQ = new THREE.Quaternion();
   const propParentQ = new THREE.Quaternion();
   let swimPoseMode: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
-  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
+  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
   let sportsActionT = 0;
   const _spTarget = new THREE.Vector3();
   const _spPole = new THREE.Vector3();
@@ -984,7 +991,7 @@ function createGlbActor(
   let sportsBackQuiver: THREE.Object3D | null = null;
   let cachedReelCrank: THREE.Object3D | null = null;
   let cachedReelKnob: THREE.Object3D | null = null;
-  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" = "none";
+  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" = "none";
   let swimPhase = 0;
   let swimGogglesGroup: THREE.Group | null = null;
   const savedSwimColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
@@ -1160,13 +1167,13 @@ function createGlbActor(
       pole.quaternion.setFromUnitVectors(trekkingDown, trekkingTip.divideScalar(length));
       pole.scale.y = length / 1.14;
     },
-    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
-      if (sportsPoseMode === "guitar_play" && pose !== "guitar_play") {
+    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
+      if ((sportsPoseMode === "guitar_play" || sportsPoseMode === "bass_play") && pose !== "guitar_play" && pose !== "bass_play") {
         for (const { bone, restX } of guitarDigits) bone.rotation.x = restX;
       }
       sportsPoseMode = pose;
       sportsActionT = actionT;
-      const wantProp: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "trek_pole" | "skewer" =
+      const wantProp: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" =
         pose === "pp_ready" || pose === "pp_swing"
           ? "paddle"
           : pose === "badm_ready" || pose === "badm_smash"
@@ -1177,21 +1184,25 @@ function createGlbActor(
                 ? "bow"
                 : pose === "guitar_play"
                   ? "guitar"
-                  : pose === "hiking_pole"
-                    ? "trek_pole"
-                    : pose === "camp_roast" || pose === "camp_eat"
-                      ? "skewer"
-                      : pose === "camp_eat_steak"
-                        ? "food_steak"
-                        : pose === "camp_eat_oyster"
-                          ? "food_oyster"
-                          : pose === "camp_eat_wing"
-                            ? "food_wing"
-                            : pose === "camp_eat_corn"
-                              ? "food_corn"
-                              : pose === "camp_drink_beer"
-                                ? "food_beer"
-                                : "none";
+                  : pose === "bass_play"
+                    ? "bass"
+                    : pose === "drums_play"
+                      ? "drumsticks"
+                    : pose === "hiking_pole"
+                      ? "trek_pole"
+                      : pose === "camp_roast" || pose === "camp_eat"
+                        ? "skewer"
+                        : pose === "camp_eat_steak"
+                          ? "food_steak"
+                          : pose === "camp_eat_oyster"
+                            ? "food_oyster"
+                            : pose === "camp_eat_wing"
+                              ? "food_wing"
+                              : pose === "camp_eat_corn"
+                                ? "food_corn"
+                                : pose === "camp_drink_beer"
+                                  ? "food_beer"
+                                  : "none";
       if (wantProp !== sportsHandPropKind) {
         if (sportsHandProp) {
           sportsHandProp.removeFromParent();
@@ -1203,7 +1214,7 @@ function createGlbActor(
         }
         sportsHandPropKind = wantProp;
         if (wantProp !== "none") {
-          const handBone = wantProp === "guitar" ? group : mixamoBone(group, wantProp === "bow" ? "LeftHand" : "RightHand");
+          const handBone = wantProp === "guitar" || wantProp === "bass" ? group : mixamoBone(group, wantProp === "bow" ? "LeftHand" : "RightHand");
           if (handBone) {
             handBone.updateWorldMatrix(true, false);
             const ws = new THREE.Vector3();
@@ -1388,6 +1399,88 @@ function createGlbActor(
               strings.setAttribute("position", new THREE.Float32BufferAttribute(paths, 3));
               prop.add(bodyLower, bodyUpper, hole, neck, headstock,
                 new THREE.LineSegments(strings, new THREE.LineBasicMaterial({ color: 0xa59a83 })));
+            } else if (wantProp === "bass") {
+              // Sleek gloss-black / crimson 4-string Electric Bass with white pickguard, dual chrome pickups & longer bass neck!
+              const bassBodyMat = new THREE.MeshPhysicalMaterial({ color: 0x111827, roughness: 0.14, metalness: 0.25, clearcoat: 1.0 });
+              const pickGuardMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28 });
+              const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
+              const bodyMain = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.185, 0.046, 22), bassBodyMat);
+              bodyMain.rotation.x = Math.PI / 2;
+              bodyMain.scale.set(0.95, 1.0, 1.12);
+              bodyMain.position.set(-0.08, -0.05, 0.0);
+              const upperHorn = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.13, 6, 10), bassBodyMat);
+              upperHorn.rotation.z = -0.65;
+              upperHorn.position.set(0.06, 0.10, 0.0);
+              const lowerHorn = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.09, 6, 10), bassBodyMat);
+              lowerHorn.rotation.z = -1.35;
+              lowerHorn.position.set(0.11, -0.06, 0.0);
+              const pickguard = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.008, 18), pickGuardMat);
+              pickguard.rotation.x = Math.PI / 2;
+              pickguard.scale.set(1.05, 1.0, 0.82);
+              pickguard.position.set(0.01, -0.02, 0.024);
+              const pickup1 = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.095, 0.014), chromeMat);
+              pickup1.rotation.z = -0.92;
+              pickup1.position.set(-0.02, -0.01, 0.030);
+              const pickup2 = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.095, 0.014), chromeMat);
+              pickup2.rotation.z = -0.92;
+              pickup2.position.set(-0.10, -0.06, 0.030);
+              const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.088, 0.016), chromeMat);
+              bridge.rotation.z = -0.92;
+              bridge.position.set(-0.17, -0.10, 0.030);
+              for (let k = 0; k < 3; k++) {
+                const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.012, 0.016, 10), chromeMat);
+                knob.rotation.x = Math.PI / 2;
+                knob.position.set(-0.07 + k * 0.036, -0.14 + k * 0.012, 0.030);
+                prop.add(knob);
+              }
+              const neck = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.72, 0.022), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.42 }));
+              neck.rotation.z = -0.92;
+              neck.position.set(0.38, 0.22, 0.008);
+              const headstock = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.15, 0.022), bassBodyMat);
+              headstock.rotation.z = -0.92;
+              headstock.position.set(0.68, 0.40, 0.008);
+              // 4 thick steel electric bass strings
+              const strings = new THREE.BufferGeometry();
+              const paths: number[] = [];
+              for (let i = 0; i < 4; i++) {
+                const spread = (i - 1.5) * 0.0085;
+                paths.push(-0.17 - spread * 0.56, -0.10 + spread * 0.83, 0.039,
+                  0.66 - spread * 0.56, 0.39 + spread * 0.83, 0.039);
+              }
+              strings.setAttribute("position", new THREE.Float32BufferAttribute(paths, 3));
+              prop.add(bodyMain, upperHorn, lowerHorn, pickguard, pickup1, pickup2, bridge, neck, headstock,
+                new THREE.LineSegments(strings, new THREE.LineBasicMaterial({ color: 0xd1d5db })));
+            } else if (wantProp === "drumsticks") {
+              // Wooden hickory drumsticks in BOTH RightHand and LeftHand, extending forward along +Y finger axis!
+              const stickMat = new THREE.MeshStandardMaterial({ color: 0xe6c896, roughness: 0.48 });
+              const tipMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.35 });
+              const makeStick = () => {
+                const sg = new THREE.Group();
+                const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.007, 0.38, 10), stickMat);
+                shaft.position.y = 0.15;
+                const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0065, 8, 8), tipMat);
+                tip.position.y = 0.345;
+                sg.add(shaft, tip);
+                sg.position.set(0, 0.02, 0.02);
+                sg.rotation.x = 0.12;
+                return sg;
+              };
+              prop.add(makeStick());
+              const lHand = mixamoBone(group, "LeftHand");
+              if (lHand) {
+                lHand.updateWorldMatrix(true, false);
+                const lWorldSc = new THREE.Vector3();
+                lHand.getWorldScale(lWorldSc);
+                const leftStickWrap = new THREE.Group();
+                leftStickWrap.scale.set(
+                  1 / Math.max(0.001, lWorldSc.x),
+                  1 / Math.max(0.001, lWorldSc.y),
+                  1 / Math.max(0.001, lWorldSc.z),
+                );
+                leftStickWrap.add(makeStick());
+                lHand.add(leftStickWrap);
+                sportsBackQuiver = leftStickWrap;
+              }
             } else if (wantProp === "trek_pole") {
               const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.015, 0.15, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 }));
               const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 1.12, 10), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.28 }));
@@ -2653,8 +2746,8 @@ function createGlbActor(
               }
             }
           }
-        } else if (sportsPoseMode === "guitar_play") {
-          // Smooth live acoustic guitar IK: chest-strapped guitar on Spine2, left hand fretting neck, right hand strumming!
+        } else if (sportsPoseMode === "guitar_play" || sportsPoseMode === "bass_play") {
+          // Smooth live acoustic guitar / electric bass IK: left hand fretting neck, right hand strumming/plucking!
           let gScaleY = 1.0;
           if (rArm) {
             group.updateMatrixWorld(true);
@@ -2736,6 +2829,119 @@ function createGlbActor(
               const bend = thumb ? 0.26 : pinch ? (joint === 1 ? 0.48 : 0.73) :
                 side === "Left" ? (joint === 1 ? 0.44 + (digit === "Pinky" ? 0.10 : 0) : 0.74) : (joint === 1 ? 0.65 : 0.82);
               bone.rotation.x = restX + bend;
+            }
+          }
+        } else if (sportsPoseMode === "keys_play") {
+          // Expressive 88-key digital keyboard playing IK: elbows bent naturally (~95°),
+          // palms oriented FLAT DOWNWARD over the white keys, and curved piano-playing fingers!
+          let kScaleY = 1.0;
+          if (rArm) {
+            group.updateMatrixWorld(true);
+            kScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
+          }
+          const groove = Math.sin(sportsPhase * 1.1);
+          const pressPulse = t > 0 ? Math.sin(t * Math.PI) * 0.045 : 0;
+          if (spineBone) {
+            spineBone.rotation.x += 0.08 + pressPulse * 0.5;
+            spineBone.rotation.z += groove * 0.04;
+          }
+          if (neckBone) neckBone.rotation.x += 0.16 + Math.abs(groove) * 0.04;
+          const glideL = Math.sin(sportsPhase * 0.9) * 0.075;
+          const glideR = Math.cos(sportsPhase * 1.15) * 0.085;
+          const tapL = Math.abs(Math.sin(sportsPhase * 3.1)) * 0.025 - pressPulse * 0.55;
+          const tapR = Math.abs(Math.cos(sportsPhase * 3.4)) * 0.028 - pressPulse * 0.70;
+          applyCyclingLimbIK(
+            group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.22 + glideL, (0.97 + tapL) * kScaleY, 0.36),
+            _spPole.set(0.34, 0.88 * kScaleY, 0.02),
+          );
+          applyCyclingLimbIK(
+            group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.22 + glideR, (0.97 + tapR) * kScaleY, 0.36),
+            _spPole.set(-0.34, 0.88 * kScaleY, 0.02),
+          );
+          // Orient both hands so palms face FLAT DOWN (-Y) and fingers point FORWARD (+Z) over the keys!
+          group.updateMatrixWorld(true);
+          for (const side of ["Left", "Right"] as const) {
+            const left = side === "Left";
+            const hand = mixamoBone(group, `${side}Hand`);
+            const knuckle = mixamoBone(group, `${side}HandMiddle1`);
+            const index = mixamoBone(group, `${side}HandIndex1`);
+            const pinky = mixamoBone(group, `${side}HandPinky1`);
+            if (hand?.parent && knuckle && index && pinky) {
+              hand.updateWorldMatrix(true, true);
+              index.getWorldPosition(guitarAcross).sub(pinky.getWorldPosition(guitarFingerTarget));
+              knuckle.getWorldPosition(guitarUp).sub(hand.getWorldPosition(guitarFingerTarget));
+              if (guitarAcross.lengthSq() > 1e-6 && guitarUp.lengthSq() > 1e-6) {
+                guitarBasisRotation(guitarAcross, guitarUp, guitarFrom).invert();
+                // Target hand frame in actor local space -> world space:
+                // Left index is toward -X (center), Right index is toward +X (center) when palms face DOWN (-Y) and fingers point +Z!
+                guitarAcross.set(left ? -1 : 1, 0, 0).transformDirection(group.matrixWorld);
+                guitarUp.set(0, -0.16, 0.987).transformDirection(group.matrixWorld);
+                guitarBasisRotation(guitarAcross, guitarUp, guitarTo);
+                hand.getWorldQuaternion(propWorldQ);
+                hand.parent.getWorldQuaternion(propParentQ).invert();
+                hand.quaternion.copy(propParentQ.multiply(guitarTo).multiply(guitarFrom).multiply(propWorldQ));
+              }
+            }
+            // Curved piano-playing finger arch + subtle alternating keystroke ripple
+            const fingers = ["Index", "Middle", "Ring", "Pinky"] as const;
+            for (let fi = 0; fi < fingers.length; fi++) {
+              const ripple = Math.max(0, Math.sin(sportsPhase * 5.2 + fi * 1.4 + (left ? 0 : 2.1))) * 0.28;
+              for (const j of [1, 2, 3]) {
+                const fb = mixamoBone(group, `${side}Hand${fingers[fi]}${j}`);
+                if (fb) fb.rotation.x += (j === 1 ? 0.34 : j === 2 ? 0.52 : 0.32) + ripple * (j === 1 ? 1 : 0.4);
+              }
+            }
+          }
+        } else if (sportsPoseMode === "drums_play") {
+          // Seated live drummer 2-bone IK: forward-bent knees & feet on pedals (via applyCyclingLimbIK, never raw Euler!),
+          // elbows relaxed at sides, hands gripping drumsticks & striking snare/hi-hat!
+          let dScaleY = 1.0;
+          if (rArm) {
+            group.updateMatrixWorld(true);
+            dScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
+          }
+          const hitPulse = t > 0 ? Math.sin(t * Math.PI * 2) * 0.12 : 0;
+          const liftL = Math.max(0, Math.sin(sportsPhase * 4.2)) * 0.09 + Math.max(0, hitPulse);
+          const liftR = Math.max(0, Math.sin(sportsPhase * 4.2 + Math.PI)) * 0.12 + Math.max(0, -hitPulse);
+          if (spineBone) {
+            spineBone.rotation.x += 0.08 + (liftL + liftR) * 0.10;
+            spineBone.rotation.z += Math.sin(sportsPhase * 2.1) * 0.03;
+          }
+          if (neckBone) neckBone.rotation.x += 0.08 + Math.abs(Math.sin(sportsPhase * 2.1)) * 0.06;
+          // True 2-bone seated leg IK (knees pointing forward +Z, feet resting on stage/pedals at y = 0.40 above lowered root)
+          const kickBounce = Math.max(0, Math.sin(sportsPhase * 4.2)) * 0.04;
+          applyCyclingLimbIK(
+            group, "Left", "UpLeg", "Leg", "Foot", 1,
+            _spTarget.set(0.20, 0.42 * dScaleY, 0.40),
+            _spPole.set(0.24, 0.88 * dScaleY, 0.56),
+          );
+          applyCyclingLimbIK(
+            group, "Right", "UpLeg", "Leg", "Foot", -1,
+            _spTarget.set(-0.18, (0.42 + kickBounce) * dScaleY, 0.42),
+            _spPole.set(-0.22, 0.88 * dScaleY, 0.56),
+          );
+          // Alternating hi-hat (left) & snare/tom (right) strikes with relaxed downward elbow poles
+          applyCyclingLimbIK(
+            group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.20, (1.02 + liftL) * dScaleY, 0.36),
+            _spPole.set(0.34, 0.94 * dScaleY, 0.02),
+          );
+          applyCyclingLimbIK(
+            group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.16, (1.00 + liftR) * dScaleY, 0.38),
+            _spPole.set(-0.34, 0.94 * dScaleY, 0.02),
+          );
+          // Curl fingers tightly around drumstick shafts + slight wrist flick on hit
+          for (const side of ["Left", "Right"] as const) {
+            const hBone = mixamoBone(group, `${side}Hand`);
+            if (hBone) hBone.rotation.x += (side === "Left" ? -liftL : -liftR) * 1.6;
+            for (const finger of ["Index", "Middle", "Ring", "Pinky"]) {
+              for (const j of [1, 2, 3]) {
+                const fb = mixamoBone(group, `${side}Hand${finger}${j}`);
+                if (fb) fb.rotation.x += 0.72;
+              }
             }
           }
         } else if (sportsPoseMode === "hiking_pole") {

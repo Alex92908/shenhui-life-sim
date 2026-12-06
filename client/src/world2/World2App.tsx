@@ -7149,7 +7149,7 @@ export function World2App() {
             let avSeatSocket: THREE.Object3D | null = null;
             let avMountYaw: number | null = null;
             let avScubaMotion: ReturnType<AviationAndSportsSystem["update"]>["scubaMotion"];
-            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
+            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
             let avSportsActionT = 0;
             if (avSnapNow.mode !== "none") {
               const keys = avKeysRef.current;
@@ -10442,7 +10442,7 @@ export function World2App() {
                       <div
                         style={{
                           position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 65,
-                          width: 340, padding: 10, borderRadius: 12,
+                          width: "min(460px, 92vw)", boxSizing: "border-box", padding: 10, borderRadius: 12,
                           background: "rgba(15,23,42,0.96)", border: "1px solid rgba(244,114,182,0.5)",
                           boxShadow: "0 12px 32px rgba(0,0,0,0.55)",
                           display: "flex", flexDirection: "column", gap: 8,
@@ -10517,13 +10517,14 @@ export function World2App() {
                             );
                           })}
                         </div>
-                        <div role="group" aria-label="篝火歌单" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+                        <div role="group" aria-label="篝火歌单" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 5 }}>
                           {[...(cc?.customSongs ?? []), ...CONCERT_SONG_LIST].map((song) => {
                             const selected = song.id === activeId;
                             return (
                               <button
                                 type="button"
                                 key={song.id}
+                                title={`${song.tag} ${song.title}`}
                                 onClick={(e) => {
                                   e.currentTarget.blur();
                                   const res = gameRef.current?.aviationAndSports?.playConcertSong?.(song.id);
@@ -10533,6 +10534,7 @@ export function World2App() {
                                   setConcertMenuOpen(false);
                                 }}
                                 style={{
+                                  minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                                   padding: "4px 7px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: selected ? 800 : 600,
                                   border: selected ? "1px solid #facc15" : "1px solid rgba(148,163,184,0.35)",
                                   background: selected ? "rgba(236,72,153,0.35)" : "rgba(30,41,59,0.75)",
@@ -10621,36 +10623,6 @@ export function World2App() {
                       </div>
                     )}
                   </div>
-                  {cc?.playing && cc.lyric && (
-                    <div
-                      style={{
-                        position: "fixed",
-                        left: "50%",
-                        bottom: 72,
-                        transform: "translateX(-50%)",
-                        zIndex: 45,
-                        pointerEvents: "none",
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        gap: 4,
-                        maxWidth: "min(680px, 86vw)",
-                        padding: "7px 18px 8px",
-                        borderRadius: 14,
-                        background: "rgba(9, 13, 24, 0.72)",
-                        border: "1px solid rgba(250, 204, 21, 0.38)",
-                        backdropFilter: "blur(8px)",
-                        boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
-                      }}
-                    >
-                      <div style={{ fontSize: 15, fontWeight: 800, color: "#fef08a", textShadow: "0 1px 6px rgba(0,0,0,0.85)", textAlign: "center" }}>
-                        {cc.lyric}
-                      </div>
-                      <div style={{ width: "min(360px, 70vw)", height: 3, borderRadius: 99, background: "rgba(255,255,255,0.18)", overflow: "hidden" }}>
-                        <div style={{ width: `${Math.round((cc.progress ?? 0) * 100)}%`, height: "100%", background: "linear-gradient(90deg, #ec4899, #facc15)" }} />
-                      </div>
-                    </div>
-                  )}
                 </>
               );
             })()}

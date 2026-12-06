@@ -419,7 +419,7 @@ export interface AviationSportUpdateResult {
   overridePlayerPos?: { x: number; y: number; z: number; yaw: number };
   scubaMotion?: { effort: number; pitch: number; roll: number; grounded: boolean; floorY: number };
   droneCamPos?: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number };
-  sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer";
+  sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer";
   /** Normalized 0..1 progress of the current active sports swing/shot/kick for phase-locked 2-bone IK. */
   sportsActionT?: number;
   toast?: string;
@@ -3794,6 +3794,86 @@ export function createAviationAndSportsSystem(
       }
     }
   };
+  const bandFromQ = new THREE.Quaternion();
+  const bandToQ = new THREE.Quaternion();
+  const bandWorldQ = new THREE.Quaternion();
+  const bandScratch = new THREE.Vector3();
+  const bandBasisQ = (across: THREE.Vector3, up: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion => {
+    const ux = bandForward.copy(across).normalize();
+    const uy = bandNormal.copy(up).normalize();
+    const uz = bandAcross.crossVectors(ux, uy).normalize();
+    ux.crossVectors(uy, uz).normalize();
+    return out.setFromRotationMatrix(bandBasis.makeBasis(ux, uy, uz));
+  };
+  // Exact 1:1 copy of protagonist `guitar_play` in character.ts (normalized by actor.scale.y)
+  const poseBandGuitarHand = (
+    actor: THREE.Group,
+    side: "Left" | "Right",
+    instrument: THREE.Object3D,
+    slide: number,
+    strum: number,
+  ) => {
+    const fretting = side === "Left";
+    const hand = mixamoBone(actor, `${side}Hand`);
+    const knuckle = mixamoBone(actor, `${side}HandMiddle1`);
+    if (!hand || !knuckle) return;
+    instrument.updateWorldMatrix(true, false);
+    actor.updateMatrixWorld(true);
+    const invSc = 1 / Math.max(0.001, actor.scale.y);
+    // Exact protagonist palm + wrist offset in guitar local space -> world -> actor local space
+    bandContact.set(
+      fretting ? 0.33 + slide : -0.02,
+      fretting ? 0.185 : -0.015 + strum * 0.75,
+      fretting ? 0.068 : 0.108,
+    );
+    bandWrist.copy(bandContact).add(
+      fretting
+        ? bandScratch.set(0.015, -0.082, -0.015)
+        : bandScratch.set(-0.115, 0.055, 0.035),
+    );
+    actor.worldToLocal(instrument.localToWorld(bandWrist));
+    // Exact protagonist elbow poles (right elbow in front & above upper bout; left elbow below & forward)
+    applyCyclingLimbIK(
+      actor,
+      side,
+      "Arm",
+      "ForeArm",
+      "Hand",
+      fretting ? 1 : -1,
+      bandWrist,
+      bandPole.set((fretting ? 0.32 : -0.50) * invSc, (fretting ? 0.88 : 1.18) * invSc, (fretting ? 0.18 : 0.22) * invSc),
+    );
+    const index = mixamoBone(actor, `${side}HandIndex1`);
+    const pinky = mixamoBone(actor, `${side}HandPinky1`);
+    if (index && pinky && hand.parent) {
+      hand.updateWorldMatrix(true, true);
+      const curAcross = index.getWorldPosition(bandContact).sub(pinky.getWorldPosition(bandScratch));
+      const curUp = knuckle.getWorldPosition(bandStickAxis).sub(hand.getWorldPosition(bandScratch));
+      if (curAcross.lengthSq() > 1e-6 && curUp.lengthSq() > 1e-6) {
+        bandBasisQ(curAcross, curUp, bandFromQ).invert();
+        if (fretting) {
+          bandContact.set(0.84, 0.54, 0).transformDirection(instrument.matrixWorld);
+          bandStickAxis.set(-0.50, 0.82, 0.28).transformDirection(instrument.matrixWorld);
+        } else {
+          bandContact.set(0.32, 0.92, -0.20).transformDirection(instrument.matrixWorld);
+          bandStickAxis.set(0.86, -0.45, -0.22).transformDirection(instrument.matrixWorld);
+        }
+        bandBasisQ(bandContact, bandStickAxis, bandToQ);
+        hand.getWorldQuaternion(bandWorldQ);
+        hand.parent.getWorldQuaternion(bandParentRotation).invert();
+        hand.quaternion.copy(bandParentRotation.multiply(bandToQ).multiply(bandFromQ).multiply(bandWorldQ));
+      }
+    }
+    const curl = fretting ? 0.58 : 0.45;
+    for (const finger of ["Index", "Middle", "Ring", "Pinky", "Thumb"]) {
+      for (const joint of [1, 2, 3]) {
+        const bone = mixamoBone(actor, `${side}Hand${finger}${joint}`);
+        if (!bone) continue;
+        const rest = (bone.userData.concertRestX ??= bone.rotation.x) as number;
+        bone.rotation.x = rest + curl * (finger === "Thumb" ? 0.45 : joint === 1 ? 0.75 : 1);
+      }
+    }
+  };
   const seatConcertDrummer = (actor: THREE.Group) => {
     const hips = mixamoBone(actor, "Hips");
     if (!hips) return;
@@ -3882,7 +3962,7 @@ export function createAviationAndSportsSystem(
   const pluckForward = new THREE.Vector3(0.85, -0.50, -0.15);
   const CONCERT_ROLE_SPOTS: Record<ConcertBandRole, { x: number; y: number; z: number; yaw: number }> = {
     vocal_guitar: { x: 0, y: stageY, z: -2.15, yaw: 0 },
-    drums: { x: 0, y: stageY - 0.14, z: -5.52, yaw: 0 },
+    drums: { x: 0, y: stageY - 0.34, z: -5.52, yaw: 0 },
     bass: { x: -2.35, y: stageY, z: -3.20, yaw: 0.30 },
     keys: { x: 2.67, y: stageY, z: -3.80, yaw: -0.32 },
   };
@@ -4092,27 +4172,88 @@ export function createAviationAndSportsSystem(
       attachAnimalGlb("./models/world/animals/Deer.glb", huntAnimals.filter((a) => a.kind === "deer").slice(0, 1), 1.55);
       attachAnimalGlb("./models/world/animals/Stag.glb", huntAnimals.filter((a) => a.kind === "deer").slice(1, 2), 1.85);
     } else if (kind === "beach_concert") {
-      // Load clean modern casual remy.glb (AGENTS.md street/NPC PBR standard: 20k verts, 15 PBR materials)
-      // with distinct natural modern Bay Area band member styling (black/dark-brown/chestnut hair, distinct casual outfits,
-      // natural builds, zero goofy sphere helmets, zero sci-fi robots, zero Victorian steampunk avatars!).
+      // Load the 4 Draco-compressed modern Asian & contemporary PBR band/crowd GLBs
+      // (band_man.glb, band_asian_girl.glb, band_kana.glb, band_dancer.glb) plus remy.glb fallback,
+      // with full Mixamo 2-bone IK instrument binding (drums, bass, keyboard, vocal guitar) and dance clips.
       void Promise.all([
         loader.loadAsync("./models/characters/remy.glb"),
+        loader.loadAsync("./models/characters/band_man.glb").catch(() => null),
+        loader.loadAsync("./models/characters/band_asian_girl.glb").catch(() => null),
+        loader.loadAsync("./models/characters/band_kana.glb").catch(() => null),
+        loader.loadAsync("./models/characters/band_dancer.glb").catch(() => null),
         loader.loadAsync("./models/characters/anims/Cheering.glb").catch(() => null),
         loader.loadAsync("./models/characters/anims/Clapping.glb").catch(() => null),
-      ]).then(([remyGltf, cheerGltf, clapGltf]) => {
+      ]).then(([remyGltf, manGltf, asianGirlGltf, kanaGltf, dancerGltf, cheerGltf, clapGltf]) => {
         if (disposed) return;
         const gltf = remyGltf;
-        const box = new THREE.Box3().setFromObject(gltf.scene);
-        const sc = 1.74 / Math.max(0.5, box.max.y - box.min.y);
-        // Strip root Hips.position tracks from Mixamo Cheering/Clapping clips so NPCs NEVER sink into the stage floor!
-        const stripHipsPos = (clip: THREE.AnimationClip | undefined): THREE.AnimationClip | null => {
-          if (!clip) return null;
-          const c = clip.clone();
-          c.tracks = c.tracks.filter((tr) => !/Hips\.position$/i.test(tr.name));
-          return c;
+        const remyBox = new THREE.Box3().setFromObject(gltf.scene);
+        const remySc = 1.74 / Math.max(0.5, remyBox.max.y - remyBox.min.y);
+
+        // Compute exact standing scale & ground offset using skeleton Head <-> Foot height
+        // (immune to stray armature root boxes) with Box3 fallback.
+        const fitCharacterToHeight = (rootObj: THREE.Group, targetH: number, groundTargetY: number): { sc: number; footMinY: number } => {
+          rootObj.scale.setScalar(1);
+          rootObj.position.set(0, 0, 0);
+          rootObj.updateMatrixWorld(true);
+          const headB = mixamoBone(rootObj, "Head");
+          const lfB = mixamoBone(rootObj, "LeftFoot");
+          const rfB = mixamoBone(rootObj, "RightFoot");
+          let rawH = 0;
+          let footMinY = 0;
+          if (headB && (lfB || rfB)) {
+            const hp = new THREE.Vector3();
+            const lfp = new THREE.Vector3();
+            const rfp = new THREE.Vector3();
+            headB.getWorldPosition(hp);
+            if (lfB) lfB.getWorldPosition(lfp);
+            if (rfB) rfB.getWorldPosition(rfp);
+            const fy = lfB && rfB ? Math.min(lfp.y, rfp.y) : lfB ? lfp.y : rfp.y;
+            const span = hp.y - fy;
+            if (span > 0.05) {
+              rawH = span / 0.855; // Head joint sits at ~85.5% of total standing height from ankle
+              footMinY = fy - rawH * 0.048; // ankle -> sole offset
+            }
+          }
+          if (rawH <= 0.05) {
+            const b = new THREE.Box3().setFromObject(rootObj);
+            rawH = Math.max(0.2, b.max.y - b.min.y);
+            footMinY = b.min.y;
+          }
+          const sc = targetH / rawH;
+          rootObj.scale.setScalar(sc);
+          rootObj.position.y = groundTargetY - footMinY * sc;
+          rootObj.traverse((n) => {
+            if (n instanceof THREE.Mesh) {
+              n.castShadow = false;
+              n.receiveShadow = true;
+              n.frustumCulled = false;
+            }
+          });
+          return { sc, footMinY };
         };
-        const clips = [stripHipsPos(cheerGltf?.animations?.[0]), stripHipsPos(clapGltf?.animations?.[0])].filter(Boolean) as THREE.AnimationClip[];
-        const styleNpc = (
+
+        // Retarget Mixamo Cheering/Clapping tracks to any Mixamo skeleton (including Sketchfab _09 suffixes)
+        // and strip Hips.position so cheering/clapping fans NEVER sink into the sand!
+        const retargetMixamoClip = (clip: THREE.AnimationClip | undefined, targetRoot: THREE.Object3D): THREE.AnimationClip | null => {
+          if (!clip) return null;
+          const outTracks: THREE.KeyframeTrack[] = [];
+          for (const tr of clip.tracks) {
+            if (/Hips\.position$/i.test(tr.name)) continue;
+            const dot = tr.name.indexOf(".");
+            if (dot < 0) continue;
+            const rawBone = tr.name.slice(0, dot);
+            const prop = tr.name.slice(dot);
+            const matched = mixamoBone(targetRoot, rawBone);
+            if (!matched) continue;
+            const clonedTrack = tr.clone();
+            clonedTrack.name = `${matched.name}${prop}`;
+            outTracks.push(clonedTrack);
+          }
+          if (outTracks.length === 0) return null;
+          return new THREE.AnimationClip(clip.name, clip.duration, outTracks);
+        };
+        const rawClips = [cheerGltf?.animations?.[0], clapGltf?.animations?.[0]].filter(Boolean) as THREE.AnimationClip[];
+        const styleRemyNpc = (
           rootObj: THREE.Group,
           look: { top: number; bottom: number; hair: number; skinTint: number; heightScale: number; widthScale?: number; accessory?: "shades" | "glasses" | "headphones" },
         ) => {
@@ -4138,11 +4279,10 @@ export function createAviationAndSportsSystem(
             });
             n.material = Array.isArray(n.material) ? cloned : cloned[0]!;
           });
-          // Clean subtle modern accessories (no helmet/beanie sphere!)
           const headBone = mixamoBone(rootObj, "Head");
           if (headBone && look.accessory) {
             const acc = new THREE.Group();
-            const invS = 1 / Math.max(0.001, sc * look.heightScale);
+            const invS = 1 / Math.max(0.001, remySc * look.heightScale);
             acc.scale.setScalar(invS);
             if (look.accessory === "shades" || look.accessory === "glasses") {
               const lensMat = new THREE.MeshStandardMaterial({
@@ -4160,48 +4300,80 @@ export function createAviationAndSportsSystem(
               const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.006, 0.008), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
               bridge.position.set(0, 0.097, 0.106);
               acc.add(bridge);
-            } else if (look.accessory === "headphones") {
-              const hpMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.45 });
-              const band = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.010, 8, 20, Math.PI), hpMat);
-              band.position.set(0, 0.122, 0.01);
-              acc.add(band);
-              for (const sx of [-0.095, 0.095]) {
-                const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.024, 14), hpMat);
-                cup.rotation.z = Math.PI / 2;
-                cup.position.set(sx, 0.098, 0.01);
-                acc.add(cup);
-              }
             }
             headBone.add(acc);
           }
         };
 
-        const fanSpots = [
-          { x: -3.2, z: 2.4, top: 0xec4899, bottom: 0x1e293b, hair: 0x1c1410, skinTint: 0xfff0e5, heightScale: 0.95, widthScale: 0.96 },
-          { x: -1.6, z: 3.6, top: 0x38bdf8, bottom: 0x334155, hair: 0x2c1b12, skinTint: 0xf7dfc9, heightScale: 1.03, widthScale: 1.02, accessory: "glasses" as const },
-          { x: 1.8, z: 3.4, top: 0xfacc15, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xedd0b8, heightScale: 0.98, widthScale: 0.98, accessory: "shades" as const },
-          { x: 3.4, z: 2.2, top: 0xa855f7, bottom: 0x1e3a5f, hair: 0x3b2314, skinTint: 0xffe8d6, heightScale: 1.01, widthScale: 1.0 },
+        // Stage Audience: lively 9-person festival crowd in 2 curved rows, ALL cheering & clapping (zero T-poses!)
+        const fanSpots: Array<{
+          x: number;
+          z: number;
+          model: "kana" | "asian_girl" | "man" | "remy";
+          h: number;
+          clipIdx: number;
+          top: number;
+          bottom: number;
+          hair: number;
+          skinTint: number;
+          heightScale: number;
+          widthScale: number;
+          accessory?: "shades" | "glasses";
+        }> = [
+          // Front row (4 diverse models)
+          { x: -3.2, z: 2.6, model: "kana", h: 1.65, clipIdx: 0, top: 0xec4899, bottom: 0x1e293b, hair: 0x1c1410, skinTint: 0xfff0e5, heightScale: 0.96, widthScale: 0.96 },
+          { x: -1.2, z: 2.9, model: "remy", h: 1.74, clipIdx: 1, top: 0x38bdf8, bottom: 0x1e293b, hair: 0x141414, skinTint: 0xf7dfc9, heightScale: 1.01, widthScale: 1.0, accessory: "glasses" },
+          { x: 1.1, z: 2.9, model: "asian_girl", h: 1.67, clipIdx: 1, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xfff0e5, heightScale: 0.97, widthScale: 0.96 },
+          { x: 3.1, z: 2.6, model: "man", h: 1.77, clipIdx: 0, top: 0x10b981, bottom: 0x334155, hair: 0x1c1410, skinTint: 0xf5d9c2, heightScale: 1.03, widthScale: 1.02 },
+          // Second row (5 distinct festival-goers with staggered cheering & clapping)
+          { x: -4.2, z: 4.1, model: "remy", h: 1.72, clipIdx: 1, top: 0xf97316, bottom: 0x1e293b, hair: 0x2c1b12, skinTint: 0xffe8d6, heightScale: 0.98, widthScale: 0.97 },
+          { x: -2.1, z: 4.4, model: "remy", h: 1.76, clipIdx: 0, top: 0xa855f7, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xf2d3ba, heightScale: 1.02, widthScale: 1.01, accessory: "shades" },
+          { x: 0.0, z: 4.5, model: "remy", h: 1.70, clipIdx: 1, top: 0xfacc15, bottom: 0x334155, hair: 0x3b2314, skinTint: 0xfff0e4, heightScale: 0.96, widthScale: 0.95 },
+          { x: 2.1, z: 4.4, model: "remy", h: 1.75, clipIdx: 0, top: 0xec4899, bottom: 0x1e3a5f, hair: 0x1c1410, skinTint: 0xf7dfc9, heightScale: 1.00, widthScale: 0.99, accessory: "glasses" },
+          { x: 4.1, z: 4.0, model: "remy", h: 1.78, clipIdx: 1, top: 0x14b8a6, bottom: 0x0f172a, hair: 0x261a14, skinTint: 0xedd0b8, heightScale: 1.04, widthScale: 1.03 },
         ];
         for (let i = 0; i < fanSpots.length; i++) {
           const fs = fanSpots[i]!;
-          const fan = cloneSkinned(gltf.scene) as THREE.Group;
-          fan.scale.setScalar(sc);
-          fan.position.set(fs.x, Math.max(0, -box.min.y * sc), fs.z);
-          fan.rotation.y = Math.PI + (fs.x > 0 ? -0.25 : 0.25);
-          styleNpc(fan, fs);
+          const customSrc =
+            fs.model === "kana" ? kanaGltf
+            : fs.model === "asian_girl" ? asianGirlGltf
+            : fs.model === "man" ? manGltf
+            : null;
+          const fan = cloneSkinned((customSrc ?? gltf).scene) as THREE.Group;
+          if (customSrc) {
+            fitCharacterToHeight(fan, fs.h, 0);
+            fan.position.x = fs.x;
+            fan.position.z = fs.z;
+          } else {
+            fan.scale.setScalar(remySc);
+            fan.position.set(fs.x, Math.max(0, -remyBox.min.y * remySc), fs.z);
+            styleRemyNpc(fan, fs);
+          }
+          // Face cleanly toward the center of the stage (0, -2.5)
+          fan.rotation.y = Math.atan2(-fs.x, -2.5 - fs.z);
           concertGroup.add(fan);
-          if (clips.length > 0) {
-            const mx = new THREE.AnimationMixer(fan);
-            const act = mx.clipAction(clips[i % clips.length]!);
-            act.time = i * 0.4;
-            act.play();
-            outdoorMixers.push(mx);
+          if (rawClips.length > 0) {
+            const retargeted = retargetMixamoClip(rawClips[fs.clipIdx % rawClips.length], fan);
+            if (retargeted) {
+              const mx = new THREE.AnimationMixer(fan);
+              const act = mx.clipAction(retargeted);
+              act.time = i * 0.37;
+              act.play();
+              outdoorMixers.push(mx);
+            }
           }
         }
-        // Spawn 4 modern Bay Area bandmates standing FLUSH on top of stageDeck (y = stageY) —
-        // clean natural Asian band looks, zero helmets, zero robots, zero Victorian avatars!
+
+        // Spawn 4 distinct modern Asian/contemporary bandmates standing FLUSH on stageDeck (y = stageY):
+        // - Drummer: band_man.glb (modern standing man, 66-bone Mixamo rig, seated on drum throne + drumstick IK)
+        // - Bassist: band_asian_girl.glb (realistic Asian female, 66-bone Mixamo rig, electric bass 2-bone IK)
+        // - Keyboardist: band_kana.glb (modern Asian female Kana, 66-bone Mixamo rig, 88-key keyboard 2-bone IK)
+        // - Vocalist/Guitarist (when player switches roles): remy.glb with shades + acoustic guitar
         const bandDefs: Array<{
           role: ConcertBandRole;
+          gltfSrc: typeof remyGltf | null;
+          isCustomPbr: boolean;
+          targetH: number;
           x: number;
           y: number;
           z: number;
@@ -4214,18 +4386,30 @@ export function createAviationAndSportsSystem(
           widthScale: number;
           accessory?: "shades" | "glasses" | "headphones";
         }> = [
-          { role: "vocal_guitar", x: 0, y: stageY, z: -2.15, ry: 0, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x141414, skinTint: 0xfff0e4, heightScale: 1.00, widthScale: 0.98, accessory: "shades" },
-          { role: "drums", x: 0, y: stageY, z: -5.52, ry: 0, top: 0xb91c1c, bottom: 0x1e293b, hair: 0x0f0f12, skinTint: 0xf2d3ba, heightScale: 1.04, widthScale: 1.00, accessory: "headphones" },
-          { role: "bass", x: -2.35, y: stageY, z: -3.20, ry: 0.30, top: 0x1e293b, bottom: 0x334155, hair: 0x2d1e15, skinTint: 0xffede0, heightScale: 1.01, widthScale: 1.00 },
-          { role: "keys", x: 2.67, y: stageY, z: -3.80, ry: -0.32, top: 0x0284c7, bottom: 0x1e293b, hair: 0x3d2417, skinTint: 0xf8e2ce, heightScale: 0.96, widthScale: 0.94, accessory: "glasses" },
+          { role: "vocal_guitar", gltfSrc: remyGltf, isCustomPbr: false, targetH: 1.74, x: 0, y: stageY, z: -2.15, ry: 0, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x141414, skinTint: 0xfff0e4, heightScale: 1.00, widthScale: 0.98, accessory: "shades" },
+          { role: "drums", gltfSrc: manGltf ?? remyGltf, isCustomPbr: Boolean(manGltf), targetH: 1.78, x: 0, y: stageY, z: -5.52, ry: 0, top: 0xb91c1c, bottom: 0x1e293b, hair: 0x0f0f12, skinTint: 0xf2d3ba, heightScale: 1.04, widthScale: 1.00 },
+          { role: "bass", gltfSrc: asianGirlGltf ?? remyGltf, isCustomPbr: Boolean(asianGirlGltf), targetH: 1.68, x: -2.35, y: stageY, z: -3.20, ry: 0.30, top: 0x1e293b, bottom: 0x334155, hair: 0x2d1e15, skinTint: 0xffede0, heightScale: 1.01, widthScale: 1.00 },
+          { role: "keys", gltfSrc: kanaGltf ?? remyGltf, isCustomPbr: Boolean(kanaGltf), targetH: 1.66, x: 2.67, y: stageY, z: -3.80, ry: -0.32, top: 0x0284c7, bottom: 0x1e293b, hair: 0x3d2417, skinTint: 0xf8e2ce, heightScale: 0.96, widthScale: 0.94 },
         ];
         for (const bd of bandDefs) {
-          const mate = cloneSkinned(gltf.scene) as THREE.Group;
-          mate.scale.setScalar(sc);
-          const groundY = bd.y + Math.max(0, -box.min.y * sc);
-          mate.position.set(bd.x, groundY, bd.z);
+          const srcScene = bd.gltfSrc?.scene ?? gltf.scene;
+          const mate = cloneSkinned(srcScene) as THREE.Group;
+          let mateSc = remySc;
+          let mateFootMinY = 0;
+          if (bd.isCustomPbr) {
+            const fitted = fitCharacterToHeight(mate, bd.targetH, bd.y);
+            mateSc = fitted.sc;
+            mateFootMinY = fitted.footMinY;
+            mate.position.x = bd.x;
+            mate.position.z = bd.z;
+          } else {
+            mate.scale.setScalar(remySc);
+            const groundY = bd.y + Math.max(0, -remyBox.min.y * remySc);
+            mate.position.set(bd.x, groundY, bd.z);
+            styleRemyNpc(mate, bd);
+            mateSc = remySc * bd.heightScale;
+          }
           mate.rotation.y = bd.ry;
-          styleNpc(mate, bd);
           let instrument: THREE.Group | undefined;
           let sticks: THREE.Mesh[] | undefined;
           if (bd.role === "drums") {
@@ -4236,23 +4420,93 @@ export function createAviationAndSportsSystem(
           }
           if (bd.role === "bass" || bd.role === "vocal_guitar") {
             const bassG = instrument = new THREE.Group();
-            const bBody = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.17, 0.18, 0.045, 18),
-              new THREE.MeshPhysicalMaterial({ color: bd.role === "bass" ? 0x0f172a : 0xd97706, roughness: 0.18, clearcoat: 0.9 }),
-            );
-            bBody.rotation.x = Math.PI / 2;
-            bBody.scale.set(0.88, 1, 1.15);
-            const bNeck = new THREE.Mesh(
-              new THREE.BoxGeometry(0.042, bd.role === "bass" ? 0.72 : 0.58, 0.022),
-              new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.45 }),
-            );
-            bNeck.rotation.z = -0.95;
-            const neckHalfLength = bd.role === "bass" ? 0.36 : 0.29;
-            bNeck.position.set(0.12 + Math.sin(0.95) * neckHalfLength, 0.08 + Math.cos(0.95) * neckHalfLength, 0.01);
-            bassG.add(bBody, bNeck);
-            const invSc = 1 / Math.max(0.001, sc * bd.heightScale);
+            if (bd.role === "bass") {
+              // Exact same gloss-black double-cutaway 4-string Electric Bass as the player's `bass_play`!
+              const bassBodyMat = new THREE.MeshPhysicalMaterial({ color: 0x111827, roughness: 0.14, metalness: 0.25, clearcoat: 1.0 });
+              const pickGuardMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28 });
+              const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
+              const bodyMain = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.185, 0.046, 22), bassBodyMat);
+              bodyMain.rotation.x = Math.PI / 2;
+              bodyMain.scale.set(0.95, 1.0, 1.12);
+              bodyMain.position.set(-0.08, -0.05, 0.0);
+              const upperHorn = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.13, 6, 10), bassBodyMat);
+              upperHorn.rotation.z = -0.65;
+              upperHorn.position.set(0.06, 0.10, 0.0);
+              const lowerHorn = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.09, 6, 10), bassBodyMat);
+              lowerHorn.rotation.z = -1.35;
+              lowerHorn.position.set(0.11, -0.06, 0.0);
+              const pickguard = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.008, 18), pickGuardMat);
+              pickguard.rotation.x = Math.PI / 2;
+              pickguard.scale.set(1.05, 1.0, 0.82);
+              pickguard.position.set(0.01, -0.02, 0.024);
+              const pickup1 = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.095, 0.014), chromeMat);
+              pickup1.rotation.z = -0.92;
+              pickup1.position.set(-0.02, -0.01, 0.030);
+              const pickup2 = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.095, 0.014), chromeMat);
+              pickup2.rotation.z = -0.92;
+              pickup2.position.set(-0.10, -0.06, 0.030);
+              const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.088, 0.016), chromeMat);
+              bridge.rotation.z = -0.92;
+              bridge.position.set(-0.17, -0.10, 0.030);
+              for (let k = 0; k < 3; k++) {
+                const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.012, 0.016, 10), chromeMat);
+                knob.rotation.x = Math.PI / 2;
+                knob.position.set(-0.07 + k * 0.036, -0.14 + k * 0.012, 0.030);
+                bassG.add(knob);
+              }
+              const neck = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.72, 0.022), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.42 }));
+              neck.rotation.z = -0.92;
+              neck.position.set(0.38, 0.22, 0.008);
+              const headstock = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.15, 0.022), bassBodyMat);
+              headstock.rotation.z = -0.92;
+              headstock.position.set(0.68, 0.40, 0.008);
+              const strings = new THREE.BufferGeometry();
+              const paths: number[] = [];
+              for (let i = 0; i < 4; i++) {
+                const spread = (i - 1.5) * 0.0085;
+                paths.push(-0.17 - spread * 0.56, -0.10 + spread * 0.83, 0.039,
+                  0.66 - spread * 0.56, 0.39 + spread * 0.83, 0.039);
+              }
+              strings.setAttribute("position", new THREE.Float32BufferAttribute(paths, 3));
+              bassG.add(bodyMain, upperHorn, lowerHorn, pickguard, pickup1, pickup2, bridge, neck, headstock,
+                new THREE.LineSegments(strings, new THREE.LineBasicMaterial({ color: 0xd1d5db })));
+            } else {
+              // Exact same sunburst double-bout 6-string Acoustic Guitar as the player's `guitar_play`!
+              const bodyLower = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.18, 0.19, 0.08, 22),
+                new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.18, clearcoat: 0.9 }),
+              );
+              bodyLower.rotation.x = Math.PI / 2;
+              bodyLower.scale.set(0.92, 1.0, 1.08);
+              bodyLower.position.set(-0.08, -0.06, 0.0);
+              const bodyUpper = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.135, 0.14, 0.08, 20),
+                new THREE.MeshPhysicalMaterial({ color: 0xb45309, roughness: 0.22, clearcoat: 0.85 }),
+              );
+              bodyUpper.rotation.x = Math.PI / 2;
+              bodyUpper.position.set(0.06, 0.04, 0.0);
+              const hole = new THREE.Mesh(new THREE.CircleGeometry(0.052, 18), new THREE.MeshBasicMaterial({ color: 0x0f172a }));
+              hole.position.set(-0.02, -0.01, 0.044);
+              const neck = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.58, 0.024), new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.5 }));
+              neck.rotation.z = -0.92;
+              neck.position.set(0.32, 0.18, 0.01);
+              const headstock = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.12, 0.024), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }));
+              headstock.rotation.z = -0.92;
+              headstock.position.set(0.56, 0.33, 0.01);
+              const strings = new THREE.BufferGeometry();
+              const paths: number[] = [];
+              for (let i = 0; i < 6; i++) {
+                const spread = (i - 2.5) * 0.005;
+                paths.push(-0.153 - spread * 0.56, -0.102 + spread * 0.83, 0.049,
+                  0.55 - spread * 0.56, 0.35 + spread * 0.83, 0.049);
+              }
+              strings.setAttribute("position", new THREE.Float32BufferAttribute(paths, 3));
+              bassG.add(bodyLower, bodyUpper, hole, neck, headstock,
+                new THREE.LineSegments(strings, new THREE.LineBasicMaterial({ color: 0xa59a83 })));
+            }
+            const invSc = 1 / Math.max(0.001, mateSc);
             bassG.scale.setScalar(invSc);
-            bassG.position.set(-0.08 * invSc, 1.02 * invSc, 0.29 * invSc);
+            bassG.position.set(-0.08 * invSc, mateFootMinY + 1.03 * invSc, 0.28 * invSc);
             mate.add(bassG);
           }
           concertGroup.add(mate);
@@ -6653,11 +6907,9 @@ export function createAviationAndSportsSystem(
               poseBandHand(bm.group, side, whiteKeys, bandContact.set((left ? 0.22 : -0.22) + shift, 0.052 + lift, 0.032),
                 keysForward, downwardPalm, 0.22);
             } else if (bm.instrument) {
-              const slide = ccState.playing ? Math.sin(beat * 0.65) * 0.065 : 0;
-              const pluck = ccState.playing ? Math.sin(phase) * 0.025 : 0;
-              bandContact.set(left ? 0.35 + slide : -0.015, left ? 0.24 + slide * 0.72 : 0.02 + pluck, left ? 0.041 : 0.063);
-              poseBandHand(bm.group, side, bm.instrument, bandContact,
-                left ? fretForward : pluckForward, fretPalm, left ? 0.57 : 0.49);
+              const slide = ccState.playing ? Math.sin(beat * 0.65) * 0.045 : 0;
+              const pluck = ccState.playing ? Math.sin(phase) * 0.042 : 0;
+              poseBandGuitarHand(bm.group, side, bm.instrument, slide, pluck);
             }
           }
         }
@@ -7066,7 +7318,14 @@ export function createAviationAndSportsSystem(
             z: courtAnchor.z + spot.z,
             yaw: spot.yaw,
           },
-          sportsPose: (ccState.playerRole === "vocal_guitar" || ccState.playerRole === "bass") ? "guitar_play" : "none",
+          sportsPose:
+            ccState.playerRole === "drums"
+              ? "drums_play"
+              : ccState.playerRole === "keys"
+                ? "keys_play"
+                : ccState.playerRole === "bass"
+                  ? "bass_play"
+                  : "guitar_play",
           sportsActionT: actionT,
         };
       }
