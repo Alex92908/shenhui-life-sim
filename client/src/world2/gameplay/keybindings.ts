@@ -7,6 +7,10 @@ export type KeyActionId =
   | "cycleWeapon"
   | "camera"
   | "horn"
+  | "headlights"
+  | "wipers"
+  | "driverDoor"
+  | "vehicleRecovery"
   | "autopilot"
   | "map"
   | "night"
@@ -27,6 +31,10 @@ export const KEY_ACTION_LIST: readonly KeyActionMeta[] = [
   { id: "interact", label: "主交互 / 上下车 / 进门", group: "foot", defaultKey: "f", note: "同时兼容 E / Enter" },
   { id: "camera", label: "切换镜头远近", group: "foot", defaultKey: "c", note: "近景 / 标准 / 远景循环" },
   { id: "horn", label: "车辆鸣笛", group: "vehicle", defaultKey: "h" },
+  { id: "headlights", label: "车灯：近光 / 远光 / 关闭", group: "vehicle", defaultKey: "l" },
+  { id: "wipers", label: "车窗雨刮", group: "vehicle", defaultKey: "b" },
+  { id: "driverDoor", label: "开关主驾车门", group: "vehicle", defaultKey: "o" },
+  { id: "vehicleRecovery", label: "车辆脱困上路", group: "vehicle", defaultKey: "y" },
   { id: "autopilot", label: "L4 自动驾驶开关", group: "vehicle", defaultKey: "p" },
   { id: "attack", label: "出招 / 射击开火", group: "combat", defaultKey: "j", note: "同时支持鼠标左键点击" },
   { id: "reload", label: "枪械换弹", group: "combat", defaultKey: "r" },

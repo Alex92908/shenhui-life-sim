@@ -3,6 +3,7 @@ import React from "react";
 export interface DrivingHudBarProps {
   speedKmh: number;
   autopilot: boolean;
+  autopilotKey: string;
   driveBoost: boolean;
   vehicleName: string;
   cockpitControlsOpen: boolean;
@@ -16,6 +17,7 @@ const TWO_WHEELER_RE = /^(自行车|电助力自行车|滑板车|滑板|轮滑|�
 export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
   speedKmh,
   autopilot,
+  autopilotKey,
   driveBoost,
   vehicleName,
   cockpitControlsOpen,
@@ -53,7 +55,7 @@ export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
       </span>
       <button
         type="button"
-        title="L4 自动驾驶 (P)"
+        title={`L4 自动驾驶 (${autopilotKey})`}
         onClick={onToggleAutopilot}
         style={{
           padding: "6px 11px",
@@ -66,7 +68,7 @@ export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
           color: "#fff",
         }}
       >
-        🤖 {autopilot ? "智驾中" : "智驾"}
+        🤖 {autopilot ? "智驾中" : "智驾"} <kbd>{autopilotKey}</kbd>
       </button>
       <button
         type="button"
@@ -83,7 +85,7 @@ export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
           color: "#fff",
         }}
       >
-        ⚡ 氮气
+        ⚡ 氮气 <kbd>Shift</kbd>
       </button>
       {!isTwoWheeler && (
         <button

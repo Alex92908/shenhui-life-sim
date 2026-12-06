@@ -1253,17 +1253,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         camera.lookAt(focus.x, 0, focus.z);
       } else {
         const distance = indoors ? Math.min(streetCameraDistance, 4.5) : aircraftDistance ?? streetCameraDistance;
-        // Dynamically widen camera.near & ground base separation during high-altitude flight
-        // so grazing-angle coastal water vs ground planes NEVER Z-fight on a 24-bit depth buffer!
+        // Widen the near plane in flight for depth precision while keeping
+        // the street ground above the coarse terrain backdrop.
         const highFlight = !indoors && (aircraftDistance !== undefined || fy > 22);
         const desiredNear = highFlight ? 2.5 : 0.28;
         if (Math.abs(camera.near - desiredNear) > 0.05) {
           camera.near = desiredNear;
           camera.updateProjectionMatrix();
-        }
-        const desiredGroundY = highFlight ? -0.85 : -0.05;
-        if (Math.abs(ground.position.y - desiredGroundY) > 0.01) {
-          ground.position.y = desiredGroundY;
         }
         if (cameraRecoilPitch > 0.0005) {
           cameraRecoilPitch *= Math.exp(-11 * Math.min(0.05, dt));

@@ -83,16 +83,18 @@ bentWorld.dispose();
 console.log("PASS shared-node stair access, clear railing opening and physical ascent");
 
 const crossing = way("surface-highway", "primary", [[0, -30], [0, 30]], null, 0);
+const driveway = way("service-driveway", "service", [[28, -12], [28, 12]], null, 0);
 const raised = way("crossing-viaduct", "motorway", [[-20, 0], [20, 0]], "yes", 1);
 const clearStreet = clearGroundRoadGuardRails({
-  ...createEmptySliceCity(), roads: [crossing, raised],
+  ...createEmptySliceCity(), roads: [crossing, raised, driveway],
   streetLines: [
     { id: "cross-lanes", osmId: 1, kind: "guard_rail", points: [[-18, 0], [18, 0]] },
+    { id: "driveway-fence", osmId: 3, kind: "fence", points: [[20, 0], [36, 0]] },
     { id: "parallel-rail", osmId: 2, kind: "guard_rail", points: [[8, -12], [8, 12]] },
   ],
 });
 assert.equal(clearStreet.streetLines?.[0]?.runs?.length, 2);
-assert.equal(clearStreet.streetLines?.[1]?.runs, undefined, "parallel rails remain continuous");
+assert.equal(clearStreet.streetLines?.[2]?.runs, undefined, "parallel rails remain continuous");
 const crossingWorld = await createPhysicsWorld();
 try {
   addStreetLineColliders(crossingWorld, clearStreet.streetLines ?? []);
@@ -100,6 +102,8 @@ try {
   const ray = (x: number, z: number, dx: number, dz: number) =>
     crossingWorld.world.castRay(new crossingWorld.rapier.Ray({ x, y: 0.5, z }, { x: dx, y: 0, z: dz }), 6, true);
   assert.equal(ray(0, -3, 0, 1), null, "traffic under the viaduct can cross the old rail position");
+  assert.equal(ray(28, -3, 0, 1), null, "the mapped service driveway stays open");
+  assert.ok(ray(35, -3, 0, 1), "the fence outside the driveway remains solid");
   assert.ok(ray(-12, -3, 0, 1), "the outer rail survives");
   assert.ok(ray(6, 5, 1, 0), "the parallel roadside rail remains solid");
   addGroundPlane(crossingWorld, 40);

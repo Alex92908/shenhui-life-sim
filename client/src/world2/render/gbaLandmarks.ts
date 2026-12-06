@@ -1719,7 +1719,7 @@ export function createGbaLandmarks(
     // Window of the World park lies on the flat mapped street datum (y=0);
     // SRTM elevation around OCT/Window of the World rises 4-20m above the flat park grass
     // and would otherwise float central monuments (Eiffel, Bull, Arch, Big Ben) in mid-air.
-    if (site.id.includes("sz-wow-")) return 0;
+    if (site.id.includes("sz-wow-") || site.id === "gba-pack-sz-bay-bridge") return 0;
     const y = groundHeightAt(site.x, site.z);
     return Number.isFinite(y) ? y : 0;
   };
@@ -1808,7 +1808,8 @@ export function createGbaLandmarks(
         // Outdoor Window-of-the-World miniatures and bespoke emissive urban-village blocks
         // already carry native PBR/emissive lighting; skipping custom onBeforeCompile night-window
         // shaders avoids dozens of heavy shader compiles and keeps narrow-alley driving silky at 80+ FPS!
-        if (!node.site.id.startsWith("gba-pack-sz-wow-") && !node.site.id.startsWith("gba-pack-sz-hqxc-")) {
+        if (node.site.id !== "gba-pack-sz-bay-bridge" &&
+            !node.site.id.startsWith("gba-pack-sz-wow-") && !node.site.id.startsWith("gba-pack-sz-hqxc-")) {
           registerNightMats(model);
         }
         node.modelAttached = true;

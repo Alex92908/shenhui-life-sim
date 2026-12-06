@@ -50,10 +50,15 @@ export interface GbaProBlocksLayer {
   setRoadCorridors?(roads: readonly SliceRoad[], revision: number): void;
   setExcludedBuildings?(boxes: readonly ExcludedBuildingBox[], revision: number): void;
   hasActiveBlockNear(x: number, z: number): boolean;
+  /** Bumped whenever a loaded block visually punches out more ground-level buildings. */
+  readonly punchRevision?: number;
+  /** Tight XZ bounds of ground-level building components that were visually removed (road-corridor punch). */
+  punchedGroundBoxesNear?(x: number, z: number, radius: number): ExcludedBuildingBox[];
   setNightFactor(night: number): void;
   dispose(): void;
 }
 
+let punchCounter = 0;
 let cachedManifestPromise: Promise<ProBlocksManifest | null> | null = null;
 let cachedManifestSync: ProBlocksManifest | null = null;
 
@@ -433,6 +438,15 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
       }
     }
   }
+
+  // Record tight XZ bounds of every removed GROUND component so physics can drop the matching
+  // building colliders (otherwise the punched building becomes an invisible wall).
+  const punched = ((root.userData.punchedGroundBoxes as ExcludedBuildingBox[] | undefined) ??= []);
+  for (const r of rootsSet) {
+    if (!compRemove[r] || compMinY[r]! >= 5.5) continue;
+    punched.push({ minX: compMinX[r]!, maxX: compMaxX[r]!, minZ: compMinZ[r]!, maxZ: compMaxZ[r]! });
+  }
+  punchCounter++;
 
   // Pass 3: Rebuild each mesh's index buffer keeping only intact non-colliding building components
   for (const entry of entries) {
@@ -1333,6 +1347,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
 
   return {
     update(focus, enabled, enabledRegions = null) {
+      if (root.visible !== enabled) punchCounter++;
       root.visible = enabled;
       if (!enabled) return;
       if (!manifestLoaded) {
@@ -1345,6 +1360,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       const cellKey = `${cx}_${cz}|${regionSig}`;
       if (cellKey === lastCellKey) return;
       lastCellKey = cellKey;
+      punchCounter++;
       tickSeq++;
 
       // Collect up to the 4 closest 2km×2km cells (3 in ultra-dense HK Kowloon cells with >=1,400 buildings/tile
@@ -1419,6 +1435,23 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         pruneFloatingRooftopComponents(entry.holder);
         entry.punchedExclRev = revision;
       }
+    },
+    get punchRevision() {
+      return punchCounter;
+    },
+    punchedGroundBoxesNear(x: number, z: number, radius: number) {
+      const out: ExcludedBuildingBox[] = [];
+      if (!root.visible) return out;
+      for (const entry of loadedEntries.values()) {
+        if (!entry.loaded || !entry.holder.visible) continue;
+        const boxes = entry.holder.userData.punchedGroundBoxes as ExcludedBuildingBox[] | undefined;
+        if (!boxes) continue;
+        for (const b of boxes) {
+          if (b.maxX < x - radius || b.minX > x + radius || b.maxZ < z - radius || b.minZ > z + radius) continue;
+          out.push(b);
+        }
+      }
+      return out;
     },
     hasActiveBlockNear(x: number, z: number): boolean {
       if (!root.visible || !manifestLoaded) return false;

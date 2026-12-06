@@ -397,9 +397,9 @@ export interface SportRigState {
 export interface AviationAndSportsSystem {
   start(
     mode: Exclude<AviationSportMode, "none">,
-    origin: { x: number; z: number },
+    origin: { x: number; y?: number; z: number },
   ): { spawnX: number; spawnZ: number; toast: string };
-  stop(): { returnX: number; returnZ: number; toast: string; landedAtFlightPos?: boolean } | null;
+  stop(): { returnX: number; returnZ: number; returnFloorY?: number; toast: string; landedAtFlightPos?: boolean } | null;
   triggerAction(): { toast: string; scored?: boolean; rewardYuan?: number; rewardMood?: number; restoreEnergy?: boolean };
   triggerSecondaryAction(): { toast: string; scored?: boolean; rewardYuan?: number; rewardMood?: number; restoreEnergy?: boolean };
   triggerDescend(): { toast: string };
@@ -606,6 +606,9 @@ export function createAviationAndSportsSystem(
   // ---------------------------------------------------------------------------
   // 2. 🚁 Sightseeing Helicopter
   // ---------------------------------------------------------------------------
+  let helicopterCeiling = 220;
+  let helicopterSkidOffset = -0.10;
+  let helicopterRoofContact: number | undefined;
   const heliGroup = new THREE.Group();
   heliGroup.visible = false;
   root.add(heliGroup);
@@ -1391,6 +1394,8 @@ export function createAviationAndSportsSystem(
           }
         });
         batchHelicopterBody(model);
+        const skidY = new THREE.Box3().setFromObject(model).min.y;
+        if (Number.isFinite(skidY)) helicopterSkidOffset = -skidY;
       } else if (kind === "evtol") {
         // XPeng AeroHT (小鹏汇天) Land-Air Supercar Flying Car:
         // Real 4-wheeled metallic PBR electric coupe + foldable carbon-fiber roof rotor arms & coaxial blades!
@@ -2905,8 +2910,12 @@ export function createAviationAndSportsSystem(
         return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
       }
       if (nextMode === "helicopter") {
-        craftAltOffset = 22;
+        helicopterRoofContact = undefined;
+        const top = Math.max(gy, origin.y ?? gy) + 5;
+        const surface = castBuildingRay?.(droneNextPosition.set(origin.x, top, origin.z), down, top - gy);
+        craftAltOffset = 22 + (surface == null ? 0 : top - surface - gy);
         craftPos.set(origin.x, gy + craftAltOffset, origin.z);
+        helicopterCeiling = Math.max(220, craftAltOffset + 60);
         heliGroup.visible = true;
         heliGroup.position.copy(craftPos);
         spawnVfxBurst(craftPos.x, craftPos.y - 2, craftPos.z, 0xe2e8f0, 16, 6, 1.2, 0xe2e8f0);
@@ -3129,6 +3138,7 @@ export function createAviationAndSportsSystem(
         returnX: landX,
         returnZ: landZ,
         landedAtFlightPos: keepCurrentPos,
+        returnFloorY: prev === "helicopter" ? helicopterRoofContact : undefined,
         toast: pilotedAir
           ? `🛬 已安全降落并结束「${label}」${score > 0 ? `（本次得分 ${score}）` : ""}！`
           : `✅ 已结束「${label}」${score > 0 ? `（本次得分 ${score}）` : ""}，回到街头！`,
@@ -3203,7 +3213,7 @@ export function createAviationAndSportsSystem(
 
     triggerAction() {
       if (mode === "airplane" || mode === "helicopter" || mode === "flying_car" || mode === "hot_air_balloon" || mode === "paraglider") {
-        craftAltOffset = Math.min(180, craftAltOffset + 14);
+        craftAltOffset = Math.min(mode === "helicopter" ? helicopterCeiling : 180, craftAltOffset + 14);
         score += 10;
         const fxCol = mode === "hot_air_balloon" ? 0xf97316 : mode === "paraglider" ? 0x22d3ee : 0x38bdf8;
         spawnVfxBurst(craftPos.x, craftPos.y - 1, craftPos.z, fxCol, 14, 6, 1.5, fxCol);
@@ -3668,7 +3678,7 @@ export function createAviationAndSportsSystem(
           helicopterClimbMps = THREE.MathUtils.damp(
             helicopterClimbMps, collective * (collective > 0 ? 22 : 20), 3.8, dt,
           );
-          craftAltOffset = THREE.MathUtils.clamp(craftAltOffset + helicopterClimbMps * dt, 3, 220);
+          craftAltOffset = THREE.MathUtils.clamp(craftAltOffset + helicopterClimbMps * dt, 0, helicopterCeiling);
         } else {
           craftSpeedMps += (targetSpeed - craftSpeedMps) * Math.min(1, dt * accelLerp);
         }
@@ -3721,10 +3731,11 @@ export function createAviationAndSportsSystem(
             )
           : evtolOnGround
             ? groundBelow
-            : groundBelow + craftAltOffset + Math.sin(elapsed * 1.8) * 0.14;
+            : groundBelow + craftAltOffset + (isHelicopter ? 0 : Math.sin(elapsed * 1.8) * 0.14);
 
         // Solid building collision for all aircraft & flying cars (airliner, helicopter, eVTOL, balloon, paraglider)
         // so they NEVER clip through skyscrapers or sink through rooftops!
+        helicopterRoofContact = undefined;
         if (!isSurface && castBuildingRay) {
           const craftRadius =
             mode === "airplane" ? 11.5
@@ -3732,7 +3743,7 @@ export function createAviationAndSportsSystem(
             : mode === "flying_car" ? 2.4
             : 3.2;
           const rayY = Math.max(craftPos.y + 0.9, groundBelow + 1.1);
-          droneNextPosition.set(nextX, Math.max(nextY + 0.9, groundBelow + 1.1), nextZ);
+          droneNextPosition.set(nextX, isHelicopter ? rayY : Math.max(nextY + 0.9, groundBelow + 1.1), nextZ);
           droneTravelDirection.set(droneNextPosition.x - craftPos.x, droneNextPosition.y - rayY, droneNextPosition.z - craftPos.z);
           const travel = droneTravelDirection.length();
           const forwardHit = travel > 0.001
@@ -3757,23 +3768,28 @@ export function createAviationAndSportsSystem(
             }
           }
           // Roof clearance check: prevent aircraft from descending inside a building mass
-          const probeTopY = Math.max(nextY + 45, groundBelow + 180);
+          const probeTopY = isHelicopter ? Math.max(craftPos.y + 1, nextY + 1) : Math.max(nextY + 45, groundBelow + 180);
           const roofDist = castBuildingRay(droneNextPosition.set(nextX, probeTopY, nextZ), down, probeTopY - groundBelow);
           if (roofDist !== null) {
             const roofY = probeTopY - roofDist;
-            const roofMargin = mode === "airplane" ? 8.5 : mode === "helicopter" ? 2.6 : 0.35;
-            if (nextY < roofY + roofMargin && (craftPos.y >= roofY - 1.5 || !evtolOnGround)) {
+            const roofMargin = mode === "airplane" ? 8.5 : isHelicopter ? helicopterSkidOffset : 0.35;
+            if (nextY <= roofY + roofMargin + 0.002 && (craftPos.y >= roofY - 1.5 || !evtolOnGround)) {
               nextY = roofY + roofMargin;
               craftAltOffset = Math.max(craftAltOffset, nextY - groundHeightAt(nextX, nextZ));
-              if (isHelicopter && helicopterClimbMps < 0) helicopterClimbMps = 0;
+              if (isHelicopter && helicopterClimbMps <= 0) {
+                craftAltOffset = nextY - groundHeightAt(nextX, nextZ);
+                helicopterCeiling = Math.max(helicopterCeiling, craftAltOffset + 60);
+                helicopterClimbMps = 0;
+                if (craftSpeedMps < 0.8) helicopterRoofContact = roofY;
+              }
             }
           }
         }
         craftPos.set(nextX, nextY, nextZ);
 
-        const bankRoll = input.moveX * (isHelicopter ? 0.29 : isPlane || isPara ? -0.34 : isGliderSport ? -0.24 : isSurface ? -0.14 : -0.2);
+        const bankRoll = (helicopterRoofContact === undefined ? input.moveX : 0) * (isHelicopter ? 0.29 : isPlane || isPara ? -0.34 : isGliderSport ? -0.24 : isSurface ? -0.14 : -0.2);
         const wheeliePitch = trickTimer > 0 && mode === "coastal_cycling" ? -0.45 : 0;
-        const pitchTilt = wheeliePitch || (isPlane ? (input.ascend ? -0.15 : input.descend ? 0.12 : 0) : isSurface ? 0 : (-input.moveZ) * 0.14);
+        const pitchTilt = helicopterRoofContact !== undefined ? 0 : wheeliePitch || (isPlane ? (input.ascend ? -0.15 : input.descend ? 0.12 : 0) : isSurface ? 0 : (-input.moveZ) * 0.14);
 
         flightPitch = THREE.MathUtils.damp(flightPitch, pitchTilt, 7, dt);
         flightRoll = THREE.MathUtils.damp(flightRoll, bankRoll, 7, dt);

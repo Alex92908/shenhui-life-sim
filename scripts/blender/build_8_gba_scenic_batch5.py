@@ -14,6 +14,7 @@ Run headless inside sandbox:
 """
 import math
 import os
+import sys
 import bpy
 
 OUT_DIR = "/Users/alexmbp/PycharmProjects/shenhui-life-sim/client/public/models/world/landmarks/pack100"
@@ -120,19 +121,150 @@ def build_hk_ocean_park_train():
 
 # 2. Shenzhen — Shenzhen Bay Bridge Tilted Cable-Stayed Pylon
 def build_sz_bay_bridge_pylon():
-    clear_scene()
-    white = make_mat("PylonWhite", (0.94, 0.96, 0.98), 0.22, 0.38)
-    deck = make_mat("DeckSteel", (0.28, 0.32, 0.38), 0.4, 0.5)
-    glow = make_mat("BayCyan", (0.18, 0.86, 1.0), 0.2, 0.18, (0.15, 0.82, 1.0), 2.2)
+    """Shenzhen north navigation span, in metres and Blender Z-up.
 
-    # Iconic single tilted concrete tower leaning gracefully toward the bay
-    add_box("TiltedTower", (0, 38.0, 4.0), (4.6, 78.0, 6.2), white, rot=(0.14, 0, 0))
-    add_box("BridgeDeck", (0, 14.0, 0), (18.0, 2.4, 62.0), deck)
-    for cz in (-26, -18, -10, 12, 20, 28):
-        len_c = math.hypot(cz - 6.0, 52.0)
-        ang = math.atan2(cz - 6.0, 52.0)
-        add_cyl(f"Stay_{cz}", (0, 42.0, (cz + 6.0) * 0.5), 0.2, len_c, glow, verts=8, rot=(ang, 0, 0))
-    add_cn_sign("深圳湾大桥", (0, 22.0, 8.5), 1.8, glow)
+    Geometry references: Shenzhen Wanghai Road marine-use report (figures
+    180+90+75, width 38.6, girder depth 4.12, tower 139.053), Tongji's
+    我国独塔斜拉桥 (1:5 rake) and the fabrication paper (24 stays).
+    Tower cross-sections and individual socket stations are reconstructed.
+    The top of the girder sits below World2's layer-2 road surface (10.10 m).
+    """
+    import bmesh
+    from mathutils import Vector
+
+    clear_scene()
+    concrete = make_mat("Pale structural concrete", (0.62, 0.63, 0.60), 0.0, 0.61)
+    steel = make_mat("Painted steel box girder", (0.47, 0.51, 0.53), 0.22, 0.41)
+    road = make_mat("Deck wearing course", (0.11, 0.12, 0.12), 0.0, 0.89)
+    stay = make_mat("Stay cable sheathing", (0.76, 0.78, 0.77), 0.12, 0.36)
+    socket = make_mat("Galvanized anchors and rails", (0.43, 0.45, 0.46), 0.60, 0.34)
+    deck_top = 9.98
+    tower_height = 139.053
+    width = 38.6
+    depth = 4.12
+    # Center tangent from the two mapped carriageways. Positive station
+    # points toward Hong Kong. glTF converts Blender +Y to world -Z.
+    heading = Vector((0.535, -0.845)).normalized()
+
+    def section(station, cross, height):
+        # Approximate the broad plan curve of the north navigation span.
+        offset = cross + station * station / 8000
+        return Vector((heading.x * station - heading.y * offset,
+                       heading.y * station + heading.x * offset, height))
+
+    def loft(name, rings, material, bevel=0.0):
+        sides = len(rings[0])
+        faces = [tuple(reversed(range(sides)))]
+        for row in range(len(rings) - 1):
+            for v in range(sides):
+                a = row * sides + v
+                b = row * sides + (v + 1) % sides
+                faces.append((a, b, b + sides, a + sides))
+        faces.append(tuple(range((len(rings) - 1) * sides, len(rings) * sides)))
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([p for ring in rings for p in ring], [], faces)
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.collection.objects.link(obj)
+        obj.data.materials.append(material)
+        if bevel:
+            edge = obj.modifiers.new("Rounded structural edges", "BEVEL")
+            edge.width = bevel
+            edge.segments = 3
+            obj.modifiers.new("Weighted normals", "WEIGHTED_NORMAL")
+        return obj
+
+    def rod(name, a, b, radius, material):
+        axis = b - a
+        obj = add_cyl(name, (a + b) / 2, radius, axis.length, material, verts=12)
+        obj.rotation_mode = "QUATERNION"
+        obj.rotation_quaternion = axis.to_track_quat("Z", "Y")
+        actual = obj.rotation_quaternion @ Vector((0, 0, axis.length / 2))
+        assert (obj.location - actual - a).length < 1e-4
+        assert (obj.location + actual - b).length < 1e-4
+        for face in obj.data.polygons:
+            face.use_smooth = len(face.vertices) == 4
+        return obj
+
+    def pylon_center(height):
+        return max(0.0, height - deck_top) / 5
+
+    # Tapered rectangular concrete tower with a broader pier below the girder.
+    tower_sections = [(0, 13.6, 15.0), (deck_top, 10.8, 11.0),
+                      (35, 8.9, 9.1), (105, 6.0, 6.6), (tower_height, 4.1, 5.0)]
+    loft("Inclined concrete pylon", [
+        [section(pylon_center(h) + along * length / 2, cross * breadth / 2, h)
+         for along, cross in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
+        for h, length, breadth in tower_sections
+    ], concrete, 0.22)
+
+    stations = sorted({-180 + i * 5 for i in range(70)} | {0, 90, 165})
+    profile = [(-width/2, deck_top), (width/2, deck_top),
+               (width/2, deck_top - 0.62), (12.1, deck_top - depth),
+               (-12.1, deck_top - depth), (-width/2, deck_top - 0.62)]
+    loft("345 m streamlined steel box girder",
+         [[section(s, t, h) for t, h in profile] for s in stations], steel, 0.07)
+    loft("Roadway wearing surface",
+         [[section(s, t, h) for t, h in [(-18.55, 9.99), (18.55, 9.99),
+                                         (18.55, 9.96), (-18.55, 9.96)]] for s in stations], road)
+
+    for station in (-180, 90, 165):
+        loft(f"Pier {station:+}", [
+            [section(station + a * length, t * breadth, h)
+             for a, t in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
+            for h, length, breadth in [(0, 2.7, 5.0), (3.8, 2.8, 5.3),
+                                       (deck_top - depth, 3.6, 8.0)]
+        ], concrete, 0.23)
+
+    # One cable plane in the median, with asymmetric anchorage spacing.
+    for i in range(12):
+        height = 72 + 5.55 * i
+        for prefix, deck_station, face in [
+            ("Main", -30 - 12 * i, -1), ("Back", 24 + 5.65 * i, 1),
+        ]:
+            tower_anchor = section(pylon_center(height) + face * (3.9 - 0.13 * i), 0, height)
+            deck_anchor = section(deck_station, 0, deck_top + 0.16)
+            direction = (tower_anchor - deck_anchor).normalized()
+            rod(f"{prefix} stay {i+1:02}", deck_anchor, tower_anchor, 0.115 + i * 0.004, stay)
+            rod(f"{prefix} deck socket {i+1:02}", deck_anchor - direction * 0.18,
+                deck_anchor + direction * 1.45, 0.23, socket)
+            rod(f"{prefix} tower socket {i+1:02}", tower_anchor - direction * 0.8,
+                tower_anchor + direction * 0.18, 0.21, socket)
+
+    for side in (-1, 1):
+        cross = side * 18.85
+        for h, label in [(deck_top + 0.38, "outer barrier"), (deck_top + 0.92, "rail")]:
+            loft(f"{side:+} {label}", [
+                [section(s, cross + dt, h + dh)
+                 for dt, dh in [(-0.13, 0.14), (0.13, 0.14), (0.13, -0.14), (-0.13, -0.14)]]
+                for s in stations
+            ], socket)
+
+    # Apply geometry modifiers and batch by material for predictable draw calls.
+    for material in (concrete, steel, road, stay, socket):
+        objects = [obj for obj in bpy.context.scene.objects if obj.active_material == material]
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in objects:
+            bpy.context.view_layer.objects.active = obj
+            for modifier in list(obj.modifiers):
+                bpy.ops.object.modifier_apply(modifier=modifier.name)
+            obj.select_set(True)
+        bpy.context.view_layer.objects.active = objects[0]
+        bpy.ops.object.join()
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        objects[0].name = material.name
+
+    bpy.context.view_layer.update()
+    corners = [obj.matrix_world @ vertex.co
+               for obj in bpy.context.scene.objects for vertex in obj.data.vertices]
+    lo = [min(p[i] for p in corners) for i in range(3)]
+    hi = [max(p[i] for p in corners) for i in range(3)]
+    print("Bridge bounds (ENU X, Z, elevation):", lo[0], -hi[1], lo[2], hi[0], -lo[1], hi[2])
     export_draco("sz-bay-bridge-pylon.glb")
 
 
@@ -253,7 +385,9 @@ def build_dg_humen_bridge_tower():
     export_draco("dg-humen-bridge-tower.glb")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--sz-bay-bridge" in sys.argv:
+    build_sz_bay_bridge_pylon()
+elif __name__ == "__main__":
     build_hk_ocean_park_train()
     build_sz_bay_bridge_pylon()
     build_gz_haixin_bridge()

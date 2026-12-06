@@ -14,7 +14,7 @@
 // way. Which one rendered is reported via controller.meshKind.
 
 import * as THREE from "three";
-import { createTransportAudio, playVehicleImpact, sfx, wakeSound } from "../../sound";
+import { createTransportAudio, playVehicleImpact, wakeSound } from "../../sound";
 import { createGLTFLoader } from "./modelLoader";
 import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from "./vehicleRig";
 import type { BikeRiderContactPoints, Vec3Like } from "./character";
@@ -1203,12 +1203,6 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     if (e.defaultPrevented || (e.target instanceof HTMLElement &&
       (e.target.isContentEditable || e.target.matches("input, textarea, select") ||
         e.target.matches("button") && (key === " " || key === "enter")))) return;
-    if (matchesKeyAction(e.key, "horn") && driving && !e.repeat) {
-      wakeSound();
-      sfx("horn");
-      const p = body.position();
-      opts.onHorn?.({ x: p.x, z: p.z });
-    }
     if (matchesKeyAction(e.key, "autopilot") && driving && !e.repeat) {
       controller.toggleAutopilot();
     }
@@ -1450,6 +1444,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     },
     honkHorn() {
       playCarHornSfx();
+      const { x, z } = body.position();
+      opts.onHorn?.({ x, z });
     },
     tryEnter() {
       if (driving || meshKind === "loading" || !modelRoot) return false;

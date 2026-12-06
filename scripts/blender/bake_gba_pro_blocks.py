@@ -60,6 +60,7 @@ def nearest_city(tx, tz):
 
 # Bespoke 1:1 landmark parcels to leave clear so hero GLBs never overlap baked blocks
 BESPOKE_EXCLUSIONS = [
+    (-121.66, 7401.67, 56.0, 56.0),  # 深圳湾公路大桥北航道桥主塔
     (-356.2, 949.4, 76.0, 58.0),    # Skyworth
     (-1747.8, 2888.8, 68.0, 58.0),  # Tencent Binhai
     (-1305.5, -3211.6, 70.0, 60.0), # DJI Sky City

@@ -194,7 +194,6 @@ import type { MetroBoardingStatus } from "./gameplay/metroBoarding";
 import type { PlaceSigns } from "./render/placeSigns";
 import { createNightMarket } from "./render/nightMarket";
 import type { NightMarket } from "./render/nightMarket";
-import { createDistantCity } from "./render/skyline";
 import type { ChatAction } from "../npc";
 import { MUSIC_PICKS, isBackgroundMuted, musicPick, playCombatSfx, playPlayerFootstep, setBackgroundMuted, setMusicPick, setSound, setWorld as setSoundWorld, sfx, soundOn, soundWanted, wakeSound } from "../sound";
 import { KEY_ACTION_LIST, formatKeyLabel, getKeyBindings, matchesKeyAction, resetKeyBindings, setKeyBinding, type KeyActionId, type KeyBindingsMap } from "./gameplay/keybindings";
@@ -931,7 +930,7 @@ interface GameRef {
   scenicPhysicalWorld?: ScenicPhysicalWorldSystem | null;
   aviationAndSports?: AviationAndSportsSystem | null;
   groundHeightAt?: (x: number, z: number) => number;
-  teleportTo?: (x: number, z: number) => void;
+  teleportTo?: (x: number, z: number, floorY?: number) => void;
   findClearVenueAnchor?: (x: number, z: number, clearance?: number) => { x: number; z: number };
   sitOnNearestBench?: () => "seated" | "stood" | "none";
   rigKind: string;
@@ -1885,6 +1884,71 @@ export function World2App() {
   const [headlightMode, setHeadlightMode] = useState<"off" | "low" | "high">("low");
   const [wipersOn, setWipersOn] = useState(false);
   const [doorOpen, setDoorOpen] = useState(false);
+  const vehicleControls = {
+    headlights: () => {
+      const mode = gameRef.current?.vehicle?.cycleHeadlights?.() ?? "low";
+      setHeadlightMode(mode);
+      setHud((h) => ({ ...h, toast: mode === "high" ? "🔦 已开启远光灯（高穿透强光束）" : mode === "low" ? "💡 已切换近光灯" : "🌑 已关闭车灯" }));
+    },
+    wipers: () => {
+      const on = gameRef.current?.vehicle?.toggleWipers?.() ?? false;
+      setWipersOn(on);
+      setHud((h) => ({ ...h, toast: on ? "🌧️ 雨刮器已开启" : "🌧️ 雨刮器已关闭" }));
+    },
+    driverDoor: () => {
+      const open = gameRef.current?.vehicle?.toggleDoor?.() ?? false;
+      setDoorOpen(open);
+      setHud((h) => ({ ...h, toast: open ? "🚪 车门已打开（车内迎宾灯亮起）" : "🚪 车门已关闭落锁" }));
+    },
+    vehicleRecovery: () => {
+      const g = gameRef.current;
+      if (!g?.vehicle) return;
+      const p = g.vehicle.body.position();
+      const route = guidePathRef.current;
+      let bestX = p.x;
+      let bestZ = p.z;
+      let bestHeading = g.vehicle.body.heading();
+      let found = false;
+      if (route.length >= 2) {
+        let bestD2 = Infinity;
+        for (let i = 0; i < route.length - 1; i++) {
+          const a = route[i]!;
+          const b = route[i + 1]!;
+          const d2 = (a[0] - p.x) ** 2 + (a[1] - p.z) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestX = a[0];
+            bestZ = a[1];
+            bestHeading = Math.atan2(b[1] - a[1], b[0] - a[0]);
+            found = true;
+          }
+        }
+      }
+      if (!found) {
+        bestX = p.x + Math.cos(bestHeading + Math.PI) * 6;
+        bestZ = p.z + Math.sin(bestHeading + Math.PI) * 6;
+      }
+      g.vehicle.body.place(bestX, bestZ, bestHeading, g.scene?.groundHeightAt(bestX, bestZ) ?? 0);
+      setCockpitControlsOpen(false);
+      setHud((h) => ({ ...h, toast: "🛟 已将车辆一键脱困拉回畅通车道！" }));
+    },
+    horn: () => {
+      const game = gameRef.current;
+      const vehicle = game?.vehicle;
+      if (!game || !vehicle?.driving) return;
+      wakeSound();
+      vehicle.honkHorn?.();
+      if (vehicle.vehicleName.includes("警")) {
+        game.ledger.credit(220);
+        game.needs.enjoy(0, 20);
+        setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: "🚔 拉响警笛高频震慑！治安奖金 +¥220" }));
+      } else if (vehicle.vehicleName.includes("出租")) {
+        game.ledger.credit(85);
+        game.needs.enjoy(0, 12);
+        setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: "🚕 顺路拉客送达目的地 · 车费 +¥85" }));
+      }
+    },
+  };
   const [wastedState, setWastedState] = useState<{ countdown: number; hospital: string } | null>(null);
   const wastedRef = useRef(false);
   const triggerPlayerAttackRef = useRef<() => void>(() => {});
@@ -2569,6 +2633,9 @@ export function World2App() {
     type IndexedSeg = { ax: number; az: number; bx: number; bz: number };
     type IndexedFix = { x: number; z: number; radius: number; kind: "pedestrian" | "sign" | "pole" | "building" };
     let spatialIndexCity: SliceCity | null = null;
+    let punchedBuildingIds: ReadonlySet<string> = new Set();
+    const hasActiveBuildingCollision = (building: SliceBuilding) =>
+      !punchedBuildingIds.has(building.id) && hasStreetBuildingCollision(building);
     let spatialBuildings = new Map<string, IndexedBldg[]>();
     let spatialLines = new Map<string, IndexedSeg[]>();
     let spatialFixtures = new Map<string, IndexedFix[]>();
@@ -2580,7 +2647,7 @@ export function World2App() {
       const bMap = new Map<string, IndexedBldg[]>();
       for (let i = 0; i < renderCity.buildings.length; i++) {
         const b = renderCity.buildings[i]!;
-        if (!hasStreetBuildingCollision(b)) continue;
+        if (!hasActiveBuildingCollision(b)) continue;
         const fp = b.footprint;
         if (!fp || fp.length < 3) continue;
         let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -3246,6 +3313,7 @@ export function World2App() {
     let onAerialViewChange = (_enabled: boolean) => {};
     let streamer: ChunkStreamer | null = null;
     let gbaBuildingKit: GbaBuildingKitController | null = null;
+    let gbaProBlocks: ReturnType<typeof createGbaProBlocksLayer> | null = null;
     const isAncestralBuilding = (b: SliceCity["buildings"][number]) => {
       const n = b.name ?? "";
       return n.includes("祠") || n.includes("大夫第") || n.includes("宗祠");
@@ -3747,13 +3815,36 @@ export function World2App() {
           added++;
         }
       };
+      let collisionPunchRevision: number | undefined;
+      let collisionProDisplay = buildingDisplayRef.current;
       const refreshFullDetailColliders = (focus: { x: number; z: number }) => {
+        collisionPunchRevision = gbaProBlocks?.punchRevision;
+        collisionProDisplay = buildingDisplayRef.current;
+        const boxes = gbaProBlocks?.punchedGroundBoxesNear?.(focus.x, focus.z, DYNAMIC_BUILDING_COLLISION_RADIUS_M) ?? [];
+        const kitBodiesVisible = collisionProDisplay.kitBuildings && !gbaProBlocks?.hasActiveBlockNear(focus.x, focus.z);
+        const nextPunchedIds = new Set<string>();
         const nearby = new Map<string, SliceBuilding>();
         const nearbyStreetLines = new Map<string, SliceStreetLine>();
         for (const building of renderCity.buildings) {
           if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) {
+            // Match both footprint extents. Mere overlap can include an adjacent building
+            // or a smaller building inside the bounds of a concave component.
+            if (boxes.length && !building.enterable && !isAncestralBuilding(building) && !isHuaqiaoStreetBuilding(building)) {
+              const bounds = footprintBoundsCache.get(building.footprint)!;
+              if (boxes.some((box) =>
+                Math.abs(box.minX - bounds.minX) <= 0.75 && Math.abs(box.maxX - bounds.maxX) <= 0.75 &&
+                Math.abs(box.minZ - bounds.minZ) <= 0.75 && Math.abs(box.maxZ - bounds.maxZ) <= 0.75) &&
+                (!kitBodiesVisible || !classifyBuildingForKit(building))) {
+                nextPunchedIds.add(building.id);
+                continue;
+              }
+            }
             nearby.set(building.id, building);
           }
+        }
+        if (nextPunchedIds.size !== punchedBuildingIds.size || [...nextPunchedIds].some((id) => !punchedBuildingIds.has(id))) {
+          punchedBuildingIds = nextPunchedIds;
+          spatialIndexCity = null;
         }
         for (const line of renderCity.streetLines ?? []) {
           if (line.kind === "hedge") continue;
@@ -3846,13 +3937,14 @@ export function World2App() {
       };
       g.busDestinations = amenities.busDestinations;
       void loadBusRoutes().then((routes) => amenities.setBusRoutes(routes));
+      const worldBus = createWorldEventBus();
       const traffic = createTraffic(scene, city.roads, streetscape.signals, {
         warmObject: scene2.warmObject,
         physics: w,
         onTrafficBlocked: (ev) => {
           if (ev.stage === "honk") {
             sfx("horn");
-            worldEventBus.emit({ type: "vehicle_honk", pos: { x: ev.x, z: ev.z }, radius: 22, severity: 0.35 });
+            worldBus.emit({ type: "vehicle_honk", pos: { x: ev.x, z: ev.z }, radius: 22, severity: 0.35 });
           }
           setHud((h) => ({ ...h, toast: ev.message }));
         },
@@ -4317,7 +4409,6 @@ export function World2App() {
       g.urbanLife = urbanLife;
       installMeshBvh();
       const vehicleDamage = createVehicleDamageSystem(scene);
-      const worldBus = createWorldEventBus();
       const socialMemory = new SocialMemoryStream();
       const socialEthics = createSocialEthicsEngine();
       const careerLoop = createCareerStoryLoop();
@@ -4432,14 +4523,14 @@ export function World2App() {
         }
         return { x, z };
       };
-      g.teleportTo = (x: number, z: number) => {
+      g.teleportTo = (x: number, z: number, floorY?: number) => {
         if (vehicle.driving) vehicle.exit();
         let safeX = x;
         let safeZ = z;
         // Guarantee teleport NEVER lands inside an existing OSM building footprint!
         const blocked = (px: number, pz: number) =>
           isInsideAnyBuilding(px, pz, 1.5) || isInsideTicketBooth(px, pz, 0.45);
-        if (blocked(safeX, safeZ)) {
+        if (floorY === undefined && blocked(safeX, safeZ)) {
           let found = false;
           for (let r = 6; r <= 60 && !found; r += 6) {
             for (let a = 0; a < 12; a++) {
@@ -4460,7 +4551,7 @@ export function World2App() {
           scenicMountState = null;
         }
         body?.setMounted?.(false);
-        respawnPlayer(safeX, safeZ);
+        respawnPlayer(safeX, safeZ, floorY);
         // Keep active GBA city badge synchronized on every teleport (scenic, HSR, aviation, etc.)
         const nearestCity = INTERCITY_DESTINATIONS.reduce((best, item) =>
           (item.x - safeX) ** 2 + (item.z - safeZ) ** 2 < (best.x - safeX) ** 2 + (best.z - safeZ) ** 2 ? item : best,
@@ -4956,12 +5047,10 @@ export function World2App() {
       const placeSigns: PlaceSigns = createPlaceSigns(scene, realPlaces);
       placeSigns.setDensity(labelDensityRef.current);
       placeDensityRef.current = (density) => placeSigns.setDensity(density);
-      const distant = createDistantCity(scene);
-      distant.setTime(initialSave.timeOfDay ?? 16.5);
       const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt, w);
       landmarkMeshSource = gbaLandmarks;
       let landmarkColliderRetryAt = 0;
-      const gbaProBlocks = createGbaProBlocksLayer(scene);
+      const proBlocksLayer = gbaProBlocks = createGbaProBlocksLayer(scene);
       let proExcludedRev = -1;
       removeCustomGlbRef.current = (id) => {
         gbaLandmarks.removeCustomGlb(id);
@@ -5026,11 +5115,13 @@ export function World2App() {
       const tidewaterMeadow = createTidewaterMeadow(scene, scene2.groundHeightAt);
       let cachedRawStreetBuildings: SliceCity["buildings"] | null = null;
       let cachedFilteredStreetBuildings: SliceCity["buildings"] = [];
+      let cachedPunchIds = punchedBuildingIds;
       const streetBuildings = () => {
         const raw = initialParkingCity?.buildings ?? renderCity.buildings;
-        if (raw !== cachedRawStreetBuildings) {
+        if (raw !== cachedRawStreetBuildings || cachedPunchIds !== punchedBuildingIds) {
+          cachedPunchIds = punchedBuildingIds;
           cachedRawStreetBuildings = raw;
-          cachedFilteredStreetBuildings = raw.filter(hasStreetBuildingCollision);
+          cachedFilteredStreetBuildings = raw.filter(hasActiveBuildingCollision);
         }
         return cachedFilteredStreetBuildings;
       };
@@ -6265,6 +6356,15 @@ export function World2App() {
           return;
         }
         if (atlasVisible.current) return;
+        if (vehicle.driving && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const action = (Object.keys(vehicleControls) as (keyof typeof vehicleControls)[])
+            .find((id) => matchesKeyAction(e.key, id));
+          if (action) {
+            e.preventDefault();
+            if (!e.repeat) vehicleControls[action]();
+            return;
+          }
+        }
         if (e.key === "/" && !e.shiftKey) {
           e.preventDefault();
           document.querySelector<HTMLInputElement>(`input[aria-label="${railServiceCopy(railService(regionId)).search}"]`)?.focus();
@@ -6613,7 +6713,9 @@ export function World2App() {
         if (!interiors.inside) fullDetailFocus = focus;
         // Stagger heavy spatial rebuilds across separate frames (max 1 per frame -> eliminates 50-60 FPS movement spikes!)
         let didSpatialRebuildThisFrame = false;
-        if (!aerialView && !passenger && !interiors.inside && Math.hypot(focus.x - lastDynamicColliderFocus.x, focus.z - lastDynamicColliderFocus.z) > DYNAMIC_BUILDING_COLLISION_REFRESH_M) {
+        if (!aerialView && !passenger && !interiors.inside && (
+          collisionPunchRevision !== proBlocksLayer.punchRevision || collisionProDisplay !== buildingDisplayRef.current ||
+          Math.hypot(focus.x - lastDynamicColliderFocus.x, focus.z - lastDynamicColliderFocus.z) > DYNAMIC_BUILDING_COLLISION_REFRESH_M)) {
           timed("colliders", () => refreshFullDetailColliders(fullDetailFocus));
           didSpatialRebuildThisFrame = true;
         } else if (!aerialView && pendingDynamicBuildings.length > 0 && !passenger && !interiors.inside) {
@@ -6709,7 +6811,6 @@ export function World2App() {
             if (driving && !interiors.inside) cityLaw.checkSpeeding(curSpeedKmh, focus);
           });
           timed("livingDiorama", () => livingDiorama.update(dt, focus, hour, rainActive, cameraMode === "map"));
-          timed("distantClock", () => distant.setTime(hour));
           timed("regionBackdrop", () => {
             greaterBayWorld.update(fullDetailFocus);
             aerialBackdrop?.update(fullDetailFocus);
@@ -7091,9 +7192,9 @@ export function World2App() {
           timed("gbaProBlocks", () => {
             const disp = buildingDisplayRef.current;
             const proActive = !interiors.inside && !tunnelView && cameraMode === "street" && disp.proBlocks;
-            gbaProBlocks.update(fullDetailFocus, proActive, disp.enabledRegions);
+            proBlocksLayer.update(fullDetailFocus, proActive, disp.enabledRegions);
             if (proActive) {
-              gbaProBlocks.setRoadCorridors?.(renderCity.roads, citySceneRevision);
+              proBlocksLayer.setRoadCorridors?.(renderCity.roads, citySceneRevision);
               if (proExcludedRev !== citySceneRevision) {
                 proExcludedRev = citySceneRevision;
                 const exclBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
@@ -7108,18 +7209,17 @@ export function World2App() {
                   }
                   exclBoxes.push({ minX: minX - 0.6, maxX: maxX + 0.6, minZ: minZ - 0.6, maxZ: maxZ + 0.6 });
                 }
-                gbaProBlocks.setExcludedBuildings?.(exclBoxes, citySceneRevision);
+                proBlocksLayer.setExcludedBuildings?.(exclBoxes, citySceneRevision);
               }
-              gbaProBlocks.setNightFactor(nightFactor);
+              proBlocksLayer.setNightFactor(nightFactor);
             }
             gbaLandmarks.setNightFactor?.(nightFactor);
           });
           timed("gbaBuildingKit", () => {
             if (!gbaBuildingKit) return;
             const disp = buildingDisplayRef.current;
-            // Suppress modular kit bodies AND redundant outer simple chunks when a 1:1 baked Pro Block covers the player's cell
-            const coveredByProBlock = disp.proBlocks && gbaProBlocks.hasActiveBlockNear(fullDetailFocus.x, fullDetailFocus.z);
-            streamer?.setSimpleVisible?.(!coveredByProBlock);
+            // Pro Blocks replace building bodies. The outer chunks still supply street surfaces.
+            const coveredByProBlock = disp.proBlocks && proBlocksLayer.hasActiveBlockNear(fullDetailFocus.x, fullDetailFocus.z);
             const showKitBodies = disp.kitBuildings && !coveredByProBlock;
             const anyKitLayer = showKitBodies || disp.rooftopSigns || disp.shopSigns;
             const kitVisible = !interiors.inside && !tunnelView && cameraMode === "street" && (flightStreetDetailReduced ? showKitBodies : anyKitLayer);
@@ -7297,6 +7397,11 @@ export function World2App() {
         if (hudAcc >= 0.25) {
           const tickDt = hudAcc;
           hudAcc = 0;
+          if (driving) {
+            setHeadlightMode(vehicle.getHeadlightMode?.() ?? "low");
+            setWipersOn(vehicle.getWipersOn?.() ?? false);
+            setDoorOpen(vehicle.getDoorOpen?.() ?? false);
+          }
           // GTA 6 Aim-Threat & Witness 110 Rule: pointing a firearm at nearby civilians makes them panic & flee;
           // sustained gun-pointing (>2.2s) near pedestrians causes a witness to call 110!
           const isHoldingGun = !interiors.inside && !driving && urbanLife.getEquippedWeapon().category === "firearm";
@@ -7562,11 +7667,10 @@ export function World2App() {
         livingDiorama.dispose();
         metroEntrances.dispose();
         placeSigns.dispose();
-        distant.dispose();
         gbaLandmarks.dispose();
         gbaBuildingKit?.dispose();
         gbaBuildingKit = null;
-        gbaProBlocks.dispose();
+        proBlocksLayer.dispose();
         shenzhen?.dispose();
         fullCityTiles?.dispose();
         undergroundLayer.dispose();
@@ -9773,7 +9877,9 @@ export function World2App() {
                 const res = game.aviationAndSports.stop();
                 setAvSnap(game.aviationAndSports.snapshot());
                 if (res) {
-                  if (res.landedAtFlightPos && travelRef.current) {
+                  if (res.returnFloorY !== undefined) {
+                    game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
+                  } else if (res.landedAtFlightPos && travelRef.current) {
                     travelRef.current(res.returnX, res.returnZ);
                   } else {
                     game.teleportTo?.(res.returnX, res.returnZ);
@@ -10115,7 +10221,7 @@ export function World2App() {
               nextMode === "hunting" ||
               nextMode === "beach_concert" ||
               nextMode === "scuba_diving";
-            const baseOrigin = coastalSurfEnu ?? { x: pos.x, z: pos.z };
+            const baseOrigin = coastalSurfEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
             const origin = needsCourtClearance
               ? (game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin)
               : baseOrigin;
@@ -10135,7 +10241,9 @@ export function World2App() {
             const res = game.aviationAndSports.stop();
             setAvSnap(game.aviationAndSports.snapshot());
             if (res) {
-              if (res.landedAtFlightPos && travelRef.current) {
+              if (res.returnFloorY !== undefined) {
+                game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
+              } else if (res.landedAtFlightPos && travelRef.current) {
                 travelRef.current(res.returnX, res.returnZ);
               } else {
                 game.teleportTo?.(res.returnX, res.returnZ);
@@ -12544,119 +12652,59 @@ export function World2App() {
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end", padding: "6px 8px", borderRadius: 14, background: "rgba(8,13,20,0.88)", border: "1px solid rgba(255,255,255,0.16)", boxShadow: "0 8px 24px rgba(0,0,0,0.4)" }}>
               <button
                 type="button"
-                title="切换远光/近光/关灯 (L)"
-                onClick={() => {
-                  const mode = gameRef.current?.vehicle?.cycleHeadlights?.() ?? "low";
-                  setHeadlightMode(mode);
-                  setHud((h) => ({ ...h, toast: mode === "high" ? "🔦 已开启远光灯（高穿透强光束）" : mode === "low" ? "💡 已切换近光灯" : "🌑 已关闭车灯" }));
-                }}
+                title={`切换远光/近光/关灯 (${formatKeyLabel(keyBindings.headlights)})`}
+                onClick={vehicleControls.headlights}
                 style={{
                   padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800,
                   background: headlightMode === "high" ? "#2563eb" : headlightMode === "low" ? "#d97706" : "rgba(30,41,59,0.9)", color: "#fff",
                 }}
               >
-                {headlightMode === "high" ? "🔦 远光" : headlightMode === "low" ? "💡 近光" : "🌑 关灯"}
+                {headlightMode === "high" ? "🔦 远光" : headlightMode === "low" ? "💡 近光" : "🌑 关灯"} <kbd>{formatKeyLabel(keyBindings.headlights)}</kbd>
               </button>
               <button
                 type="button"
-                title="开关雨刮器"
-                onClick={() => {
-                  const on = gameRef.current?.vehicle?.toggleWipers?.() ?? false;
-                  setWipersOn(on);
-                  setHud((h) => ({ ...h, toast: on ? "🌧️ 雨刮器已开启" : "🌧️ 雨刮器已关闭" }));
-                }}
+                title={`开关雨刮器 (${formatKeyLabel(keyBindings.wipers)})`}
+                onClick={vehicleControls.wipers}
                 style={{
                   padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800,
                   background: wipersOn ? "#0891b2" : "rgba(30,41,59,0.9)", color: "#fff",
                 }}
               >
-                🌧️ 雨刮
+                🌧️ 雨刮 <kbd>{formatKeyLabel(keyBindings.wipers)}</kbd>
               </button>
               <button
                 type="button"
-                title="开关主驾车门动效"
-                onClick={() => {
-                  const open = gameRef.current?.vehicle?.toggleDoor?.() ?? false;
-                  setDoorOpen(open);
-                  setHud((h) => ({ ...h, toast: open ? "🚪 车门已打开（车内迎宾灯亮起）" : "🚪 车门已关闭落锁" }));
-                }}
+                title={`开关主驾车门动效 (${formatKeyLabel(keyBindings.driverDoor)})`}
+                onClick={vehicleControls.driverDoor}
                 style={{
                   padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800,
                   background: doorOpen ? "#7c3aed" : "rgba(30,41,59,0.9)", color: "#fff",
                 }}
               >
-                🚪 {doorOpen ? "关门" : "开门"}
+                🚪 {doorOpen ? "关门" : "开门"} <kbd>{formatKeyLabel(keyBindings.driverDoor)}</kbd>
               </button>
               <button
                 type="button"
-                title="一键将车辆脱困拖回最近柏油车道"
-                onClick={() => {
-                  const g = gameRef.current;
-                  if (!g?.vehicle) return;
-                  const p = g.vehicle.body.position();
-                  const route = guidePathRef.current;
-                  let bestX = p.x;
-                  let bestZ = p.z;
-                  let bestHeading = g.vehicle.body.heading();
-                  let found = false;
-                  if (route.length >= 2) {
-                    let bestD2 = Infinity;
-                    for (let i = 0; i < route.length - 1; i++) {
-                      const a = route[i]!;
-                      const b = route[i + 1]!;
-                      const d2 = (a[0] - p.x) ** 2 + (a[1] - p.z) ** 2;
-                      if (d2 < bestD2) {
-                        bestD2 = d2;
-                        bestX = a[0];
-                        bestZ = a[1];
-                        bestHeading = Math.atan2(b[1] - a[1], b[0] - a[0]);
-                        found = true;
-                      }
-                    }
-                  }
-                  if (!found) {
-                    bestX = p.x + Math.cos(bestHeading + Math.PI) * 6;
-                    bestZ = p.z + Math.sin(bestHeading + Math.PI) * 6;
-                  }
-                  g.vehicle.body.place(bestX, bestZ, bestHeading, g.scene?.groundHeightAt(bestX, bestZ) ?? 0);
-                  setCockpitControlsOpen(false);
-                  setHud((h) => ({ ...h, toast: "🛟 已将车辆一键脱困拉回畅通车道！" }));
-                }}
+                title={`一键将车辆脱困拖回最近柏油车道 (${formatKeyLabel(keyBindings.vehicleRecovery)})`}
+                onClick={vehicleControls.vehicleRecovery}
                 style={{ padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(56,189,248,0.45)", cursor: "pointer", fontSize: 12, fontWeight: 800, background: "rgba(14,116,144,0.92)", color: "#e0f2fe" }}
               >
-                🛟 脱困上路
+                🛟 脱困上路 <kbd>{formatKeyLabel(keyBindings.vehicleRecovery)}</kbd>
               </button>
               <button
                 type="button"
-                title="鸣笛喇叭 / 特种车任务"
-                onClick={() => {
-                  wakeSound();
-                  gameRef.current?.vehicle?.honkHorn?.();
-                  const vName = hud.vehicleName;
-                  const game = gameRef.current;
-                  if (game) {
-                    if (vName.includes("警")) {
-                      game.ledger.credit(220);
-                      game.needs.enjoy(0, 20);
-                      setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: "🚔 拉响警笛高频震慑！治安奖金 +¥220" }));
-                    } else if (vName.includes("出租")) {
-                      game.ledger.credit(85);
-                      game.needs.enjoy(0, 12);
-                      setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: "🚕 顺路拉客送达目的地 · 车费 +¥85" }));
-                    } else {
-                      setHud((h) => ({ ...h, toast: "📯 嘀嘀！鸣笛示意前方让行" }));
-                    }
-                  }
-                }}
+                title={`鸣笛喇叭 / 特种车任务 (${formatKeyLabel(keyBindings.horn)})`}
+                onClick={vehicleControls.horn}
                 style={{ padding: "6px 10px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", fontSize: 12, fontWeight: 800, background: "rgba(30,41,59,0.9)", color: "#fde047" }}
               >
-                📯 喇叭
+                📯 喇叭 <kbd>{formatKeyLabel(keyBindings.horn)}</kbd>
               </button>
             </div>
           )}
           <DrivingHudBar
             speedKmh={hud.speedKmh}
             autopilot={hud.autopilot}
+            autopilotKey={formatKeyLabel(keyBindings.autopilot)}
             driveBoost={driveBoost}
             vehicleName={hud.vehicleName}
             cockpitControlsOpen={cockpitControlsOpen}

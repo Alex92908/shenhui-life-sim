@@ -170,7 +170,8 @@ export function clearGroundRoadGuardRails(city: SliceCity): SliceCity {
   type Segment = { x: number; z: number; dx: number; dz: number; width: number };
   const roads = new Map<string, Segment[]>();
   for (const road of city.roads) {
-    if (road.bridge || road.tunnel || (road.layer ?? 0) !== 0 || !PUBLIC_MOTOR_ROAD_RE.test(road.kind)) continue;
+    if (road.bridge || road.tunnel || (road.layer ?? 0) !== 0 ||
+        (road.kind !== "service" && !PUBLIC_MOTOR_ROAD_RE.test(road.kind))) continue;
     const width = roadWidth(road.kind, road.widthM);
     for (let i = 1; i < road.points.length; i++) {
       const [x, z] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
