@@ -7149,7 +7149,7 @@ export function World2App() {
             let avSeatSocket: THREE.Object3D | null = null;
             let avMountYaw: number | null = null;
             let avScubaMotion: ReturnType<AviationAndSportsSystem["update"]>["scubaMotion"];
-            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
+            let avSportsPose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
             let avSportsActionT = 0;
             if (avSnapNow.mode !== "none") {
               const keys = avKeysRef.current;
@@ -7227,12 +7227,18 @@ export function World2App() {
                   const standing = avScubaMotion?.grounded === true;
                   const walkingOnSeabed = standing && (avScubaMotion?.effort ?? 0) > 0.08;
                   actor.setState(walkingOnSeabed ? "walk" : "idle");
-                  const offset = front ? (standing ? 2.35 : 3.65) : -3.5;
-                  const viewY = y + (standing ? 1.28 : 0.64);
-                  const lookAhead = front && !standing ? 1.14 : 0;
-                  rideCamera.view.set(x + Math.sin(yaw) * offset, Math.min(-0.30, viewY), z + Math.cos(yaw) * offset);
-                  rideCamera.target.set(x + Math.sin(yaw) * lookAhead, y + (standing ? 1.12 : 0.16), z + Math.cos(yaw) * lookAhead);
-                  rideCameraActive = true;
+                  // Allow free mouse-orbit camera turning underwater (just like on land!);
+                  // only lock rideCamera when user explicitly toggles front selfie view (`V`).
+                  if (front) {
+                    const offset = standing ? 2.35 : 3.65;
+                    const viewY = y + (standing ? 1.28 : 0.64);
+                    const lookAhead = !standing ? 1.14 : 0;
+                    rideCamera.view.set(x + Math.sin(yaw) * offset, Math.min(-0.30, viewY), z + Math.cos(yaw) * offset);
+                    rideCamera.target.set(x + Math.sin(yaw) * lookAhead, y + (standing ? 1.12 : 0.16), z + Math.cos(yaw) * lookAhead);
+                    rideCameraActive = true;
+                  } else if (Math.abs(input.yawInput ?? 0) > 0.01) {
+                    scene2.setYaw(yaw + Math.PI, false);
+                  }
                 }
 
                 if (avSnapNow.mode === "airplane" || avSnapNow.mode === "helicopter" || avSnapNow.mode === "flying_car" || avSnapNow.mode === "hot_air_balloon") {
@@ -7266,9 +7272,8 @@ export function World2App() {
               hikingPoleActive ? "hiking_pole" : avSportsPose !== "none" ? avSportsPose : scenicFishingPose,
               avSportsActionT,
             );
-            if (diving) {
-              actor?.update(dt);
-              if (avScubaMotion?.grounded) actor?.alignScubaFeetToFloor?.(avScubaMotion.floorY);
+            if (diving && avScubaMotion?.grounded) {
+              actor?.alignScubaFeetToFloor?.(avScubaMotion.floorY);
             }
             if (curScenicMode === "swimming" && scRes.swimPose && scRes.swimPose !== "none") {
               // Suppress Mixamo running/walking knee-bend clip while swimming so the procedural
@@ -10357,16 +10362,36 @@ export function World2App() {
                 </div>
               </>
             )}
+            {avSnap.mode === "scuba_diving" && avSnap.spearfishing && (() => {
+              const sf = avSnap.spearfishing;
+              return (
+                <>
+                  <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(14,116,144,0.55)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe", fontSize: 11.5, fontWeight: 800 }}>
+                    🫧 O₂ {sf.oxygenPct}% · 深 {sf.depthM}m · 🐟 {sf.grouperCaught + sf.fishCaught} · 🦞 {sf.lobsterCaught} · 🦀 {sf.crabCaught}{sf.pearlsFound > 0 ? ` · 🦪 ${sf.pearlsFound}` : ""}
+                  </span>
+                  {sf.lockedName && (
+                    <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(161,98,7,0.75)", border: "1px solid #facc15", color: "#fef08a", fontSize: 11.5, fontWeight: 800 }}>
+                      🎯 锁定：{sf.lockedName}
+                    </span>
+                  )}
+                  {sf.nearGatherPrompt && (
+                    <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(190,24,93,0.78)", border: "1px solid #f9a8d4", color: "#fce7f3", fontSize: 11.5, fontWeight: 800 }}>
+                      {sf.nearGatherPrompt}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {avSnap.mode === "scuba_diving" && (
               <button type="button" onClick={() => gameRef.current?.aviationAndSports?.requestScubaLanding()}
-                style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
+                style={{ padding: "4px 9px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff", fontSize: 11.5 }}>
                 沉底站立
               </button>
             )}
             {avSnap.mode === "scuba_diving" && (
               <button type="button" onClick={() => { scubaFrontCamera.current = !scubaFrontCamera.current; }}
-                style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
-                切换正面镜头 V
+                style={{ padding: "4px 9px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff", fontSize: 11.5 }}>
+                镜头 V
               </button>
             )}
             {avSnap.mode === "scuba_diving" && ([
@@ -10378,7 +10403,7 @@ export function World2App() {
                   avKeysRef.current.add(control);
                 }}
                 onLostPointerCapture={() => avKeysRef.current.delete(control)}
-                style={{ touchAction: "none", padding: "4px 10px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff" }}>
+                style={{ touchAction: "none", padding: "4px 8px", borderRadius: 8, border: "1px solid #64748b", background: "#172436", color: "#fff", fontSize: 11.5 }}>
                 {label}
               </button>
             ))}

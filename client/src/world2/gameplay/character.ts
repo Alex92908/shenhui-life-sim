@@ -174,7 +174,7 @@ export interface CharacterActor {
   /** Real procedural swimming stroke skeleton animation (overrides running clip in water). */
   setSwimPose?(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke"): void;
   updateTrekkingPole?(groundHeightAt: (x: number, z: number) => number, moving: boolean): void;
-  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
+  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
   /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
   setSlopeGrade?(slopeDeg: number): void;
   /** Align the character's pelvis/hips flush onto a bench/chair seat surface (world Y in metres). */
@@ -979,7 +979,7 @@ function createGlbActor(
   const propWorldQ = new THREE.Quaternion();
   const propParentQ = new THREE.Quaternion();
   let swimPoseMode: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
-  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
+  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
   let sportsActionT = 0;
   const _spTarget = new THREE.Vector3();
   const _spPole = new THREE.Vector3();
@@ -991,7 +991,7 @@ function createGlbActor(
   let sportsBackQuiver: THREE.Object3D | null = null;
   let cachedReelCrank: THREE.Object3D | null = null;
   let cachedReelKnob: THREE.Object3D | null = null;
-  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" = "none";
+  let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "speargun" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" = "none";
   let swimPhase = 0;
   let swimGogglesGroup: THREE.Group | null = null;
   const savedSwimColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
@@ -1167,13 +1167,13 @@ function createGlbActor(
       pole.quaternion.setFromUnitVectors(trekkingDown, trekkingTip.divideScalar(length));
       pole.scale.y = length / 1.14;
     },
-    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
+    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
       if ((sportsPoseMode === "guitar_play" || sportsPoseMode === "bass_play") && pose !== "guitar_play" && pose !== "bass_play") {
         for (const { bone, restX } of guitarDigits) bone.rotation.x = restX;
       }
       sportsPoseMode = pose;
       sportsActionT = actionT;
-      const wantProp: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" =
+      const wantProp: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "speargun" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" =
         pose === "pp_ready" || pose === "pp_swing"
           ? "paddle"
           : pose === "badm_ready" || pose === "badm_smash"
@@ -1188,6 +1188,8 @@ function createGlbActor(
                     ? "bass"
                     : pose === "drums_play"
                       ? "drumsticks"
+                      : pose === "spearfishing"
+                        ? "speargun"
                     : pose === "hiking_pole"
                       ? "trek_pole"
                       : pose === "camp_roast" || pose === "camp_eat"
@@ -1481,6 +1483,32 @@ function createGlbActor(
                 lHand.add(leftStickWrap);
                 sportsBackQuiver = leftStickWrap;
               }
+            } else if (wantProp === "speargun") {
+              // Pro carbon-fiber reef speargun: ergonomic grip, carbon barrel, twin amber sling bands, stainless trident spear!
+              const carbonMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.45 });
+              const bandMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
+              const steelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
+              const grip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.11, 0.042), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.7 }));
+              grip.position.set(0, 0.02, 0);
+              const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.92, 12), carbonMat);
+              barrel.position.set(0, 0.46, 0.03);
+              const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.05, 0.036), new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 }));
+              muzzle.position.set(0, 0.90, 0.03);
+              const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.032, 14), carbonMat);
+              reel.rotation.z = Math.PI / 2;
+              reel.position.set(0, 0.32, 0.068);
+              // Twin amber latex power bands
+              for (const bx of [-0.022, 0.022]) {
+                const band = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.62, 8), bandMat);
+                band.position.set(bx, 0.58, 0.028);
+                prop.add(band);
+              }
+              // Stainless steel spear shaft + barbed tip extending ahead of muzzle
+              const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 1.24, 8), steelMat);
+              shaft.position.set(0, 0.68, 0.018);
+              const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.095, 6), steelMat);
+              tip.position.set(0, 1.32, 0.018);
+              prop.add(grip, barrel, muzzle, reel, shaft, tip);
             } else if (wantProp === "trek_pole") {
               const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.015, 0.15, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 }));
               const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 1.12, 10), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.28 }));
@@ -1575,7 +1603,8 @@ function createGlbActor(
       if (active) {
         group.rotation.order = "YXZ";
         scubaGrounded = Boolean(motion?.grounded);
-        group.rotation.x = scubaGrounded ? 0 : Math.PI * 0.48 + (motion?.pitch ?? 0);
+        // Natural dynamic diving trim (~62° forward glide instead of flat-dead 88° hanging corpse!)
+        group.rotation.x = scubaGrounded ? 0 : Math.PI * 0.34 + (motion?.pitch ?? 0);
         group.rotation.z = scubaGrounded ? 0 : (motion?.roll ?? 0);
         scubaEffort = motion?.effort ?? 0;
       }
@@ -2378,16 +2407,19 @@ function createGlbActor(
         const neckBone = mixamoBone(group, "Neck");
         const headBone = mixamoBone(group, "Head");
         if (scubaGearActive) {
-          if (lArm) { lArm.rotation.x = scubaGrounded ? 0.12 : -0.22; lArm.rotation.z = 0.48; }
-          if (rArm) { rArm.rotation.x = scubaGrounded ? 0.12 : -0.22; rArm.rotation.z = -0.48; }
-          if (lFore) lFore.rotation.x = -0.88;
-          if (rFore) rFore.rotation.x = -0.88;
-          const kick = scubaGrounded ? scubaEffort * 0.20 : 0.04 + scubaEffort * 0.23;
+          // Living, fluid reef-diver motion: active continuous flutter fin kick, spine undulation,
+          // left arm graceful sculling for balance, head lifted scanning the coral reef!
+          const kick = scubaGrounded ? scubaEffort * 0.24 : 0.22 + scubaEffort * 0.30;
+          if (lArm) { lArm.rotation.x = scubaGrounded ? 0.12 : -0.35 + c * 0.18; lArm.rotation.z = 0.38 + s * 0.14; }
+          if (rArm) { rArm.rotation.x = scubaGrounded ? 0.12 : -0.35 - c * 0.18; rArm.rotation.z = -0.38 - s * 0.14; }
+          if (lFore) lFore.rotation.x = scubaGrounded ? -0.35 : -0.52 + s * 0.14;
+          if (rFore) rFore.rotation.x = scubaGrounded ? -0.35 : -0.52 - s * 0.14;
           if (lUpLeg) lUpLeg.rotation.x = s * kick;
           if (rUpLeg) rUpLeg.rotation.x = -s * kick;
-          if (lLeg) lLeg.rotation.x = 0.09 + Math.max(0, -s) * kick * 0.72;
-          if (rLeg) rLeg.rotation.x = 0.09 + Math.max(0, s) * kick * 0.72;
-          if (headBone) headBone.rotation.x = scubaGrounded ? 0 : -0.26;
+          if (lLeg) lLeg.rotation.x = 0.16 + Math.max(0, -s) * kick * 0.85;
+          if (rLeg) rLeg.rotation.x = 0.16 + Math.max(0, s) * kick * 0.85;
+          if (neckBone) neckBone.rotation.x = scubaGrounded ? 0 : -0.20;
+          if (headBone) headBone.rotation.x = scubaGrounded ? 0 : -0.36;
         } else if (swimPoseMode === "tread") {
           // Upright chest-deep treading water: gentle sculling arms & slow flutter kick
           if (lArm) { lArm.rotation.x = 0.25 + s * 0.22; lArm.rotation.z = 0.55 + c * 0.18; }
@@ -2944,6 +2976,30 @@ function createGlbActor(
               }
             }
           }
+        } else if (sportsPoseMode === "spearfishing") {
+          // Underwater Coral Reef Spearfishing 2-Bone IK:
+          // Right hand aims the carbon-fiber speargun forward (with pull-back charge & crisp fire recoil!),
+          // Left hand sculls gracefully for underwater balance or braces the barrel when firing!
+          let sScaleY = 1.0;
+          if (rArm) {
+            group.updateMatrixWorld(true);
+            sScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
+          }
+          const recoil = t > 0 ? Math.sin(t * Math.PI) * 0.16 : 0;
+          const scull = Math.sin(sportsPhase * 2.2);
+          // Right arm extends forward aiming speargun (pulls back smoothly on fire recoil)
+          applyCyclingLimbIK(
+            group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.16, (1.36 + recoil * 0.25) * sScaleY, 0.56 - recoil),
+            _spPole.set(-0.44, 1.16 * sScaleY, 0.16),
+          );
+          // Left arm gracefully sculls outward for underwater balance (or stabilizes forward on shot)
+          applyCyclingLimbIK(
+            group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.38 + scull * 0.08, (1.18 + Math.cos(sportsPhase * 2.2) * 0.09) * sScaleY, 0.24 + scull * 0.06),
+            _spPole.set(0.52, 1.04 * sScaleY, -0.08),
+          );
+          if (spineBone) spineBone.rotation.x -= recoil * 0.22;
         } else if (sportsPoseMode === "hiking_pole") {
           // Smooth alpine trekking pole IK: natural forward plant & push-off with uphill lean!
           let hScaleY = 1.0;

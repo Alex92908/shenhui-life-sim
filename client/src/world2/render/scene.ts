@@ -566,8 +566,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // to the scene: the player explicitly wants an unobscured city view.
   // Subtle aerial perspective haze blends distant skyline towers into the horizon
   // just like real coastal Greater Bay Area atmospheric scattering (0 draw-call cost).
-  const underwaterColor = new THREE.Color(0x236477);
-  const underwaterFog = new THREE.FogExp2(underwaterColor, 0.12);
+  const underwaterColor = new THREE.Color(0x0c5c75);
+  const underwaterFog = new THREE.FogExp2(underwaterColor, 0.068);
   let underwater = false;
   let aboveWaterBackground = new THREE.Color(0xb6d5ee);
   const aerialFog = new THREE.FogExp2(0xc4ddf4, 0.00022);
@@ -1771,7 +1771,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       scene.fog = enabled ? underwaterFog : mode === "map" && mapTilt < 0.2 ? null : aerialFog;
       scene.background = enabled ? underwaterColor : aboveWaterBackground;
       sky.visible = !enabled;
+      sunDisc.visible = !enabled;
+      moonDisc.visible = !enabled;
+      stars.visible = !enabled;
+      cloudRingGroup.visible = !enabled;
       ground.visible = !enabled;
+      if (terrainMesh) terrainMesh.visible = !enabled;
+      if (streetRelief) streetRelief.mesh.visible = !enabled;
     },
     setCameraGroundHeightAt(sample): void {
       cameraGroundHeightAt = sample;

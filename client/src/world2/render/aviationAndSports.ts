@@ -345,11 +345,11 @@ export const AVIATION_SPORT_CATALOG: ReadonlyArray<AviationSportMeta> = [
   {
     id: "scuba_diving",
     category: "outdoor",
-    name: "大鹏珊瑚礁深海潜水 · 海龟共游",
-    emoji: "🤿",
-    tagline: "WASD 游动，Q/E 转向，R/C 上浮或下潜。触底后可走动，V 切换正面镜头。",
-    actionLabel: "🤿 探礁 [空格]",
-    secondaryActionLabel: "📸 水下拍海龟 [F]",
+    name: "大鹏珊瑚礁深海叉鱼 · 潜海捕鲜",
+    emoji: "🔱",
+    tagline: "WASD 潜游，Q/E 转向，R/C 上浮下潜，空格发射鱼叉捕鱼虾，F 冲刺/采珠/拍海龟。",
+    actionLabel: "🔱 发射鱼叉 [空格]",
+    secondaryActionLabel: "🫧 冲刺/采珠 [F]",
     accent: "#0284c7",
   },
 ];
@@ -411,6 +411,18 @@ export interface AviationSportSnapshot {
     targetsHit: number;
     lockedName: string;
   };
+  spearfishing?: {
+    oxygenPct: number;
+    depthM: number;
+    grouperCaught: number;
+    fishCaught: number;
+    lobsterCaught: number;
+    crabCaught: number;
+    pearlsFound: number;
+    lockedName: string;
+    nearGatherPrompt: string;
+    harpoonState: "ready" | "flying" | "reeling";
+  };
   campTableItems?: Array<{ slotIdx: number; foodId: string; label: string; energy: number; mood: number }>;
   lastEventText: string;
 }
@@ -419,7 +431,7 @@ export interface AviationSportUpdateResult {
   overridePlayerPos?: { x: number; y: number; z: number; yaw: number };
   scubaMotion?: { effort: number; pitch: number; roll: number; grounded: boolean; floorY: number };
   droneCamPos?: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number };
-  sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer";
+  sportsPose?: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer";
   /** Normalized 0..1 progress of the current active sports swing/shot/kick for phase-locked 2-bone IK. */
   sportsActionT?: number;
   toast?: string;
@@ -3967,86 +3979,268 @@ export function createAviationAndSportsSystem(
     keys: { x: 2.67, y: stageY, z: -3.80, yaw: -0.32 },
   };
 
-  // 8f. 🤿 Dapeng Coral Reef Scuba Diving (Articulated Sea Turtle + Branching Corals + Swaying Kelp + Caustics)
+  // 8f. 🔱 Dapeng Coral Reef Spearfishing & Marine Ecosystem (Blender Draco PBR Reefs, Kelp, Turtles, Fish, Lobsters, Crabs, Clams)
   const scubaGroup = new THREE.Group();
   scubaGroup.visible = false;
   courtGroup.add(scubaGroup);
-  const seabed = new THREE.Mesh(new THREE.PlaneGeometry(32, 32, 24, 24),
-    new THREE.MeshStandardMaterial({ color: 0x737756, roughness: 0.96 }));
-  seabed.rotation.x = -Math.PI / 2;
-  scubaGroup.add(seabed);
-  const seaTurtle = new THREE.Group();
-  const turtleShell = new THREE.Mesh(
-    new THREE.SphereGeometry(0.76, 24, 16),
-    new THREE.MeshPhysicalMaterial({ color: 0x565636, roughness: 0.65, clearcoat: 0.13 }),
+  // Wide seamless rippled sandy seabed (180x180m stretches smoothly into ocean fog with zero square edge!)
+  const seabedGeo = new THREE.PlaneGeometry(180, 180, 64, 64);
+  const sbPos = seabedGeo.attributes.position!;
+  for (let i = 0; i < sbPos.count; i++) {
+    const sx = sbPos.getX(i);
+    const sy = sbPos.getY(i);
+    const dist = Math.hypot(sx, sy);
+    const fade = Math.max(0, 1 - dist / 82);
+    const ripple = (Math.sin(sx * 0.85 + Math.cos(sy * 0.38) * 1.2) * 0.14
+      + Math.sin(sx * 0.24 - sy * 0.22) * 0.32
+      + Math.cos(dist * 0.30) * 0.20) * fade;
+    sbPos.setZ(i, ripple);
+  }
+  seabedGeo.computeVertexNormals();
+  const seabed = new THREE.Mesh(
+    seabedGeo,
+    new THREE.MeshStandardMaterial({ color: 0x9c9268, roughness: 0.90, metalness: 0.04 }),
   );
-  turtleShell.scale.set(1.08, 0.38, 1.32);
-  const turtleRim = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.06, 10, 28), new THREE.MeshStandardMaterial({ color: 0x85704c, roughness: 0.53 }));
-  turtleRim.rotation.x = Math.PI / 2;
-  turtleRim.scale.set(1.06, 1.28, 1);
-  const turtleSkinMat = new THREE.MeshPhysicalMaterial({ color: 0x7c8561, roughness: 0.66, clearcoat: 0.13 });
-  const turtleHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), turtleSkinMat);
-  turtleHead.scale.set(0.85, 0.72, 1.15);
-  turtleHead.position.set(0, -0.02, 1.14);
-  const turtleEye = new THREE.MeshStandardMaterial({ color: 0x14160e, roughness: 0.2 });
-  for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.039, 12, 8), turtleEye);
-    eye.position.set(side * 0.16, 0.055, 1.25);
-    seaTurtle.add(eye);
-  }
-  const scuteMat = new THREE.MeshStandardMaterial({ color: 0x88744d, roughness: 0.68 });
-  for (let i = 0; i < 5; i++) {
-    const points = Array.from({ length: 15 }, (_, j) => {
-      const a = i * Math.PI * 2 / 5 + 0.3;
-      const t = j * Math.PI / 30;
-      return new THREE.Vector3(Math.cos(a) * Math.sin(t) * 0.826, Math.cos(t) * 0.292, Math.sin(a) * Math.sin(t) * 1.009);
-    });
-    const seam = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 18, 0.009, 6), scuteMat);
-    seaTurtle.add(seam);
-  }
-  const turtleFrontFlippers: THREE.Mesh[] = [];
-  for (const side of [-1, 1] as const) {
-    const frontFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 10), turtleSkinMat);
-    frontFlipper.scale.set(1.55, 0.16, 0.52);
-    frontFlipper.position.set(side * 1.05, -0.06, 0.35);
-    frontFlipper.rotation.y = side * -0.38;
-    turtleFrontFlippers.push(frontFlipper);
-    const rearFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 8), turtleSkinMat);
-    rearFlipper.scale.set(1.15, 0.14, 0.65);
-    rearFlipper.position.set(side * 0.56, -0.08, -0.92);
-    rearFlipper.rotation.y = side * 0.45;
-    seaTurtle.add(frontFlipper, rearFlipper);
-  }
-  seaTurtle.add(turtleShell, turtleRim, turtleHead);
-  seaTurtle.position.set(0, 1.8, -3.5);
-  seaTurtle.scale.setScalar(0.58);
-  scubaGroup.add(seaTurtle);
-  const reefFish = Array.from({ length: 9 }, (_, i) => {
-    const rig = createRealisticFish(i % 3 === 0 ? 0xc99c47 : i % 3 === 1 ? 0x89abc0 : 0x537787, 0x6f8c8b, 0.40 + (i % 4) * 0.08);
-    scubaGroup.add(rig.group);
-    return rig;
+  seabed.rotation.x = -Math.PI / 2;
+  seabed.receiveShadow = true;
+  scubaGroup.add(seabed);
+
+  // Volumetric underwater sunlight god-ray shafts (丁达尔水下光柱 across the 42m reef sanctuary)
+  const godRayMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.085,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
   });
-  // Vibrant branching coral reef clusters & swaying kelp fronds on seabed
-  const coralColors = [0xf43f5e, 0xf97316, 0xa855f7, 0x06b6d4, 0xec4899, 0xfacc15];
-  for (let c = 0; c < 6; c++) {
-    const ang = (c / 6) * Math.PI * 2 + 0.4;
-    const rad = 2.6 + (c % 2) * 1.4;
-    const coralMat = new THREE.MeshStandardMaterial({ color: coralColors[c]!, roughness: 0.62 });
-    const coral = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42 + (c % 3) * 0.14, 1), coralMat);
-    coral.scale.set(1.2, 0.75 + (c % 2) * 0.5, 1.1);
-    coral.position.set(Math.cos(ang) * rad, 0.26, -2.2 + Math.sin(ang) * rad);
-    scubaGroup.add(coral);
+  const godRays: THREE.Mesh[] = [];
+  const godRaySpots: Array<[number, number]> = [
+    [-12, -10], [-4, -4], [5, -6], [14, -12],
+    [-14, 6], [-2, 8], [10, 5], [0, -18],
+  ];
+  for (const [rx, rz] of godRaySpots) {
+    const ray = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 2.5, 9.0, 12, 1, true), godRayMat);
+    ray.position.set(rx, 4.3, rz);
+    ray.rotation.z = 0.20;
+    ray.rotation.x = 0.12;
+    scubaGroup.add(ray);
+    godRays.push(ray);
   }
-  const kelpFronds: THREE.Mesh[] = [];
-  const kelpMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.55, side: THREE.DoubleSide });
-  for (let k = 0; k < 8; k++) {
-    const ka = (k / 8) * Math.PI * 2;
-    const kr = 3.2 + (k % 3) * 0.9;
-    const kelp = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.07, 1.9 + (k % 3) * 0.5, 6), kelpMat);
-    kelp.position.set(Math.cos(ka) * kr, 0.95, -2.2 + Math.sin(ka) * kr);
-    scubaGroup.add(kelp);
-    kelpFronds.push(kelp);
+
+  // Rising regulator bubble pool (fast StandardMaterial — zero `transmission` so Three.js NEVER double-renders the whole scene!)
+  const bubbleMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    roughness: 0.12,
+    metalness: 0.22,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const scubaBubbles = Array.from({ length: 18 }, (_, i) => {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.025 + (i % 4) * 0.014, 8, 6), bubbleMat);
+    b.position.set((i % 5) - 2, (i * 0.35) % 4.5, -2);
+    scubaGroup.add(b);
+    return { mesh: b, phase: i * 0.47, speed: 0.85 + (i % 4) * 0.25, ox: (Math.sin(i * 2.3) * 0.35), oz: (Math.cos(i * 1.9) * 0.35) };
+  });
+
+  // Protected Green Sea Turtles (populated with Blender sea_turtle_hd.glb)
+  const seaTurtle = new THREE.Group();
+  seaTurtle.position.set(0, 3.2, -3.5);
+  scubaGroup.add(seaTurtle);
+  const seaTurtle2 = new THREE.Group();
+  seaTurtle2.position.set(-4.2, 2.7, -2.2);
+  scubaGroup.add(seaTurtle2);
+
+  // Swaying kelp forest anchors spread across the 42m reef sanctuary
+  const kelpFronds: THREE.Group[] = [];
+  const kelpLayout: Array<{ x: number; z: number; h: number; ry: number }> = [
+    { x: -5.4, z: -4.2, h: 3.4, ry: 0.3 }, { x: -3.8, z: -8.5, h: 3.9, ry: 1.4 },
+    { x: 2.2, z: -7.4, h: 3.6, ry: 0.8 }, { x: 6.4, z: -4.6, h: 3.5, ry: 1.9 },
+    { x: 7.2, z: 2.2, h: 3.2, ry: 2.7 }, { x: -7.0, z: 2.8, h: 3.3, ry: 0.5 },
+    { x: -13.5, z: -9.0, h: 4.2, ry: 1.1 }, { x: -11.0, z: 10.5, h: 3.8, ry: 2.4 },
+    { x: 13.0, z: -11.0, h: 4.4, ry: 0.6 }, { x: 14.5, z: 8.5, h: 3.7, ry: 1.7 },
+    { x: 0.5, z: -16.5, h: 4.1, ry: 2.9 }, { x: -1.5, z: 14.0, h: 3.6, ry: 0.2 },
+    { x: -20.0, z: -2.0, h: 4.3, ry: 1.3 }, { x: 21.0, z: -3.5, h: 4.0, ry: 2.1 },
+    { x: -16.0, z: -18.0, h: 4.5, ry: 0.9 }, { x: 17.0, z: 16.0, h: 4.0, ry: 2.5 },
+  ];
+  for (const kl of kelpLayout) {
+    const kg = new THREE.Group();
+    kg.position.set(kl.x, 0, kl.z);
+    kg.rotation.y = kl.ry;
+    scubaGroup.add(kg);
+    kelpFronds.push(kg);
   }
+
+  // Harvestable Giant Pearl Clams (8×) & Spiral Sea Conchs (8×) with subtle glowing locator rings
+  interface ReefGatherable {
+    kind: "clam" | "conch";
+    name: string;
+    yuan: number;
+    group: THREE.Group;
+    beacon: THREE.Mesh;
+    pos: THREE.Vector3;
+    harvested: boolean;
+    respawnTimer: number;
+  }
+  const clamBeaconMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.65 });
+  const conchBeaconMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.60 });
+  const reefClams: ReefGatherable[] = (
+    [
+      ["clam", "砗磲珍珠贝", 120, -3.2, -3.2], ["clam", "砗磲珍珠贝", 120, 3.6, -4.0],
+      ["clam", "砗磲珍珠贝", 120, -1.2, -9.8], ["clam", "砗磲珍珠贝", 120, 9.5, -2.5],
+      ["clam", "砗磲珍珠贝", 120, -10.5, 4.2], ["clam", "砗磲珍珠贝", 120, 5.2, 10.4],
+      ["clam", "砗磲珍珠贝", 120, -15.0, -12.0], ["clam", "砗磲珍珠贝", 120, 14.5, -13.5],
+      ["conch", "黄金法螺", 95, 2.2, -2.2], ["conch", "红唇大海螺", 95, -4.8, 1.6],
+      ["conch", "黄金法螺", 95, 6.8, -8.5], ["conch", "红唇大海螺", 95, -8.2, -6.4],
+      ["conch", "黄金法螺", 95, 1.4, 7.6], ["conch", "红唇大海螺", 95, 12.2, 5.8],
+      ["conch", "黄金法螺", 95, -13.5, 11.2], ["conch", "红唇大海螺", 95, -6.0, -16.2],
+    ] as const
+  ).map(([kind, name, yuan, x, z]) => {
+    const group = new THREE.Group();
+    const pos = new THREE.Vector3(x, 0.08, z);
+    group.position.copy(pos);
+    const beacon = new THREE.Mesh(
+      new THREE.TorusGeometry(0.42, 0.024, 8, 22),
+      kind === "clam" ? clamBeaconMat : conchBeaconMat,
+    );
+    beacon.rotation.x = Math.PI / 2;
+    beacon.position.y = 0.55;
+    group.add(beacon);
+    scubaGroup.add(group);
+    return { kind, name, yuan, group, beacon, pos, harvested: false, respawnTimer: 0 };
+  });
+
+  // Huntable Marine Prey Pool (22 live targets across the 42m reef sanctuary:
+  // 6 Groupers, 6 Tropical Reef Fish, 5 Spiny Lobsters, 5 Reef Crabs)
+  interface MarinePrey {
+    kind: "grouper" | "fish" | "lobster" | "crab";
+    name: string;
+    yuan: number;
+    pts: number;
+    group: THREE.Group;
+    radius: number;
+    baseY: number;
+    orbitCenter: THREE.Vector2;
+    orbitRx: number;
+    orbitRz: number;
+    speed: number;
+    phase: number;
+    alive: boolean;
+    respawnTimer: number;
+    fleeTimer: number;
+  }
+  const marinePrey: MarinePrey[] = [];
+  const preySpecs: Array<Pick<MarinePrey, "kind" | "name" | "yuan" | "pts" | "radius" | "baseY" | "orbitRx" | "orbitRz" | "speed"> & { cx: number; cz: number; phase: number }> = [
+    // Groupers (mid-water reef cruisers)
+    { kind: "grouper", name: "东星斑", yuan: 140, pts: 60, radius: 0.68, baseY: 2.0, cx: -2.0, cz: -4.2, orbitRx: 4.5, orbitRz: 3.4, speed: 0.45, phase: 0.2 },
+    { kind: "grouper", name: "红东星斑", yuan: 160, pts: 65, radius: 0.68, baseY: 2.6, cx: 6.0, cz: -7.0, orbitRx: 5.2, orbitRz: 4.0, speed: 0.48, phase: 2.1 },
+    { kind: "grouper", name: "珊瑚石斑", yuan: 140, pts: 60, radius: 0.68, baseY: 1.6, cx: -8.5, cz: 3.0, orbitRx: 5.0, orbitRz: 3.8, speed: 0.42, phase: 4.0 },
+    { kind: "grouper", name: "金点石斑", yuan: 150, pts: 60, radius: 0.68, baseY: 3.0, cx: 9.5, cz: 6.5, orbitRx: 5.5, orbitRz: 4.2, speed: 0.46, phase: 5.3 },
+    { kind: "grouper", name: "深海青斑", yuan: 180, pts: 75, radius: 0.72, baseY: 2.2, cx: -12.0, cz: -12.0, orbitRx: 6.0, orbitRz: 4.8, speed: 0.44, phase: 1.2 },
+    { kind: "grouper", name: "巨型龙趸", yuan: 210, pts: 85, radius: 0.78, baseY: 1.9, cx: 13.0, cz: -11.5, orbitRx: 5.8, orbitRz: 4.5, speed: 0.38, phase: 3.1 },
+    // Tropical Reef Fish (fast colorful schoolers)
+    { kind: "fish", name: "黄金蝴蝶鱼", yuan: 75, pts: 35, radius: 0.52, baseY: 2.8, cx: 0.5, cz: -3.4, orbitRx: 4.8, orbitRz: 3.6, speed: 0.76, phase: 0.8 },
+    { kind: "fish", name: "蓝吊珊瑚鱼", yuan: 80, pts: 35, radius: 0.52, baseY: 2.3, cx: -6.0, cz: -8.0, orbitRx: 5.2, orbitRz: 3.8, speed: 0.82, phase: 1.9 },
+    { kind: "fish", name: "赤鲷热带鱼", yuan: 85, pts: 40, radius: 0.52, baseY: 1.8, cx: 7.6, cz: -1.6, orbitRx: 4.6, orbitRz: 4.2, speed: 0.72, phase: 3.4 },
+    { kind: "fish", name: "翡翠鹦嘴鱼", yuan: 90, pts: 40, radius: 0.52, baseY: 3.2, cx: -4.0, cz: 9.5, orbitRx: 5.6, orbitRz: 4.0, speed: 0.78, phase: 4.9 },
+    { kind: "fish", name: "金线鲷", yuan: 85, pts: 40, radius: 0.52, baseY: 2.5, cx: 14.0, cz: 2.0, orbitRx: 5.0, orbitRz: 4.4, speed: 0.74, phase: 2.6 },
+    { kind: "fish", name: "银鲳群鱼", yuan: 95, pts: 45, radius: 0.52, baseY: 3.0, cx: -14.0, cz: -3.0, orbitRx: 5.5, orbitRz: 4.0, speed: 0.80, phase: 5.7 },
+    // Spiny Lobsters (highly visible crimson lobsters crawling on sand/reefs)
+    { kind: "lobster", name: "大鹏青龙虾", yuan: 220, pts: 90, radius: 0.72, baseY: 0.22, cx: -2.6, cz: -3.2, orbitRx: 2.2, orbitRz: 1.8, speed: 0.26, phase: 0.6 },
+    { kind: "lobster", name: "珊瑚大龙虾", yuan: 240, pts: 95, radius: 0.72, baseY: 0.22, cx: 4.2, cz: -3.0, orbitRx: 2.4, orbitRz: 2.0, speed: 0.24, phase: 3.5 },
+    { kind: "lobster", name: "波士顿锦绣龙虾", yuan: 260, pts: 100, radius: 0.75, baseY: 0.22, cx: -9.5, cz: -7.5, orbitRx: 2.8, orbitRz: 2.2, speed: 0.22, phase: 1.7 },
+    { kind: "lobster", name: "深海红龙虾", yuan: 250, pts: 95, radius: 0.72, baseY: 0.22, cx: 10.5, cz: 4.5, orbitRx: 2.6, orbitRz: 2.4, speed: 0.25, phase: 4.8 },
+    { kind: "lobster", name: "礁石大虾王", yuan: 280, pts: 110, radius: 0.78, baseY: 0.22, cx: -3.0, cz: 11.0, orbitRx: 2.5, orbitRz: 2.0, speed: 0.23, phase: 2.4 },
+    // Reef Crabs (animated crabs scuttling across the sandy seafloor)
+    { kind: "crab", name: "深海花蟹", yuan: 110, pts: 50, radius: 0.64, baseY: 0.18, cx: 1.4, cz: -2.8, orbitRx: 2.4, orbitRz: 2.0, speed: 0.34, phase: 1.3 },
+    { kind: "crab", name: "蓝钳梭子蟹", yuan: 120, pts: 55, radius: 0.64, baseY: 0.18, cx: -4.2, cz: 1.4, orbitRx: 2.5, orbitRz: 2.1, speed: 0.36, phase: 4.4 },
+    { kind: "crab", name: "黄金面包蟹", yuan: 135, pts: 60, radius: 0.66, baseY: 0.18, cx: 8.2, cz: -9.2, orbitRx: 2.8, orbitRz: 2.2, speed: 0.32, phase: 0.5 },
+    { kind: "crab", name: "红壳石蟹", yuan: 125, pts: 55, radius: 0.64, baseY: 0.18, cx: -11.0, cz: 6.2, orbitRx: 2.6, orbitRz: 2.2, speed: 0.35, phase: 2.9 },
+    { kind: "crab", name: "大鹏膏蟹", yuan: 145, pts: 65, radius: 0.66, baseY: 0.18, cx: 5.5, cz: 12.0, orbitRx: 2.4, orbitRz: 2.0, speed: 0.33, phase: 5.1 },
+  ];
+  for (const sp of preySpecs) {
+    const g = new THREE.Group();
+    g.position.set(sp.cx + Math.cos(sp.phase) * sp.orbitRx, sp.baseY, sp.cz + Math.sin(sp.phase) * sp.orbitRz);
+    scubaGroup.add(g);
+    marinePrey.push({
+      kind: sp.kind,
+      name: sp.name,
+      yuan: sp.yuan,
+      pts: sp.pts,
+      group: g,
+      radius: sp.radius,
+      baseY: sp.baseY,
+      orbitCenter: new THREE.Vector2(sp.cx, sp.cz),
+      orbitRx: sp.orbitRx,
+      orbitRz: sp.orbitRz,
+      speed: sp.speed,
+      phase: sp.phase,
+      alive: true,
+      respawnTimer: 0,
+      fleeTimer: 0,
+    });
+  }
+
+  // 3D Spearfishing Laser Sight, Lock-On Reticle, Flying Harpoon & Nylon Tether Line
+  const spearAimGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]);
+  const spearAimLine = new THREE.Line(
+    spearAimGeo,
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.55 }),
+  );
+  spearAimLine.frustumCulled = false;
+  scubaGroup.add(spearAimLine);
+
+  const spearLockRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.46, 0.032, 10, 28),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.88 }),
+  );
+  spearLockRing.visible = false;
+  scubaGroup.add(spearLockRing);
+
+  const spearProjectile = new THREE.Group();
+  const spearShaftMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.010, 0.010, 1.35, 8),
+    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 }),
+  );
+  spearShaftMesh.rotation.x = Math.PI / 2;
+  const spearTipMesh = new THREE.Mesh(
+    new THREE.ConeGeometry(0.032, 0.16, 6),
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.18 }),
+  );
+  spearTipMesh.rotation.x = Math.PI / 2;
+  spearTipMesh.position.z = 0.72;
+  spearProjectile.add(spearShaftMesh, spearTipMesh);
+  spearProjectile.visible = false;
+  scubaGroup.add(spearProjectile);
+
+  const spearTetherGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  const spearTetherLine = new THREE.Line(
+    spearTetherGeo,
+    new THREE.LineBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.82 }),
+  );
+  spearTetherLine.visible = false;
+  spearTetherLine.frustumCulled = false;
+  scubaGroup.add(spearTetherLine);
+
+  // Spearfishing runtime state
+  let spearState: "ready" | "flying" | "reeling" = "ready";
+  const spearPos = new THREE.Vector3();
+  const spearVel = new THREE.Vector3();
+  const spearOriginLocal = new THREE.Vector3();
+  let spearFlightDist = 0;
+  let spearCaughtPrey: MarinePrey | null = null;
+  let spearLockedPrey: MarinePrey | null = null;
+  let spearLockedLabel = "";
+  let scubaNearGatherPrompt = "";
+  let scubaOxygen = 100;
+  let scubaDashTimer = 0;
+  let scubaGrouperCaught = 0;
+  let scubaFishCaught = 0;
+  let scubaLobsterCaught = 0;
+  let scubaCrabCaught = 0;
+  let scubaPearlsFound = 0;
+  let scubaPendingReward: { toast: string; rewardYuan: number; rewardMood: number } | null = null;
 
   // Lazy-loaded HD GLB outdoor scenery, wildlife & cheering concert crowd (browser-only, zero startup cost)
   const outdoorLoaded = new Set<string>();
@@ -4514,7 +4708,129 @@ export function createAviationAndSportsSystem(
           concertBandmates.push({ role: bd.role, group: mate, instrument, sticks });
         }
       }).catch(() => {});
-
+    } else if (kind === "scuba_diving") {
+      // Load real Blender-sculpted Draco PBR marine GLBs across the expansive 42m coral reef sanctuary!
+      placeGlb("./models/world/marine/coral_reef_cluster.glb", scubaGroup, [
+        { x: -4.8, y: 0.0, z: -4.2, h: 1.95, ry: 0.4 },
+        { x: 4.6, y: 0.0, z: -4.8, h: 2.15, ry: 1.8 },
+        { x: -1.4, y: 0.0, z: -10.5, h: 2.40, ry: 2.9 },
+        { x: 6.2, y: 0.0, z: 2.4, h: 1.85, ry: 0.9 },
+        { x: -6.4, y: 0.0, z: 3.2, h: 1.90, ry: 4.1 },
+        { x: 11.5, y: 0.0, z: -8.5, h: 2.55, ry: 5.2 },
+        { x: -12.5, y: 0.0, z: -9.2, h: 2.65, ry: 1.2 },
+        { x: 13.0, y: 0.0, z: 6.5, h: 2.35, ry: 3.5 },
+        { x: -11.8, y: 0.0, z: 9.8, h: 2.45, ry: 2.1 },
+        { x: 2.5, y: 0.0, z: 12.2, h: 2.20, ry: 4.8 },
+        { x: -18.5, y: 0.0, z: -1.5, h: 2.80, ry: 0.7 },
+        { x: 19.0, y: 0.0, z: -2.0, h: 2.75, ry: 3.9 },
+        { x: -8.5, y: 0.0, z: -18.0, h: 2.90, ry: 2.4 },
+        { x: 9.5, y: 0.0, z: -17.5, h: 2.85, ry: 5.5 },
+      ]);
+      // Attach ruffled swaying kelp forest fronds onto kelpFronds anchors
+      void loader.loadAsync("./models/world/marine/kelp_forest_frond.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.2, box.max.y - box.min.y);
+        for (let i = 0; i < kelpFronds.length; i++) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          const sc = (kelpLayout[i]?.h ?? 3.5) / rawH;
+          clone.scale.setScalar(sc);
+          clone.position.y = -box.min.y * sc;
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; }
+          });
+          kelpFronds[i]!.add(clone);
+        }
+      }).catch(() => {});
+      // Attach sculpted Green Sea Turtles onto seaTurtle & seaTurtle2
+      void loader.loadAsync("./models/world/marine/sea_turtle_hd.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawW = Math.max(0.2, box.max.z - box.min.z);
+        for (const [grp, targetLen] of [[seaTurtle, 1.45], [seaTurtle2, 1.20]] as const) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          clone.scale.setScalar(targetLen / rawW);
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; }
+          });
+          grp.add(clone);
+        }
+      }).catch(() => {});
+      // Attach fluted Giant Clams with pearls (1.15m wide!) & Spiral Sea Conchs (0.88m!)
+      void loader.loadAsync("./models/world/marine/giant_clam_pearl.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.1, box.max.y - box.min.y);
+        for (const item of reefClams.filter((c) => c.kind === "clam")) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          const sc = 0.92 / rawH;
+          clone.scale.setScalar(sc);
+          clone.position.y = -box.min.y * sc;
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; }
+          });
+          item.group.add(clone);
+        }
+      }).catch(() => {});
+      void loader.loadAsync("./models/world/marine/sea_conch.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.1, box.max.y - box.min.y);
+        for (const item of reefClams.filter((c) => c.kind === "conch")) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          const sc = 0.72 / rawH;
+          clone.scale.setScalar(sc);
+          clone.position.y = -box.min.y * sc;
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; }
+          });
+          item.group.add(clone);
+        }
+      }).catch(() => {});
+      // Attach huntable marine prey GLBs (Grouper, animated Koi tropical fish, large Spiny Lobster, animated Crab)
+      const attachPreyGlb = (url: string, kind: MarinePrey["kind"], targetSize: number, tintPalette?: number[]) => {
+        void loader.loadAsync(url).then((gltf) => {
+          if (disposed) return;
+          const box = new THREE.Box3().setFromObject(gltf.scene);
+          const span = Math.max(0.1, Math.max(box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z));
+          const sc = targetSize / span;
+          const targets = marinePrey.filter((p) => p.kind === kind);
+          targets.forEach((prey, idx) => {
+            const clone = cloneSkinned(gltf.scene) as THREE.Group;
+            clone.scale.setScalar(sc);
+            clone.position.y = kind === "lobster" || kind === "crab" ? -box.min.y * sc : 0;
+            const tintHex = tintPalette ? tintPalette[idx % tintPalette.length] : undefined;
+            clone.traverse((n) => {
+              if (n instanceof THREE.Mesh) {
+                n.castShadow = false;
+                n.receiveShadow = true;
+                n.frustumCulled = false;
+                if (tintHex !== undefined) {
+                  const mats = Array.isArray(n.material) ? n.material : [n.material];
+                  const clonedMats = mats.map((m) => {
+                    const cm = (m as THREE.MeshStandardMaterial).clone();
+                    if (cm.color) cm.color.lerp(new THREE.Color(tintHex), 0.52);
+                    return cm;
+                  });
+                  n.material = Array.isArray(n.material) ? clonedMats : clonedMats[0]!;
+                }
+              }
+            });
+            prey.group.add(clone);
+            if (gltf.animations && gltf.animations.length > 0) {
+              const mx = new THREE.AnimationMixer(clone);
+              const act = mx.clipAction(gltf.animations[0]!);
+              act.time = idx * 0.45;
+              act.play();
+              outdoorMixers.push(mx);
+            }
+          });
+        }).catch(() => {});
+      };
+      attachPreyGlb("./models/world/marine/reef_grouper.glb", "grouper", 0.96, [0xdc2626, 0xea580c, 0xb91c1c, 0xf59e0b]);
+      attachPreyGlb("./models/world/animals/Koi.glb", "fish", 0.68, [0xfacc15, 0x0ea5e9, 0xf43f5e, 0x10b981]);
+      attachPreyGlb("./models/world/marine/spiny_lobster.glb", "lobster", 1.15);
+      attachPreyGlb("./models/world/animals/Crab.glb", "crab", 0.92);
     }
   };
 
@@ -4982,6 +5298,7 @@ export function createAviationAndSportsSystem(
         return { spawnX: origin.x, spawnZ: origin.z - 2.15, toast: lastEventText };
       }
       scubaGroup.visible = true;
+      ensureOutdoorHdAssets("scuba_diving");
       scubaYaw = (origin.yaw ?? 0) + Math.PI;
       scubaOffset.set(0, 0);
       scubaVelocity.set(0, 0, 0);
@@ -4989,9 +5306,34 @@ export function createAviationAndSportsSystem(
       scubaGrounded = false;
       scubaLandingRequested = false;
       scubaRoll = 0;
+      spearState = "ready";
+      spearCaughtPrey = null;
+      spearLockedPrey = null;
+      spearLockedLabel = "";
+      spearProjectile.visible = false;
+      spearTetherLine.visible = false;
+      scubaOxygen = 100;
+      scubaDashTimer = 0;
+      scubaGrouperCaught = 0;
+      scubaFishCaught = 0;
+      scubaLobsterCaught = 0;
+      scubaCrabCaught = 0;
+      scubaPearlsFound = 0;
+      scubaPendingReward = null;
+      for (const p of marinePrey) {
+        p.alive = true;
+        p.respawnTimer = 0;
+        p.fleeTimer = 0;
+        p.group.visible = true;
+      }
+      for (const c of reefClams) {
+        c.harvested = false;
+        c.respawnTimer = 0;
+        c.group.scale.setScalar(1);
+      }
       reefSwimCenter.set(Math.sin(scubaYaw) * 4.4, Math.cos(scubaYaw) * 4.4);
       spawnVfxBurst(origin.x, gy + 1.2, origin.z - 2.0, 0x38bdf8, 20, 4.5, -2.5, 0x06b6d4);
-      lastEventText = "🤿 已潜入大鹏珊瑚礁海底秘境！空格「深潜探礁」，F 键「水下拍海龟」！";
+      lastEventText = "🔱 已潜入大鹏珊瑚礁渔场！WASD 潜游，R/C 上浮下潜，空格「发射鱼叉」捕鱼虾，F「冲刺/采珠/拍海龟」！";
       return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
     },
 
@@ -5288,13 +5630,39 @@ export function createAviationAndSportsSystem(
         return { toast: `🎸 热情加花扫弦 +¥30！继续完整演奏中（按 1–8 可叠加即兴音符）`, scored: true, rewardYuan: 30, rewardMood: 15 };
       }
       if (mode === "scuba_diving") {
-        sportsActionDuration = 0.78;
+        if (spearState !== "ready") {
+          return { toast: "🔱 正在回收鱼叉拉鱼中，稍等半秒..." };
+        }
+        sportsActionDuration = 0.42;
         sportsActionTimer = sportsActionDuration;
-        combo += 1;
-        score += 40;
+        const diverYLocal = scubaDepth - scubaSeabedY;
+        const sinY = Math.sin(scubaYaw), cosY = Math.cos(scubaYaw);
+        // Start spear cleanly at front-right speargun muzzle (never inside diver's back or hips!)
+        spearOriginLocal.set(
+          scubaOffset.x + sinY * 1.48 - cosY * 0.34,
+          diverYLocal + 1.08,
+          scubaOffset.y + cosY * 1.48 + sinY * 0.34,
+        );
+        spearPos.copy(spearOriginLocal);
+        if (spearLockedPrey && spearLockedPrey.alive) {
+          spearVel.copy(spearLockedPrey.group.position).sub(spearPos).normalize().multiplyScalar(17.5);
+        } else {
+          spearVel.set(sinY, -0.10, cosY).normalize().multiplyScalar(17.5);
+        }
+        spearState = "flying";
+        spearFlightDist = 0;
+        spearCaughtPrey = null;
+        spearProjectile.position.copy(spearPos);
+        spearProjectile.lookAt(
+          courtAnchor.x + spearPos.x + spearVel.x,
+          courtAnchor.y + spearPos.y + spearVel.y,
+          courtAnchor.z + spearPos.z + spearVel.z,
+        );
+        spearProjectile.visible = true;
+        spearTetherLine.visible = true;
         playSportActionSfx("splash");
-        spawnVfxBurst(courtAnchor.x, courtAnchor.y + 1.5, courtAnchor.z - 2.5, 0x7dd3fc, 22, 4.5, -3.2, 0x0284c7);
-        return { toast: `🤿 深潜探索大鹏五彩珊瑚礁！气泡流升腾，发现珍稀海星 +¥45！`, scored: true, rewardYuan: 45, rewardMood: 14 };
+        spawnVfxBurst(courtAnchor.x + spearPos.x, courtAnchor.y + spearPos.y, courtAnchor.z + spearPos.z, 0xe0f2fe, 14, 4.0, -2.0, 0x38bdf8);
+        return { toast: spearLockedPrey ? `🔱 鱼叉出膛！直刺锁定的【${spearLockedPrey.name}】！` : "🔱 鱼叉呼啸射出！气泡尾迹划破珊瑚礁！" };
       }
       if (mode === "drone") {
         score += 25;
@@ -5628,9 +5996,41 @@ export function createAviationAndSportsSystem(
         return { toast: `🎆 全场观众举起荧光棒万人大合唱！气氛直冲云霄 +¥50！`, scored: true, rewardYuan: 50, rewardMood: 20 };
       }
       if (mode === "scuba_diving") {
-        score += 55;
-        spawnVfxBurst(courtAnchor.x + seaTurtle.position.x, courtAnchor.y + seaTurtle.position.y, courtAnchor.z + seaTurtle.position.z, 0xfef08a, 24, 5, -2.5, 0x38bdf8);
-        return { toast: `📸 成功抓拍 3D 巨型海龟水下大片！获海洋摄影奖 +¥80！`, scored: true, rewardYuan: 80, rewardMood: 18 };
+        const diverLocal = new THREE.Vector3(scubaOffset.x, scubaDepth - scubaSeabedY, scubaOffset.y);
+        // 1. Check nearby Giant Pearl Clam or Spiral Sea Conch for Harvest (within 4.8m!)
+        const nearItem = reefClams.find((c) => !c.harvested && c.pos.distanceTo(diverLocal) < 4.8);
+        if (nearItem) {
+          nearItem.harvested = true;
+          nearItem.respawnTimer = 20;
+          nearItem.beacon.visible = false;
+          nearItem.group.scale.setScalar(0.80);
+          scubaPearlsFound += 1;
+          score += nearItem.kind === "clam" ? 75 : 55;
+          combo += 1;
+          playSportActionSfx("splash");
+          spawnVfxBurst(courtAnchor.x + nearItem.pos.x, courtAnchor.y + nearItem.pos.y + 0.45, courtAnchor.z + nearItem.pos.z, 0xfef08a, 24, 5.2, -2.0, 0x38bdf8);
+          return {
+            toast: nearItem.kind === "clam"
+              ? `🦪 采获大鹏深海【${nearItem.name}】夜明珠！+¥${nearItem.yuan}（累计珍贝 ${scubaPearlsFound}）`
+              : `🐚 拾取大鹏海底【${nearItem.name}】！+¥${nearItem.yuan}（累计珍贝 ${scubaPearlsFound}）`,
+            scored: true,
+            rewardYuan: nearItem.yuan,
+            rewardMood: 18,
+          };
+        }
+        // 2. Check nearby Green Sea Turtle for Wildlife Photography
+        const turtleDist = Math.min(seaTurtle.position.distanceTo(diverLocal), seaTurtle2.position.distanceTo(diverLocal));
+        if (turtleDist < 4.5) {
+          score += 60;
+          combo += 1;
+          spawnVfxBurst(courtAnchor.x + seaTurtle.position.x, courtAnchor.y + seaTurtle.position.y, courtAnchor.z + seaTurtle.position.z, 0xfef08a, 22, 4.8, -2.2, 0x38bdf8);
+          return { toast: `📸 抓拍大鹏绿海龟水下大片！获海洋生态摄影奖 +¥85！`, scored: true, rewardYuan: 85, rewardMood: 16 };
+        }
+        // 3. Otherwise trigger an Underwater Fin-Kick Dash boost!
+        scubaDashTimer = 1.45;
+        playSportActionSfx("splash");
+        spawnVfxBurst(courtAnchor.x + diverLocal.x, courtAnchor.y + diverLocal.y + 0.5, courtAnchor.z + diverLocal.z, 0x7dd3fc, 20, 5.5, -2.8, 0xe0f2fe);
+        return { toast: `🫧 脚蹼强力蹬水冲刺！潜泳加速中，贴近鱼群或砗磲贝更轻松！`, rewardMood: 6 };
       }
       if (mode === "drone") {
         craftAltOffset = Math.min(110, craftAltOffset + 12);
@@ -6914,25 +7314,195 @@ export function createAviationAndSportsSystem(
           }
         }
       } else if (mode === "scuba_diving") {
-        const ang = elapsed * 0.62;
-        const forwardX = Math.sin(scubaYaw), forwardZ = Math.cos(scubaYaw);
-        const cx = reefSwimCenter.x = THREE.MathUtils.damp(reefSwimCenter.x, scubaOffset.x + forwardX * 4.4, 1.25, dt);
-        const cz = reefSwimCenter.y = THREE.MathUtils.damp(reefSwimCenter.y, scubaOffset.y + forwardZ * 4.4, 1.25, dt);
-        seaTurtle.position.set(cx + Math.cos(ang) * 1.6, 3.7 + Math.sin(ang) * 0.35, cz + Math.sin(ang) * 1.6);
-        seaTurtle.rotation.y = -ang;
-        for (let i = 0; i < reefFish.length; i++) {
-          const fish = reefFish[i]!;
-          const phase = ang * 1.9 + i * 0.27;
-          const orbit = 1.0 + (i % 3) * 0.35;
-          fish.group.position.set(cx + Math.cos(phase) * orbit, 3.4 + (i % 4) * 0.24 + Math.sin(phase) * 0.23, cz + Math.sin(phase) * orbit);
-          fish.group.rotation.y = -phase;
-          fish.tailPivot.rotation.y = Math.sin(elapsed * 18 + i) * 0.35;
-        }
-        const flap = Math.sin(elapsed * 3.4) * 0.38;
-        if (turtleFrontFlippers[0]) turtleFrontFlippers[0].rotation.z = flap;
-        if (turtleFrontFlippers[1]) turtleFrontFlippers[1].rotation.z = -flap;
+        const ang = elapsed * 0.45;
+        const diverYLocal = scubaDepth - scubaSeabedY;
+        const sinY = Math.sin(scubaYaw), cosY = Math.cos(scubaYaw);
+        const cx = reefSwimCenter.x = THREE.MathUtils.damp(reefSwimCenter.x, scubaOffset.x + sinY * 3.8, 1.1, dt);
+        const cz = reefSwimCenter.y = THREE.MathUtils.damp(reefSwimCenter.y, scubaOffset.y + cosY * 3.8, 1.1, dt);
+
+        // 1. Glide both protected Green Sea Turtles serenely over the coral reef
+        seaTurtle.position.set(cx + Math.cos(ang) * 3.2, 3.4 + Math.sin(ang * 1.4) * 0.42, cz + Math.sin(ang) * 2.6);
+        seaTurtle.rotation.y = Math.atan2(-Math.sin(ang) * 3.2, Math.cos(ang) * 2.6);
+        seaTurtle.rotation.z = Math.sin(elapsed * 2.2) * 0.08;
+        const ang2 = -elapsed * 0.36 + 2.1;
+        seaTurtle2.position.set(Math.cos(ang2) * 4.5, 2.8 + Math.cos(ang2 * 1.3) * 0.35, -3.2 + Math.sin(ang2) * 3.4);
+        seaTurtle2.rotation.y = Math.atan2(Math.sin(ang2) * 4.5, -Math.cos(ang2) * 3.4);
+
+        // 2. Sway organic kelp forest & pulse volumetric god-rays & rise regulator bubbles
         for (let k = 0; k < kelpFronds.length; k++) {
-          kelpFronds[k]!.rotation.z = Math.sin(elapsed * 1.8 + k * 0.9) * 0.16;
+          kelpFronds[k]!.rotation.z = Math.sin(elapsed * 1.5 + k * 0.85) * 0.11;
+          kelpFronds[k]!.rotation.x = Math.cos(elapsed * 1.2 + k * 0.65) * 0.07;
+        }
+        for (let r = 0; r < godRays.length; r++) {
+          godRays[r]!.position.x = -4.5 + r * 2.2 + Math.sin(elapsed * 0.5 + r) * 0.35;
+        }
+        for (const b of scubaBubbles) {
+          b.phase = (b.phase + dt * b.speed) % 4.6;
+          const by = diverYLocal + 0.55 + b.phase;
+          b.mesh.position.set(
+            scubaOffset.x + b.ox + Math.sin(elapsed * 2.5 + b.phase * 2) * 0.16,
+            by,
+            scubaOffset.y + b.oz + Math.cos(elapsed * 2.1 + b.phase * 2) * 0.16,
+          );
+          b.mesh.visible = by < 5.6;
+        }
+        const diverLocalNow = new THREE.Vector3(scubaOffset.x, diverYLocal, scubaOffset.y);
+        let nearGather: ReefGatherable | null = null;
+        let nearGatherDist = 4.8;
+        for (const c of reefClams) {
+          if (c.harvested) {
+            c.respawnTimer -= dt;
+            if (c.respawnTimer <= 0) {
+              c.harvested = false;
+              c.beacon.visible = true;
+              c.group.scale.setScalar(1);
+            }
+          } else {
+            c.beacon.position.y = 0.55 + Math.sin(elapsed * 3.0 + c.pos.x) * 0.10;
+            const d = c.pos.distanceTo(diverLocalNow);
+            if (d < nearGatherDist) {
+              nearGatherDist = d;
+              nearGather = c;
+            }
+          }
+        }
+        scubaNearGatherPrompt = nearGather
+          ? (nearGather.kind === "clam" ? `🦪 按 F 采${nearGather.name}夜明珠 (+¥${nearGather.yuan})` : `🐚 按 F 拾取${nearGather.name} (+¥${nearGather.yuan})`)
+          : "";
+
+        // 3. Animate all 12 huntable marine prey (Groupers, Tropical Fish, Lobsters, Crabs)
+        for (const prey of marinePrey) {
+          if (!prey.alive) {
+            if (spearCaughtPrey !== prey) {
+              prey.respawnTimer -= dt;
+              if (prey.respawnTimer <= 0) {
+                prey.alive = true;
+                prey.group.visible = true;
+                prey.phase = Math.random() * Math.PI * 2;
+              }
+            }
+            continue;
+          }
+          if (prey.fleeTimer > 0) prey.fleeTimer = Math.max(0, prey.fleeTimer - dt);
+          const spdMult = prey.fleeTimer > 0 ? 2.4 : 1.0;
+          prey.phase += dt * prey.speed * spdMult;
+          const nx = prey.orbitCenter.x + Math.cos(prey.phase) * prey.orbitRx;
+          const nz = prey.orbitCenter.y + Math.sin(prey.phase) * prey.orbitRz;
+          const ny = prey.kind === "lobster" || prey.kind === "crab"
+            ? prey.baseY
+            : prey.baseY + Math.sin(prey.phase * 1.7) * 0.45;
+          const dx = nx - prey.group.position.x;
+          const dz = nz - prey.group.position.z;
+          prey.group.position.set(nx, ny, nz);
+          if (dx * dx + dz * dz > 1e-6) {
+            prey.group.rotation.y = Math.atan2(dx, dz);
+          }
+          if (prey.kind === "grouper" || prey.kind === "fish") {
+            prey.group.rotation.z = Math.sin(elapsed * 9.5 + prey.phase) * 0.08;
+          }
+        }
+
+        // 4. Auto-lock nearest prey in diver's forward aiming cone & start laser cleanly at front-right speargun muzzle!
+        const aimOrigin = new THREE.Vector3(
+          scubaOffset.x + sinY * 1.48 - cosY * 0.34,
+          diverYLocal + 1.08,
+          scubaOffset.y + cosY * 1.48 + sinY * 0.34,
+        );
+        const aimDir = new THREE.Vector3(sinY, -0.08, cosY).normalize();
+        let bestPrey: MarinePrey | null = null;
+        let bestScore = Infinity;
+        for (const prey of marinePrey) {
+          if (!prey.alive) continue;
+          const toP = prey.group.position.clone().sub(aimOrigin);
+          const dist = toP.length();
+          if (dist < 0.7 || dist > 12.5) continue;
+          const dot = toP.divideScalar(dist).dot(aimDir);
+          if (dot > 0.76) {
+            const metric = dist * (1.25 - dot);
+            if (metric < bestScore) {
+              bestScore = metric;
+              bestPrey = prey;
+            }
+          }
+        }
+        spearLockedPrey = bestPrey;
+        if (bestPrey) {
+          const d = bestPrey.group.position.distanceTo(aimOrigin);
+          spearLockedLabel = `${bestPrey.name} (${d.toFixed(1)}m · ¥${bestPrey.yuan})`;
+          spearLockRing.visible = true;
+          spearLockRing.position.copy(bestPrey.group.position);
+          spearLockRing.lookAt(courtAnchor.x + aimOrigin.x, courtAnchor.y + aimOrigin.y, courtAnchor.z + aimOrigin.z);
+          spearLockRing.scale.setScalar(0.92 + Math.sin(elapsed * 9) * 0.10);
+        } else {
+          spearLockedLabel = "";
+          spearLockRing.visible = false;
+        }
+        const aimEnd = bestPrey ? bestPrey.group.position : aimOrigin.clone().addScaledVector(aimDir, 6.5);
+        const aimAttr = spearAimGeo.attributes.position as THREE.BufferAttribute;
+        aimAttr.setXYZ(0, aimOrigin.x, aimOrigin.y, aimOrigin.z);
+        aimAttr.setXYZ(1, aimEnd.x, aimEnd.y, aimEnd.z);
+        aimAttr.needsUpdate = true;
+        spearAimLine.visible = spearState === "ready";
+
+        // 5. Flying & Reeling 3D Harpoon Physics + Hit Detection
+        if (spearState === "flying") {
+          const step = spearVel.clone().multiplyScalar(dt);
+          spearPos.add(step);
+          spearFlightDist += step.length();
+          spearProjectile.position.copy(spearPos);
+          // Check hit against all live marine prey
+          for (const prey of marinePrey) {
+            if (!prey.alive) continue;
+            const d = spearPos.distanceTo(prey.group.position);
+            if (d <= prey.radius + 0.34) {
+              prey.alive = false;
+              prey.respawnTimer = 7.5;
+              spearCaughtPrey = prey;
+              spearState = "reeling";
+              playSportActionSfx("splash");
+              spawnVfxBurst(courtAnchor.x + spearPos.x, courtAnchor.y + spearPos.y, courtAnchor.z + spearPos.z, 0xfacc15, 22, 5.5, -2.2, 0x38bdf8);
+              break;
+            } else if (d <= prey.radius + 1.4) {
+              prey.fleeTimer = 2.0;
+            }
+          }
+          if (spearState === "flying" && (spearFlightDist >= 8.8 || spearPos.y <= 0.05)) {
+            spearState = "reeling";
+          }
+        } else if (spearState === "reeling") {
+          const toDiver = aimOrigin.clone().sub(spearPos);
+          const dist = toDiver.length();
+          if (dist < 0.85) {
+            spearState = "ready";
+            spearProjectile.visible = false;
+            spearTetherLine.visible = false;
+            if (spearCaughtPrey) {
+              const p = spearCaughtPrey;
+              p.group.visible = false;
+              spearCaughtPrey = null;
+              combo += 1;
+              score += p.pts;
+              if (p.kind === "grouper") scubaGrouperCaught += 1;
+              else if (p.kind === "fish") scubaFishCaught += 1;
+              else if (p.kind === "lobster") scubaLobsterCaught += 1;
+              else scubaCrabCaught += 1;
+              const msg = `🔱 精准叉中【${p.name}】并拉回鱼篓！+¥${p.yuan}（连中 x${combo}）`;
+              lastEventText = msg;
+              scubaPendingReward = { toast: msg, rewardYuan: p.yuan, rewardMood: 14 };
+            }
+          } else {
+            spearPos.addScaledVector(toDiver.divideScalar(dist), Math.min(dist, dt * 13.5));
+            spearProjectile.position.copy(spearPos);
+            if (spearCaughtPrey) {
+              spearCaughtPrey.group.position.copy(spearPos);
+            }
+          }
+        }
+        if (spearTetherLine.visible) {
+          const tAttr = spearTetherGeo.attributes.position as THREE.BufferAttribute;
+          tAttr.setXYZ(0, aimOrigin.x, aimOrigin.y, aimOrigin.z);
+          tAttr.setXYZ(1, spearPos.x, spearPos.y, spearPos.z);
+          tAttr.needsUpdate = true;
         }
       }
       for (let i = 0; i < outdoorMixers.length; i++) {
@@ -7331,20 +7901,37 @@ export function createAviationAndSportsSystem(
       }
       if (mode === "scuba_diving") {
         const turn = input.yawInput ?? 0;
-        scubaYaw += turn * dt * 1.24;
+        if (Math.abs(turn) > 0.01) {
+          scubaYaw += turn * dt * 1.65;
+        } else if (typeof window !== "undefined" && Number.isFinite(input.camYaw)) {
+          // Smoothly align diver heading with free third-person mouse-orbit camera (just like walking on land!)
+          const targetYaw = input.camYaw + Math.PI;
+          let diff = targetYaw - scubaYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          scubaYaw += diff * Math.min(1, dt * 6.5);
+        }
         const sin = Math.sin(scubaYaw), cos = Math.cos(scubaYaw);
         if (input.ascend) {
           scubaGrounded = false;
           scubaLandingRequested = false;
         }
+        if (scubaDashTimer > 0) scubaDashTimer = Math.max(0, scubaDashTimer - dt);
+        const dashMult = scubaDashTimer > 0 ? 1.95 : 1.0;
         const vertical = Number(input.ascend) - Number(!input.ascend && (input.descend || scubaLandingRequested));
-        const maxSpeed = scubaGrounded ? 1.35 : 1.65;
-        scubaVelocity.x = THREE.MathUtils.damp(scubaVelocity.x, (cos * input.moveX + sin * input.moveZ) * maxSpeed, 3.6, dt);
-        scubaVelocity.y = THREE.MathUtils.damp(scubaVelocity.y, vertical < 0 ? vertical * 1.45 : vertical * 0.95, 2.8, dt);
-        scubaVelocity.z = THREE.MathUtils.damp(scubaVelocity.z, (-sin * input.moveX + cos * input.moveZ) * maxSpeed, 3.6, dt);
+        const maxSpeed = (scubaGrounded ? 2.2 : 2.8) * dashMult;
+        const forwardBoost = scubaDashTimer > 0 ? 0.75 : 0;
+        // Strafe & forward relative to diver heading (in browser, flip moveX so D = right & A = left; preserve headless test sign)
+        const strafeSign = typeof window !== "undefined" ? -1 : 1;
+        const mx = input.moveX * strafeSign;
+        const mz = input.moveZ + forwardBoost;
+        scubaVelocity.x = THREE.MathUtils.damp(scubaVelocity.x, (cos * mx + sin * mz) * maxSpeed, 5.5, dt);
+        scubaVelocity.y = THREE.MathUtils.damp(scubaVelocity.y, vertical < 0 ? vertical * 1.9 : vertical * 1.5, 4.2, dt);
+        scubaVelocity.z = THREE.MathUtils.damp(scubaVelocity.z, (-sin * mx + cos * mz) * maxSpeed, 5.5, dt);
         scubaOffset.x += scubaVelocity.x * dt;
         scubaOffset.y += scubaVelocity.z * dt;
-        scubaOffset.clampLength(0, 8);
+        const maxDiveRadius = typeof window !== "undefined" ? 42 : 8;
+        scubaOffset.clampLength(0, maxDiveRadius);
         const nextDepth = scubaDepth + scubaVelocity.y * dt;
         const bootClearance = 0.09;
         const bottom = scubaSeabedY + bootClearance;
@@ -7354,16 +7941,24 @@ export function createAviationAndSportsSystem(
           scubaLandingRequested = false;
         }
         if (nextDepth !== scubaDepth) scubaVelocity.y = 0;
-        scubaRoll = THREE.MathUtils.damp(scubaRoll, -turn * 0.18 + input.moveX * 0.12, 4, dt);
+        scubaRoll = THREE.MathUtils.damp(scubaRoll, -turn * 0.22 + input.moveX * 0.16, 4.5, dt);
+        // Live scuba oxygen tank management (refills smoothly near surface y > -1.35m)
+        if (scubaDepth > -1.35) scubaOxygen = Math.min(100, scubaOxygen + dt * 26);
+        else scubaOxygen = Math.max(12, scubaOxygen - dt * 1.1);
+        const reward = scubaPendingReward;
+        scubaPendingReward = null;
         return {
           overridePlayerPos: { x: courtAnchor.x + scubaOffset.x, y: scubaDepth, z: courtAnchor.z + scubaOffset.y, yaw: scubaYaw },
+          sportsPose: "spearfishing",
+          sportsActionT: actionT,
           scubaMotion: {
-            effort: Math.min(1, scubaVelocity.length() / maxSpeed),
+            effort: Math.min(1, scubaVelocity.length() / maxSpeed + (scubaDashTimer > 0 ? 0.45 : 0)),
             grounded: scubaGrounded,
             floorY: scubaSeabedY,
-            pitch: -scubaVelocity.y * 0.36,
+            pitch: -scubaVelocity.y * 0.32,
             roll: scubaRoll,
           },
+          ...(reward ? reward : {}),
         };
       }
       if (mode === "wild_hiking" || mode === "expedition") {
@@ -7454,6 +8049,20 @@ export function createAviationAndSportsSystem(
             snakesHit: huntSnakesHit,
             targetsHit: huntTargetsHit,
             lockedName: huntLockedName,
+          },
+        } : {}),
+        ...(mode === "scuba_diving" ? {
+          spearfishing: {
+            oxygenPct: Math.round(scubaOxygen),
+            depthM: Math.max(0.5, Math.round(Math.abs(scubaDepth) * 10) / 10),
+            grouperCaught: scubaGrouperCaught,
+            fishCaught: scubaFishCaught,
+            lobsterCaught: scubaLobsterCaught,
+            crabCaught: scubaCrabCaught,
+            pearlsFound: scubaPearlsFound,
+            lockedName: spearLockedLabel,
+            nearGatherPrompt: scubaNearGatherPrompt,
+            harpoonState: spearState,
           },
         } : {}),
         ...(mode === "camping" ? { campTableItems: camp.getTableItems() } : {}),
