@@ -327,7 +327,7 @@ export const AVIATION_SPORT_CATALOG: ReadonlyArray<AviationSportMeta> = [
     category: "outdoor",
     name: "户外狩猎 · 3D 丛林拉弓射箭",
     emoji: "🏹",
-    tagline: "瞄准丛林移动野猪与梅花鹿靶标，发射发光 3D 箭矢命中爆星",
+    tagline: "瞄准丛林移动野狼、赤狐、梅花鹿与五环靶标，发射发光 3D 箭矢命中爆星",
     actionLabel: "🏹 拉弓射箭 [空格]",
     secondaryActionLabel: "🔍 鹰眼锁定 [F]",
     accent: "#b45309",
@@ -2681,33 +2681,123 @@ export function createAviationAndSportsSystem(
   const huntGroup = new THREE.Group();
   huntGroup.visible = false;
   courtGroup.add(huntGroup);
+  // Warm night-visible range lighting so targets & roaming wildlife are clearly visible day AND night!
+  const huntNightLight = new THREE.PointLight(0xffd28a, 3.2, 34, 1.3);
+  huntNightLight.position.set(0, 6.5, -10.5);
+  huntGroup.add(huntNightLight);
+
   const preyTargets: THREE.Group[] = [];
-  const tripodWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.82 });
+  const tripodWoodMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.86 });
+  const ironBoltMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.78, roughness: 0.32 });
   const preyHighlightMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, wireframe: true });
-  for (let i = 0; i < 2; i++) {
+
+  // High-res procedural CanvasTextures for woven coiled straw bale & realistic matte Olympic target paper
+  let strawTex: THREE.CanvasTexture | null = null;
+  let targetFaceTex: THREE.CanvasTexture | null = null;
+  if (typeof document !== "undefined") {
+    const sc = document.createElement("canvas");
+    sc.width = 256; sc.height = 256;
+    const sctx = sc.getContext("2d");
+    if (sctx) {
+      sctx.fillStyle = "#c29b59";
+      sctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 650; i++) {
+        const y = (i * 19) % 256;
+        sctx.strokeStyle = i % 3 === 0 ? "#a47c3c" : i % 3 === 1 ? "#d6b475" : "#8b662c";
+        sctx.lineWidth = 1.4;
+        sctx.beginPath();
+        sctx.moveTo(0, y);
+        sctx.bezierCurveTo(85, y + ((i % 5) - 2) * 2, 170, y - ((i % 4) - 1) * 2, 256, y);
+        sctx.stroke();
+      }
+      // Twine lashing bands
+      sctx.strokeStyle = "#5c4020";
+      sctx.lineWidth = 3;
+      for (let x = 24; x < 256; x += 48) {
+        sctx.beginPath(); sctx.moveTo(x, 0); sctx.lineTo(x, 256); sctx.stroke();
+      }
+      strawTex = new THREE.CanvasTexture(sc);
+      strawTex.wrapS = strawTex.wrapT = THREE.RepeatWrapping;
+    }
+
+    const tc = document.createElement("canvas");
+    tc.width = 512; tc.height = 512;
+    const tctx = tc.getContext("2d");
+    if (tctx) {
+      // Matte off-white target paper square backing
+      tctx.fillStyle = "#ece9df";
+      tctx.fillRect(0, 0, 512, 512);
+      // Subtle paper grain
+      tctx.fillStyle = "rgba(120,105,80,0.06)";
+      for (let i = 0; i < 900; i++) {
+        tctx.fillRect((i * 73) % 512, (i * 131) % 512, 2, 2);
+      }
+      const cx = 256, cy = 256;
+      const zones: Array<[number, string, string]> = [
+        [232, "#f3f1ea", "#334155"],
+        [186, "#1e293b", "#64748b"],
+        [140, "#0284c7", "#0f172a"],
+        [94, "#dc2626", "#0f172a"],
+        [48, "#eab308", "#713f12"],
+      ];
+      for (const [r, fill, stroke] of zones) {
+        tctx.beginPath();
+        tctx.arc(cx, cy, r, 0, Math.PI * 2);
+        tctx.fillStyle = fill;
+        tctx.fill();
+        tctx.lineWidth = 2.5;
+        tctx.strokeStyle = stroke;
+        tctx.stroke();
+        // Inner 10-ring half-zone divider line (official WA archery target!)
+        tctx.beginPath();
+        tctx.arc(cx, cy, r - 23, 0, Math.PI * 2);
+        tctx.lineWidth = 1.4;
+        tctx.strokeStyle = r === 186 ? "rgba(255,255,255,0.45)" : "rgba(15,23,42,0.45)";
+        tctx.stroke();
+      }
+      // Tiny center X-ring bullseye cross
+      tctx.strokeStyle = "#713f12";
+      tctx.lineWidth = 1.8;
+      tctx.beginPath(); tctx.moveTo(cx - 7, cy); tctx.lineTo(cx + 7, cy); tctx.moveTo(cx, cy - 7); tctx.lineTo(cx, cy + 7); tctx.stroke();
+      // 4 brass corner target pins
+      for (const [px, py] of [[24, 24], [488, 24], [24, 488], [488, 488]] as const) {
+        tctx.beginPath(); tctx.arc(px, py, 8, 0, Math.PI * 2);
+        tctx.fillStyle = "#b45309"; tctx.fill();
+        tctx.beginPath(); tctx.arc(px - 2, py - 2, 3, 0, Math.PI * 2);
+        tctx.fillStyle = "#fef08a"; tctx.fill();
+      }
+      targetFaceTex = new THREE.CanvasTexture(tc);
+    }
+  }
+  const strawMat = new THREE.MeshStandardMaterial({ color: 0xd4b274, map: strawTex, roughness: 0.94 });
+  const targetPaperMat = new THREE.MeshStandardMaterial({ color: 0xf8f6f0, map: targetFaceTex, roughness: 0.78 });
+
+  for (let i = 0; i < 3; i++) {
     const pg = new THREE.Group();
-    pg.position.set(i === 0 ? -2.8 : 2.8, 0, -8.0 - i * 3.0);
-    // Wooden A-frame archery stand
-    for (const sx of [-0.42, 0.42]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 1.68, 8), tripodWoodMat);
-      leg.position.set(sx, 0.80, 0);
+    pg.position.set(i === 0 ? -3.6 : i === 1 ? 0 : 3.6, 0, i === 1 ? -11.5 : -9.0);
+    // Sturdy square-timber A-frame stand with horizontal cross-brace & iron pivot bolt
+    for (const sx of [-0.46, 0.46]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.068, 1.82, 0.056), tripodWoodMat);
+      leg.position.set(sx, 0.86, -0.04);
       leg.rotation.z = sx > 0 ? 0.16 : -0.16;
+      leg.rotation.x = -0.10;
       pg.add(leg);
     }
-    const backLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.034, 1.65, 8), tripodWoodMat);
-    backLeg.position.set(0, 0.78, -0.45);
-    backLeg.rotation.x = 0.28;
-    // Layered Olympic archery bullseye target (white -> black -> blue -> red -> gold)
-    const strawBoss = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.14, 24), new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.92 }));
+    const crossBrace = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.068, 0.048), tripodWoodMat);
+    crossBrace.position.set(0, 0.62, 0.02);
+    const backLeg = new THREE.Mesh(new THREE.BoxGeometry(0.062, 1.85, 0.052), tripodWoodMat);
+    backLeg.position.set(0, 0.84, -0.52);
+    backLeg.rotation.x = 0.34;
+    const pivotBolt = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.18, 10), ironBoltMat);
+    pivotBolt.rotation.z = Math.PI / 2;
+    pivotBolt.position.set(0, 1.72, -0.12);
+    // Thick coiled straw boss bale + square matte archery target paper pinned on front
+    const strawBoss = new THREE.Mesh(new THREE.CylinderGeometry(0.60, 0.60, 0.22, 32), strawMat);
     strawBoss.rotation.x = Math.PI / 2;
-    strawBoss.position.set(0, 1.18, 0.04);
-    const ringColors = [0xf8fafc, 0x0f172a, 0x0284c7, 0xdc2626, 0xfacc15];
-    const ringRadii = [0.52, 0.42, 0.32, 0.22, 0.11];
-    for (let r = 0; r < ringColors.length; r++) {
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(ringRadii[r]!, 24), new THREE.MeshBasicMaterial({ color: ringColors[r]! }));
-      disc.position.set(0, 1.18, 0.115 + r * 0.003);
-      pg.add(disc);
-    }
+    strawBoss.position.set(0, 1.18, 0.02);
+    const targetSheet = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.96, 0.014), targetPaperMat);
+    targetSheet.position.set(0, 1.18, 0.135);
+    pg.add(crossBrace, pivotBolt, targetSheet);
     const pRing = new THREE.Mesh(new THREE.RingGeometry(0.64, 0.72, 20), preyHighlightMat);
     pRing.name = "eagle-ring";
     pRing.position.set(0, 1.18, 0.14);
@@ -2882,14 +2972,14 @@ export function createAviationAndSportsSystem(
     hp: number;
     yuan: number;
   }> = [
-    { kind: "boar", name: "梧桐山野猪", cx: -4.2, cz: -10.5, r: 3.2, spd: 0.55, hitR: 0.88, hitY: 0.58, hp: 2, yuan: 120 },
-    { kind: "boar", name: "黑毛大野猪", cx: 4.5, cz: -13.8, r: 3.6, spd: 0.48, hitR: 0.92, hitY: 0.62, hp: 2, yuan: 130 },
-    { kind: "boar", name: "山坡小野猪", cx: 0.4, cz: -16.5, r: 2.8, spd: 0.62, hitR: 0.82, hitY: 0.52, hp: 1, yuan: 100 },
-    { kind: "snake", name: "竹叶青毒蛇", cx: -2.4, cz: -7.2, r: 2.2, spd: 0.75, hitR: 0.68, hitY: 0.18, hp: 1, yuan: 85 },
-    { kind: "snake", name: "梧桐山眼镜蛇", cx: 3.1, cz: -8.6, r: 2.5, spd: 0.68, hitR: 0.68, hitY: 0.18, hp: 1, yuan: 90 },
-    { kind: "snake", name: "草丛山蛇", cx: -0.6, cz: -11.4, r: 2.4, spd: 0.72, hitR: 0.68, hitY: 0.18, hp: 1, yuan: 85 },
+    { kind: "boar", name: "山林野狼", cx: -4.2, cz: -10.5, r: 3.2, spd: 0.58, hitR: 0.90, hitY: 0.68, hp: 2, yuan: 130 },
+    { kind: "boar", name: "雪岭灰狼", cx: 4.5, cz: -13.8, r: 3.6, spd: 0.52, hitR: 0.92, hitY: 0.72, hp: 2, yuan: 140 },
+    { kind: "boar", name: "丛林孤狼", cx: 0.4, cz: -16.5, r: 2.8, spd: 0.64, hitR: 0.88, hitY: 0.66, hp: 1, yuan: 110 },
+    { kind: "snake", name: "山野赤狐", cx: -2.4, cz: -7.2, r: 2.4, spd: 0.75, hitR: 0.78, hitY: 0.45, hp: 1, yuan: 95 },
+    { kind: "snake", name: "丛林红狐", cx: 3.1, cz: -8.6, r: 2.6, spd: 0.70, hitR: 0.78, hitY: 0.45, hp: 1, yuan: 100 },
+    { kind: "snake", name: "灵动银狐", cx: -0.6, cz: -11.4, r: 2.5, spd: 0.72, hitR: 0.78, hitY: 0.45, hp: 1, yuan: 95 },
     { kind: "deer", name: "山林梅花鹿", cx: -6.2, cz: -15.2, r: 3.4, spd: 0.42, hitR: 0.92, hitY: 0.95, hp: 2, yuan: 110 },
-    { kind: "deer", name: "仙湖雄鹿", cx: 6.4, cz: -17.0, r: 3.8, spd: 0.38, hitR: 0.95, hitY: 1.05, hp: 2, yuan: 120 },
+    { kind: "deer", name: "林间雄鹿", cx: 6.4, cz: -17.0, r: 3.8, spd: 0.38, hitR: 0.95, hitY: 1.05, hp: 2, yuan: 120 },
   ];
   for (let i = 0; i < animalConfigs.length; i++) {
     const cfg = animalConfigs[i]!;
@@ -4383,8 +4473,9 @@ export function createAviationAndSportsSystem(
           }
         }).catch(() => {});
       };
-      attachAnimalGlb("./models/world/animals/Pig.glb", huntAnimals.filter((a) => a.kind === "boar"), 0.92, 0x2e231c, true);
-      attachAnimalGlb("./models/world/animals/Snake.glb", huntAnimals.filter((a) => a.kind === "snake"), 0.38, 0x15803d, false);
+      // Load smooth, high-detail Quaternius rigged 3D wildlife (Wolf, Fox, Deer, Stag — zero blocky low-poly pigs or beaded snakes!)
+      attachAnimalGlb("./models/world/animals/Wolf.glb", huntAnimals.filter((a) => a.kind === "boar"), 1.08);
+      attachAnimalGlb("./models/world/animals/Fox.glb", huntAnimals.filter((a) => a.kind === "snake"), 0.78);
       attachAnimalGlb("./models/world/animals/Deer.glb", huntAnimals.filter((a) => a.kind === "deer").slice(0, 1), 1.55);
       attachAnimalGlb("./models/world/animals/Stag.glb", huntAnimals.filter((a) => a.kind === "deer").slice(1, 2), 1.85);
     } else if (kind === "beach_concert") {
@@ -5309,12 +5400,12 @@ export function createAviationAndSportsSystem(
         }
         for (let i = 0; i < preyTargets.length; i++) {
           const pg = preyTargets[i]!;
-          const tx = i === 0 ? -3.0 : 3.0;
-          const tz = -8.5 - i * 3.5;
+          const tx = i === 0 ? -3.6 : i === 1 ? 0 : 3.6;
+          const tz = i === 1 ? -11.5 : -9.0;
           pg.position.set(tx, huntSlopeY(tx, tz), tz);
         }
         ensureOutdoorHdAssets("hunting");
-        lastEventText = "🏹 已进入梧桐山狩猎靶场！按住空格蓄力拉满弓松手放箭，R/C 调仰角，F 开鹰眼，可射野猪/毒蛇/草靶！";
+        lastEventText = "🏹 已进入莲花山林间狩猎靶场！按住空格蓄力拉满弓松手放箭，R/C 调仰角，F 开鹰眼，可射野狼/赤狐/梅花鹿/草靶！";
         return { spawnX: origin.x, spawnZ: origin.z + 3.2, toast: lastEventText };
       }
       if (nextMode === "beach_concert") {
@@ -7114,12 +7205,19 @@ export function createAviationAndSportsSystem(
       } else if (mode === "wild_hiking") {
         sunHalo.rotation.z = elapsed * 0.8;
       } else if (mode === "hunting") {
-        // 1. Align Olympic bullseye targets right onto the mountain slope!
+        // Keep courtAnchor.y synced to live terrain DEM (fixes targets/animals sinking after cross-city teleport!)
+        const liveGroundY = groundHeightAt(courtAnchor.x, courtAnchor.z);
+        if (Math.abs(liveGroundY - courtAnchor.y) > 0.02) {
+          courtAnchor.y = liveGroundY;
+          courtGroup.position.y = liveGroundY;
+        }
+        // 1. Align 3 Olympic bullseye targets right onto the terrain!
         for (let i = 0; i < preyTargets.length; i++) {
           const pg = preyTargets[i]!;
           const slow = eagleEyeTimer > 0 ? 0.35 : 1.0;
-          const tx = (i === 0 ? -3.0 : 3.0) + Math.sin(elapsed * (0.45 + i * 0.2) * slow + i * 2.1) * 1.4;
-          const tz = -8.5 - i * 3.5;
+          const baseX = i === 0 ? -3.6 : i === 1 ? 0 : 3.6;
+          const tx = baseX + Math.sin(elapsed * (0.45 + i * 0.18) * slow + i * 2.1) * 1.1;
+          const tz = i === 1 ? -11.5 : -9.0;
           pg.position.set(tx, huntSlopeY(tx, tz), tz);
           const ring = pg.getObjectByName("eagle-ring");
           if (ring) ring.visible = eagleEyeTimer > 0;
@@ -7245,14 +7343,9 @@ export function createAviationAndSportsSystem(
           }
         }
         huntAimGeo.attributes.position!.needsUpdate = true;
-        huntAimLine.visible = true;
-        huntAimMat.color.setHex(huntLockedName ? 0xef4444 : huntCharging ? 0xfacc15 : 0xfef08a);
-        huntAimReticle.visible = hitLocked;
-        if (hitLocked) {
-          huntAimReticle.position.set(hitPreviewX, hitPreviewY, hitPreviewZ);
-          huntAimReticle.lookAt(courtAnchor.x + _huntStart.x, courtAnchor.y + _huntStart.y, courtAnchor.z + _huntStart.z);
-          (huntAimReticle.material as THREE.MeshBasicMaterial).color.setHex(huntLockedName ? 0xef4444 : 0xfacc15);
-        }
+        // Hide 3D trajectory line & ground ring per user request: use clean center-screen crosshair reticle instead!
+        huntAimLine.visible = false;
+        huntAimReticle.visible = false;
 
         // 5. Simulate all flying & stuck 3D arrows with real gravity & physical sticking!
         for (let i = 0; i < huntArrows.length; i++) {

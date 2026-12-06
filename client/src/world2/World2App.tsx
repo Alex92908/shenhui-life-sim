@@ -10720,7 +10720,7 @@ export function World2App() {
               return (
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(120,53,15,0.65)", border: "1px solid rgba(251,191,36,0.45)", color: "#fef3c7", fontSize: 11.5, fontWeight: 800 }}>
-                    🐗 野猪 {ht.boarsHit} · 🐍 毒蛇 {ht.snakesHit} · 🎯 草靶 {ht.targetsHit}
+                    🐺 野狼 {ht.boarsHit} · 🦊 赤狐 {ht.snakesHit} · 🎯 草靶 {ht.targetsHit}
                   </span>
                   <span style={{ padding: "3px 8px", borderRadius: 8, background: "rgba(30,41,59,0.75)", color: "#e2e8f0", fontSize: 11, fontWeight: 700 }}>
                     仰角 {ht.aimPitchDeg >= 0 ? `+${ht.aimPitchDeg}°` : `${ht.aimPitchDeg}°`}（R/C 调仰角）
@@ -11076,6 +11076,43 @@ export function World2App() {
           </button>
         );
       })()}
+      {avSnap.mode === "hunting" && avSnap.hunting && (() => {
+        const ht = avSnap.hunting;
+        const locked = Boolean(ht.lockedName);
+        const gap = Math.round(14 - (ht.chargePct / 100) * 8);
+        const color = locked ? "#ef4444" : ht.charging ? "#facc15" : "rgba(255,255,255,0.92)";
+        return (
+          <div
+            aria-label="弓箭十字准星"
+            style={{
+              position: "fixed",
+              left: "50%",
+              top: "48%",
+              transform: "translate(-50%, -50%)",
+              pointerEvents: "none",
+              zIndex: 52,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+            }}
+          >
+            <div style={{ position: "relative", width: 52, height: 52 }}>
+              {/* Top / Bottom / Left / Right crosshair ticks (tighten smoothly while charging!) */}
+              <div style={{ position: "absolute", left: "50%", top: 26 - gap - 10, width: 2, height: 10, transform: "translateX(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", left: "50%", top: 26 + gap, width: 2, height: 10, transform: "translateX(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", top: "50%", left: 26 - gap - 10, height: 2, width: 10, transform: "translateY(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", top: "50%", left: 26 + gap, height: 2, width: 10, transform: "translateY(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              {/* Center precision dot */}
+              <div style={{ position: "absolute", left: "50%", top: "50%", width: 4, height: 4, borderRadius: 99, transform: "translate(-50%, -50%)", background: color, boxShadow: "0 0 5px rgba(0,0,0,0.9)" }} />
+            </div>
+            {(ht.charging || locked) && (
+              <div style={{ marginTop: 2, padding: "2px 8px", borderRadius: 999, background: "rgba(15,23,42,0.78)", border: `1px solid ${color}`, color: "#fff", fontSize: 11, fontWeight: 800 }}>
+                {locked ? `🎯 ${ht.lockedName}` : `⚡ 蓄力 ${ht.chargePct}%`}
+              </div>
+            )}
+          </div>
+        );
+      })()}
       {avSnap.mode === "drone" && avSnap.droneTelemetry && (() => {
         const dt = avSnap.droneTelemetry;
         const maxRadarM = 160;
@@ -11389,10 +11426,8 @@ export function World2App() {
                       ? "sz_bay_fishing"
                       : nextMode === "wild_hiking" || nextMode === "paraglider"
                         ? "sz_wutong_sunrise"
-                        : nextMode === "expedition"
+                        : nextMode === "expedition" || nextMode === "hunting"
                           ? "sz_lianhuashan"
-                          : nextMode === "hunting"
-                            ? "sz_fairy_lake"
                             : nextMode === "skiing"
                               ? "gz_sunac_snow"
                               : null;

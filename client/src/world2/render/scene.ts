@@ -1369,19 +1369,22 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         camTarget.copy(smoothLookTarget).addScaledVector(cameraRayDirection, smoothCamDist);
         if (!indoors) {
-          // Keep the street camera & its near-plane frustum strictly above the SRTM mountain
-          // hillside at the camera's own XZ so orbiting uphill never clips under single-sided terrain!
-          const r = 0.65;
+          // Keep the street camera & its entire near-plane frustum strictly above steep mountain
+          // hillsides so orbiting uphill NEVER slices through single-sided terrain!
+          const r = 1.35;
           const sampleGround = cameraGroundHeightAt ?? api.groundHeightAt;
+          const midX = (smoothLookTarget.x + camTarget.x) * 0.5;
+          const midZ = (smoothLookTarget.z + camTarget.z) * 0.5;
           const terrainAtCam = Math.max(
             sampleGround(camTarget.x, camTarget.z),
             sampleGround(camTarget.x + r, camTarget.z),
             sampleGround(camTarget.x - r, camTarget.z),
             sampleGround(camTarget.x, camTarget.z + r),
             sampleGround(camTarget.x, camTarget.z - r),
+            sampleGround(midX, midZ) - 0.35,
           );
-          if (camTarget.y < terrainAtCam + 0.75) {
-            camTarget.y = terrainAtCam + 0.75;
+          if (camTarget.y < terrainAtCam + 1.25) {
+            camTarget.y = terrainAtCam + 1.25;
           }
         }
         camera.position.copy(camTarget);
