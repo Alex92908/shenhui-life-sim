@@ -73,7 +73,7 @@ export const LANDMARK_GLB_PATHS: Record<LandmarkArchetype, string> = {
   "huizhou-sizhou": "./models/world/landmarks/landmark-huizhou-sizhou.glb?v=2",
   "jiangmen-diaolou": "./models/world/landmarks/landmark-jiangmen-diaolou.glb?v=2",
   "zhaoqing-qixing": "./models/world/landmarks/landmark-zhaoqing-qixing.glb?v=2",
-  "skyworth": "./models/world/landmarks/landmark-skyworth.glb?v=2",
+  "skyworth": "./models/world/landmarks/landmark-skyworth.glb?v=3",
   "tencent-binhai": "./models/world/landmarks/landmark-tencent-binhai.glb?v=2",
   "dji-skycity": "./models/world/landmarks/landmark-dji-skycity.glb?v=2",
   "hanking-center": "./models/world/landmarks/landmark-hanking-center.glb?v=2",
@@ -1476,9 +1476,8 @@ function loadSingleArchetypeTemplate(key: LandmarkArchetype): Promise<THREE.Grou
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
-    // Keep landmark bases/plinths flush with street pavement instead of towering 2m concrete walls
-    // (especially Skyworth's wide podium slab which otherwise scales to ~2.2m tall at 1:1 height).
-    const sinkY = key === "skyworth" ? size.y * 0.022 : key === "cocoon" ? size.y * 0.015 : 0;
+    // Keep landmark bases/plinths flush with street pavement instead of towering 2m concrete walls.
+    const sinkY = key === "cocoon" ? size.y * 0.015 : 0;
     gltf.scene.position.set(-center.x, -box.min.y - sinkY, -center.z);
     root.add(gltf.scene);
     root.userData.templateSize = {
@@ -1924,22 +1923,22 @@ export function createGbaLandmarks(
     roughness: 0.94,
     metalness: 0.02,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 2,
   });
   const gizaPatchGeo = new THREE.PlaneGeometry(185, 205, 1, 1);
   gizaPatchGeo.rotateX(-Math.PI / 2);
   const gizaPatch = new THREE.Mesh(gizaPatchGeo, desertMat);
   // Covers Khufu (1600.9,1379), Khafre (1575.9,1404), Menkaure (1625.9,1366),
   // Sphinx (1602.9,1401), Pharos (1570.9,1324), Abu Simbel (1660.9,1454)
-  gizaPatch.position.set(1612, 0.045, 1396);
+  gizaPatch.position.set(1612, 0.022, 1396);
   gizaPatch.receiveShadow = true;
   gizaPatch.castShadow = false;
   const karnakPatchGeo = new THREE.PlaneGeometry(92, 96, 1, 1);
   karnakPatchGeo.rotateX(-Math.PI / 2);
   const karnakPatch = new THREE.Mesh(karnakPatchGeo, desertMat);
   // Covers Karnak Temple (1624.9, 1584)
-  karnakPatch.position.set(1625, 0.045, 1574);
+  karnakPatch.position.set(1625, 0.022, 1574);
   karnakPatch.receiveShadow = true;
   karnakPatch.castShadow = false;
   egyptDesertGroup.add(gizaPatch, karnakPatch);
@@ -1951,20 +1950,28 @@ export function createGbaLandmarks(
   // landmarks across all 10 other GBA cities (culled to 0 draw calls when >480m away!).
   const makePlazaTex = (kind: "calcada" | "plaza") => {
     const c = document.createElement("canvas");
-    c.width = 256;
-    c.height = 256;
+    c.width = 512;
+    c.height = 512;
     const ctx = c.getContext("2d");
     if (ctx) {
       if (kind === "calcada") {
-        // Macau Portuguese wave cobblestone pattern
-        ctx.fillStyle = "#ece6d8";
-        ctx.fillRect(0, 0, 256, 256);
-        ctx.strokeStyle = "#2b323c";
+        // Authentic Macau Portuguese Calçada cobblestone wave mosaic (fine-scale warm limestone + muted basalt)
+        ctx.fillStyle = "#dfd9cc";
+        ctx.fillRect(0, 0, 512, 512);
+        // Subtle cobblestone micro-grain so it reads as real hand-laid stone instead of flat stripes
+        for (let gy = 0; gy < 512; gy += 16) {
+          for (let gx = 0; gx < 512; gx += 16) {
+            const shade = ((gx * 7 + gy * 13) % 19) - 9;
+            ctx.fillStyle = shade > 0 ? `rgba(255,252,244,0.16)` : `rgba(80,75,68,0.10)`;
+            ctx.fillRect(gx + 1, gy + 1, 14, 14);
+          }
+        }
+        ctx.strokeStyle = "rgba(86, 92, 102, 0.52)";
         ctx.lineWidth = 10;
-        for (let y = 16; y < 256; y += 36) {
+        for (let y = 32; y < 512; y += 64) {
           ctx.beginPath();
-          for (let x = 0; x <= 256; x += 16) {
-            const yy = y + Math.sin((x / 256) * Math.PI * 4) * 10;
+          for (let x = 0; x <= 512; x += 16) {
+            const yy = y + Math.sin((x / 512) * Math.PI * 4) * 14;
             if (x === 0) ctx.moveTo(x, yy);
             else ctx.lineTo(x, yy);
           }
@@ -1973,13 +1980,13 @@ export function createGbaLandmarks(
       } else {
         // Clean architectural travertine stone tile plaza
         ctx.fillStyle = "#d8d4ca";
-        ctx.fillRect(0, 0, 256, 256);
-        ctx.strokeStyle = "rgba(110, 108, 102, 0.35)";
+        ctx.fillRect(0, 0, 512, 512);
+        ctx.strokeStyle = "rgba(110, 108, 102, 0.28)";
         ctx.lineWidth = 2;
-        for (let p = 0; p < 256; p += 32) {
+        for (let p = 0; p < 512; p += 64) {
           ctx.beginPath();
-          ctx.moveTo(p, 0); ctx.lineTo(p, 256);
-          ctx.moveTo(0, p); ctx.lineTo(256, p);
+          ctx.moveTo(p, 0); ctx.lineTo(p, 512);
+          ctx.moveTo(0, p); ctx.lineTo(512, p);
           ctx.stroke();
         }
       }
@@ -1987,7 +1994,8 @@ export function createGbaLandmarks(
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(8, 8);
+    t.repeat.set(kind === "calcada" ? 18 : 22, kind === "calcada" ? 18 : 22);
+    t.anisotropy = 8;
     return t;
   };
   const calcadaTex = makePlazaTex("calcada");
@@ -1999,8 +2007,8 @@ export function createGbaLandmarks(
     depthWrite: false,
     roughness: 0.86,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 2,
   });
   const stonePlazaMat = new THREE.MeshStandardMaterial({
     map: stonePlazaTex,
@@ -2009,21 +2017,20 @@ export function createGbaLandmarks(
     depthWrite: false,
     roughness: 0.84,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 2,
   });
 
   const scenicBiomeDefs: Array<{ region: WorldRegionId; siteId: string; radius: number; mat: THREE.Material }> = [
-    { region: "zh", siteId: "gba-zh-sunmoon", radius: 130, mat: desertMat },        // 珠海日月贝情侣路金沙滩
-    { region: "mo", siteId: "gba-mo-ruins", radius: 95, mat: calcadaMat },          // 澳门大三巴葡式波浪碎石广场
-    { region: "gz", siteId: "gba-gz-cantontower", radius: 120, mat: stonePlazaMat },// 广州塔滨江花城石板广场
-    { region: "hk", siteId: "gba-hk-wheel", radius: 105, mat: stonePlazaMat },      // 香港中环维港海滨观景广场
-    { region: "fs", siteId: "gba-fs-zumiao", radius: 90, mat: stonePlazaMat },      // 佛山祖庙岭南青石广场
-    { region: "fs", siteId: "gba-fs-lotus", radius: 95, mat: stonePlazaMat },       // 佛山千灯湖市民广场
-    { region: "dg", siteId: "gba-dg-guomao", radius: 95, mat: stonePlazaMat },      // 东莞民盈国贸中心广场
-    { region: "zs", siteId: "gba-zs-fufeng", radius: 85, mat: stonePlazaMat },      // 中山阜峰文塔石阶广场
-    { region: "hz", siteId: "gba-hz-sizhou", radius: 85, mat: stonePlazaMat },      // 惠州西湖泗洲塔亲水广场
-    { region: "jm", siteId: "gba-jm-diaolou", radius: 85, mat: stonePlazaMat },     // 江门开平碉楼晒谷石坪
+    { region: "zh", siteId: "gba-zh-sunmoon", radius: 75, mat: desertMat },         // 珠海日月贝情侣路金沙滩
+    { region: "gz", siteId: "gba-gz-cantontower", radius: 68, mat: stonePlazaMat }, // 广州塔滨江花城石板广场
+    { region: "hk", siteId: "gba-hk-wheel", radius: 58, mat: stonePlazaMat },       // 香港中环维港海滨观景广场
+    { region: "fs", siteId: "gba-fs-zumiao", radius: 46, mat: stonePlazaMat },      // 佛山祖庙岭南青石广场
+    { region: "fs", siteId: "gba-fs-lotus", radius: 52, mat: stonePlazaMat },       // 佛山千灯湖市民广场
+    { region: "dg", siteId: "gba-dg-guomao", radius: 52, mat: stonePlazaMat },      // 东莞民盈国贸中心广场
+    { region: "zs", siteId: "gba-zs-fufeng", radius: 44, mat: stonePlazaMat },      // 中山阜峰文塔石阶广场
+    { region: "hz", siteId: "gba-hz-sizhou", radius: 44, mat: stonePlazaMat },      // 惠州西湖泗洲塔亲水广场
+    { region: "jm", siteId: "gba-jm-diaolou", radius: 48, mat: stonePlazaMat },     // 江门开平碉楼晒谷石坪
   ];
   const scenicBiomeMeshes: Array<{ mesh: THREE.Mesh; region: WorldRegionId; x: number; z: number; geo: THREE.PlaneGeometry }> = [];
   for (const def of scenicBiomeDefs) {
@@ -2032,7 +2039,9 @@ export function createGbaLandmarks(
     const geo = new THREE.PlaneGeometry(def.radius * 2, def.radius * 2, 1, 1);
     geo.rotateX(-Math.PI / 2);
     const mesh = new THREE.Mesh(geo, def.mat);
-    mesh.position.set(site.x, 0.042, site.z);
+    // Sit cleanly above base ground (-0.05) & SRTM terrain, but 2cm BELOW motor roads (ROAD_Y = 0.042)
+    // so landmark plaza overlays never Z-fight with street asphalt!
+    mesh.position.set(site.x, 0.022, site.z);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     mesh.visible = false;

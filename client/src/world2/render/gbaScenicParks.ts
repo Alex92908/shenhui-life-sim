@@ -80,18 +80,8 @@ const SCENIC_PARK_SPECS: ScenicParkSpec[] = [
     treeCount: 46,
     speciesWeights: { palm: 0.50, banyan: 0.25, terminalia: 0.25 },
   },
-  {
-    siteId: "gba-hk-wheel",
-    region: "hk",
-    titleZh: "中 环 海 滨 广 场",
-    titleEn: "CENTRAL HARBOURFRONT · OBSERVATION WHEEL",
-    gateStyle: "coastal-modern",
-    hasFountain: true,
-    frontDir: [0, 1],
-    gateDistM: 38,
-    treeCount: 48,
-    speciesWeights: { palm: 0.52, terminalia: 0.26, flamboyant: 0.22 },
-  },
+  // Note: gba-hk-wheel (中环海滨摩天轮) sits directly beside 耀星街; keep the harbourfront open
+  // without an artificial entrance gate/apron overlapping the street carriageway.
   {
     siteId: "gba-hk-wongtaisin",
     region: "hk",
@@ -105,17 +95,8 @@ const SCENIC_PARK_SPECS: ScenicParkSpec[] = [
     speciesWeights: { banyan: 0.45, kapok: 0.25, flamboyant: 0.18, terminalia: 0.12 },
   },
   // ── 澳门 (MO) ──
-  {
-    siteId: "gba-mo-ruins",
-    region: "mo",
-    titleZh: "大 三 巴 牌 坊",
-    titleEn: "RUINS OF ST. PAUL'S · MACAU HERITAGE",
-    gateStyle: "macau-portuguese",
-    frontDir: [0, 1],
-    gateDistM: 30,
-    treeCount: 44,
-    speciesWeights: { banyan: 0.36, palm: 0.32, flamboyant: 0.18, kapok: 0.14 },
-  },
+  // Note: gba-mo-ruins (大三巴牌坊) is itself an open historic Baroque archway & 68-step plaza;
+  // do NOT spawn a second artificial front gateway blocking its steps or 大三巴斜巷.
   {
     siteId: "gba-pack-mo-wynn-palace",
     region: "mo",
@@ -446,18 +427,8 @@ const SCENIC_PARK_SPECS: ScenicParkSpec[] = [
     speciesWeights: { banyan: 0.60, terminalia: 0.24, kapok: 0.16 },
   },
   // ── 肇庆 (ZQ) ──
-  {
-    siteId: "gba-pack-zq-qixing-arch",
-    region: "zq",
-    titleZh: "肇 庆 七 星 岩",
-    titleEn: "SEVEN STAR CRAGS · ZHAOQING 5A",
-    gateStyle: "lingnan-paifang",
-    hasFountain: true,
-    frontDir: [0, 1],
-    gateDistM: 42,
-    treeCount: 60,
-    speciesWeights: { palm: 0.34, banyan: 0.34, flamboyant: 0.18, kapok: 0.14 },
-  },
+  // Note: gba-pack-zq-qixing-arch (七星岩牌坊广场) is itself a 1:1 bespoke paifang GLB;
+  // do NOT spawn a duplicate synthetic paifang/slab on top of 端州四路 in front of it.
   {
     siteId: "gba-scenic-sc-zq-dinghushan",
     region: "zq",
@@ -758,11 +729,18 @@ function buildScenicGate(spec: ScenicParkSpec): { group: THREE.Group; dispose: (
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => { geos.push(g); return g; };
   const trackMat = <T extends THREE.Material>(m: T): T => { mats.push(m); return m; };
 
-  // Paved stone entrance plaza apron
+  // Paved stone entrance plaza apron (flush at y=0.022, 2cm below ROAD_Y=0.042 so it never buries roads/crosswalks!)
   const apronColor = spec.gateStyle === "macau-portuguese" ? 0xd8d1c2 : spec.gateStyle === "coastal-modern" ? 0xd2d8de : 0xc5bfb2;
-  const apronMat = trackMat(new THREE.MeshStandardMaterial({ color: apronColor, roughness: 0.78, metalness: 0.04 }));
-  const apron = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(28, 0.1, 11)), apronMat);
-  apron.position.set(0, 0.05, 0);
+  const apronMat = trackMat(new THREE.MeshStandardMaterial({
+    color: apronColor,
+    roughness: 0.78,
+    metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 2,
+  }));
+  const apron = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(24, 0.022, 8.5)), apronMat);
+  apron.position.set(0, 0.011, 0);
   apron.receiveShadow = true;
   group.add(apron);
 
@@ -815,13 +793,29 @@ function buildScenicGate(spec: ScenicParkSpec): { group: THREE.Group; dispose: (
       group.add(sRoof);
     }
 
-    // Glowing festive red lanterns under the eaves
+    // Glowing festive red lanterns suspended from the main beam by dark bronze rods + gold caps & tassels
     const lanternGeo = trackGeo(new THREE.SphereGeometry(0.32, 14, 12));
+    const cordGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.024, 0.62, 8));
+    const capGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 0.07, 12));
+    const tasselGeo = trackGeo(new THREE.CylinderGeometry(0.025, 0.052, 0.24, 8));
+    const rodMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.45, metalness: 0.7 }));
     for (const lx of [-7.0, -2.5, 2.5, 7.0]) {
+      const rod = new THREE.Mesh(cordGeo, rodMat);
+      rod.position.set(lx, 5.76, 0);
+      group.add(rod);
+      const topCap = new THREE.Mesh(capGeo, goldMat);
+      topCap.position.set(lx, 5.72, 0);
+      group.add(topCap);
       const l = new THREE.Mesh(lanternGeo, lanternMat);
       l.scale.set(1, 1.22, 1);
       l.position.set(lx, 5.35, 0);
       group.add(l);
+      const botCap = new THREE.Mesh(capGeo, goldMat);
+      botCap.position.set(lx, 4.98, 0);
+      group.add(botCap);
+      const tassel = new THREE.Mesh(tasselGeo, goldMat);
+      tassel.position.set(lx, 4.82, 0);
+      group.add(tassel);
     }
     plaqueY = 7.45;
     plaqueW = 8.4;
@@ -1452,6 +1446,22 @@ export function createGbaScenicParks(
       for (let i = 0; i < placed.length; i++) {
         const p = placed[i]!;
         if ((x - p.x) ** 2 + (z - p.z) ** 2 < gap2) return false;
+      }
+      // Avoid clipping into existing bus shelters, kiosks, or street booths (one-time build check)
+      if (physics) {
+        const gy = groundHeightAt(x, z);
+        const baseY = Number.isFinite(gy) ? gy : 0;
+        const hit = physics.world.castRay(
+          new physics.rapier.Ray({ x, y: baseY + 5.2, z }, { x: 0, y: -1, z: 0 }),
+          4.8,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          (col) => !col.isSensor() && col.shapeType() !== physics.rapier.ShapeType.Capsule,
+        );
+        if (hit && baseY + 5.2 - hit.timeOfImpact > baseY + 0.45) return false;
       }
       return true;
     };

@@ -3485,7 +3485,7 @@ export function World2App() {
           break;
         }
       }
-      const land = nearestCoastalLand(coastData, tx, tz) ?? nearestCoastalLand(coastData, x, z);
+      const land = nearestCoastalLand(coastData, tx, tz) ?? nearestCoastalLand(coastData, x, z) ?? { x: tx, z: tz };
       if (land) {
         if (gameRef.current?.teleportTo) {
           gameRef.current.teleportTo(land.x, land.z);
@@ -4252,6 +4252,15 @@ export function World2App() {
           if (tiles.length && regionId !== cityId && _center !== regionalAnchorCell && tileInteriors && !tileInteriors.inside) {
             steps.push(["regionalInteriors", () => {
               const regionalCity = assignRegionalEntrances(snapshot.detailCity, regionId, focus);
+              const enterableRoles = new Set(
+                regionalCity.buildings
+                  .map((b) => b.enterable?.role)
+                  .filter((r): r is NonNullable<typeof r> => Boolean(r)),
+              );
+              if (!enterableRoles.has("office") || !enterableRoles.has("shop") || !enterableRoles.has("lobby")) {
+                regionalAnchorCell = _center;
+                return;
+              }
               const regional = deriveAnchors(regionalCity);
               if (regional.enterables.length < 3) return;
               if (regionId === "sz") regional.enterables.push(...SHENZHEN_TRANSIT_HALLS);

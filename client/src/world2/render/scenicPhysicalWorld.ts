@@ -102,7 +102,7 @@ export const SCENIC_SPOT_GPS: Readonly<Record<string, ScenicSpotLocation>> = {
   hk_victoria_yacht: { lat: 22.2895, lon: 114.1655 },
   hk_ocean_park: { lat: 22.2467, lon: 114.1757 },
   hk_repulse_bay: { lat: 22.2363, lon: 114.1972 },
-  hk_avenue_stars: { lat: 22.2932, lon: 114.1744, checkpointOffsets: [[0, 7.5], [-6.0, -2.0], [6.0, -2.0]] },
+  hk_avenue_stars: { lat: 22.29338, lon: 114.1744, checkpointOffsets: [[0, 7.5], [-6.0, -2.0], [6.0, -2.0]] },
   hk_west_kowloon: { lat: 22.3016, lon: 114.1552, checkpointOffsets: [[0, 7.5], [-6.0, -2.0], [6.0, -2.0]] },
   hk_sky100: { lat: 22.3034, lon: 114.1602 },
 
