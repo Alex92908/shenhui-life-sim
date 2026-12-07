@@ -2,6 +2,7 @@
 // room has scene objects and physics, in a space above the outdoor geometry.
 
 import * as THREE from "three";
+import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { createGLTFLoader } from "./modelLoader";
 import type { PhysicsWorld } from "../physics";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
@@ -29,6 +30,12 @@ const ROOM_MODELS = {
   modernCoffeeTable: "./models/world/interiors/home-designer/modern-coffee-table.glb",
   floorLamp: "./models/world/interiors/home-designer/pbr-floor-lamp.glb",
   steelShelves: "./models/world/interiors/home-designer/steel-frame-shelves.glb",
+  // Compressed HD character GLBs (from Downloads GLB + USDZ batch, Draco + resized textures)
+  nurseWoman: "./models/characters/nurse_woman.glb",
+  ladyBlackDress: "./models/characters/lady_black_dress.glb",
+  cyberpunkHero: "./models/characters/cyberpunk_hero.glb",
+  alinaWoman: "./models/characters/alina_woman.glb",
+  asianWoman: "./models/characters/asian_woman.glb",
   vanity: "./models/world/interiors/home-designer/bathroom-vanity.glb",
   toilet: "./models/world/interiors/home-designer/bathroom-toilet.glb",
   // Curated studio-grade filmset PBR GLBs from home-designer (all audited: Draco+KTX2/WebP, multi-texture)
@@ -440,18 +447,28 @@ function lobbyFurniture(w: number, d: number): THREE.Group {
   return g;
 }
 
+type RoleActorKind = "nurse" | "hostess" | "tech" | "vip";
+
 interface ActiveRoom {
   def: EnterableDef;
   group: THREE.Group;
   colliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[];
   furnitureColliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[];
   scheduled: Set<string>;
-  models: Map<string, { scene: THREE.Object3D; triangles: number }>;
+  models: Map<string, { scene: THREE.Object3D; triangles: number; animations?: THREE.AnimationClip[]; skinned?: boolean }>;
   estimatedBytes: number;
   triangles: number;
   airport: ReturnType<typeof buildAirportServices> | null;
   metro: ReturnType<typeof buildMetroStationInterior> | null;
   people: { actor: CharacterActor; seat?: THREE.Vector3; queue?: boolean; patrol?: { x: number; z: number } }[];
+  roleActors: Array<{
+    wrapper: THREE.Group;
+    role: RoleActorKind;
+    baseYaw: number;
+    baseY: number;
+    phase: number;
+    mixer?: THREE.AnimationMixer;
+  }>;
 }
 
 function modelCost(model: THREE.Object3D) {
@@ -543,7 +560,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro");
       opts.scene.add(group);
       return { def, group, colliders, metro, furnitureColliders: [], scheduled: new Set(), models: new Map(),
-        estimatedBytes: 0, triangles: 0, airport: null, people: [] };
+        estimatedBytes: 0, triangles: 0, airport: null, people: [], roleActors: [] };
     }
     const wallColor = def.transit ? 0xdae4e9 : def.role === "shop" ? 0xf3e2c8 : def.role === "office" ? 0xdfe6ee : 0xe8e0d0;
     const floorColor = def.transit ? 0x9fadb5 : def.role === "shop" ? 0x9a7b52 : 0xa9a499;
@@ -918,7 +935,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       group.add(panel, light);
     }
     opts.scene.add(group);
-    return { def, group, colliders, furnitureColliders: [], scheduled: new Set(), models: new Map(), estimatedBytes: 0, triangles: 0, airport, metro: null, people };
+    return { def, group, colliders, furnitureColliders: [], scheduled: new Set(), models: new Map(), estimatedBytes: 0, triangles: 0, airport, metro: null, people, roleActors: [] };
   }
 
   function releaseRoom() {
@@ -971,7 +988,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     room: ActiveRoom,
     url: string,
     fallbackName: string,
-    placement: { x: number; z: number; width: number; depth: number; height: number; y?: number; yaw?: number; owned?: string },
+    placement: { x: number; z: number; width: number; depth: number; height: number; y?: number; yaw?: number; owned?: string; role?: RoleActorKind },
   ) => {
     const owned = placement.owned ?? (fallbackName.startsWith("furn:") ? fallbackName.slice(5) : null);
     if (room.scheduled.has(fallbackName) || (owned && !furnished.has(owned))) return;
@@ -982,7 +999,8 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
 
       let asset = room.models.get(url);
       if (!asset) {
-        const { scene } = await roomModelLoader.loadAsync(url);
+        const gltf = await roomModelLoader.loadAsync(url);
+        const { scene } = gltf;
         scene.name = fallbackName;
         limitFurnitureMipSize(scene, 512);
         let cost = modelCost(scene);
@@ -995,13 +1013,15 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           disposeObject(scene);
           return;
         }
+        let skinned = false;
         scene.traverse((object) => {
           const mesh = object as THREE.Mesh;
           if (mesh.isMesh) mesh.receiveShadow = true;
+          if ((object as THREE.SkinnedMesh).isSkinnedMesh) skinned = true;
         });
         if (opts.warmObject) await new Promise<void>((ready) => opts.warmObject!(scene, ready));
         if (active !== room) { disposeObject(scene); return; }
-        asset = { scene, triangles: cost.triangles };
+        asset = { scene, triangles: cost.triangles, animations: gltf.animations, skinned };
         room.models.set(url, asset);
         room.estimatedBytes += cost.bytes;
       }
@@ -1012,7 +1032,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       const factor = Math.min(placement.width / Math.max(size.x, 0.01),
         placement.depth / Math.max(size.z, 0.01), placement.height / Math.max(size.y, 0.01));
       const center = bounds.getCenter(new THREE.Vector3());
-      const model = asset.scene.clone(true);
+      const model = asset.skinned ? cloneSkinned(asset.scene) : asset.scene.clone(true);
       const normalized = new THREE.Group();
       normalized.add(model);
       normalized.scale.setScalar(factor);
@@ -1024,6 +1044,24 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       wrapper.position.set(placement.x, placement.y ?? 0, placement.z);
       wrapper.rotation.y = placement.yaw ?? 0;
       wrapper.add(normalized);
+      if (placement.role) {
+        let mixer: THREE.AnimationMixer | undefined;
+        const nativeClip = asset.animations?.find((c) => c.duration > 0.25 && !/a-?pose|t-?pose/i.test(c.name));
+        if (nativeClip) {
+          mixer = new THREE.AnimationMixer(model);
+          const act = mixer.clipAction(nativeClip);
+          act.timeScale = 0.85;
+          act.play();
+        }
+        room.roleActors.push({
+          wrapper,
+          role: placement.role,
+          baseYaw: placement.yaw ?? 0,
+          baseY: placement.y ?? 0,
+          phase: (placement.x * 1.7 + placement.z * 2.3) % (Math.PI * 2),
+          mixer,
+        });
+      }
       const replaced: THREE.Object3D[] = [];
       room.group.traverse((object) => {
         if (object.name === fallbackName) replaced.push(object);
@@ -1127,10 +1165,12 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         loadRoomModel(room, ROOM_MODELS.cafeTableSet, "bar-table:0", { x: 0, z: 1.55, width: 1.55, depth: 1.55, height: 0.82 });
         loadRoomModel(room, ROOM_MODELS.floorLamp, "bar-lamp:0", { x: -room.def.size.w / 2 + 0.85, z: rearZ + 0.9, width: 0.48, depth: 0.48, height: 1.75 });
         loadRoomModel(room, ROOM_MODELS.plant, "bar-plant:0", { x: room.def.size.w / 2 - 0.95, z: 2.8, width: 0.85, depth: 0.85, height: 1.4 });
+        loadRoomModel(room, ROOM_MODELS.ladyBlackDress, "bar-hostess:0", { x: 1.85, z: rearZ + 3.25, width: 0.72, depth: 0.72, height: 1.72, yaw: -0.25, role: "hostess" });
       }
       if (room.def.layout === "techOffice") {
         const rearZ = -room.def.size.d / 2;
         loadRoomModel(room, ROOM_MODELS.conferenceTable, "tech-conf:0", { x: 0, z: rearZ + 2.4, width: 3.6, depth: 1.55, height: 0.78 });
+        loadRoomModel(room, ROOM_MODELS.cyberpunkHero, "tech-lead:0", { x: 2.35, z: rearZ + 2.4, width: 0.78, depth: 0.78, height: 1.80, yaw: -Math.PI / 2, role: "tech" });
         [-1.1, 1.1].forEach((cx, i) => {
           loadRoomModel(room, ROOM_MODELS.officeChair, `tech-conf-chair-n:${i}`, { x: cx, z: rearZ + 1.42, width: 0.65, depth: 0.65, height: 1.02 });
           loadRoomModel(room, ROOM_MODELS.officeChair, `tech-conf-chair-s:${i}`, { x: cx, z: rearZ + 3.38, width: 0.65, depth: 0.65, height: 1.02, yaw: Math.PI });
@@ -1160,6 +1200,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           loadRoomModel(room, ROOM_MODELS.plant, `office-plant:${i}`, { x: x * 1.12, z: -2.2, width: 0.9, depth: 0.9, height: 1.45 });
         });
         loadRoomModel(room, ROOM_MODELS.waterDispenser, "office-water:0", { x: 4.2, z: -room.def.size.d / 2 + 0.9, width: 0.45, depth: 0.45, height: 1.28 });
+        loadRoomModel(room, ROOM_MODELS.asianWoman, "office-guest:0", { x: -2.4, z: -0.8, width: 0.74, depth: 0.74, height: 1.70, yaw: 0.35, role: "vip" });
       }
       if (room.def.layout === "hotel") {
         [-3.8, 3.8].forEach((x, i) => {
@@ -1192,6 +1233,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         loadRoomModel(room, ROOM_MODELS.waterDispenser, "clinic-water:0", { x: -room.def.size.w / 2 + 0.75, z: 2.2, width: 0.45, depth: 0.45, height: 1.28 });
         loadRoomModel(room, ROOM_MODELS.steelShelves, "clinic-shelf:0", { x: -room.def.size.w / 2 + 0.65, z: 0.2, width: 1.45, depth: 0.45, height: 1.98, yaw: Math.PI / 2 });
         loadRoomModel(room, ROOM_MODELS.plant, "clinic-plant:0", { x: 3.9, z: rearZ + 0.9, width: 0.8, depth: 0.8, height: 1.3 });
+        loadRoomModel(room, ROOM_MODELS.nurseWoman, "clinic-nurse:0", { x: -1.35, z: rearZ + 1.55, width: 0.72, depth: 0.72, height: 1.68, yaw: 0.15, role: "nurse" });
       }
       if (room.def.layout === "classroom") {
         const rearZ = -room.def.size.d / 2;
@@ -1206,6 +1248,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           loadRoomModel(room, ROOM_MODELS.sofaClassic, `mall-bench:${i}`, { x, z: 0.4, width: 2.2, depth: 0.95, height: 0.85 });
           loadRoomModel(room, ROOM_MODELS.plant, `mall-plant:${i}`, { x, z: -1.4, width: 0.95, depth: 0.95, height: 1.5 });
         });
+        loadRoomModel(room, ROOM_MODELS.alinaWoman, "mall-vip:0", { x: 0.0, z: -1.2, width: 0.74, depth: 0.74, height: 1.70, yaw: 0, role: "vip" });
       }
       if (room.def.layout === "apartment") {
         loadRoomModel(room, ROOM_MODELS.sofa, "apt-sofa:0", { x: -room.def.size.w * 0.22, z: 2.35, width: 2.5, depth: 1.25, height: 0.95, yaw: Math.PI });
@@ -1460,6 +1503,29 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       active?.metro?.animateTreads(dt);
       active?.metro?.boarding.update(dt, player);
       active?.airport?.update(dt, player);
+      if (active?.roleActors.length) {
+        const t = performance.now() * 0.001;
+        for (const ra of active.roleActors) {
+          ra.mixer?.update(dt);
+          // Role-aware welcoming turn toward player when nearby, plus gentle breathing/poise sway
+          let targetYaw = ra.baseYaw + Math.sin(t * (ra.role === "hostess" ? 0.75 : 0.55) + ra.phase) * (ra.role === "tech" ? 0.07 : 0.12);
+          if (player) {
+            const dx = (player.x - active.group.position.x) - ra.wrapper.position.x;
+            const dz = (player.z - active.group.position.z) - ra.wrapper.position.z;
+            if (dx * dx + dz * dz < 4.8 * 4.8) {
+              targetYaw = Math.atan2(dx, dz);
+            }
+          }
+          let diff = targetYaw - ra.wrapper.rotation.y;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          ra.wrapper.rotation.y += diff * Math.min(1, dt * 3.8);
+          if (!ra.mixer) {
+            ra.wrapper.position.y = ra.baseY + Math.sin(t * 2.1 + ra.phase) * 0.008;
+            ra.wrapper.rotation.z = ra.role === "hostess" ? Math.sin(t * 1.15 + ra.phase) * 0.022 : Math.sin(t * 0.9 + ra.phase) * 0.01;
+          }
+        }
+      }
       if (!active?.people.length) return;
       peopleElapsed += dt;
       if (peopleElapsed < 1 / 24) return;

@@ -4443,6 +4443,7 @@ export function createAviationAndSportsSystem(
   // Lazy-loaded HD GLB outdoor scenery, wildlife & cheering concert crowd (browser-only, zero startup cost)
   const outdoorLoaded = new Set<string>();
   const outdoorMixers: THREE.AnimationMixer[] = [];
+  const concertGrooveFans: Array<{ group: THREE.Group; baseY: number; baseYaw: number; phase: number }> = [];
   const ensureOutdoorHdAssets = (kind: string) => {
     if (typeof window === "undefined" || outdoorLoaded.has(kind)) return;
     outdoorLoaded.add(kind);
@@ -4565,18 +4566,23 @@ export function createAviationAndSportsSystem(
       attachAnimalGlb("./models/world/animals/Deer.glb", huntAnimals.filter((a) => a.kind === "deer").slice(0, 1), 1.55);
       attachAnimalGlb("./models/world/animals/Stag.glb", huntAnimals.filter((a) => a.kind === "deer").slice(1, 2), 1.85);
     } else if (kind === "beach_concert") {
-      // Load the 4 Draco-compressed modern Asian & contemporary PBR band/crowd GLBs
-      // (band_man.glb, band_asian_girl.glb, band_kana.glb, band_dancer.glb) plus remy.glb fallback,
-      // with full Mixamo 2-bone IK instrument binding (drums, bass, keyboard, vocal guitar) and dance clips.
+      // Load the onstage bandmates (band_man, band_asian_girl, band_kana, remy) + unique festival audience
+      // models (cyberpunk_hero, alina_woman, asian_woman, lady_black_dress, nurse_woman, band_dancer)
+      // so there are ZERO duplicate clones in the crowd and ZERO twins of the onstage band!
       void Promise.all([
         loader.loadAsync("./models/characters/remy.glb"),
         loader.loadAsync("./models/characters/band_man.glb").catch(() => null),
         loader.loadAsync("./models/characters/band_asian_girl.glb").catch(() => null),
         loader.loadAsync("./models/characters/band_kana.glb").catch(() => null),
         loader.loadAsync("./models/characters/band_dancer.glb").catch(() => null),
+        loader.loadAsync("./models/characters/cyberpunk_hero.glb").catch(() => null),
+        loader.loadAsync("./models/characters/alina_woman.glb").catch(() => null),
+        loader.loadAsync("./models/characters/asian_woman.glb").catch(() => null),
+        loader.loadAsync("./models/characters/lady_black_dress.glb").catch(() => null),
+        loader.loadAsync("./models/characters/nurse_woman.glb").catch(() => null),
         loader.loadAsync("./models/characters/anims/Cheering.glb").catch(() => null),
         loader.loadAsync("./models/characters/anims/Clapping.glb").catch(() => null),
-      ]).then(([remyGltf, manGltf, asianGirlGltf, kanaGltf, dancerGltf, cheerGltf, clapGltf]) => {
+      ]).then(([remyGltf, manGltf, asianGirlGltf, kanaGltf, dancerGltf, cyberGltf, alinaGltf, asianWomanGltf, blackDressGltf, nurseGltf, cheerGltf, clapGltf]) => {
         if (disposed) return;
         const gltf = remyGltf;
         const remyBox = new THREE.Box3().setFromObject(gltf.scene);
@@ -4698,11 +4704,12 @@ export function createAviationAndSportsSystem(
           }
         };
 
-        // Stage Audience: lively 9-person festival crowd in 2 curved rows, ALL cheering & clapping (zero T-poses!)
+        // Stage Audience: 7 completely distinct festival-goers in 2 curved rows
+        // (ZERO duplicate Remy clones and ZERO twins of the 4 onstage bandmates!)
         const fanSpots: Array<{
           x: number;
           z: number;
-          model: "kana" | "asian_girl" | "man" | "remy";
+          model: "cyberpunk" | "alina" | "black_dress" | "dancer" | "asian_woman" | "nurse" | "remy";
           h: number;
           clipIdx: number;
           top: number;
@@ -4713,24 +4720,25 @@ export function createAviationAndSportsSystem(
           widthScale: number;
           accessory?: "shades" | "glasses";
         }> = [
-          // Front row (4 diverse models)
-          { x: -3.2, z: 2.6, model: "kana", h: 1.65, clipIdx: 0, top: 0xec4899, bottom: 0x1e293b, hair: 0x1c1410, skinTint: 0xfff0e5, heightScale: 0.96, widthScale: 0.96 },
-          { x: -1.2, z: 2.9, model: "remy", h: 1.74, clipIdx: 1, top: 0x38bdf8, bottom: 0x1e293b, hair: 0x141414, skinTint: 0xf7dfc9, heightScale: 1.01, widthScale: 1.0, accessory: "glasses" },
-          { x: 1.1, z: 2.9, model: "asian_girl", h: 1.67, clipIdx: 1, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xfff0e5, heightScale: 0.97, widthScale: 0.96 },
-          { x: 3.1, z: 2.6, model: "man", h: 1.77, clipIdx: 0, top: 0x10b981, bottom: 0x334155, hair: 0x1c1410, skinTint: 0xf5d9c2, heightScale: 1.03, widthScale: 1.02 },
-          // Second row (5 distinct festival-goers with staggered cheering & clapping)
-          { x: -4.2, z: 4.1, model: "remy", h: 1.72, clipIdx: 1, top: 0xf97316, bottom: 0x1e293b, hair: 0x2c1b12, skinTint: 0xffe8d6, heightScale: 0.98, widthScale: 0.97 },
-          { x: -2.1, z: 4.4, model: "remy", h: 1.76, clipIdx: 0, top: 0xa855f7, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xf2d3ba, heightScale: 1.02, widthScale: 1.01, accessory: "shades" },
-          { x: 0.0, z: 4.5, model: "remy", h: 1.70, clipIdx: 1, top: 0xfacc15, bottom: 0x334155, hair: 0x3b2314, skinTint: 0xfff0e4, heightScale: 0.96, widthScale: 0.95 },
-          { x: 2.1, z: 4.4, model: "remy", h: 1.75, clipIdx: 0, top: 0xec4899, bottom: 0x1e3a5f, hair: 0x1c1410, skinTint: 0xf7dfc9, heightScale: 1.00, widthScale: 0.99, accessory: "glasses" },
-          { x: 4.1, z: 4.0, model: "remy", h: 1.78, clipIdx: 1, top: 0x14b8a6, bottom: 0x0f172a, hair: 0x261a14, skinTint: 0xedd0b8, heightScale: 1.04, widthScale: 1.03 },
+          // Front row (4 unique models)
+          { x: -3.2, z: 2.7, model: "cyberpunk", h: 1.78, clipIdx: 0, top: 0x38bdf8, bottom: 0x0f172a, hair: 0x141414, skinTint: 0xf7dfc9, heightScale: 1.0, widthScale: 1.0 },
+          { x: -1.1, z: 3.0, model: "alina", h: 1.68, clipIdx: 0, top: 0xec4899, bottom: 0x1e293b, hair: 0x1c1410, skinTint: 0xfff0e5, heightScale: 1.0, widthScale: 1.0 },
+          { x: 1.1, z: 3.0, model: "black_dress", h: 1.70, clipIdx: 1, top: 0xf43f5e, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xfff0e5, heightScale: 1.0, widthScale: 1.0 },
+          { x: 3.2, z: 2.7, model: "dancer", h: 1.76, clipIdx: 0, top: 0x10b981, bottom: 0x334155, hair: 0x1c1410, skinTint: 0xf5d9c2, heightScale: 1.0, widthScale: 1.0 },
+          // Second row (3 unique models, zero repeats)
+          { x: -2.4, z: 4.3, model: "asian_woman", h: 1.67, clipIdx: 1, top: 0xf97316, bottom: 0x1e293b, hair: 0x2c1b12, skinTint: 0xffe8d6, heightScale: 1.0, widthScale: 1.0 },
+          { x: 0.0, z: 4.5, model: "nurse", h: 1.66, clipIdx: 1, top: 0xfacc15, bottom: 0x334155, hair: 0x3b2314, skinTint: 0xfff0e4, heightScale: 1.0, widthScale: 1.0 },
+          { x: 2.4, z: 4.3, model: "remy", h: 1.75, clipIdx: 0, top: 0xa855f7, bottom: 0x0f172a, hair: 0x111827, skinTint: 0xf2d3ba, heightScale: 1.01, widthScale: 1.0, accessory: "shades" },
         ];
         for (let i = 0; i < fanSpots.length; i++) {
           const fs = fanSpots[i]!;
           const customSrc =
-            fs.model === "kana" ? kanaGltf
-            : fs.model === "asian_girl" ? asianGirlGltf
-            : fs.model === "man" ? manGltf
+            fs.model === "cyberpunk" ? cyberGltf
+            : fs.model === "alina" ? alinaGltf
+            : fs.model === "black_dress" ? blackDressGltf
+            : fs.model === "dancer" ? dancerGltf
+            : fs.model === "asian_woman" ? asianWomanGltf
+            : fs.model === "nurse" ? nurseGltf
             : null;
           const fan = cloneSkinned((customSrc ?? gltf).scene) as THREE.Group;
           if (customSrc) {
@@ -4745,15 +4753,23 @@ export function createAviationAndSportsSystem(
           // Face cleanly toward the center of the stage (0, -2.5)
           fan.rotation.y = Math.atan2(-fs.x, -2.5 - fs.z);
           concertGroup.add(fan);
-          if (rawClips.length > 0) {
-            const retargeted = retargetMixamoClip(rawClips[fs.clipIdx % rawClips.length], fan);
-            if (retargeted) {
-              const mx = new THREE.AnimationMixer(fan);
-              const act = mx.clipAction(retargeted);
-              act.time = i * 0.37;
-              act.play();
-              outdoorMixers.push(mx);
-            }
+          // Prefer embedded animated clip on custom GLBs (e.g. alina, asian_woman, dancer), else retarget Mixamo Cheering/Clapping
+          const embeddedClip = customSrc?.animations?.find((c) => c.duration > 0.25 && !/a-?pose|t-?pose/i.test(c.name));
+          const retargeted = embeddedClip ? null : (rawClips.length > 0 ? retargetMixamoClip(rawClips[fs.clipIdx % rawClips.length], fan) : null);
+          const playClip = embeddedClip ?? retargeted;
+          if (playClip) {
+            const mx = new THREE.AnimationMixer(fan);
+            const act = mx.clipAction(playClip);
+            act.time = i * 0.37;
+            act.play();
+            outdoorMixers.push(mx);
+          } else {
+            concertGrooveFans.push({
+              group: fan,
+              baseY: fan.position.y,
+              baseYaw: fan.rotation.y,
+              phase: i * 0.95,
+            });
           }
         }
 
@@ -7957,6 +7973,14 @@ export function createAviationAndSportsSystem(
       }
       for (let i = 0; i < outdoorMixers.length; i++) {
         outdoorMixers[i]!.update(dt);
+      }
+      if (mode === "beach_concert" && concertGrooveFans.length > 0) {
+        for (let i = 0; i < concertGrooveFans.length; i++) {
+          const f = concertGrooveFans[i]!;
+          f.group.position.y = f.baseY + Math.abs(Math.sin(elapsed * 4.2 + f.phase)) * 0.042;
+          f.group.rotation.z = Math.sin(elapsed * 2.1 + f.phase) * 0.042;
+          f.group.rotation.y = f.baseYaw + Math.sin(elapsed * 1.4 + f.phase) * 0.085;
+        }
       }
 
       // 5. Ball Sports & Projectiles (Basketball, Football, Ping-Pong, Badminton, Wild Fish, Arrow)
