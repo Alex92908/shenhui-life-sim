@@ -90,7 +90,9 @@ type HighResCivicLayout =
   | "cafe"
   | "restaurant"
   | "techOffice"
-  | "officeLobby";
+  | "officeLobby"
+  | "villaResort"
+  | "villaGlass";
 
 function buildHighResCivicInterior(
   layout: HighResCivicLayout,
@@ -277,17 +279,21 @@ function buildHighResCivicInterior(
     medLight.position.set(0, 3.6, 0.2);
     group.add(medLight);
   } else if (layout === "cafe") {
-    group.name = "精品手冲咖啡馆（home-designer 样板风格）";
-    // Warm timber-slat feature wall + backlit artisan coffee menu board + warm pendant globes (zero clipping with GLBs!)
+    group.name = "咖啡馆片场 · CURRENT COFFEE（home-designer 完整片场）";
+    // Warm timber-slat feature wall + backlit artisan coffee menu board + warm pendant globes
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.48 });
+    const walnutShelfMat = new THREE.MeshStandardMaterial({ color: 0x4a2e1b, roughness: 0.44 });
     const warmLed = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 1.45, roughness: 0.2 });
+    const umbrellaMat = new THREE.MeshStandardMaterial({ color: 0xf8f5ee, roughness: 0.62, side: THREE.DoubleSide });
+    const patioDeckMat = new THREE.MeshStandardMaterial({ color: 0xa47148, roughness: 0.65 });
+    const cafeGlassMat = new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.26, clearcoat: 0.9 });
     for (let sx = -4.2; sx <= 4.2; sx += 0.35) {
       addBox(woodMat, sx, 1.75, rear + 0.10, 0.12, 3.2, 0.08);
     }
     const menuTex = makeCivicCanvasTex(768, 224, (ctx, w, h) => {
       ctx.fillStyle = "#18181b"; ctx.fillRect(0, 0, w, h);
       ctx.strokeStyle = "#d97706"; ctx.lineWidth = 6; ctx.strokeRect(8, 8, w - 16, h - 16);
-      ctx.fillStyle = "#fbbf24"; ctx.font = "800 34px system-ui"; ctx.fillText("☕ BAY AREA ROASTERS · 精品手冲", 32, 54);
+      ctx.fillStyle = "#fbbf24"; ctx.font = "800 34px system-ui"; ctx.fillText("☕ CURRENT COFFEE · 湾区烘焙片场", 32, 54);
       ctx.fillStyle = "#f8fafc"; ctx.font = "600 24px system-ui";
       ctx.fillText("手冲耶加雪菲  ¥32      澳白 Flat White  ¥28", 32, 114);
       ctx.fillText("生椰拿铁      ¥26      海盐焦糖可颂    ¥22", 32, 166);
@@ -299,26 +305,99 @@ function buildHighResCivicInterior(
       bulb.position.set(px, 2.52, rear + 1.65);
       group.add(bulb);
     }
+    // Right-wing floor-to-ceiling walnut bookshelf wall with colorful art/design volumes
+    const shelfX = width / 2 - 0.26;
+    for (let sy = 0.45; sy <= 2.75; sy += 0.46) {
+      addBox(walnutShelfMat, shelfX, sy, -0.4, 0.36, 0.04, 4.4);
+    }
+    for (let sz = -2.5; sz <= 1.7; sz += 1.05) {
+      addBox(walnutShelfMat, shelfX, 1.6, sz, 0.36, 2.8, 0.05);
+    }
+    const bookPalette = [0xb45309, 0x1d4ed8, 0x047857, 0xbe123c, 0xd97706, 0x334155];
+    for (let bi = 0; bi < 18; bi++) {
+      const row = bi % 5;
+      const bz = -2.2 + Math.floor(bi / 5) * 1.02 + (bi % 2) * 0.24;
+      const bMat = new THREE.MeshStandardMaterial({ color: bookPalette[bi % bookPalette.length]!, roughness: 0.68 });
+      addBox(bMat, shelfX - 0.02, 0.62 + row * 0.46, bz, 0.22, 0.28, 0.14);
+    }
+    // Left-front glazed terrace patio with 2 crisp ribbed café umbrellas + bistro tables (home-designer signature!)
+    const patioX = -width / 2 + 1.85;
+    addBox(patioDeckMat, patioX, 0.025, 2.35, 3.2, 0.05, 3.8);
+    for (const mz of [0.55, 2.35, 4.15]) {
+      addBox(darkMetal, patioX + 1.62, 1.75, mz, 0.06, 3.4, 0.06);
+    }
+    addBox(cafeGlassMat, patioX + 1.62, 1.75, 2.35, 0.03, 3.2, 3.5);
+    for (const uz of [1.45, 3.25]) {
+      addCyl(darkMetal, patioX, 1.28, uz, 0.025, 0.025, 2.5);
+      addCyl(darkMetal, patioX, 0.06, uz, 0.24, 0.26, 0.08);
+      const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.08, 0.34, 16, 1, true), umbrellaMat);
+      canopy.position.set(patioX, 2.48, uz);
+      group.add(canopy);
+      addCyl(corianMat, patioX, 0.74, uz, 0.44, 0.44, 0.04);
+    }
     occupy(0.6, rear + 1.65, 3.7, 0.98, 1.1);
-    const cafeLight = new THREE.PointLight(0xffedd5, 2.4, 20, 1.2);
+    const cafeLight = new THREE.PointLight(0xffedd5, 2.5, 22, 1.2);
     cafeLight.position.set(0, 3.1, 0.4);
     group.add(cafeLight);
   } else if (layout === "restaurant") {
-    group.name = "湾区粤味 · 精品餐饮与茶楼（home-designer 样板风格）";
-    // Crimson/walnut Lingnan lattice backdrop + backlit restaurant crest + glowing warm pendant lanterns (fits real GLBs cleanly!)
+    group.name = "餐厅片场 · 湾区粤味（散座+包间+VIP+商用后厨+骑楼）";
+    // Crimson/walnut Lingnan lattice backdrop + backlit restaurant crest + glowing warm pendant lanterns
     const walnutMat = new THREE.MeshStandardMaterial({ color: 0x5c2c16, roughness: 0.46 });
     const crimsonMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 });
     const warmGlow = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 1.4, roughness: 0.2 });
+    const qilouCream = new THREE.MeshStandardMaterial({ color: 0xf3ead8, roughness: 0.62 });
+    const restGlass = new THREE.MeshPhysicalMaterial({ color: 0xe2e8f0, roughness: 0.1, metalness: 0.12, transparent: true, opacity: 0.28, clearcoat: 0.85 });
     addBox(walnutMat, 0, 1.85, rear + 0.12, 8.4, 3.2, 0.10);
     const restTex = makeCivicCanvasTex(768, 160, (ctx, w, h) => {
       ctx.fillStyle = "#450a0a"; ctx.fillRect(0, 0, w, h);
       ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 6; ctx.strokeRect(8, 8, w - 16, h - 16);
       ctx.fillStyle = "#fde68a"; ctx.font = "800 44px system-ui"; ctx.textAlign = "center";
-      ctx.fillText("🏮 湾区粤味 · 烧腊点心酒楼", w / 2, 72);
+      ctx.fillText("🏮 湾区粤味 · 烧腊点心酒楼片场", w / 2, 72);
       ctx.fillStyle = "#fef3c7"; ctx.font = "600 24px system-ui";
-      ctx.fillText("CANTONESE DIM SUM & ROAST GOOSE", w / 2, 122);
+      ctx.fillText("大堂散座 · 梅兰/竹菊包间 · VIP厅 · 明档后厨 · 骑楼露天", w / 2, 122);
     });
-    addScreen(restTex, 0, 2.75, rear + 0.20, 5.2, 1.02);
+    addScreen(restTex, 0, 2.75, rear + 0.20, 5.4, 1.02);
+    // Rear-left glass-fronted Commercial Stainless-Steel Open Kitchen (商用明档后厨)
+    const kitX = -width / 2 + 2.3;
+    addBox(steelMat, kitX, 0.46, rear + 1.05, 3.4, 0.92, 0.78);
+    addBox(steelMat, kitX, 2.28, rear + 0.85, 3.2, 0.58, 0.95); // stainless commercial exhaust hood
+    addBox(restGlass, kitX, 1.48, rear + 1.46, 3.4, 1.12, 0.04);
+    const kitTex = makeCivicCanvasTex(512, 96, (ctx, w, h) => {
+      ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#fb923c"; ctx.font = "800 32px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("🔥 商用明档后厨 · OPEN KITCHEN", w / 2, 60);
+    });
+    addScreen(kitTex, kitX, 2.78, rear + 1.42, 2.9, 0.48);
+    // Right-wing 2 Walnut-Lattice Private Rooms (梅兰/竹菊包间) + Crimson-Gold VIP Banquet Room
+    const privX = width / 2 - 2.05;
+    for (const [pz, roomLabel, isVip] of [[-2.4, "梅兰包间", false], [0.2, "竹菊包间", false], [2.8, "👑 荔湾 VIP 厅", true]] as const) {
+      addBox(isVip ? crimsonMat : walnutMat, privX, 1.45, pz - 1.25, 3.5, 2.9, 0.08);
+      for (let gx = privX - 1.65; gx <= privX - 0.1; gx += 0.38) {
+        addBox(walnutMat, gx, 1.45, pz, 0.05, 2.8, 0.05);
+      }
+      addCyl(isVip ? crimsonMat : walnutMat, privX + 0.35, 0.76, pz, isVip ? 0.95 : 0.78, isVip ? 0.95 : 0.78, 0.06);
+      addCyl(corianMat, privX + 0.35, 0.81, pz, isVip ? 0.52 : 0.40, isVip ? 0.52 : 0.40, 0.03); // lazy Susan
+      const pTex = makeCivicCanvasTex(384, 80, (ctx, w, h) => {
+        ctx.fillStyle = isVip ? "#7f1d1d" : "#291a10"; ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 4; ctx.strokeRect(4, 4, w - 8, h - 8);
+        ctx.fillStyle = "#fde68a"; ctx.font = "700 30px system-ui"; ctx.textAlign = "center";
+        ctx.fillText(roomLabel, w / 2, 52);
+      });
+      addScreen(pTex, privX - 1.72, 2.48, pz, 1.35, 0.34, Math.PI / 2);
+    }
+    // Restroom signage bay (男女洗手间) near rear-right corner
+    const wcTex = makeCivicCanvasTex(384, 96, (ctx, w, h) => {
+      ctx.fillStyle = "#1e293b"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#38bdf8"; ctx.font = "700 30px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("🚻 男 / 女 洗手间 · WC", w / 2, 60);
+    });
+    addScreen(wcTex, width / 2 - 1.6, 2.38, rear + 0.22, 1.85, 0.44);
+    // Left-wing Lingnan Qilou Arcade Colonnade (骑楼露天外摆柱廊)
+    const qX = -width / 2 + 1.25;
+    for (const qz of [-1.2, 1.2, 3.6]) {
+      addBox(qilouCream, qX, 1.75, qz, 0.34, 3.5, 0.34);
+    }
+    addBox(qilouCream, qX, 3.25, 1.2, 0.38, 0.42, 5.4);
     for (const lx of [-3.2, 0, 3.2]) {
       addCyl(darkMetal, lx, 3.3, 1.2, 0.015, 0.015, 0.8);
       const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 10), crimsonMat);
@@ -328,11 +407,11 @@ function buildHighResCivicInterior(
       addBox(warmGlow, lx, 2.60, 1.2, 0.14, 0.06, 0.14);
     }
     occupy(0, rear + 1.55, 4.4, 0.98, 1.1);
-    const restLight = new THREE.PointLight(0xffedd5, 2.6, 22, 1.2);
+    const restLight = new THREE.PointLight(0xffedd5, 2.6, 24, 1.2);
     restLight.position.set(0, 3.3, 0.8);
     group.add(restLight);
   } else if (layout === "techOffice" || layout === "officeLobby") {
-    group.name = layout === "techOffice" ? "南山科技大厂 · 开放研发办公大厅" : "甲级写字楼 · 挑高商务大堂";
+    group.name = layout === "techOffice" ? "办公室片场 · 回字形研发办公+独立办公室+茶水间" : "甲级写字楼 · 挑高商务大堂";
     // Sleek corporate glass-and-aluminum wall + live GBA Tech/KPI LED screen + linear architectural ceiling light bars
     addBox(darkMetal, 0, 2.25, rear + 0.14, 6.4, 2.4, 0.10);
     const corpTex = makeCivicCanvasTex(1024, 256, (ctx, w, h) => {
@@ -343,7 +422,7 @@ function buildHighResCivicInterior(
       ctx.fillStyle = "#ffffff"; ctx.font = "800 44px system-ui"; ctx.textAlign = "center";
       ctx.fillText(layout === "techOffice" ? "BAY AREA AI LAB · 湾区科创研发中心" : "GBA TOWER · 湾区甲级商务中心", w / 2, 105);
       ctx.fillStyle = "#7dd3fc"; ctx.font = "600 26px monospace";
-      ctx.fillText(layout === "techOffice" ? "Q4 SPRINT · 11-CITY DIGITAL TWIN · 99.98% UPTIME" : "WELCOME · 礼宾前台 · 1F–68F 高速电梯厅", w / 2, 178);
+      ctx.fillText(layout === "techOffice" ? "回字形研发大厅 · 玻璃独立办公室 · 会议室 · 独立茶水间" : "WELCOME · 礼宾前台 · 1F–68F 高速电梯厅", w / 2, 178);
     });
     addScreen(corpTex, 0, 2.38, rear + 0.21, 5.8, 1.48);
     for (const lx of [-3.6, 0, 3.6]) {
@@ -359,6 +438,35 @@ function buildHighResCivicInterior(
         addBox(goldMat, ex, 2.82, rear + 0.18, 0.55, 0.18, 0.08);
       }
     } else {
+      // Left-wing Frameless Glass Executive Office (独立办公室)
+      const glassPart = new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.24, clearcoat: 0.9 });
+      const execX = -width / 2 + 2.2;
+      addBox(glassPart, execX + 1.55, 1.65, -0.4, 0.04, 3.3, 4.2);
+      addBox(darkMetal, execX + 1.55, 3.3, -0.4, 0.08, 0.08, 4.25);
+      addBox(darkMetal, execX + 1.55, 0.05, -0.4, 0.08, 0.10, 4.25);
+      for (const pz of [-2.45, -0.4, 1.65]) {
+        addBox(darkMetal, execX + 1.55, 1.65, pz, 0.07, 3.3, 0.07);
+      }
+      const execTex = makeCivicCanvasTex(448, 96, (ctx, w, h) => {
+        ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#38bdf8"; ctx.font = "700 28px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("🏢 独立办公室 · EXECUTIVE", w / 2, 58);
+      });
+      addScreen(execTex, execX + 1.62, 2.55, -0.4, 1.85, 0.42, Math.PI / 2);
+      // Right-wing Independent Pantry (独立茶水间)
+      const panX = width / 2 - 1.15;
+      const walnutPantry = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.45 });
+      const warmStrip = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 1.3 });
+      addBox(walnutPantry, panX, 0.46, 0.4, 0.82, 0.92, 3.6);
+      addBox(corianMat, panX, 0.95, 0.4, 0.88, 0.06, 3.68);
+      addBox(walnutPantry, panX + 0.14, 2.38, 0.4, 0.52, 0.84, 3.6);
+      addBox(warmStrip, panX + 0.02, 1.94, 0.4, 0.06, 0.04, 3.4);
+      const panTex = makeCivicCanvasTex(384, 84, (ctx, w, h) => {
+        ctx.fillStyle = "#291a10"; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#fde68a"; ctx.font = "700 28px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("☕ 独立茶水间 · PANTRY", w / 2, 54);
+      });
+      addScreen(panTex, panX - 0.14, 2.95, 0.4, 1.65, 0.36, -Math.PI / 2);
       occupy(0, rear + 2.4, 3.6, 1.55, 0.8);
     }
     const offLight = new THREE.PointLight(0xe0f2fe, 2.5, 26, 1.2);
@@ -568,6 +676,62 @@ function buildHighResCivicInterior(
     const t3Light = new THREE.PointLight(0xe0f7ff, 2.8, 36, 1.1);
     t3Light.position.set(0, 8.2, 0);
     group.add(t3Light);
+  } else if (layout === "villaResort" || layout === "villaGlass") {
+    const isGlass = layout === "villaGlass";
+    group.name = isGlass ? "通透玻璃幕墙别墅大厅" : "度假泳池别墅会客厅";
+    const walnutMat = new THREE.MeshStandardMaterial({ color: isGlass ? 0x5c371d : 0x8d633b, roughness: 0.42, metalness: 0.06 });
+    const mullionMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.72 });
+    const stuccoMat = new THREE.MeshStandardMaterial({ color: 0xe8dfd1, roughness: 0.72, metalness: 0.02 });
+    const rugMat = new THREE.MeshStandardMaterial({ color: isGlass ? 0x2c353f : 0xd8cbb8, roughness: 0.92, metalness: 0.0 });
+    const glassPaneMat = new THREE.MeshPhysicalMaterial({
+      color: isGlass ? 0xbae6fd : 0xe0f2fe,
+      roughness: 0.06,
+      metalness: 0.12,
+      transparent: true,
+      opacity: isGlass ? 0.26 : 0.20,
+      clearcoat: 0.95,
+    });
+    const warmCove = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 1.35, roughness: 0.2 });
+    // Architectural area rug
+    addBox(rugMat, 0, 0.02, 0.9, 4.8, 0.03, 3.2);
+    if (isGlass) {
+      // 3F Glass Curtain-Wall Villa: full-height steel mullions + cantilevered walnut eaves (胡桃木挑檐) + floating mezzanine gallery
+      for (let mx = -width * 0.42; mx <= width * 0.42; mx += 1.65) {
+        addBox(mullionMat, mx, 1.95, rear + 0.14, 0.08, 3.85, 0.12);
+      }
+      for (const my of [0.12, 1.95, 3.72]) {
+        addBox(mullionMat, 0, my, rear + 0.14, width * 0.86, 0.09, 0.14);
+      }
+      addBox(glassPaneMat, 0, 1.95, rear + 0.10, width * 0.84, 3.6, 0.03);
+      // Cantilevered Walnut Timber Eaves overhead (胡桃木挑檐)
+      addBox(walnutMat, 0, 3.68, rear + 0.95, width * 0.88, 0.18, 1.85);
+      addBox(warmCove, 0, 3.57, rear + 1.55, width * 0.80, 0.04, 0.08);
+      // Floating 2F Steel-and-Walnut Mezzanine Gallery along the left wing
+      addBox(walnutMat, -width * 0.28, 2.55, rear + 1.25, width * 0.36, 0.16, 2.2);
+      addBox(glassPaneMat, -width * 0.28, 3.08, rear + 2.32, width * 0.36, 0.92, 0.04);
+      addBox(mullionMat, -width * 0.28, 3.54, rear + 2.32, width * 0.36, 0.05, 0.06);
+    } else {
+      // 2F Resort Villa: stucco feature wall + floating walnut & glass 2F staircase + rooftop terrace loft + garage view window
+      addBox(stuccoMat, 0, 1.85, rear + 0.14, width * 0.52, 2.9, 0.12);
+      addBox(warmCove, 0, 3.35, rear + 0.22, width * 0.48, 0.05, 0.08);
+      // Floating walnut 2F staircase climbing along the left-rear wall
+      for (let st = 0; st < 10; st++) {
+        const sy = 0.24 + st * 0.24;
+        const sx = -width / 2 + 0.72 + st * 0.28;
+        addBox(walnutMat, sx, sy, rear + 0.72, 0.30, 0.07, 1.05);
+      }
+      // 2F Mezzanine Terrace Loft with glass railing & pergola beams
+      addBox(walnutMat, -width / 2 + 4.3, 2.58, rear + 1.05, 3.2, 0.16, 1.9);
+      addBox(glassPaneMat, -width / 2 + 4.3, 3.08, rear + 1.98, 3.2, 0.88, 0.04);
+      addBox(mullionMat, -width / 2 + 4.3, 3.52, rear + 1.98, 3.2, 0.05, 0.06);
+      // Right-wing Independent Garage Glass Showcase Window (独立车库窗景)
+      addBox(mullionMat, width / 2 - 0.14, 1.45, 0.8, 0.10, 2.5, 3.2);
+      addBox(glassPaneMat, width / 2 - 0.10, 1.45, 0.8, 0.04, 2.35, 3.05);
+    }
+    occupy(0, rear + 1.4, 2.6, 1.2, 1.0);
+    const villaLight = new THREE.PointLight(0xfff4e0, 2.2, 24, 1.2);
+    villaLight.position.set(0, 3.4, 0.5);
+    group.add(villaLight);
   } else {
     group.name = "深圳地铁 · 超级枢纽换乘站厅";
     // Color-coded illuminated transfer beams (Line 1 Green, Line 4 Red, Line 11 Purple)
@@ -615,7 +779,9 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     layout === "cafe" ||
     layout === "restaurant" ||
     layout === "techOffice" ||
-    layout === "officeLobby"
+    layout === "officeLobby" ||
+    layout === "villaResort" ||
+    layout === "villaGlass"
   ) {
     return buildHighResCivicInterior(layout, width, depth);
   }
@@ -645,12 +811,6 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     // Sleek tech-park corporate logo wall accent behind conference_table.glb & whiteboard.glb (zero clipping)
     add(0, 2.55, rear + 0.12, 4.4, 0.28, 0.08, 0x0ea5e9);
     occupy(0, rear + 2.4, 3.6, 1.55, 0.8);
-  } else if (layout === "villaResort" || layout === "villaGlass") {
-    // Luxury villa architectural feature wall + panoramic floor-to-ceiling glass frame accent (real PBR GLBs fill the room)
-    const accent = layout === "villaGlass" ? 0x6b4423 : 0xd4b483;
-    add(0, 1.85, rear + 0.14, width * 0.65, 2.9, 0.12, accent);
-    add(0, 0.02, 0.9, 4.6, 0.03, 3.2, layout === "villaGlass" ? 0x2c353f : 0xd8cbb8);
-    occupy(0, rear + 1.4, 2.6, 1.2, 1.0);
   } else if (layout === "styleNordic" || layout === "styleLuxury" || layout === "styleIndustrial" || layout === "styleJapanese" || layout === "styleChinese") {
     // Curated home-designer interior style feature wall & area rug (zero clipping with PBR GLB furniture)
     const wallAccent = layout === "styleNordic" ? 0xe8d5b7

@@ -1,14 +1,18 @@
 import React, { useMemo, useState } from "react";
 import {
   createDefaultHomeBlueprint,
+  getEffectiveFloorData,
   HOME_FLOORPLANS,
   HOME_FURNITURE_CATALOG,
   HOME_STYLE_PRESETS,
   type HomeBlueprint,
+  type HomeFacadeStyle,
+  type HomeFloorLevel,
   type HomeFloorplanId,
   type HomeLightingMood,
   type HomeStyleId,
 } from "../data/homeDesignerBlueprint";
+import { HomeStudio3DViewer } from "./HomeStudio3DViewer";
 
 export interface HomeDesignerModalProps {
   initialBlueprint: HomeBlueprint;
@@ -19,18 +23,34 @@ export interface HomeDesignerModalProps {
 const FLOORPLAN_LIST = Object.values(HOME_FLOORPLANS);
 const STYLE_LIST = Object.values(HOME_STYLE_PRESETS);
 
+type StudioTab = "layout" | "decor" | "full3d" | "yard" | "exterior";
+
 export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
   initialBlueprint,
   onBuildAndEnter,
   onClose,
 }) => {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [bp, setBp] = useState<HomeBlueprint>(initialBlueprint);
+  const [tab, setTab] = useState<StudioTab>("full3d");
+  const [bp, setBp] = useState<HomeBlueprint>({
+    ...initialBlueprint,
+    floor: initialBlueprint.floor ?? "1F",
+    facadeStyle: initialBlueprint.facadeStyle ?? "stucco",
+    yard: initialBlueprint.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true },
+  });
   const [selectedUid, setSelectedUid] = useState<string | null>(initialBlueprint.items[0]?.uid ?? null);
   const [placingItemId, setPlacingItemId] = useState<string | null>(null);
 
-  const tpl = HOME_FLOORPLANS[bp.floorplanId] ?? HOME_FLOORPLANS.apartment_2bed;
+  const tpl = HOME_FLOORPLANS[bp.floorplanId] ?? HOME_FLOORPLANS.villa_pbr;
   const stylePreset = HOME_STYLE_PRESETS[bp.styleId] ?? HOME_STYLE_PRESETS.nordic;
+  const effectiveFloor = getEffectiveFloorData(bp);
+  const step = tab === "layout" ? 1 : tab === "decor" ? 2 : 3;
+  const setFloor = (floor: HomeFloorLevel) => setBp((prev) => ({ ...prev, floor }));
+  const setFacadeStyle = (facadeStyle: HomeFacadeStyle) => setBp((prev) => ({ ...prev, facadeStyle }));
+  const toggleYard = (key: "pool" | "garage" | "pergola" | "gardenTrees") =>
+    setBp((prev) => {
+      const cur = prev.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true };
+      return { ...prev, yard: { ...cur, [key]: !cur[key] } };
+    });
   const catalogById = useMemo(
     () => new Map(HOME_FURNITURE_CATALOG.map((item) => [item.id, item])),
     [],
@@ -148,30 +168,27 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
           fontFamily: "system-ui, -apple-system, 'PingFang SC', sans-serif",
         }}
       >
-        {/* Header + 3-Step Pipeline Bar */}
-        <div style={{ padding: "14px 20px", borderBottom: "1px solid rgba(148,163,184,0.18)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-          <div>
-            <div style={{ fontSize: 17, fontWeight: 800 }}>📐 我的家 · 家居设计工作室（平面图 → 室内图 → 3D 实景搭建）</div>
-            <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 2 }}>
-              借鉴 home-designer 流程：自由选户型与隔墙 → 摆放实景 PBR 家具 → 切换装潢风格 → 一键生成 3D 住宅入住
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        {/* Header + 5-Mode Studio Toolbar + 1F/2F/天台 Floor Switcher */}
+        <div style={{ padding: "12px 18px", borderBottom: "1px solid rgba(148,163,184,0.18)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 15, fontWeight: 800, marginRight: 4 }}>🏡 家居设计</span>
             {([
-              [1, "1. 平面图蓝图"],
-              [2, "2. 室内图风格"],
-              [3, "3. 3D 实景搭建"],
-            ] as const).map(([s, label]) => (
+              ["layout", "📐 房间平面"],
+              ["decor", "🛋️ 室内装修"],
+              ["full3d", "🏠 全屋3D"],
+              ["yard", "🌳 院子景观"],
+              ["exterior", "🏛️ 整体外观"],
+            ] as const).map(([t, label]) => (
               <button
-                key={s}
+                key={t}
                 type="button"
-                onClick={() => setStep(s)}
+                onClick={() => setTab(t)}
                 style={{
-                  padding: "6px 12px",
+                  padding: "6px 11px",
                   borderRadius: 999,
-                  border: step === s ? "1px solid #38bdf8" : "1px solid rgba(148,163,184,0.28)",
-                  background: step === s ? "rgba(14,165,233,0.28)" : "rgba(255,255,255,0.05)",
-                  color: step === s ? "#e0f2fe" : "#cbd5e1",
+                  border: tab === t ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.26)",
+                  background: tab === t ? "rgba(14,165,233,0.28)" : "rgba(255,255,255,0.05)",
+                  color: tab === t ? "#e0f2fe" : "#cbd5e1",
                   fontSize: 12,
                   fontWeight: 700,
                   cursor: "pointer",
@@ -180,6 +197,38 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                 {label}
               </button>
             ))}
+          </div>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            {bp.floorplanId === "villa_pbr" && (
+              <div style={{ display: "flex", gap: 4, padding: "3px 5px", borderRadius: 999, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(148,163,184,0.2)" }}>
+                {([
+                  ["1F", "1F"],
+                  ["2F", "2F"],
+                  ["rooftop", "天台"],
+                ] as const).map(([fl, label]) => {
+                  const active = (bp.floor ?? "1F") === fl;
+                  return (
+                    <button
+                      key={fl}
+                      type="button"
+                      onClick={() => setFloor(fl)}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: 999,
+                        border: "none",
+                        background: active ? (fl === "rooftop" ? "#dc2626" : "#2563eb") : "transparent",
+                        color: active ? "#ffffff" : "#cbd5e1",
+                        fontSize: 11.5,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -587,34 +636,130 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
             </div>
           )}
 
-          {step === 3 && (
-            <div style={{ padding: "18px 12px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
-              <div style={{ fontSize: 40 }}>🏡✨</div>
-              <div style={{ fontSize: 19, fontWeight: 800 }}>
-                施工方案已就绪：{tpl.name} · {stylePreset.name}
+          {(tab === "full3d" || tab === "yard" || tab === "exterior") && (
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.85fr) minmax(240px, 0.85fr)", gap: 14, alignItems: "stretch" }}>
+              <HomeStudio3DViewer blueprint={bp} mode={tab} />
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ borderRadius: 12, padding: 12, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(148,163,184,0.2)" }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🏡 户型与楼层</div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {FLOORPLAN_LIST.map((fp) => {
+                      const active = fp.id === bp.floorplanId;
+                      return (
+                        <button
+                          key={fp.id}
+                          type="button"
+                          onClick={() => switchFloorplan(fp.id)}
+                          style={{
+                            padding: "7px 10px",
+                            borderRadius: 9,
+                            textAlign: "left",
+                            border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.22)",
+                            background: active ? "rgba(14,165,233,0.22)" : "rgba(255,255,255,0.04)",
+                            color: "#f8fafc",
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {fp.badge} ({fp.areaSqm}㎡)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {tab === "exterior" && (
+                  <div style={{ borderRadius: 12, padding: 12, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(148,163,184,0.2)" }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🏛️ 外立面材质切换</div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                      {([
+                        ["stucco", "🧱 实墙开窗"],
+                        ["glass", "🪟 玻璃幕墙"],
+                      ] as const).map(([fId, label]) => {
+                        const active = (bp.facadeStyle ?? "stucco") === fId;
+                        return (
+                          <button
+                            key={fId}
+                            type="button"
+                            onClick={() => setFacadeStyle(fId)}
+                            style={{
+                              padding: "8px 6px",
+                              borderRadius: 9,
+                              border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.25)",
+                              background: active ? "rgba(14,165,233,0.26)" : "rgba(255,255,255,0.05)",
+                              color: "#f8fafc",
+                              fontSize: 12,
+                              fontWeight: 700,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ borderRadius: 12, padding: 12, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(148,163,184,0.2)" }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🌳 院子与车库配套</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                    {([
+                      ["pool", "🏊 恒温泳池"],
+                      ["garage", "🚗 独立双车库"],
+                      ["pergola", "🪵 庭院凉亭"],
+                      ["gardenTrees", "🌲 景观绿植"],
+                    ] as const).map(([k, label]) => {
+                      const on = (bp.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true })[k];
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => toggleYard(k)}
+                          style={{
+                            padding: "7px 6px",
+                            borderRadius: 8,
+                            border: on ? "1px solid #22c55e" : "1px solid rgba(148,163,184,0.24)",
+                            background: on ? "rgba(34,197,94,0.20)" : "rgba(255,255,255,0.04)",
+                            color: on ? "#dcfce7" : "#94a3b8",
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {on ? "✓ " : ""}{label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div style={{ borderRadius: 12, padding: 12, background: "rgba(15,23,42,0.55)", border: "1px solid rgba(56,189,248,0.22)", fontSize: 11.5, color: "#cbd5e1", lineHeight: 1.55 }}>
+                  <div><b>当前楼层：</b>{effectiveFloor.floor}（{effectiveFloor.zones.length} 个功能区）</div>
+                  <div><b>实景 PBR 家具：</b>{effectiveFloor.items.length} 件</div>
+                  <div><b>区域明细：</b>{effectiveFloor.zones.map((z) => z.label).join(" · ")}</div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onBuildAndEnter(bp)}
+                  style={{
+                    marginTop: "auto",
+                    padding: "11px 16px",
+                    borderRadius: 11,
+                    border: "1px solid #38bdf8",
+                    background: "linear-gradient(135deg, #0284c7, #2563eb)",
+                    color: "#ffffff",
+                    fontSize: 13.5,
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    boxShadow: "0 10px 24px rgba(2,132,199,0.42)",
+                  }}
+                >
+                  🚀 一键搭建并入住 {effectiveFloor.floor} 实景
+                </button>
               </div>
-              <div style={{ fontSize: 13, color: "#cbd5e1", maxWidth: 560, lineHeight: 1.65 }}>
-                将按你的 2D 平面图尺寸（<b>{tpl.w}m × {tpl.d}m · {tpl.areaSqm}㎡</b>）、
-                <b>{bp.partitions.filter((p) => p.enabled).length} 道实体隔墙</b>、
-                <b>{bp.items.length} 件实景 PBR 3D 家具模型</b> 及 <b>{stylePreset.name}</b> 材质灯光实时搭建 3D 住宅，并自动送你入住漫游！
-              </div>
-              <button
-                type="button"
-                onClick={() => onBuildAndEnter(bp)}
-                style={{
-                  padding: "12px 28px",
-                  borderRadius: 12,
-                  border: "1px solid #38bdf8",
-                  background: "linear-gradient(135deg, #0284c7, #2563eb)",
-                  color: "#ffffff",
-                  fontSize: 15,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                  boxShadow: "0 12px 28px rgba(2,132,199,0.45)",
-                }}
-              >
-                🚀 一键搭建并入住 3D 实景住宅
-              </button>
             </div>
           )}
         </div>
@@ -622,35 +767,16 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
         {/* Footer Navigation */}
         <div style={{ padding: "12px 20px", borderTop: "1px solid rgba(148,163,184,0.18)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
-            当前方案：{tpl.name} ({tpl.areaSqm}㎡) · {stylePreset.name} · {bp.items.length} 件 PBR 家具
+            当前方案：{tpl.name} ({tpl.areaSqm}㎡ · {effectiveFloor.floor}) · {stylePreset.name} · {effectiveFloor.items.length} 件 PBR 家具
           </div>
           <div style={{ display: "flex", gap: 8 }}>
-            {step > 1 && (
-              <button
-                type="button"
-                onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
-                style={{ padding: "7px 14px", borderRadius: 9, border: "1px solid rgba(148,163,184,0.3)", background: "rgba(255,255,255,0.06)", color: "#e2e8f0", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}
-              >
-                ← 上一步
-              </button>
-            )}
-            {step < 3 ? (
-              <button
-                type="button"
-                onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
-                style={{ padding: "7px 16px", borderRadius: 9, border: "1px solid #38bdf8", background: "rgba(14,165,233,0.28)", color: "#e0f2fe", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}
-              >
-                下一步：{step === 1 ? "室内图风格 →" : "3D 实景搭建 →"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onBuildAndEnter(bp)}
-                style={{ padding: "7px 18px", borderRadius: 9, border: "1px solid #22c55e", background: "rgba(34,197,94,0.26)", color: "#dcfce7", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}
-              >
-                🚀 立即搭建并入住
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onBuildAndEnter(bp)}
+              style={{ padding: "7px 18px", borderRadius: 9, border: "1px solid #22c55e", background: "rgba(34,197,94,0.26)", color: "#dcfce7", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}
+            >
+              🚀 立即搭建并入住 3D 住宅
+            </button>
           </div>
         </div>
       </div>

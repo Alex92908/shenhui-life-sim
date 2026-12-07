@@ -2427,6 +2427,19 @@ export function World2App() {
   });
   const regionIdRef = useRef<GbaRegionId>(regionId);
   regionIdRef.current = regionId;
+  const [borderCrossing, setBorderCrossing] = useState<{
+    fromRegion: GbaRegionId;
+    toRegion: GbaRegionId;
+    toName: string;
+    toX: number;
+    toZ: number;
+    portName: string;
+    directionLabel: string;
+    stage: "enter_hall" | "scanning" | "cleared";
+  } | null>(null);
+  const borderCrossingRef = useRef(borderCrossing);
+  borderCrossingRef.current = borderCrossing;
+  const borderCrossingTimerRef = useRef<number | null>(null);
   const persistRef = useRef<(forceCloudSync?: boolean) => void>(() => {});
   useEffect(() => {
     try {
@@ -3216,11 +3229,23 @@ export function World2App() {
             return;
           }
           if (lay === "borderPort") {
-            const nextRegion = regionId === "hk" ? "sz" : "hk";
-            game.interiors.exit();
-            setHud((h) => ({ ...h, toast: `🛂 刷港澳通行证 e 道自助通关成功！正在跨境前往【${nextRegion === "hk" ? "香港" : "深圳"}】…` }));
-            window.location.hash = nextRegion === "sz" ? "world2" : "world2?city=hk&region=hk";
-            window.location.reload();
+            const activeCross = borderCrossingRef.current;
+            if (activeCross) {
+              performBorderScan(activeCross);
+            } else {
+              const nextRegion: GbaRegionId = regionIdRef.current === "hk" ? "sz" : "hk";
+              const targetDest = INTERCITY_DESTINATIONS.find((d) => d.id === nextRegion)!;
+              performBorderScan({
+                fromRegion: regionIdRef.current,
+                toRegion: nextRegion,
+                toName: targetDest.name,
+                toX: targetDest.x,
+                toZ: targetDest.z,
+                portName: "深圳湾口岸 · 一地两检联检大厅",
+                directionLabel: `${GBA_REGION_NAMES[regionIdRef.current]} → ${GBA_REGION_NAMES[nextRegion]}`,
+                stage: "enter_hall",
+              });
+            }
             return;
           }
           if (lay === "barberFashion") {
@@ -3271,7 +3296,18 @@ export function World2App() {
         }
         if (game.interiors.current?.role === "home") {
           const fixture = game.interiors.nearFixture(playerPos);
-          if (fixture?.id === "kitchen") {
+          if (fixture?.id === "window") {
+            const opened = game.interiors.toggleWindow();
+            if (opened !== null) {
+              sfx("chime");
+              if (opened) game.needs.enjoy(0, 6);
+              setHud((h) => ({
+                ...h,
+                mood: game.needs.mood,
+                toast: opened ? "🪟 已推开观景窗，海风徐徐吹入！心情 +6" : "🪟 已合上观景窗，室内回归静谧",
+              }));
+            }
+          } else if (fixture?.id === "kitchen") {
             const cooked = game.home.cook(game.ledger);
             if (cooked.ok) {
               game.needs.eat();
@@ -6864,7 +6900,7 @@ export function World2App() {
         const homeSpawn = interiors.enterDefinition({
           id: `custom-home:boot:${bootBp.floorplanId}`,
           name: homeName,
-          role: "lobby",
+          role: "home",
           customHomeBlueprint: bootBp,
           door: { x: anchors.playerSpawn.x, y: 0, z: anchors.playerSpawn.z },
           normal: { x: 0, z: 1 },
@@ -8431,6 +8467,107 @@ export function World2App() {
     }));
   };
 
+  const isCrossBorderRoute = (from: GbaRegionId, to: GbaRegionId): boolean => {
+    if (from === to) return false;
+    return from === "hk" || to === "hk" || from === "mo" || to === "mo";
+  };
+
+  const resolveBorderPortName = (from: GbaRegionId, to: GbaRegionId): string => {
+    if ((from === "hk" && to === "mo") || (from === "mo" && to === "hk")) {
+      return "港珠澳大桥口岸 · 港澳联检大厅";
+    }
+    if (from === "mo" || to === "mo") {
+      return "拱北 / 横琴口岸 · 珠澳一地两检大厅";
+    }
+    if (from === "sz" || to === "sz") {
+      return "深圳湾 / 福田口岸 · 深港联检大厅";
+    }
+    return "香港西九龙站 · 一地两检口岸大厅";
+  };
+
+  const finishBorderCrossing = (cross: NonNullable<typeof borderCrossing>) => {
+    if (borderCrossingTimerRef.current !== null) {
+      window.clearTimeout(borderCrossingTimerRef.current);
+      borderCrossingTimerRef.current = null;
+    }
+    const game = gameRef.current;
+    if (game?.interiors?.inside) game.interiors.exit();
+    setBorderCrossing(null);
+    regionIdRef.current = cross.toRegion;
+    setRegionId(cross.toRegion);
+    travelRef.current?.(cross.toX, cross.toZ);
+    setWaypoint(null);
+    sfx("chime");
+    const stampText = cross.toRegion === "hk"
+      ? "香港入境电子签注"
+      : cross.toRegion === "mo"
+        ? "澳门入境电子签注"
+        : "内地入境自助核验";
+    setHud((h) => ({
+      ...h,
+      money: game?.ledger.money ?? h.money,
+      toast: `🛂 ${stampText}放行成功！欢迎抵达【${cross.toName}】`,
+    }));
+  };
+
+  const performBorderScan = (cross: NonNullable<typeof borderCrossing>) => {
+    if (cross.stage === "scanning" || cross.stage === "cleared") return;
+    sfx("chime");
+    const scanningState = { ...cross, stage: "scanning" as const };
+    setBorderCrossing(scanningState);
+    setHud((h) => ({ ...h, toast: `🪪 正在核验电子港澳通行证与人脸指纹（${cross.portName}）…` }));
+    if (borderCrossingTimerRef.current !== null) window.clearTimeout(borderCrossingTimerRef.current);
+    borderCrossingTimerRef.current = window.setTimeout(() => {
+      sfx("chime");
+      setBorderCrossing((prev) => (prev ? { ...prev, stage: "cleared" } : null));
+      borderCrossingTimerRef.current = window.setTimeout(() => {
+        finishBorderCrossing(scanningState);
+      }, 650);
+    }, 950);
+  };
+
+  const beginBorderCrossing = (
+    fromRegion: GbaRegionId,
+    destination: { id: GbaRegionId; name: string; x: number; z: number },
+  ): boolean => {
+    const game = gameRef.current;
+    if (!game?.interiors || !game.character) return false;
+    const portName = resolveBorderPortName(fromRegion, destination.id);
+    const directionLabel = `${GBA_REGION_NAMES[fromRegion]} → ${GBA_REGION_NAMES[destination.id]}`;
+    const pos = game.character.position;
+    if (game.vehicle?.driving) {
+      game.vehicle.setAutopilot(false);
+      game.vehicle.exit();
+    }
+    const entered = game.interiors.enterDefinition({
+      id: `border-crossing:${fromRegion}:${destination.id}`,
+      name: portName,
+      role: "lobby",
+      layout: "borderPort",
+      door: { x: pos.x, y: 0, z: pos.z },
+      normal: { x: 0, z: 1 },
+      size: { w: 18, d: 14, h: 4.5 },
+    });
+    if (!entered) return false;
+    game.teleportTo?.(entered.x, entered.z, entered.y);
+    game.scene?.setYaw?.(0, true);
+    setBorderCrossing({
+      fromRegion,
+      toRegion: destination.id,
+      toName: destination.name,
+      toX: destination.x,
+      toZ: destination.z,
+      portName,
+      directionLabel,
+      stage: "enter_hall",
+    });
+    setHud((h) => ({
+      ...h,
+      toast: `🛂 已进入【${portName}】，请按 [E] 或点击上方按钮刷港澳通行证自助过关！`,
+    }));
+    return true;
+  };
+
   const onIntercityTravel = (destination: (typeof INTERCITY_DESTINATIONS)[number]) => {
     const game = gameRef.current;
     if (cityTransitionRef.current) return;
@@ -8461,6 +8598,10 @@ export function World2App() {
       return;
     }
     setCityTransitOpen(false);
+    if (isCrossBorderRoute(regionId, destination.id)) {
+      if (destination.fare > 0) game.ledger.debit(destination.fare);
+      if (beginBorderCrossing(regionId, destination)) return;
+    }
     setCityTransit(destination.name);
     cityTransitionRef.current = true;
     setHud((h) => ({ ...h, toast: `正在向服务端核验车票 · ${destination.name}` }));
@@ -9530,7 +9671,7 @@ export function World2App() {
             const spawn = game.interiors.enterDefinition({
               id: `custom-home:${nextBp.floorplanId}:${Date.now()}`,
               name: roomName,
-              role: "lobby",
+              role: "home",
               customHomeBlueprint: nextBp,
               door: { x: doorPos.x, y: 0, z: doorPos.z },
               normal: { x: 0, z: 1 },
@@ -12890,6 +13031,10 @@ export function World2App() {
             const meta = loadMeta();
             bump(meta, "rides", 1);
             saveMeta(meta);
+            if (isCrossBorderRoute(regionId, destination.id) && beginBorderCrossing(regionId, destination)) {
+              setWaypoint(null);
+              return;
+            }
             setRegionId(destination.id);
             travelRef.current?.(destination.x, destination.z);
             setWaypoint(null);
@@ -16350,6 +16495,75 @@ export function World2App() {
         );
       })()}
 
+      {borderCrossing && (
+        <div
+          style={{
+            position: "fixed",
+            top: 66,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 75,
+            width: "min(440px, calc(100vw - 24px))",
+            borderRadius: 16,
+            padding: "14px 16px",
+            background: "linear-gradient(145deg, rgba(15, 23, 42, 0.94), rgba(12, 34, 66, 0.94))",
+            border: "1px solid rgba(56, 189, 248, 0.45)",
+            boxShadow: "0 14px 36px rgba(0, 0, 0, 0.45)",
+            color: "#f8fafc",
+            backdropFilter: "blur(12px)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+            <span style={{ fontSize: 13, fontWeight: 800, color: "#38bdf8" }}>🛂 {borderCrossing.portName}</span>
+            <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: "rgba(56, 189, 248, 0.18)", color: "#bae6fd" }}>
+              {borderCrossing.directionLabel}
+            </span>
+          </div>
+          <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 10 }}>
+            {borderCrossing.stage === "enter_hall" && `请走向前方 e-道自助通关闸机，按 [E] 或点击下方按钮刷电子港澳通行证入境【${borderCrossing.toName}】。`}
+            {borderCrossing.stage === "scanning" && "🪪 正在核验电子港澳通行证芯片 · 人脸与指纹生物比对中…"}
+            {borderCrossing.stage === "cleared" && `✅ 核验通过！e-道蓝灯转绿放行，正在出关前往【${borderCrossing.toName}】…`}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              disabled={borderCrossing.stage !== "enter_hall"}
+              onClick={() => performBorderScan(borderCrossing)}
+              style={{
+                flex: 1,
+                border: "none",
+                borderRadius: 10,
+                padding: "9px 12px",
+                fontWeight: 800,
+                fontSize: 13,
+                cursor: borderCrossing.stage === "enter_hall" ? "pointer" : "default",
+                background: borderCrossing.stage === "cleared"
+                  ? "linear-gradient(90deg, #10b981, #059669)"
+                  : "linear-gradient(90deg, #0284c7, #2563eb)",
+                color: "#ffffff",
+              }}
+            >
+              {borderCrossing.stage === "enter_hall" ? "🛂 刷港澳通行证过关 [E]" : borderCrossing.stage === "scanning" ? "⏳ 生物核验中…" : "✅ 绿灯放行！"}
+            </button>
+            <button
+              type="button"
+              onClick={() => finishBorderCrossing(borderCrossing)}
+              style={{
+                borderRadius: 10,
+                padding: "9px 12px",
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: "pointer",
+                background: "rgba(255, 255, 255, 0.1)",
+                border: "1px solid rgba(255, 255, 255, 0.2)",
+                color: "#e2e8f0",
+              }}
+            >
+              ⚡ 跳过直达
+            </button>
+          </div>
+        </div>
+      )}
       {cityTransitOpen && <World2Popup title={searchQuery.trim() ? `🔎 搜索「${searchQuery.trim()}」` : "🚄 大湾区地点与城际交通"} onClose={() => {
         setCityTransitOpen(false);
         setCityTransitError(null);
@@ -17196,6 +17410,7 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
     }
     if (g.interiors.current?.role === "home") {
       const fixture = g.interiors.nearFixture(playerPos);
+      if (fixture?.id === "window") return oneCard("🪟", "观景推开窗", g.interiors.current.name, g.interiors.windowOpen ? "合上观景窗" : "推开观景窗透气");
       if (fixture?.id === "kitchen") return oneCard("🍳", "厨房", g.interiors.current.name, "做饭");
       if (fixture?.id === "sofa") return oneCard("🛋", "客厅", g.interiors.current.name, g.home.owns("sofa") ? "在沙发上休息" : "打开装修");
       if (fixture?.id === "bed") return oneCard("🛏️", "卧室", g.interiors.current.name, g.home.owns("bed") ? "上床睡觉" : "打开装修");
@@ -17292,6 +17507,7 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
     }
     if (g.interiors.current?.role === "home") {
       const fixture = g.interiors.nearFixture(playerPos);
+      if (fixture?.id === "window") return g.interiors.windowOpen ? "E · 合上观景窗" : "E · 推开观景窗透气";
       if (fixture?.id === "kitchen") return "E · 做饭";
       if (fixture?.id === "sofa") return g.home.owns("sofa") ? "E · 在沙发上休息" : "E · 客厅还空着，打开装修";
       if (fixture?.id === "bed") return g.home.owns("bed") ? "E · 上床睡觉" : "E · 卧室还空着，打开装修";
