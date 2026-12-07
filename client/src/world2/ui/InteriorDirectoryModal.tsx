@@ -72,6 +72,7 @@ const TABS: { id: InteriorShowcaseItem["category"]; label: string }[] = [
 export interface InteriorDirectoryModalProps {
   currentLayout?: CommercialLayout | null;
   onEnter: (item: InteriorShowcaseItem) => void;
+  onOpenHomeDesigner?: () => void;
   onExit?: () => void;
   onClose: () => void;
 }
@@ -79,6 +80,7 @@ export interface InteriorDirectoryModalProps {
 export const InteriorDirectoryModal: React.FC<InteriorDirectoryModalProps> = ({
   currentLayout,
   onEnter,
+  onOpenHomeDesigner,
   onExit,
   onClose,
 }) => {
@@ -125,6 +127,15 @@ export const InteriorDirectoryModal: React.FC<InteriorDirectoryModalProps> = ({
               </div>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
+              {onOpenHomeDesigner && (
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onOpenHomeDesigner(); }}
+                  style={{ padding: "6px 12px", borderRadius: 9, border: "1px solid #38bdf8", background: "linear-gradient(135deg, rgba(2,132,199,0.42), rgba(37,99,235,0.42))", color: "#e0f2fe", fontSize: 12, fontWeight: 800, cursor: "pointer" }}
+                >
+                  📐 我的家 · 平面图→3D搭建
+                </button>
+              )}
               {currentLayout && onExit && (
                 <button
                   type="button"

@@ -41,15 +41,59 @@ export function buildAirportServices({ room, physics, origin, colliders, securit
   const group = new THREE.Group();
   group.name = "机场值机和安检设施";
   room.add(group);
-  const metal = 0x657e86, green = 0x30695f, dark = 0x263744, shell = 0xd7e2e4, aqua = 0x3d7384;
+  const metal = 0xb8c7ce, green = 0x155e49, dark = 0x1e293b, shell = 0xf1f5f9, aqua = 0x0c4a6e;
   const cube = new THREE.BoxGeometry(1, 1, 1);
   const materials = new Map<number, THREE.MeshStandardMaterial>();
+  const matOf = (color: number) => {
+    let mat = materials.get(color);
+    if (!mat) {
+      const isMetal = color === metal;
+      const isShell = color === shell;
+      mat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: isMetal ? 0.24 : isShell ? 0.28 : 0.46,
+        metalness: isMetal ? 0.80 : isShell ? 0.08 : 0.22,
+      });
+      materials.set(color, mat);
+    }
+    return mat;
+  };
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.36,
+    roughness: 0.08,
+    metalness: 0.15,
+    clearcoat: 0.95,
+    depthWrite: false,
+  });
+  const ledCyanMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.45,
+    roughness: 0.18,
+  });
+  const ledWarmMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.25,
+    roughness: 0.2,
+  });
+  const seatLeatherMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.50 });
+  const carpetMat = new THREE.MeshStandardMaterial({ color: 0x172554, roughness: 0.88 });
   const shape = (color: number, w: number, h: number, d: number, x: number, y: number, z: number) => {
-    const mat = materials.get(color) ?? new THREE.MeshStandardMaterial({ color, roughness: 0.69 });
-    materials.set(color, mat);
+    const mesh = new THREE.Mesh(cube, matOf(color));
+    mesh.scale.set(w, h, d);
+    mesh.position.set(x, y, z);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    return mesh;
+  };
+  const addCustom = (mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, rx = 0, rz = 0) => {
     const mesh = new THREE.Mesh(cube, mat);
     mesh.scale.set(w, h, d);
     mesh.position.set(x, y, z);
+    mesh.rotation.set(rx, 0, rz);
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
@@ -62,19 +106,26 @@ export function buildAirportServices({ room, physics, origin, colliders, securit
     colliders.push(collider);
     return collider;
   };
-  const sign = (label: string, x: number, y: number, z: number, background = "#163b4c") => {
+  const sign = (label: string, x: number, y: number, z: number, background = "#0b2a3d") => {
+    if (typeof document === "undefined") return;
     const canvas = document.createElement("canvas");
-    canvas.width = 512; canvas.height = 96;
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = background;
-    ctx.fillRect(0, 0, 512, 96);
+    canvas.width = 640; canvas.height = 112;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const grad = ctx.createLinearGradient(0, 0, 640, 0);
+    grad.addColorStop(0, background);
+    grad.addColorStop(1, "#0f172a");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 640, 112);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(0, 102, 640, 10);
     ctx.fillStyle = "#ffffff";
-    ctx.font = "700 49px system-ui, sans-serif";
+    ctx.font = "800 50px system-ui, sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText(label, 256, 50, 480);
+    ctx.fillText(label, 320, 52, 600);
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.65, 0.49), new THREE.MeshBasicMaterial({ map, toneMapped: false, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.85, 0.50), new THREE.MeshBasicMaterial({ map, toneMapped: false, side: THREE.DoubleSide }));
     mesh.position.set(x, y, z);
     group.add(mesh);
   };
@@ -100,13 +151,22 @@ export function buildAirportServices({ room, physics, origin, colliders, securit
   const securityGates: ReturnType<PhysicsWorld["world"]["createCollider"]>[] = [];
   for (const x of [-4.2, -1.4, 1.4, 4.2]) {
     for (const side of [-1, 1]) {
-      shape(metal, 0.22, 2.48, 0.34, x + side * 0.76, 1.24, 0.16);
+      shape(metal, 0.22, 2.48, 0.36, x + side * 0.76, 1.24, 0.16);
       shape(dark, 0.32, 0.12, 0.52, x + side * 0.76, 1.02, 0.53);
       block(0.22, 2.48, 0.34, x + side * 0.76, 1.24, 0.16);
     }
-    shape(metal, 1.74, 0.15, 0.34, x, 2.42, 0.16);
-    securityMeshes.push(shape(aqua, 1.32, 0.49, 0.055, x, 0.85, 0.16));
+    shape(metal, 1.74, 0.16, 0.36, x, 2.42, 0.16);
+    addCustom(ledCyanMat, 1.56, 0.05, 0.38, x, 2.52, 0.16);
+    // Translucent cyan security barrier wing
+    const secWing = addCustom(glassMat, 1.32, 0.88, 0.05, x, 0.88, 0.16);
+    securityMeshes.push(secWing);
     securityGates.push(block(1.32, 2.85, 0.09, x, 1.425, 0.16));
+  }
+  // X-ray baggage scanner conveyor tunnels flanking the checkpoint
+  for (const xx of [-5.6, 5.6]) {
+    shape(dark, 1.15, 0.92, 1.85, xx, 0.46, 0.16);
+    shape(metal, 1.05, 0.58, 0.88, xx, 1.18, 0.16);
+    addCustom(ledWarmMat, 0.85, 0.06, 0.90, xx, 1.48, 0.16);
   }
   for (const x of [-9.1, 9.1]) {
     shape(shell, 5.23, 1.36, 0.19, x, 0.68, 0.16);
@@ -148,25 +208,67 @@ export function buildAirportServices({ room, physics, origin, colliders, securit
     });
   }
   const bridgeX = AIRPORT_SERVICES[SIGHTSEEING_GATE].x;
-  sign("廊桥 · 登机", bridgeX, 2.48, -16.82);
-  for (const [z, width, length] of [[-13.85, 2.18, 6.78], [-20.42, 3.66, 6.37]] as const) {
-    shape(metal, width, 0.18, length, bridgeX, -0.09, z);
-    block(width, 0.18, length, bridgeX, -0.09, z);
-    shape(shell, width, 0.12, length, bridgeX, 2.55, z);
+  sign("廊桥 · BOARDING BRIDGE", bridgeX, 2.52, -16.82);
+  // === 1. Glass-Walled Accordion Boarding Jetbridge (z: -10.5 .. -17.2) ===
+  {
+    const bz = -13.85, bw = 2.18, bl = 6.78;
+    addCustom(carpetMat, bw, 0.18, bl, bridgeX, -0.09, bz);
+    block(bw, 0.18, bl, bridgeX, -0.09, bz);
+    shape(shell, bw, 0.12, bl, bridgeX, 2.55, bz);
+    addCustom(ledCyanMat, 0.16, 0.04, bl - 0.4, bridgeX, 2.47, bz);
     for (const side of [-1, 1]) {
-      shape(aqua, 0.13, 2.5, length, bridgeX + side * width / 2, 1.25, z);
-      block(0.16, 2.5, length, bridgeX + side * width / 2, 1.25, z);
-      for (let offset = -length / 2 + 0.6; offset < length / 2; offset += 1.5) {
-        shape(shell, 0.15, 0.79, 1.16, bridgeX + side * (width / 2 - 0.09), 1.65, z + offset);
+      addCustom(glassMat, 0.06, 2.45, bl, bridgeX + side * (bw / 2), 1.25, bz);
+      block(0.16, 2.5, bl, bridgeX + side * (bw / 2), 1.25, bz);
+      shape(metal, 0.14, 0.72, bl, bridgeX + side * (bw / 2 - 0.04), 0.36, bz);
+      for (let offset = -bl / 2 + 0.5; offset < bl / 2; offset += 1.35) {
+        shape(metal, 0.12, 2.52, 0.10, bridgeX + side * (bw / 2), 1.25, bz + offset);
       }
     }
   }
-  shape(shell, 3.8, 2.5, 0.12, bridgeX, 1.25, -23.56);
-  block(3.8, 2.5, 0.12, bridgeX, 1.25, -23.56);
-  for (const side of [-1, 1]) for (const z of [-19.15, -20.66, -22.17]) {
-    shape(metal, 0.62, 0.53, 0.57, bridgeX + side * 1.27, 0.27, z);
-    shape(aqua, 0.66, 0.57, 0.12, bridgeX + side * 1.27, 0.76, z + 0.22);
-    block(0.65, 1.1, 0.62, bridgeX + side * 1.27, 0.55, z);
+  // === 2. Walk-In Curved Fuselage Airplane Cabin (z: -17.2 .. -23.6) ===
+  {
+    const cz = -20.42, cw = 3.66, cl = 6.37;
+    addCustom(carpetMat, cw, 0.18, cl, bridgeX, -0.09, cz);
+    block(cw, 0.18, cl, bridgeX, -0.09, cz);
+    // Curved Boeing/C919 Sky Interior fuselage vault + blue mood LED coves
+    const cabinHull = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.92, 1.92, cl, 24, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.34, metalness: 0.08, side: THREE.BackSide }),
+    );
+    cabinHull.rotation.x = Math.PI / 2;
+    cabinHull.position.set(bridgeX, 1.35, cz);
+    group.add(cabinHull);
+    for (const side of [-1, 1]) {
+      block(0.16, 2.5, cl, bridgeX + side * (cw / 2), 1.25, cz);
+      // Curved overhead luggage bins + Sky Interior blue mood strips + floor escape LEDs
+      addCustom(matOf(shell), 0.76, 0.42, cl - 0.2, bridgeX + side * 1.12, 2.38, cz, 0, side * 0.24);
+      addCustom(ledCyanMat, 0.06, 0.04, cl - 0.3, bridgeX + side * 0.74, 2.56, cz);
+      addCustom(ledCyanMat, 0.03, 0.015, cl - 0.3, bridgeX + side * 0.42, 0.01, cz);
+      // Illuminated oval airplane windows
+      for (let wz = -18.2; wz >= -22.6; wz -= 1.08) {
+        const win = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.04, 14), ledCyanMat);
+        win.rotation.z = Math.PI / 2;
+        win.scale.set(1.25, 1, 0.95);
+        win.position.set(bridgeX + side * 1.76, 1.36, wz);
+        group.add(win);
+      }
+      // Sculpted contoured leather airline seats with crisp white headrest covers & armrests
+      for (const z of [-19.15, -20.66, -22.17]) {
+        const sx = bridgeX + side * 1.24;
+        addCustom(seatLeatherMat, 0.62, 0.14, 0.54, sx, 0.46, z);
+        addCustom(seatLeatherMat, 0.62, 0.76, 0.11, sx, 0.88, z + 0.22, 0.14);
+        shape(shell, 0.48, 0.22, 0.12, sx, 1.18, z + 0.20);
+        shape(dark, 0.36, 0.42, 0.34, sx, 0.21, z);
+        shape(dark, 0.06, 0.06, 0.42, sx - side * 0.34, 0.64, z + 0.02);
+        block(0.65, 1.1, 0.62, sx, 0.55, z);
+      }
+    }
+    shape(shell, 3.8, 2.6, 0.12, bridgeX, 1.30, -23.56);
+    block(3.8, 2.5, 0.12, bridgeX, 1.25, -23.56);
+    sign("✈ 湾区航空客舱 · 请按座号入座", bridgeX, 2.08, -23.42, "#0c4a6e");
+    const cabinLight = new THREE.PointLight(0xbae6fd, 2.2, 12, 1.2);
+    cabinLight.position.set(bridgeX, 2.3, cz);
+    group.add(cabinLight);
   }
   for (const x of [-10.06, 10.06]) {
     const rise = 1.98, length = 5.4, width = 1.08;

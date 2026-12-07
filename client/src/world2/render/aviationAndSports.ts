@@ -566,7 +566,44 @@ export function createAviationAndSportsSystem(
   let helicopterClimbMps = 0;
   let flightTurnRate = 0;
   let flightPitch = 0;
+  let surfaceSlopePitch = 0;
   let flightRoll = 0;
+
+  const sampleLandDeck = (x: number, z: number, refY: number, terrainY: number) => {
+    let y = terrainY;
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
+    if (physics) {
+      const rayStartY = Math.max(refY, terrainY) + 1.25;
+      const deckRay = new physics.rapier.Ray({ x, y: rayStartY, z }, { x: 0, y: -1, z: 0 });
+      const deckHit = physics.world.castRayAndGetNormal(
+        deckRay,
+        4.5,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (col) => !col.isSensor() && col.shapeType() !== physics.rapier.ShapeType.Capsule,
+      );
+      if (deckHit && Math.abs(deckHit.normal.y) >= 0.45) {
+        const hitY = rayStartY - deckHit.timeOfImpact;
+        if (hitY >= terrainY - 0.1 && hitY <= Math.max(refY, terrainY) + 1.05) {
+          const sign = deckHit.normal.y < 0 ? -1 : 1;
+          nx = deckHit.normal.x * sign;
+          ny = deckHit.normal.y * sign;
+          nz = deckHit.normal.z * sign;
+          // Pedestrian overpass central wheel ramps (`buffers.ramp`) sit +0.035m..+0.042m
+          // above the smooth `buffers.floor` walk collider; add matching clearance on inclined
+          // elevated decks so wheels, boards, skates, and feet ride flush ON TOP of the ramp.
+          const rampOffset = hitY > terrainY + 0.05 && ny < 0.996 ? 0.045 : 0;
+          y = Math.max(terrainY, hitY + rampOffset);
+        }
+      }
+    }
+    return { y, nx, ny, nz };
+  };
   let craftAltOffset = 0;
   let trickTimer = 0;
   let trickType: "none" | "ollie" | "spin" | "surf_air" = "none";
@@ -4164,6 +4201,50 @@ export function createAviationAndSportsSystem(
   seaTurtle2.position.set(-4.2, 2.7, -2.2);
   scubaGroup.add(seaTurtle2);
 
+  // Majestic Oceanic Manta Rays (populated with Blender manta_ray.glb, protected wildlife)
+  const mantaRay1 = new THREE.Group();
+  mantaRay1.position.set(-8.0, 4.2, -10.0);
+  scubaGroup.add(mantaRay1);
+  const mantaRay2 = new THREE.Group();
+  mantaRay2.position.set(10.0, 4.6, -12.0);
+  scubaGroup.add(mantaRay2);
+
+  // Sunken Merchant Shipwreck Relic Anchor + Warm Amber Glow + Hull Bubble Stream
+  const shipwreckGroup = new THREE.Group();
+  shipwreckGroup.position.set(-10.5, 0.0, -11.5);
+  shipwreckGroup.rotation.set(0.04, 0.72, 0.14);
+  scubaGroup.add(shipwreckGroup);
+  const shipwreckLight = new THREE.PointLight(0xffb84d, 2.8, 22, 1.4);
+  shipwreckLight.position.set(-10.0, 2.6, -10.8);
+  scubaGroup.add(shipwreckLight);
+  const wreckBubbles = Array.from({ length: 8 }, (_, i) => {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.032 + (i % 3) * 0.018, 8, 6), bubbleMat);
+    scubaGroup.add(b);
+    return {
+      mesh: b,
+      phase: i * 0.72,
+      speed: 0.65 + (i % 3) * 0.18,
+      ox: -10.5 + (Math.sin(i * 1.7) * 2.2),
+      oz: -11.5 + (Math.cos(i * 2.1) * 1.8),
+    };
+  });
+
+  // Bioluminescent Moon Jellyfish Swarm drifting around the shipwreck & god-rays
+  const jellyfishSpecs: Array<{ x: number; y: number; z: number; phase: number; amp: number; scale: number }> = [
+    { x: -7.2, y: 3.1, z: -8.6, phase: 0.2, amp: 0.55, scale: 1.0 },
+    { x: -12.8, y: 3.6, z: -9.8, phase: 1.5, amp: 0.62, scale: 1.15 },
+    { x: -9.0, y: 4.1, z: -14.2, phase: 2.8, amp: 0.50, scale: 0.92 },
+    { x: 4.8, y: 3.5, z: -9.2, phase: 3.9, amp: 0.58, scale: 1.05 },
+    { x: -3.6, y: 3.8, z: -13.0, phase: 4.7, amp: 0.48, scale: 0.88 },
+    { x: 8.6, y: 3.3, z: -5.4, phase: 5.4, amp: 0.54, scale: 1.10 },
+  ];
+  const jellyfishSwarm = jellyfishSpecs.map((spec) => {
+    const g = new THREE.Group();
+    g.position.set(spec.x, spec.y, spec.z);
+    scubaGroup.add(g);
+    return { group: g, ...spec };
+  });
+
   // Swaying kelp forest anchors spread across the 42m reef sanctuary
   const kelpFronds: THREE.Group[] = [];
   const kelpLayout: Array<{ x: number; z: number; h: number; ry: number }> = [
@@ -4184,9 +4265,9 @@ export function createAviationAndSportsSystem(
     kelpFronds.push(kg);
   }
 
-  // Harvestable Giant Pearl Clams (8×) & Spiral Sea Conchs (8×) with subtle glowing locator rings
+  // Harvestable Giant Pearl Clams (8×), Spiral Sea Conchs (8×) & Sunken Shipwreck Treasure Chests (2×)
   interface ReefGatherable {
-    kind: "clam" | "conch";
+    kind: "clam" | "conch" | "chest";
     name: string;
     yuan: number;
     group: THREE.Group;
@@ -4197,6 +4278,7 @@ export function createAviationAndSportsSystem(
   }
   const clamBeaconMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.65 });
   const conchBeaconMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.60 });
+  const chestBeaconMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.82 });
   const reefClams: ReefGatherable[] = (
     [
       ["clam", "砗磲珍珠贝", 120, -3.2, -3.2], ["clam", "砗磲珍珠贝", 120, 3.6, -4.0],
@@ -4207,26 +4289,27 @@ export function createAviationAndSportsSystem(
       ["conch", "黄金法螺", 95, 6.8, -8.5], ["conch", "红唇大海螺", 95, -8.2, -6.4],
       ["conch", "黄金法螺", 95, 1.4, 7.6], ["conch", "红唇大海螺", 95, 12.2, 5.8],
       ["conch", "黄金法螺", 95, -13.5, 11.2], ["conch", "红唇大海螺", 95, -6.0, -16.2],
+      ["chest", "沉船古董宝箱", 380, -8.0, -9.2], ["chest", "海盗金币宝箱", 420, -13.2, -13.4],
     ] as const
   ).map(([kind, name, yuan, x, z]) => {
     const group = new THREE.Group();
     const pos = new THREE.Vector3(x, 0.08, z);
     group.position.copy(pos);
     const beacon = new THREE.Mesh(
-      new THREE.TorusGeometry(0.42, 0.024, 8, 22),
-      kind === "clam" ? clamBeaconMat : conchBeaconMat,
+      new THREE.TorusGeometry(kind === "chest" ? 0.62 : 0.42, kind === "chest" ? 0.032 : 0.024, 8, 22),
+      kind === "chest" ? chestBeaconMat : kind === "clam" ? clamBeaconMat : conchBeaconMat,
     );
     beacon.rotation.x = Math.PI / 2;
-    beacon.position.y = 0.55;
+    beacon.position.y = kind === "chest" ? 0.85 : 0.55;
     group.add(beacon);
     scubaGroup.add(group);
     return { kind, name, yuan, group, beacon, pos, harvested: false, respawnTimer: 0 };
   });
 
-  // Huntable Marine Prey Pool (22 live targets across the 42m reef sanctuary:
-  // 6 Groupers, 6 Tropical Reef Fish, 5 Spiny Lobsters, 5 Reef Crabs)
+  // Huntable Marine Prey Pool (24 live targets across the 42m reef sanctuary:
+  // 6 Groupers, 6 Tropical Reef Fish, 5 Spiny Lobsters, 5 Reef Crabs, 2 Blacktip Reef Sharks)
   interface MarinePrey {
-    kind: "grouper" | "fish" | "lobster" | "crab";
+    kind: "grouper" | "fish" | "lobster" | "crab" | "shark";
     name: string;
     yuan: number;
     pts: number;
@@ -4270,6 +4353,9 @@ export function createAviationAndSportsSystem(
     { kind: "crab", name: "黄金面包蟹", yuan: 135, pts: 60, radius: 0.66, baseY: 0.18, cx: 8.2, cz: -9.2, orbitRx: 2.8, orbitRz: 2.2, speed: 0.32, phase: 0.5 },
     { kind: "crab", name: "红壳石蟹", yuan: 125, pts: 55, radius: 0.64, baseY: 0.18, cx: -11.0, cz: 6.2, orbitRx: 2.6, orbitRz: 2.2, speed: 0.35, phase: 2.9 },
     { kind: "crab", name: "大鹏膏蟹", yuan: 145, pts: 65, radius: 0.66, baseY: 0.18, cx: 5.5, cz: 12.0, orbitRx: 2.4, orbitRz: 2.0, speed: 0.33, phase: 5.1 },
+    // Outer-Reef Blacktip Reef Sharks (high-value deep-sea patrol predators around the shipwreck & drop-off)
+    { kind: "shark", name: "黑鳍礁鲨", yuan: 320, pts: 140, radius: 1.08, baseY: 3.1, cx: -11.5, cz: -12.0, orbitRx: 10.5, orbitRz: 8.5, speed: 0.36, phase: 0.4 },
+    { kind: "shark", name: "深海灰礁鲨", yuan: 360, pts: 160, radius: 1.12, baseY: 3.5, cx: 12.0, cz: -10.0, orbitRx: 11.5, orbitRz: 9.0, speed: 0.34, phase: 3.6 },
   ];
   for (const sp of preySpecs) {
     const g = new THREE.Group();
@@ -4944,6 +5030,71 @@ export function createAviationAndSportsSystem(
       attachPreyGlb("./models/world/animals/Koi.glb", "fish", 0.68, [0xfacc15, 0x0ea5e9, 0xf43f5e, 0x10b981]);
       attachPreyGlb("./models/world/marine/spiny_lobster.glb", "lobster", 1.15);
       attachPreyGlb("./models/world/animals/Crab.glb", "crab", 0.92);
+      attachPreyGlb("./models/world/marine/reef_shark.glb", "shark", 2.65);
+
+      // Load Sunken Merchant Shipwreck hull into shipwreckGroup
+      void loader.loadAsync("./models/world/marine/sunken_shipwreck.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.5, box.max.y - box.min.y);
+        const sc = 4.9 / rawH;
+        const clone = cloneSkinned(gltf.scene) as THREE.Group;
+        clone.scale.setScalar(sc);
+        clone.position.y = -box.min.y * sc - 0.18;
+        clone.traverse((n) => {
+          if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; n.frustumCulled = false; }
+        });
+        shipwreckGroup.add(clone);
+      }).catch(() => {});
+
+      // Load Sunken Treasure Chests beside the shipwreck
+      void loader.loadAsync("./models/world/marine/sunken_treasure_chest.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.1, box.max.y - box.min.y);
+        const sc = 0.95 / rawH;
+        reefClams.filter((c) => c.kind === "chest").forEach((item, idx) => {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          clone.scale.setScalar(sc);
+          clone.position.y = -box.min.y * sc;
+          clone.rotation.y = idx === 0 ? 0.65 : -1.1;
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; }
+          });
+          item.group.add(clone);
+        });
+      }).catch(() => {});
+
+      // Load Majestic Oceanic Manta Rays (3.6m & 3.1m wingspan)
+      void loader.loadAsync("./models/world/marine/manta_ray.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawW = Math.max(0.2, box.max.x - box.min.x);
+        for (const [grp, targetSpan] of [[mantaRay1, 3.6], [mantaRay2, 3.1]] as const) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          clone.scale.setScalar(targetSpan / rawW);
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = true; n.frustumCulled = false; }
+          });
+          grp.add(clone);
+        }
+      }).catch(() => {});
+
+      // Load Bioluminescent Moon Jellyfish Swarm
+      void loader.loadAsync("./models/world/marine/jellyfish_glow.glb").then((gltf) => {
+        if (disposed) return;
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawH = Math.max(0.1, box.max.y - box.min.y);
+        for (const jf of jellyfishSwarm) {
+          const clone = cloneSkinned(gltf.scene) as THREE.Group;
+          const sc = (0.95 * jf.scale) / rawH;
+          clone.scale.setScalar(sc);
+          clone.traverse((n) => {
+            if (n instanceof THREE.Mesh) { n.castShadow = false; n.receiveShadow = false; }
+          });
+          jf.group.add(clone);
+        }
+      }).catch(() => {});
     }
   };
 
@@ -5102,6 +5253,7 @@ export function createAviationAndSportsSystem(
       helicopterClimbMps = 0;
       flightTurnRate = 0;
       flightPitch = 0;
+      surfaceSlopePitch = 0;
       flightRoll = 0;
 
       if (nextMode === "airplane") {
@@ -5149,7 +5301,8 @@ export function createAviationAndSportsSystem(
       if (nextMode === "coastal_cycling") {
         craftAltOffset = 0.02;
         craftSpeedMps = 0;
-        craftPos.set(origin.x, gy + 0.02, origin.z);
+        const startDeck = sampleLandDeck(origin.x, origin.z, origin.y ?? gy, gy);
+        craftPos.set(origin.x, startDeck.y + 0.02, origin.z);
         bikeGroup.visible = true;
         bikeGroup.position.copy(craftPos);
         lastEventText = "🚴 碳纤维公路车已就位绿道！WASD 骑行，空格摇车破风冲刺，F 抬车头特技！";
@@ -5221,17 +5374,19 @@ export function createAviationAndSportsSystem(
       }
       if (nextMode === "skateboard") {
         skateGroup.visible = true;
-        craftPos.set(origin.x, gy, origin.z);
+        const startDeck = sampleLandDeck(origin.x, origin.z, origin.y ?? gy, gy);
+        craftPos.set(origin.x, startDeck.y + 0.01, origin.z);
         skateGroup.position.copy(craftPos);
-        skateGroup.rotation.set(0, craftYaw, 0);
+        skateGroup.rotation.set(0, craftYaw, 0, "YXZ");
         lastEventText = "🛹 已踏上 3D 枫木长板！空格豚跳尖翻，F 极速冲刺火花！";
         return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
       }
       if (nextMode === "roller_skates") {
         rollerGroup.visible = true;
-        craftPos.set(origin.x, gy, origin.z);
+        const startDeck = sampleLandDeck(origin.x, origin.z, origin.y ?? gy, gy);
+        craftPos.set(origin.x, startDeck.y + 0.01, origin.z);
         rollerGroup.position.copy(craftPos);
-        rollerGroup.rotation.set(0, craftYaw, 0);
+        rollerGroup.rotation.set(0, craftYaw, 0, "YXZ");
         lastEventText = "🛼 已换上霓虹轮滑鞋！空格 360° 旋转，F 霓虹加速！";
         return { spawnX: origin.x, spawnZ: origin.z, toast: lastEventText };
       }
@@ -5661,7 +5816,9 @@ export function createAviationAndSportsSystem(
         returnX: landX,
         returnZ: landZ,
         landedAtFlightPos: keepCurrentPos,
-        returnFloorY: prev === "helicopter" ? helicopterRoofContact : undefined,
+        returnFloorY: prev === "helicopter"
+          ? helicopterRoofContact
+          : (keepCurrentPos && Number.isFinite(craftPos.y) && craftPos.y > groundHeightAt(landX, landZ) + 0.35 ? craftPos.y : undefined),
         toast: pilotedAir
           ? `🛬 已安全降落并结束「${label}」${score > 0 ? `（本次得分 ${score}）` : ""}！`
           : `✅ 已结束「${label}」${score > 0 ? `（本次得分 ${score}）` : ""}，回到街头！`,
@@ -5696,6 +5853,7 @@ export function createAviationAndSportsSystem(
       helicopterRoofContact = p.roofY;
       craftSpeedMps = 0;
       flightPitch = 0;
+      surfaceSlopePitch = 0;
       flightRoll = 0;
       heliGroup.visible = true;
       heliGroup.position.copy(craftPos);
@@ -6194,28 +6352,47 @@ export function createAviationAndSportsSystem(
       }
       if (mode === "scuba_diving") {
         const diverLocal = new THREE.Vector3(scubaOffset.x, scubaDepth - scubaSeabedY, scubaOffset.y);
-        // 1. Check nearby Giant Pearl Clam or Spiral Sea Conch for Harvest (within 4.8m!)
+        // 1. Check nearby Giant Pearl Clam, Spiral Sea Conch, or Sunken Shipwreck Treasure Chest (within 4.8m!)
         const nearItem = reefClams.find((c) => !c.harvested && c.pos.distanceTo(diverLocal) < 4.8);
         if (nearItem) {
           nearItem.harvested = true;
-          nearItem.respawnTimer = 20;
+          nearItem.respawnTimer = nearItem.kind === "chest" ? 35 : 20;
           nearItem.beacon.visible = false;
           nearItem.group.scale.setScalar(0.80);
           scubaPearlsFound += 1;
-          score += nearItem.kind === "clam" ? 75 : 55;
+          score += nearItem.kind === "chest" ? 130 : nearItem.kind === "clam" ? 75 : 55;
           combo += 1;
           playSportActionSfx("splash");
-          spawnVfxBurst(courtAnchor.x + nearItem.pos.x, courtAnchor.y + nearItem.pos.y + 0.45, courtAnchor.z + nearItem.pos.z, 0xfef08a, 24, 5.2, -2.0, 0x38bdf8);
+          spawnVfxBurst(
+            courtAnchor.x + nearItem.pos.x,
+            courtAnchor.y + nearItem.pos.y + 0.55,
+            courtAnchor.z + nearItem.pos.z,
+            nearItem.kind === "chest" ? 0xf59e0b : 0xfef08a,
+            nearItem.kind === "chest" ? 34 : 24,
+            5.8,
+            -2.0,
+            nearItem.kind === "chest" ? 0xfef08a : 0x38bdf8,
+          );
           return {
-            toast: nearItem.kind === "clam"
-              ? `🦪 采获大鹏深海【${nearItem.name}】夜明珠！+¥${nearItem.yuan}（累计珍贝 ${scubaPearlsFound}）`
-              : `🐚 拾取大鹏海底【${nearItem.name}】！+¥${nearItem.yuan}（累计珍贝 ${scubaPearlsFound}）`,
+            toast: nearItem.kind === "chest"
+              ? `💰 开启沉船遗迹【${nearItem.name}】！打捞古董金币 +¥${nearItem.yuan}（累计宝藏 ${scubaPearlsFound}）`
+              : nearItem.kind === "clam"
+                ? `🦪 采获大鹏深海【${nearItem.name}】夜明珠！+¥${nearItem.yuan}（累计珍贝 ${scubaPearlsFound}）`
+                : `🐚 拾取大鹏海底【${nearItem.name}】！+¥${nearItem.yuan}（累计珍贝 ${scubaPearlsFound}）`,
             scored: true,
             rewardYuan: nearItem.yuan,
-            rewardMood: 18,
+            rewardMood: nearItem.kind === "chest" ? 24 : 18,
           };
         }
-        // 2. Check nearby Green Sea Turtle for Wildlife Photography
+        // 2. Check nearby Oceanic Manta Ray or Green Sea Turtle for Wildlife Photography
+        const mantaDist = Math.min(mantaRay1.position.distanceTo(diverLocal), mantaRay2.position.distanceTo(diverLocal));
+        if (mantaDist < 6.5) {
+          score += 95;
+          combo += 1;
+          const mPos = mantaRay1.position.distanceTo(diverLocal) < mantaRay2.position.distanceTo(diverLocal) ? mantaRay1.position : mantaRay2.position;
+          spawnVfxBurst(courtAnchor.x + mPos.x, courtAnchor.y + mPos.y, courtAnchor.z + mPos.z, 0x38bdf8, 26, 5.5, -2.0, 0xfef08a);
+          return { toast: `📸 抓拍深海巨型蝠鲼（魔鬼鱼）掠过沉船！获水下摄影金奖 +¥120！`, scored: true, rewardYuan: 120, rewardMood: 20 };
+        }
         const turtleDist = Math.min(seaTurtle.position.distanceTo(diverLocal), seaTurtle2.position.distanceTo(diverLocal));
         if (turtleDist < 4.5) {
           score += 60;
@@ -6514,7 +6691,25 @@ export function createAviationAndSportsSystem(
           nextX += forwardX * craftSpeedMps * dt;
           nextZ += forwardZ * craftSpeedMps * dt;
         }
-        const groundBelow = groundHeightAt(nextX, nextZ);
+        // Sample walkable elevated bridge / pedestrian overpass / stair ramp decks via Rapier raycast
+        // so skateboard, roller skates, cycling & skiing smoothly climb, pitch-align, and ride across overpasses!
+        const terrainBelow = groundHeightAt(nextX, nextZ);
+        let groundBelow = terrainBelow;
+        let targetSlopePitch = 0;
+        const isLandWheeled =
+          mode === "skateboard" || mode === "roller_skates" || mode === "coastal_cycling" || mode === "skiing";
+        if (isLandWheeled) {
+          const deck = sampleLandDeck(nextX, nextZ, craftPos.y, terrainBelow);
+          groundBelow = deck.y;
+          if (deck.ny < 0.996 && trickLiftY <= 0.08) {
+            targetSlopePitch = THREE.MathUtils.clamp(
+              Math.atan2(forwardX * deck.nx + forwardZ * deck.nz, deck.ny),
+              -0.58,
+              0.58,
+            );
+          }
+        }
+        surfaceSlopePitch = THREE.MathUtils.damp(surfaceSlopePitch, targetSlopePitch, 11, dt);
         let nextY = isSurface
           ? groundBelow + trickLiftY + (
               mode === "kayak"
@@ -6546,15 +6741,15 @@ export function createAviationAndSportsSystem(
               mode === "coastal_cycling" ? 0.45
               : mode === "kayak" || mode === "surfing" ? 0.48
               : 0.18;
-            // Center above ground so the swept sphere clears flat ground while catching trunks (0..1.66m), cars & fences
-            const rayY = groundBelow + sweepRadius + 0.32;
+            // Center above active bridge/ground deck so the swept sphere clears ramps while catching vertical walls/poles/railings
+            const rayY = Math.max(craftPos.y, groundBelow) + sweepRadius + 0.42;
             const maxDist = travel + forwardPad;
             let bestHit: { toi: number; nx: number; nz: number } | null = null;
             droneNextPosition.set(craftPos.x, rayY, craftPos.z);
             droneTravelDirection.set(dirX, 0, dirZ);
             if (castSurfaceObstacleRay) {
               const hit = castSurfaceObstacleRay(droneNextPosition, droneTravelDirection, maxDist, sweepRadius);
-              if (hit) bestHit = { toi: hit.toi, nx: hit.normal.x, nz: hit.normal.z };
+              if (hit && hit.normal.y < 0.48) bestHit = { toi: hit.toi, nx: hit.normal.x, nz: hit.normal.z };
             } else if (castBuildingRay) {
               const toi = castBuildingRay(droneNextPosition, droneTravelDirection, maxDist + sweepRadius);
               if (toi !== null) bestHit = { toi, nx: -dirX, nz: -dirZ };
@@ -6745,13 +6940,18 @@ export function createAviationAndSportsSystem(
           wakeMat.opacity = Math.min(0.62, 0.16 + Math.abs(craftSpeedMps) * 0.045);
         } else if (mode === "skateboard") {
           skateGroup.position.copy(craftPos);
-          skateGroup.rotation.set(trickTimer > 0 ? Math.sin(trickSpin) * 0.35 : 0, craftYaw + trickSpin, flightRoll);
+          skateGroup.rotation.set(
+            surfaceSlopePitch + (trickTimer > 0 ? Math.sin(trickSpin) * 0.35 : 0),
+            craftYaw + trickSpin,
+            flightRoll,
+            "YXZ",
+          );
           const wheelRot = (craftSpeedMps * dt) / 0.055;
           for (let i = 0; i < skateWheels.length; i++) skateWheels[i]!.rotation.x += wheelRot;
         } else if (mode === "roller_skates") {
           rollerGroup.position.copy(craftPos);
           const glideSway = Math.abs(craftSpeedMps) > 0.5 ? Math.sin(elapsed * 5.2) * 0.11 : 0;
-          rollerGroup.rotation.set(0, craftYaw + trickSpin, flightRoll + glideSway);
+          rollerGroup.rotation.set(surfaceSlopePitch, craftYaw + trickSpin, flightRoll + glideSway, "YXZ");
           const rwRot = (craftSpeedMps * dt) / 0.042;
           for (let i = 0; i < rollerWheels.length; i++) rollerWheels[i]!.rotation.x += rwRot;
           if (rollerBoots.length === 2) {
@@ -6768,7 +6968,7 @@ export function createAviationAndSportsSystem(
         } else if (mode === "skiing") {
           skiGroup.position.copy(craftPos);
           const carveSway = Math.abs(craftSpeedMps) > 0.6 ? Math.sin(elapsed * 4.4) * 0.12 : 0;
-          skiGroup.rotation.set(0, craftYaw + trickSpin, flightRoll + carveSway);
+          skiGroup.rotation.set(surfaceSlopePitch, craftYaw + trickSpin, flightRoll + carveSway, "YXZ");
           const poleSwing = Math.abs(craftSpeedMps) > 0.6 ? Math.sin(elapsed * 4.4) : 0;
           for (let i = 0; i < skiPoleGroups.length; i++) {
             const sideSign = i === 0 ? -1 : 1;
@@ -6782,7 +6982,7 @@ export function createAviationAndSportsSystem(
           }
         } else {
           bikeGroup.position.copy(craftPos);
-          bikeGroup.rotation.set(pitchTilt, craftYaw, bankRoll);
+          bikeGroup.rotation.set(surfaceSlopePitch + pitchTilt, craftYaw, bankRoll, "YXZ");
           bikeWheelF.rotation.x += craftSpeedMps * dt * 2.8;
           bikeWheelR.rotation.x += craftSpeedMps * dt * 2.8;
           bikeCrankGroup.rotation.x += craftSpeedMps * dt * 1.65;
@@ -7524,13 +7724,52 @@ export function createAviationAndSportsSystem(
         const cx = reefSwimCenter.x = THREE.MathUtils.damp(reefSwimCenter.x, scubaOffset.x + sinY * 3.8, 1.1, dt);
         const cz = reefSwimCenter.y = THREE.MathUtils.damp(reefSwimCenter.y, scubaOffset.y + cosY * 3.8, 1.1, dt);
 
-        // 1. Glide both protected Green Sea Turtles serenely over the coral reef
+        // 1. Glide protected Green Sea Turtles & Oceanic Manta Rays serenely over the coral reef & shipwreck
         seaTurtle.position.set(cx + Math.cos(ang) * 3.2, 3.4 + Math.sin(ang * 1.4) * 0.42, cz + Math.sin(ang) * 2.6);
         seaTurtle.rotation.y = Math.atan2(-Math.sin(ang) * 3.2, Math.cos(ang) * 2.6);
         seaTurtle.rotation.z = Math.sin(elapsed * 2.2) * 0.08;
         const ang2 = -elapsed * 0.36 + 2.1;
         seaTurtle2.position.set(Math.cos(ang2) * 4.5, 2.8 + Math.cos(ang2 * 1.3) * 0.35, -3.2 + Math.sin(ang2) * 3.4);
         seaTurtle2.rotation.y = Math.atan2(Math.sin(ang2) * 4.5, -Math.cos(ang2) * 3.4);
+
+        const mAng1 = elapsed * 0.22;
+        const m1x = -8.5 + Math.cos(mAng1) * 11.0;
+        const m1z = -10.5 + Math.sin(mAng1) * 8.5;
+        const m1dx = -Math.sin(mAng1) * 11.0;
+        const m1dz = Math.cos(mAng1) * 8.5;
+        mantaRay1.position.set(m1x, 4.2 + Math.sin(mAng1 * 2.0) * 0.55, m1z);
+        mantaRay1.rotation.y = Math.atan2(m1dx, m1dz);
+        mantaRay1.rotation.z = -0.16 + Math.sin(elapsed * 1.6) * 0.06;
+        mantaRay1.rotation.x = Math.cos(elapsed * 1.6) * 0.05;
+
+        const mAng2 = -elapsed * 0.18 + 2.4;
+        const m2x = 6.0 + Math.cos(mAng2) * 14.5;
+        const m2z = -8.0 + Math.sin(mAng2) * 11.5;
+        const m2dx = Math.sin(mAng2) * 14.5;
+        const m2dz = -Math.cos(mAng2) * 11.5;
+        mantaRay2.position.set(m2x, 4.7 + Math.cos(mAng2 * 1.8) * 0.60, m2z);
+        mantaRay2.rotation.y = Math.atan2(m2dx, m2dz);
+        mantaRay2.rotation.z = 0.14 + Math.sin(elapsed * 1.4 + 1.2) * 0.06;
+
+        // 1b. Pulse Bioluminescent Moon Jellyfish & rise Shipwreck Hull Bubbles
+        for (const jf of jellyfishSwarm) {
+          const pulse = Math.sin(elapsed * 2.2 + jf.phase);
+          jf.group.position.y = jf.y + Math.sin(elapsed * 0.85 + jf.phase) * jf.amp;
+          jf.group.position.x = jf.x + Math.cos(elapsed * 0.45 + jf.phase) * 0.35;
+          jf.group.scale.set(1 + pulse * 0.12, 1 - pulse * 0.16, 1 + pulse * 0.12);
+          jf.group.rotation.y = elapsed * 0.35 + jf.phase;
+        }
+        for (const wb of wreckBubbles) {
+          wb.phase = (wb.phase + dt * wb.speed) % 5.4;
+          const by = 0.6 + wb.phase;
+          wb.mesh.position.set(
+            wb.ox + Math.sin(elapsed * 1.8 + wb.phase * 1.6) * 0.24,
+            by,
+            wb.oz + Math.cos(elapsed * 1.5 + wb.phase * 1.6) * 0.24,
+          );
+          wb.mesh.visible = by < 5.8;
+        }
+        shipwreckLight.intensity = 2.5 + Math.sin(elapsed * 2.8) * 0.45;
 
         // 2. Sway organic kelp forest & pulse volumetric god-rays & rise regulator bubbles
         for (let k = 0; k < kelpFronds.length; k++) {
@@ -7571,8 +7810,14 @@ export function createAviationAndSportsSystem(
           }
         }
         scubaNearGatherPrompt = nearGather
-          ? (nearGather.kind === "clam" ? `🦪 按 F 采${nearGather.name}夜明珠 (+¥${nearGather.yuan})` : `🐚 按 F 拾取${nearGather.name} (+¥${nearGather.yuan})`)
-          : "";
+          ? nearGather.kind === "chest"
+            ? `💰 按 F 开启${nearGather.name} (+¥${nearGather.yuan})`
+            : nearGather.kind === "clam"
+              ? `🦪 按 F 采${nearGather.name}夜明珠 (+¥${nearGather.yuan})`
+              : `🐚 按 F 拾取${nearGather.name} (+¥${nearGather.yuan})`
+          : Math.min(mantaRay1.position.distanceTo(diverLocalNow), mantaRay2.position.distanceTo(diverLocalNow)) < 6.5
+            ? `📸 按 F 抓拍巨型蝠鲼 (+¥120)`
+            : "";
 
         // 3. Animate all 12 huntable marine prey (Groupers, Tropical Fish, Lobsters, Crabs)
         for (const prey of marinePrey) {
@@ -7601,8 +7846,8 @@ export function createAviationAndSportsSystem(
           if (dx * dx + dz * dz > 1e-6) {
             prey.group.rotation.y = Math.atan2(dx, dz);
           }
-          if (prey.kind === "grouper" || prey.kind === "fish") {
-            prey.group.rotation.z = Math.sin(elapsed * 9.5 + prey.phase) * 0.08;
+          if (prey.kind === "grouper" || prey.kind === "fish" || prey.kind === "shark") {
+            prey.group.rotation.z = Math.sin(elapsed * (prey.kind === "shark" ? 4.8 : 9.5) + prey.phase) * (prey.kind === "shark" ? 0.06 : 0.08);
           }
         }
 
@@ -7646,7 +7891,8 @@ export function createAviationAndSportsSystem(
         aimAttr.setXYZ(0, aimOrigin.x, aimOrigin.y, aimOrigin.z);
         aimAttr.setXYZ(1, aimEnd.x, aimEnd.y, aimEnd.z);
         aimAttr.needsUpdate = true;
-        spearAimLine.visible = spearState === "ready";
+        // Hide 3D laser beam in favor of clean center-screen Underwater Crosshair Reticle in World2App.tsx
+        spearAimLine.visible = false;
 
         // 5. Flying & Reeling 3D Harpoon Physics + Hit Detection
         if (spearState === "flying") {
@@ -7686,7 +7932,7 @@ export function createAviationAndSportsSystem(
               spearCaughtPrey = null;
               combo += 1;
               score += p.pts;
-              if (p.kind === "grouper") scubaGrouperCaught += 1;
+              if (p.kind === "grouper" || p.kind === "shark") scubaGrouperCaught += 1;
               else if (p.kind === "fish") scubaFishCaught += 1;
               else if (p.kind === "lobster") scubaLobsterCaught += 1;
               else scubaCrabCaught += 1;

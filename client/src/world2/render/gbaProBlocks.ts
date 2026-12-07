@@ -1363,11 +1363,17 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       punchCounter++;
       tickSeq++;
 
-      // Collect up to the 4 closest 2km×2km cells (3 in dense CBD cells with >=900 buildings/tile
-      // to keep a rich 12 km² multi-block skyline while trimming redundant far-diagonal geometry).
+      // Cap visible 2km×2km Pro Blocks by density:
+      // - Ultra-dense HK/Macau tiles (>=1400 buildings in a single 2km×2km tile!): 1 block (already ~2,000-2,861 buildings!)
+      // - Dense CBD tiles (>=600 buildings/tile): 2 blocks
+      // - Standard tiles: 3 blocks
       const activeKeys = new Set<string>();
       const centerMeta = metaByCell.get(`${cx}_${cz}`);
-      const MAX_VISIBLE_BLOCKS = centerMeta && centerMeta.buildingCount >= 900 ? 3 : 4;
+      const MAX_VISIBLE_BLOCKS = centerMeta && centerMeta.buildingCount >= 1400
+        ? 1
+        : centerMeta && centerMeta.buildingCount >= 600
+          ? 2
+          : 3;
       const candidates: Array<{ k: string; meta: ProBlockMeta; distSq: number }> = [];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {

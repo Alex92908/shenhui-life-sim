@@ -230,11 +230,11 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
         const nearby: Sign[] = [];
         for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
           for (const sign of regions.get(keyAt(x + i * CELL, z + j * CELL)) ?? []) {
-            if ((sign.x - x) ** 2 + (sign.z - z) ** 2 < 220 ** 2) nearby.push(sign);
+            if ((sign.x - x) ** 2 + (sign.z - z) ** 2 < 145 ** 2) nearby.push(sign);
           }
         }
         nearby.sort((a, b) => (a.x - x) ** 2 + (a.z - z) ** 2 - (b.x - x) ** 2 - (b.z - z) ** 2);
-        const kept = [...nearby.filter((s) => s.road).slice(0, 18), ...nearby.filter((s) => !s.road).slice(0, 24)];
+        const kept = [...nearby.filter((s) => s.road).slice(0, 10), ...nearby.filter((s) => !s.road).slice(0, 10)];
         const wanted = new Set(kept.map((s) => s.id));
         for (const id of visible.keys()) if (!wanted.has(id)) remove(id);
         queue = kept.filter((s) => !visible.has(s.id));

@@ -264,6 +264,8 @@ import {
 } from "./gameplay/characterStudio";
 import { CharacterStudioModal } from "./ui/CharacterStudioModal";
 import { InteriorDirectoryModal, type InteriorShowcaseItem } from "./ui/InteriorDirectoryModal";
+import { HomeDesignerModal } from "./ui/HomeDesignerModal";
+import { HOME_FLOORPLANS, HOME_STYLE_PRESETS, loadHomeBlueprint, loadLastSpawnMode, saveHomeBlueprint, saveLastSpawnMode, type HomeBlueprint } from "./data/homeDesignerBlueprint";
 import { DrivingHudBar } from "./ui/DrivingHudBar";
 import { CareerTrackerPill } from "./ui/CareerTrackerPill";
 import { createRemoteCrowdManager, type RemoteCrowdManager, type RemoteCrowdStats } from "./gameplay/remoteCrowd";
@@ -1204,7 +1206,7 @@ export function World2App() {
   const [dismissedCardTitle, setDismissedCardTitle] = useState<string | null>(null);
   const [buildingDisplayMode, setBuildingDisplayMode] = useState<"full" | "partial">(() => {
     try {
-      const raw = window.localStorage.getItem("world2-building-display-v1");
+      const raw = window.localStorage.getItem("world2-building-display-v2");
       const parsed = raw ? JSON.parse(raw) : null;
       return parsed?.mode === "partial" ? "partial" : "full";
     } catch {
@@ -1219,7 +1221,7 @@ export function World2App() {
     shopSigns: boolean;
   }>(() => {
     try {
-      const raw = window.localStorage.getItem("world2-building-display-v1");
+      const raw = window.localStorage.getItem("world2-building-display-v2");
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed?.layers && typeof parsed.layers === "object") {
         return {
@@ -1247,13 +1249,14 @@ export function World2App() {
   const [partialMenuOpen, setPartialMenuOpen] = useState(false);
   const [enabledCityPacks, setEnabledCityPacks] = useState<WorldRegionId[]>(() => {
     try {
-      const raw = window.localStorage.getItem("world2-building-display-v1");
+      const raw = window.localStorage.getItem("world2-building-display-v2");
       const parsed = raw ? JSON.parse(raw) : null;
       if (Array.isArray(parsed?.cities) && parsed.cities.length > 0) return parsed.cities as WorldRegionId[];
     } catch {
       // Ignore storage errors
     }
-    return ["sz", "hk", "gz", "mo"];
+    // Enable all 11 GBA cities on the same Shenzhen-grade Draco Pro Blocks path by default!
+    return [...GBA_CITY_ORDER];
   });
   const [cachedCityPacks, setCachedCityPacks] = useState<Record<WorldRegionId, boolean>>(() => {
     const init = {} as Record<WorldRegionId, boolean>;
@@ -1294,7 +1297,7 @@ export function World2App() {
         : { ...partialLayers, enabledRegions: new Set<WorldRegionId>(enabledCityPacks) };
     try {
       window.localStorage.setItem(
-        "world2-building-display-v1",
+        "world2-building-display-v2",
         JSON.stringify({ mode: buildingDisplayMode, layers: partialLayers, cities: enabledCityPacks }),
       );
     } catch {
@@ -1747,6 +1750,8 @@ export function World2App() {
   );
   const [characterStudioOpen, setCharacterStudioOpen] = useState<boolean>(() => !playerProfile.created);
   const [interiorDirectoryOpen, setInteriorDirectoryOpen] = useState(false);
+  const [homeDesignerOpen, setHomeDesignerOpen] = useState(false);
+  const [homeBlueprint, setHomeBlueprint] = useState<HomeBlueprint>(() => loadHomeBlueprint());
   const [aviationModalOpen, setAviationModalOpen] = useState(false);
   const [avSnap, setAvSnap] = useState<AviationSportSnapshot>({
     mode: "none",
@@ -1764,10 +1769,11 @@ export function World2App() {
   const [concertMenuOpen, setConcertMenuOpen] = useState(false);
   const [campBedLying, setCampBedLying] = useState(false);
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+  const [ultraBloomOn, setUltraBloomOn] = useState(false);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityPreset>(() => {
     try {
       const saved = localStorage.getItem("world2_graphics_quality");
-      if (saved === "performance" || saved === "balanced" || saved === "high" || saved === "ultra") return saved;
+      if (saved === "performance" || saved === "balanced" || saved === "high" || saved === "ultra" || saved === "supreme") return saved;
     } catch { /* ignore */ }
     return typeof window !== "undefined" && window.innerWidth < 900 ? "balanced" : "high";
   });
@@ -1782,7 +1788,8 @@ export function World2App() {
       performance: "⚡ 流畅画质（0.85× 渲染 · 关闭阴影，高帧率省电）",
       balanced: "⚖️ 标准画质（动态分辨率 · 阴影开启）",
       high: "🎨 高清画质（1.5× Retina 锐利渲染 · 阴影开启）",
-      ultra: "✨ 极致电影画质（2.0× 原生 Retina · 阴影 + 电影泛光）",
+      ultra: "✨ 极致电影画质（1.5× Retina 超采 · 全阴影 · 满血 120 FPS）",
+      supreme: "👑 至臻原生画质（2.0× 原生 Retina · 动态稳帧 2.0×↔1.0×）",
     };
     setHud((h) => ({ ...h, toast: desc[next] }));
   };
@@ -2981,12 +2988,17 @@ export function World2App() {
         if (game.interiors.nearExit(playerPos)) {
           const position = game.interiors.streetExit();
           const door = game.interiors.current;
-          const out = position && door ? findOutdoorExit?.(position, door) : null;
+          let out = position && door ? findOutdoorExit?.(position, door) : null;
+          // Never trap the player indoors if curb/building raycast around the door is tight
+          if (!out && position) {
+            out = { x: position.x, y: w2scene?.groundHeightAt(position.x, position.z) ?? 0, z: position.z };
+          }
           if (!out) {
             setHud((h) => ({ ...h, toast: "门外暂时被挡住了，稍等再出门" }));
             return;
           }
           game.interiors.exit();
+          saveLastSpawnMode("outdoor");
           w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
           respawnPlayer(out.x, out.z, out.y);
           setHud((h) => ({ ...h, toast: "已回到街面" }));
@@ -3282,13 +3294,14 @@ export function World2App() {
         return;
       }
       const nearbyDoor = game.interiors.nearDoor(playerPos);
-      if (nearbyDoor?.transit || nearbyDoor?.role === "home" || nearbyDoor?.layout) {
+      const nearestPoliceDist = game.cityLaw?.nearestPoliceUnitDistance?.(playerPos) ?? Infinity;
+      const ownCarPos = game.vehicle.carGroup.position;
+      const ownCarDist = game.vehicle.isStowed?.() ? Infinity : Math.hypot(ownCarPos.x - playerPos.x, ownCarPos.z - playerPos.z);
+      // Explicit transit doors (metro/airport) keep top priority only when player is NOT right beside their own car.
+      if (nearbyDoor?.transit && ownCarDist > 3.6) {
         enterBuilding(game, nearbyDoor);
         return;
       }
-      const nearestPoliceDist = game.cityLaw?.nearestPoliceUnitDistance?.(playerPos) ?? Infinity;
-      const ownCarPos = game.vehicle.carGroup.position;
-      const ownCarDist = Math.hypot(ownCarPos.x - playerPos.x, ownCarPos.z - playerPos.z);
       // If a police cruiser is closer than the player's own parked car (and within 6.8m), hijack the police cruiser first!
       if (nearestPoliceDist < 6.8 && nearestPoliceDist < ownCarDist) {
         const hijacked = game.hijackNearestCar?.(playerPos);
@@ -3298,8 +3311,13 @@ export function World2App() {
           return;
         }
       }
+      // Always prioritize boarding the player's own nearby vehicle over generic residential/shop doors (fixes Dongguan spawn KeyF hijack!)
       if (game.vehicle.tryEnter()) {
         body?.setMounted?.(true);
+        return;
+      }
+      if (nearbyDoor?.transit || nearbyDoor?.role === "home" || nearbyDoor?.layout) {
+        enterBuilding(game, nearbyDoor);
         return;
       }
       const hijacked = game.hijackNearestCar?.(playerPos);
@@ -3527,13 +3545,33 @@ export function World2App() {
           buildChunkSteps: (key, content, buildCity) => {
             const rect = chunkRectOf(key);
             const roadCity = cityRoadsForChunk(buildCity, key);
-            const localCity = { ...buildCity, buildings: content.buildings.map(({ building }) => building) };
-            // Build one unified road group per 32m chunk (4x fewer road draw calls than 2x2 quadrants!)
-            // while keeping roads and buildings in separate resumable budget steps.
-            return [
+            // Pre-filter excluded buildings BEFORE batching so Pro-Block cities (HK/Macau/SZ)
+            // never spawn redundant empty/tiny buildBuildings() groups and extra draw calls!
+            const keptBuildings = content.buildings
+              .map(({ building }) => building)
+              .filter((b) => !excludeKitBuilding(b));
+            const steps: Array<() => THREE.Group> = [
               () => buildRoads(roadCity, { clipRect: rect }),
-              () => buildBuildings(localCity, materials, { clipRect: rect, propRect: rect, excludeBuilding: excludeKitBuilding }),
             ];
+            if (keptBuildings.length === 0) return steps;
+            const BATCH = 12;
+            const buildSlice = (slice: SliceCity["buildings"]) => {
+              const grp = buildBuildings({ ...buildCity, buildings: slice }, materials, { clipRect: rect, propRect: rect });
+              // Match Shenzhen Pro-Blocks shadow budget across all 11 cities (hero & player car keep crisp shadows)
+              if (buildingDisplayRef.current.proBlocks) {
+                grp.traverse((node) => { node.castShadow = false; });
+              }
+              return grp;
+            };
+            if (keptBuildings.length <= BATCH) {
+              steps.push(() => buildSlice(keptBuildings));
+            } else {
+              for (let i = 0; i < keptBuildings.length; i += BATCH) {
+                const slice = keptBuildings.slice(i, i + BATCH);
+                steps.push(() => buildSlice(slice));
+              }
+            }
+            return steps;
           },
           buildSimpleChunk: (key, buildCity) => buildRoads(cityRoadsForChunk(buildCity, key), { clipRect: chunkRectOf(key), detail: "simple" }),
           buildSimpleBuildings: (key, content, buildCity) => {
@@ -4913,6 +4951,7 @@ export function World2App() {
           scenicMountState = null;
         }
         body?.setMounted?.(false);
+        saveLastSpawnMode("outdoor");
         respawnPlayer(safeX, safeZ, floorY ?? terrainHeightAt(safeX, safeZ));
         // Keep active GBA city badge synchronized on every teleport (scenic, HSR, aviation, etc.)
         const nearestCity = nearestDestinationForPos(safeX, safeZ);
@@ -5576,6 +5615,31 @@ export function World2App() {
               if (site) return site;
             }
           }
+          // Relaxed tight-street curb fallback (HK / Macau / narrow alleys): stay within KeyF boarding range (3.1–4.2m)
+          // while strictly avoiding coastal water, building footprints, and player overlap.
+          const relaxedSpot = (candidate: { x: number; z: number; heading: number }) => {
+            if (isCoastalWater(coastData, candidate.x, candidate.z)) return null;
+            if (isInsideTicketBooth(candidate.x, candidate.z, Math.max(spec.length, spec.width) * 0.55)) return null;
+            const dx = position.x - candidate.x, dz = position.z - candidate.z;
+            const cos = Math.cos(candidate.heading), sin = Math.sin(candidate.heading);
+            const intersectsPlayer = Math.abs(dx * cos + dz * sin) < spec.length / 2 + 0.45
+              && Math.abs(-dx * sin + dz * cos) < spec.width / 2 + 0.45;
+            if (intersectsPlayer) return null;
+            const floorY = scene2.groundHeightAt(candidate.x, candidate.z);
+            if (buildingAt(streetBuildings(), { x: candidate.x, y: floorY + 0.07, z: candidate.z }, Math.max(spec.width * 0.42, 0.35))) return null;
+            return { ...candidate, floorY };
+          };
+          for (const radius of [3.2, 4.1]) {
+            for (const angle of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, -(3 * Math.PI) / 4, Math.PI]) {
+              const direction = yaw + angle;
+              const site = relaxedSpot({
+                x: position.x - Math.sin(direction) * radius,
+                z: position.z - Math.cos(direction) * radius,
+                heading: Math.atan2(-Math.cos(direction), -Math.sin(direction)),
+              });
+              if (site) return site;
+            }
+          }
           if (junctions.length) {
             for (const radius of [10, 14, 18]) for (const angle of [0, Math.PI / 3, -Math.PI / 3, Math.PI, 2 * Math.PI / 3, -2 * Math.PI / 3]) {
               const direction = yaw + angle;
@@ -5923,7 +5987,11 @@ export function World2App() {
               return false;
             }
           }
-          const model = await preparePassengerModel(kind);
+          const isHsrTrip = kind === "metro" && (
+            Math.hypot(destination.x - stops[0]!.x, destination.z - stops[0]!.z) > 4200 ||
+            /北站|南站|东站|西站|高铁|城际|西九龙|机场|广州|珠海|佛山|东莞|惠州|中山|江门|肇庆/.test(`${stops[0]!.name}${destination.name}`)
+          );
+          const model = await preparePassengerModel(kind, isHsrTrip);
           const stillAtGate = interiors.airportBoardingStatus()?.stage === "aboard";
           const stillInMetro = interiors.current?.transit === "metro";
           if (!model || cancelled || vehicle.driving || (!directPlanner && kind === "plane" && !stillAtGate) ||
@@ -6776,6 +6844,32 @@ export function World2App() {
       };
       window.addEventListener("keydown", onKeyDown);
       window.addEventListener("pointerdown", wakeSound);
+
+      // Smart Spawn Strategy: first-time / fresh save wakes up inside the player's custom 3D home;
+      // subsequent reloads remember whether the player was last indoors ("home") or outdoors ("outdoor").
+      if (loadLastSpawnMode() === "home") {
+        const bootBp = loadHomeBlueprint();
+        const bootTpl = HOME_FLOORPLANS[bootBp.floorplanId];
+        const bootSt = HOME_STYLE_PRESETS[bootBp.styleId];
+        const homeName = `我的家 · ${bootTpl.name} (${bootSt.name})`;
+        const homeSpawn = interiors.enterDefinition({
+          id: `custom-home:boot:${bootBp.floorplanId}`,
+          name: homeName,
+          role: "lobby",
+          customHomeBlueprint: bootBp,
+          door: { x: anchors.playerSpawn.x, y: 0, z: anchors.playerSpawn.z },
+          normal: { x: 0, z: 1 },
+          size: { w: bootTpl.w, d: bootTpl.d, h: bootTpl.h },
+        });
+        if (homeSpawn) {
+          moveIntoInterior(homeSpawn);
+          setHud((h) => ({
+            ...h,
+            inside: homeName,
+            toast: `🏡 欢迎回到【${homeName}】！走到入户门按 [E] 即可出门上街，或点「📐 家居设计」随时改造户型！`,
+          }));
+        }
+      }
 
       let last = performance.now();
       let outdoorX = 0;
@@ -7934,10 +8028,32 @@ export function World2App() {
           );
           mapZoomRef.current = scene2.getMapZoom();
           // Keep top-bar city badge in sync when driving/flying across GBA city boundaries
-          const liveNearestCity = nearestDestinationForPos(focus.x, focus.z);
-          if (regionIdRef.current !== liveNearestCity.id) {
-            regionIdRef.current = liveNearestCity.id;
-            setRegionId(liveNearestCity.id);
+          // (never overwrite city badge while inside an interior pocket located near world origin!)
+          if (!interiors.inside) {
+            const liveNearestCity = nearestDestinationForPos(focus.x, focus.z);
+            if (regionIdRef.current !== liveNearestCity.id) {
+              regionIdRef.current = liveNearestCity.id;
+              setRegionId(liveNearestCity.id);
+            }
+            // Post-stream embedded-building unstuck guard (prevents Macau / narrow-alley invisible wall traps
+            // when a regional OSM tile streams in right on top of a freshly teleported player!)
+            if (!driving && !passenger && !aviationAndSports.active && !scenicMountState && body && isInsideAnyBuilding(focus.x, focus.z, 0.35)) {
+              const blockedUnstuck = (px: number, pz: number) =>
+                isInsideAnyBuilding(px, pz, 1.15) || isInsideTicketBooth(px, pz, 0.45) || isCoastalWater(coastData, px, pz);
+              let freed = false;
+              for (let r = 2.5; r <= 30 && !freed; r += 2.5) {
+                for (let a = 0; a < 12; a++) {
+                  const ang = (a / 12) * Math.PI * 2;
+                  const cx = focus.x + Math.cos(ang) * r;
+                  const cz = focus.z + Math.sin(ang) * r;
+                  if (!blockedUnstuck(cx, cz)) {
+                    respawnPlayer(cx, cz, terrainHeightAt(cx, cz));
+                    freed = true;
+                    break;
+                  }
+                }
+              }
+            }
           }
           const streetName = interiors.inside ? null : nearbyStreetName(renderCity.roads, focus.x, focus.z);
           const nextPrompt = computePrompt(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits);
@@ -8032,7 +8148,7 @@ export function World2App() {
           perfHud.sample({
             ...frameStats, phaseMs: lastPhaseMs,
             ...(import.meta.env.DEV ? {
-              debugPosition: body?.position() ?? null,
+              debugPosition: driving ? vehicle.body.position() : (body?.position() ?? null),
               streamQueued: chunkStats?.queued ?? 0,
               streamTotal: chunkStats?.total ?? 0,
             } : {}),
@@ -9347,6 +9463,7 @@ export function World2App() {
       {interiorDirectoryOpen && (
         <InteriorDirectoryModal
           currentLayout={gameRef.current?.interiors?.current?.layout ?? null}
+          onOpenHomeDesigner={() => setHomeDesignerOpen(true)}
           onEnter={(item: InteriorShowcaseItem) => {
             const game = gameRef.current;
             if (!game?.interiors) return;
@@ -9375,11 +9492,53 @@ export function World2App() {
             if (!game?.interiors?.inside) return;
             const out = game.interiors.exit();
             if (out) {
+              saveLastSpawnMode("outdoor");
               game.respawnPlayer?.(out.x, out.z);
               setHud((h) => ({ ...h, inside: null, toast: "🚪 已走出室内回到街面" }));
             }
           }}
           onClose={() => setInteriorDirectoryOpen(false)}
+        />
+      )}
+      {homeDesignerOpen && (
+        <HomeDesignerModal
+          initialBlueprint={homeBlueprint}
+          onBuildAndEnter={(nextBp) => {
+            saveHomeBlueprint(nextBp);
+            setHomeBlueprint(nextBp);
+            setHomeDesignerOpen(false);
+            const game = gameRef.current;
+            if (!game?.interiors) return;
+            const curPos = game.character?.position() ?? { x: 0, y: 0, z: 0 };
+            if (game.interiors.inside) {
+              const out = game.interiors.exit();
+              if (out) game.respawnPlayer?.(out.x, out.z);
+            }
+            const doorPos = game.character?.position() ?? curPos;
+            const tpl = HOME_FLOORPLANS[nextBp.floorplanId];
+            const st = HOME_STYLE_PRESETS[nextBp.styleId];
+            const roomName = `我的家 · ${tpl.name} (${st.name})`;
+            const spawn = game.interiors.enterDefinition({
+              id: `custom-home:${nextBp.floorplanId}:${Date.now()}`,
+              name: roomName,
+              role: "lobby",
+              customHomeBlueprint: nextBp,
+              door: { x: doorPos.x, y: 0, z: doorPos.z },
+              normal: { x: 0, z: 1 },
+              size: { w: tpl.w, d: tpl.d, h: tpl.h },
+            });
+            if (spawn) {
+              saveLastSpawnMode("home");
+              game.respawnPlayer?.(spawn.x, spawn.z, spawn.y);
+              sfx("chime");
+              setHud((h) => ({
+                ...h,
+                inside: roomName,
+                toast: `🏡 已按你的平面图搭建并入住【${roomName}】（${nextBp.items.length} 件实景 PBR 家具）！`,
+              }));
+            }
+          }}
+          onClose={() => setHomeDesignerOpen(false)}
         />
       )}
       {characterStudioOpen && (
@@ -10019,6 +10178,32 @@ export function World2App() {
                       </button>
                     );
                   })}
+                  <div style={{ borderTop: "1px solid rgba(148,163,184,0.2)", marginTop: 2, paddingTop: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !ultraBloomOn;
+                        setUltraBloomOn(next);
+                        gameRef.current?.scene2?.setBloomStrength?.(next ? 0.24 : 0);
+                        setHud((h) => ({ ...h, toast: next ? "✨ 已开启电影泛光 Bloom（拍照/夜景大片模式）" : "⚡ 已关闭电影泛光 Bloom · 恢复满血 90–120 FPS！" }));
+                      }}
+                      style={{
+                        width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                        padding: "7px 10px", borderRadius: 8, textAlign: "left", cursor: "pointer",
+                        border: ultraBloomOn ? "1px solid rgba(250,204,21,0.65)" : "1px solid rgba(148,163,184,0.22)",
+                        background: ultraBloomOn ? "rgba(250,204,21,0.16)" : "rgba(255,255,255,0.04)",
+                        color: "#f8fafc",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 800 }}>✨ 电影泛光 Bloom</div>
+                        <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 1 }}>默认关保高帧 · 拍照可开</div>
+                      </div>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: ultraBloomOn ? "#facc15" : "#64748b" }}>
+                        {ultraBloomOn ? "开" : "关"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               )}
               <button
@@ -11108,6 +11293,41 @@ export function World2App() {
             {(ht.charging || locked) && (
               <div style={{ marginTop: 2, padding: "2px 8px", borderRadius: 999, background: "rgba(15,23,42,0.78)", border: `1px solid ${color}`, color: "#fff", fontSize: 11, fontWeight: 800 }}>
                 {locked ? `🎯 ${ht.lockedName}` : `⚡ 蓄力 ${ht.chargePct}%`}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+      {avSnap.mode === "scuba_diving" && avSnap.spearfishing && (() => {
+        const sf = avSnap.spearfishing;
+        const locked = Boolean(sf.lockedName);
+        const gap = locked ? 7 : 12;
+        const color = locked ? "#facc15" : "rgba(125,211,252,0.92)";
+        return (
+          <div
+            aria-label="海底鱼枪十字准星"
+            style={{
+              position: "fixed",
+              left: "50%",
+              top: "48%",
+              transform: "translate(-50%, -50%)",
+              pointerEvents: "none",
+              zIndex: 52,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+            }}
+          >
+            <div style={{ position: "relative", width: 52, height: 52 }}>
+              <div style={{ position: "absolute", left: "50%", top: 26 - gap - 9, width: 2, height: 9, transform: "translateX(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", left: "50%", top: 26 + gap, width: 2, height: 9, transform: "translateX(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", top: "50%", left: 26 - gap - 9, height: 2, width: 9, transform: "translateY(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", top: "50%", left: 26 + gap, height: 2, width: 9, transform: "translateY(-50%)", background: color, boxShadow: "0 0 4px rgba(0,0,0,0.85)" }} />
+              <div style={{ position: "absolute", left: "50%", top: "50%", width: 4, height: 4, borderRadius: 99, transform: "translate(-50%, -50%)", background: color, boxShadow: "0 0 5px rgba(0,0,0,0.9)" }} />
+            </div>
+            {(locked || sf.nearGatherPrompt) && (
+              <div style={{ marginTop: 2, padding: "2px 9px", borderRadius: 999, background: "rgba(8,47,73,0.82)", border: `1px solid ${color}`, color: "#fff", fontSize: 11, fontWeight: 800 }}>
+                {sf.nearGatherPrompt || `🎯 ${sf.lockedName}`}
               </div>
             )}
           </div>
@@ -12939,13 +13159,13 @@ export function World2App() {
                 }}
                 style={{
                   height: 34, padding: "0 11px", borderRadius: 999,
-                  border: graphicsQuality === "ultra" ? "1px solid rgba(251,191,36,0.6)" : "1px solid rgba(255,255,255,0.18)",
-                  background: graphicsQuality === "ultra" ? "rgba(120, 53, 15, 0.82)" : "rgba(10, 16, 26, 0.72)",
+                  border: graphicsQuality === "supreme" ? "1px solid rgba(244,114,182,0.75)" : graphicsQuality === "ultra" ? "1px solid rgba(251,191,36,0.6)" : "1px solid rgba(255,255,255,0.18)",
+                  background: graphicsQuality === "supreme" ? "rgba(131, 24, 67, 0.85)" : graphicsQuality === "ultra" ? "rgba(120, 53, 15, 0.82)" : "rgba(10, 16, 26, 0.72)",
                   color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer",
                   boxShadow: "0 4px 14px rgba(0,0,0,0.22)",
                 }}
               >
-                {graphicsQuality === "performance" ? "⚡ 流畅" : graphicsQuality === "balanced" ? "⚖️ 标准" : graphicsQuality === "high" ? "🎨 高清" : "✨ 极致"} ▾
+                {graphicsQuality === "performance" ? "⚡ 流畅" : graphicsQuality === "balanced" ? "⚖️ 标准" : graphicsQuality === "high" ? "🎨 高清" : graphicsQuality === "supreme" ? "👑 至臻" : "✨ 极致"} ▾
               </button>
               {qualityMenuOpen && (
                 <div
@@ -12963,7 +13183,8 @@ export function World2App() {
                     ["performance", "⚡ 流畅", "0.85× 渲染 · 关闭阴影"],
                     ["balanced", "⚖️ 标准", "动态分辨率 · 阴影开启"],
                     ["high", "🎨 高清", "1.5× Retina · 阴影开启"],
-                    ["ultra", "✨ 极致", "2.0× 原生 · 阴影 + 电影泛光"],
+                    ["ultra", "✨ 极致", "1.5× Retina · 全阴影 · 满血高帧"],
+                    ["supreme", "👑 至臻", "2.0× 原生 Retina · 动态稳帧"],
                   ] as const).map(([id, title, sub]) => {
                     const active = graphicsQuality === id;
                     return (
@@ -12992,6 +13213,32 @@ export function World2App() {
                       </button>
                     );
                   })}
+                  <div style={{ borderTop: "1px solid rgba(148,163,184,0.2)", marginTop: 2, paddingTop: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !ultraBloomOn;
+                        setUltraBloomOn(next);
+                        gameRef.current?.scene2?.setBloomStrength?.(next ? 0.24 : 0);
+                        setHud((h) => ({ ...h, toast: next ? "✨ 已开启电影泛光 Bloom（拍照/夜景大片模式）" : "⚡ 已关闭电影泛光 Bloom · 恢复满血 90–120 FPS！" }));
+                      }}
+                      style={{
+                        width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                        padding: "7px 10px", borderRadius: 8, textAlign: "left", cursor: "pointer",
+                        border: ultraBloomOn ? "1px solid rgba(250,204,21,0.65)" : "1px solid rgba(148,163,184,0.22)",
+                        background: ultraBloomOn ? "rgba(250,204,21,0.16)" : "rgba(255,255,255,0.04)",
+                        color: "#f8fafc",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 800 }}>✨ 电影泛光 Bloom</div>
+                        <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 1 }}>默认关保高帧 · 拍照可开</div>
+                      </div>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: ultraBloomOn ? "#facc15" : "#64748b" }}>
+                        {ultraBloomOn ? "开" : "关"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -13178,6 +13425,7 @@ export function World2App() {
                           <button type="button" onClick={() => { openLegacyPanel("lifepaths"); setDockExpanded(false); }} style={chip(false)}>{activeLifePath.emoji} 身份职业</button>
                           <button type="button" onClick={() => { setCharacterStudioMode("profile"); setCharacterStudioOpen((v) => !v); setConstructionModalOpen(false); setDockExpanded(false); }} style={chip(characterStudioOpen)}>🪪 {playerProfile.name} · 档案/捏脸</button>
                           <button type="button" onClick={() => { setInteriorDirectoryOpen((v) => !v); setDockExpanded(false); }} style={chip(interiorDirectoryOpen)}>🏛️ 39套室内</button>
+                          <button type="button" onClick={() => { setHomeDesignerOpen(true); setDockExpanded(false); }} style={chip(homeDesignerOpen)}>📐 家居设计</button>
                           <button type="button" onClick={() => { const game = gameRef.current; const pos = game?.playerActor?.group.position ?? { x: 0, z: 0 }; setConstructionSites(game?.constructionZones?.getSites({ x: pos.x, z: pos.z }) ?? []); setConstructionModalOpen((v) => !v); setDockExpanded(false); }} style={chip(constructionModalOpen)}>🏗️ 施工旧改</button>
                           <button type="button" onClick={() => {
                             const glCanvas = document.querySelector("canvas");
@@ -13231,12 +13479,13 @@ export function World2App() {
                       </div>
                       <div>
                         <div style={{ fontSize: 11, fontWeight: 800, color: "#786f63", marginBottom: 6 }}>画质、时间与设置</div>
-                        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5, marginBottom: 6 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 4, marginBottom: 6 }}>
                           {([
                             ["performance", "⚡ 流畅"],
                             ["balanced", "⚖️ 标准"],
                             ["high", "🎨 高清"],
                             ["ultra", "✨ 极致"],
+                            ["supreme", "👑 至臻"],
                           ] as const).map(([id, label]) => (
                             <button
                               key={id}

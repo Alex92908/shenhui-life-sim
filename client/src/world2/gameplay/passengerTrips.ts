@@ -83,120 +83,351 @@ export function taxiPath(roads: readonly SliceRoad[], from: TripStop, to: TripSt
 
 function makeAirliner() {
   const plane = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: 0xf5f0e7, metalness: 0.24, roughness: 0.36 });
-  const blue = new THREE.MeshStandardMaterial({ color: 0x237197, metalness: 0.22, roughness: 0.38 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x183c51, roughness: 0.25 });
-  const tube = new THREE.Mesh(new THREE.CapsuleGeometry(1.85, 26, 8, 18), paint);
+  const paint = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.22, roughness: 0.22, clearcoat: 0.88, clearcoatRoughness: 0.12 });
+  const navy = new THREE.MeshPhysicalMaterial({ color: 0x0c4a6e, metalness: 0.32, roughness: 0.26, clearcoat: 0.8 });
+  const crimson = new THREE.MeshPhysicalMaterial({ color: 0xdc2626, metalness: 0.25, roughness: 0.28, clearcoat: 0.75 });
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xdbe4ea, metalness: 0.88, roughness: 0.18 });
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0x0f293d, roughness: 0.12, metalness: 0.35, clearcoat: 1.0 });
+  const cabinGlow = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0xbae6fd, emissiveIntensity: 0.9, roughness: 0.2 });
+  const redLed = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  const greenLed = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+
+  // Streamlined cylindrical fuselage + tapered radome nose + tail cone
+  const tube = new THREE.Mesh(new THREE.CylinderGeometry(1.88, 1.88, 25.5, 24), paint);
   tube.rotation.x = Math.PI / 2;
   plane.add(tube);
-  const wing = (points: [number, number][], material: THREE.Material, y: number) => {
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(1.88, 24, 14, 0, Math.PI * 2, 0, Math.PI / 2), paint);
+  nose.rotation.x = Math.PI / 2;
+  nose.scale.set(1, 2.35, 0.96);
+  nose.position.set(0, -0.04, 12.75);
+  plane.add(nose);
+  const tailCone = new THREE.Mesh(new THREE.ConeGeometry(1.88, 6.2, 24), paint);
+  tailCone.rotation.x = -Math.PI / 2;
+  tailCone.position.set(0, 0.12, -15.8);
+  plane.add(tailCone);
+  // Belly navy fairing + cheatline stripe
+  const bellyStripe = new THREE.Mesh(new THREE.CylinderGeometry(1.90, 1.90, 24.8, 24, 1, true, Math.PI * 0.72, Math.PI * 0.56), navy);
+  bellyStripe.rotation.x = Math.PI / 2;
+  plane.add(bellyStripe);
+
+  const wing = (points: [number, number][], material: THREE.Material, y: number, depth = 0.22) => {
     const shape = new THREE.Shape(points.map(([x, z]) => new THREE.Vector2(x, -z)));
-    const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.17, bevelEnabled: false }), material);
+    const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.04, bevelSegments: 2 }), material);
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.y = y;
     plane.add(mesh);
     return mesh;
   };
-  wing([[-15, -5.7], [-15, -6.9], [-2, -3.3], [2, -3.3], [15, -6.9], [15, -5.7], [2, 4], [-2, 4]], paint, -0.6);
-  wing([[-5.2, -13.8], [-5.2, -14.8], [5.2, -14.8], [5.2, -13.8], [1.5, -10.3], [-1.5, -10.3]], paint, 0.55);
-  const tail = wing([[0, 0], [4.6, 2.7], [4.6, 4.1], [0, 5.3]], blue, 1.05);
+  wing([[-16.2, -5.8], [-16.2, -7.1], [-2.0, -3.1], [2.0, -3.1], [16.2, -7.1], [16.2, -5.8], [2.2, 4.2], [-2.2, 4.2]], paint, -0.58, 0.24);
+  wing([[-5.6, -14.2], [-5.6, -15.2], [5.6, -15.2], [5.6, -14.2], [1.6, -10.5], [-1.6, -10.5]], paint, 0.58, 0.16);
+  // Upturned blended winglets + wingtip nav LEDs
+  for (const side of [-1, 1]) {
+    const wl = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.85, 1.15), crimson);
+    wl.position.set(side * 16.35, 0.22, -6.45);
+    wl.rotation.z = side * -0.26;
+    plane.add(wl);
+    const nav = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), side < 0 ? redLed : greenLed);
+    nav.position.set(side * 16.5, 0.95, -6.5);
+    plane.add(nav);
+  }
+  // Vertical stabilizer tail fin with crimson/navy livery
+  const tail = wing([[0, 0], [5.2, 2.9], [5.2, 4.5], [0, 5.8]], navy, 1.05, 0.22);
   tail.rotation.set(Math.PI / 2, Math.PI / 2, 0);
-  tail.position.z = -10;
-  const windshield = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 10), glass);
-  windshield.scale.set(1.38, 0.46, 0.73);
-  windshield.position.set(0, 0.9, 14);
+  tail.position.z = -10.2;
+  const tailAccent = wing([[0.4, 0.6], [4.8, 3.0], [4.8, 3.8], [0.4, 4.4]], crimson, 1.05, 0.26);
+  tailAccent.rotation.set(Math.PI / 2, Math.PI / 2, 0);
+  tailAccent.position.z = -10.2;
+
+  // Cockpit wrap-around windshield
+  const windshield = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), glass);
+  windshield.scale.set(1.42, 0.48, 0.78);
+  windshield.position.set(0, 0.88, 14.35);
   plane.add(windshield);
-  const engineGeometry = new THREE.CapsuleGeometry(0.86, 1.45, 5, 12);
-  const turbineGeometry = new THREE.CircleGeometry(0.69, 12);
-  const windowGeometry = new THREE.SphereGeometry(1, 8, 6);
-  const windows = new THREE.InstancedMesh(windowGeometry, glass, 40);
+
+  // Twin high-bypass turbofan engines with chrome intake lips & spinning dark fan cones
+  const engineGeo = new THREE.CylinderGeometry(0.92, 0.84, 2.8, 20);
+  const lipGeo = new THREE.TorusGeometry(0.90, 0.09, 10, 22);
+  const fanGeo = new THREE.ConeGeometry(0.76, 0.55, 16);
+  const windowGeo = new THREE.SphereGeometry(1, 10, 8);
+  const windows = new THREE.InstancedMesh(windowGeo, cabinGlow, 44);
   const transform = new THREE.Object3D();
   let index = 0;
   for (const side of [-1, 1]) {
-    const engine = new THREE.Mesh(engineGeometry, paint);
+    const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.85, 2.2), paint);
+    pylon.position.set(side * 5.1, -1.02, 0.4);
+    const engine = new THREE.Mesh(engineGeo, paint);
     engine.rotation.x = Math.PI / 2;
-    engine.position.set(side * 4.6, -1.6, 0);
-    const turbine = new THREE.Mesh(turbineGeometry, glass);
-    turbine.position.set(side * 4.6, -1.6, 1.16);
-    plane.add(engine, turbine);
-    for (let j = 0; j < 20; j++) {
-      transform.position.set(side * 1.77, 0.35, -10 + j * 1.03);
-      transform.scale.set(0.065, 0.19, 0.15);
+    engine.position.set(side * 5.1, -1.62, 0.6);
+    const lip = new THREE.Mesh(lipGeo, chrome);
+    lip.position.set(side * 5.1, -1.62, 2.0);
+    const fan = new THREE.Mesh(fanGeo, glass);
+    fan.rotation.x = Math.PI / 2;
+    fan.position.set(side * 5.1, -1.62, 1.72);
+    plane.add(pylon, engine, lip, fan);
+    for (let j = 0; j < 22; j++) {
+      transform.position.set(side * 1.84, 0.42, -10.6 + j * 1.0);
+      transform.scale.set(0.06, 0.21, 0.15);
       transform.updateMatrix();
       windows.setMatrixAt(index++, transform.matrix);
     }
   }
   plane.add(windows);
-  const rubber = new THREE.MeshStandardMaterial({ color: 0x282c30, roughness: 0.88 });
-  const tire = new THREE.CylinderGeometry(0.41, 0.41, 0.25, 14);
-  const strut = new THREE.CylinderGeometry(0.09, 0.11, 1.2, 8);
-  for (const [x, z] of [[-2.05, -1.15], [2.05, -1.15], [0, 9.7]]) {
-    const leg = new THREE.Mesh(strut, paint);
-    leg.position.set(x!, -1.92, z!);
+
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x1e2226, roughness: 0.88 });
+  const tire = new THREE.CylinderGeometry(0.42, 0.42, 0.26, 16);
+  const strut = new THREE.CylinderGeometry(0.09, 0.11, 1.25, 10);
+  for (const [x, z] of [[-2.1, -1.15], [2.1, -1.15], [0, 10.4]]) {
+    const leg = new THREE.Mesh(strut, chrome);
+    leg.position.set(x!, -1.94, z!);
     plane.add(leg);
     for (const side of [-1, 1]) {
       const wheel = new THREE.Mesh(tire, rubber);
       wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(x! + side * 0.21, -2.52, z!);
+      wheel.position.set(x! + side * 0.22, -2.54, z!);
       plane.add(wheel);
     }
   }
   const rig = new THREE.Group();
-  plane.position.y = 2.93;
+  plane.position.y = 2.95;
   rig.add(plane);
   return rig;
 }
 
-function makeMetroTrain() {
-  const train = new THREE.Group();
-  const shell = new THREE.MeshBasicMaterial({ color: 0xe2e8e7 });
-  const windowGlass = new THREE.MeshBasicMaterial({ color: 0x264653 });
-  const trim = new THREE.MeshBasicMaterial({ color: 0x247c66 });
-  const black = new THREE.MeshBasicMaterial({ color: 0x35434b });
-  const headlamp = new THREE.MeshBasicMaterial({ color: 0xf4f3cf });
-  const profile = new THREE.Shape([
-    [-1.28, 0.52], [-1.48, 0.99], [-1.48, 2.86], [-1.18, 3.24], [1.18, 3.24],
-    [1.48, 2.86], [1.48, 0.99], [1.28, 0.52],
-  ].map(([x, y]) => new THREE.Vector2(x, y)));
-  const carbody = new THREE.Mesh(new THREE.ExtrudeGeometry(profile, { depth: 15.2, bevelEnabled: true, bevelSize: 0.09, bevelThickness: 0.13, bevelSegments: 2 }), shell);
-  carbody.position.z = -7.6;
-  train.add(carbody);
-  const box = new THREE.BoxGeometry(1, 1, 1);
-  const add = (material: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number) => {
-    const mesh = new THREE.Mesh(box, material);
-    mesh.position.set(x, y, z);
-    mesh.scale.set(w, h, d);
-    train.add(mesh);
+function createPlaneCabinScene(trainRoot: THREE.Group, rig?: CharacterRig) {
+  const cabin = new THREE.Group();
+  cabin.name = "客机客舱内景";
+  cabin.visible = false;
+  trainRoot.add(cabin);
+
+  const disposables: Array<{ dispose(): void }> = [];
+  const tGeo = <T extends THREE.BufferGeometry>(g: T): T => { disposables.push(g); return g; };
+  const tMat = <T extends THREE.Material>(m: T): T => { disposables.push(m); return m; };
+
+  const box = tGeo(new THREE.BoxGeometry(1, 1, 1));
+  const shellWall = tMat(new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.36, metalness: 0.08, side: THREE.BackSide }));
+  const panelMat = tMat(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42, metalness: 0.12 }));
+  const carpetMat = tMat(new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.88 }));
+  const seatLeather = tMat(new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.52 }));
+  const headrestMat = tMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }));
+  const darkTrim = tMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.4 }));
+  const moodBlue = tMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.5, roughness: 0.2 }));
+  const windowSky = tMat(new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x7dd3fc, emissiveIntensity: 1.15, roughness: 0.1 }));
+
+  // Curved fuselage interior cylinder
+  const hull = new THREE.Mesh(tGeo(new THREE.CylinderGeometry(1.78, 1.78, 14.4, 24, 1, true)), shellWall);
+  hull.rotation.x = Math.PI / 2;
+  hull.position.set(0, 1.95, 0);
+  cabin.add(hull);
+
+  const add = (mat: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number, rx = 0, rz = 0) => {
+    const m = new THREE.Mesh(box, mat);
+    m.position.set(x, y, z);
+    m.scale.set(w, h, d);
+    m.rotation.set(rx, 0, rz);
+    cabin.add(m);
+    return m;
   };
-  const wheels = new THREE.CylinderGeometry(0.36, 0.36, 0.19, 16);
+  // Floor & illuminated escape-path aisle strips
+  add(carpetMat, 0, 0.82, 0, 2.95, 0.12, 14.4);
   for (const side of [-1, 1]) {
-    add(trim, side * 1.561, 1.32, 0, 0.035, 0.18, 14.9);
-    for (const z of [-5.9, -2, 2, 5.9]) {
-      add(black, side * 1.561, 1.88, z, 0.04, 2.04, 1.56);
-      for (const leaf of [-1, 1]) {
-        add(shell, side * 1.588, 1.88, z + leaf * 0.388, 0.034, 1.97, 0.744);
-        add(windowGlass, side * 1.61, 2.26, z + leaf * 0.388, 0.024, 0.84, 0.56);
+    add(moodBlue, side * 0.34, 0.89, 0, 0.03, 0.015, 13.8);
+    // Curved overhead luggage bins + Boeing Sky Interior blue cove LED
+    add(panelMat, side * 0.98, 2.86, 0, 0.78, 0.46, 13.8, 0, side * 0.24);
+    add(moodBlue, side * 0.62, 3.06, 0, 0.06, 0.04, 13.8);
+    // Illuminated oval cabin windows along both fuselage walls
+    for (let wz = -5.4; wz <= 5.4; wz += 1.08) {
+      const win = new THREE.Mesh(tGeo(new THREE.CylinderGeometry(0.16, 0.16, 0.04, 14)), windowSky);
+      win.rotation.z = Math.PI / 2;
+      win.scale.set(1.25, 1, 0.95);
+      win.position.set(side * 1.66, 1.88, wz);
+      cabin.add(win);
+    }
+    // 2+2 Sculpted Leather Airline Seats with headrests & folding tray tables
+    for (let sz = -5.0; sz <= 4.8; sz += 1.22) {
+      for (const sx of [side * 0.64, side * 1.16]) {
+        add(seatLeather, sx, 1.22, sz, 0.44, 0.13, 0.48);
+        add(seatLeather, sx, 1.64, sz - 0.20, 0.44, 0.76, 0.11, -0.14);
+        add(headrestMat, sx, 1.94, sz - 0.23, 0.36, 0.20, 0.12);
+        add(darkTrim, sx, 1.02, sz, 0.28, 0.28, 0.30);
+      }
+      add(darkTrim, side * 0.90, 1.38, sz - 0.04, 0.06, 0.06, 0.40);
+    }
+  }
+  // Forward galley bulkhead + illuminated "系好安全带 · FASTEN SEAT BELT" LCD sign
+  add(panelMat, 0, 2.0, 7.1, 3.2, 2.4, 0.14);
+  if (typeof document !== "undefined") {
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 128;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#0b192c";
+      ctx.fillRect(0, 0, 512, 128);
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "800 32px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("✈ 湾区航空 · 巡航高度 9,800m", 256, 48);
+      ctx.fillStyle = "#facc15";
+      ctx.font = "700 24px system-ui, sans-serif";
+      ctx.fillText("系好安全带 · FASTEN SEAT BELT", 256, 94);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      disposables.push(tex);
+      const signMat = tMat(new THREE.MeshBasicMaterial({ map: tex }));
+      add(signMat, 0, 2.68, 6.98, 1.65, 0.38, 0.04);
+    }
+  }
+  const lightA = new THREE.PointLight(0xe0f2fe, 2.6, 12, 1.2);
+  lightA.position.set(0, 2.9, -2.5);
+  const lightB = new THREE.PointLight(0xbae6fd, 2.4, 12, 1.2);
+  lightB.position.set(0, 2.9, 2.8);
+  cabin.add(lightA, lightB);
+
+  const attendant = rig?.createActor({ faceSeed: "湾区航空乘务长", shirt: 0x0c4a6e });
+  let clock = 0;
+  if (attendant) {
+    attendant.group.name = "客机乘务长";
+    attendant.setState("walk");
+    cabin.add(attendant.group);
+  }
+  const offset = new THREE.Vector3();
+  return {
+    setVisible(v: boolean) { cabin.visible = v; },
+    update(view: THREE.Vector3, target: THREE.Vector3, dt: number) {
+      cabin.visible = true;
+      clock += dt;
+      if (attendant) {
+        const cyc = clock % 12;
+        attendant.group.position.set(0, 0.88, cyc < 6 ? -1.8 + cyc * 0.9 : 3.6 - (cyc - 6) * 0.9);
+        attendant.setFacing(cyc < 6 ? 0 : Math.PI);
+        attendant.update(dt);
+      }
+      trainRoot.updateMatrixWorld(true);
+      view.copy(trainRoot.localToWorld(offset.set(0.14, 2.15, -5.8)));
+      target.copy(trainRoot.localToWorld(offset.set(-0.08, 1.88, 5.5)));
+    },
+    dispose() {
+      if (attendant) { attendant.group.removeFromParent(); attendant.dispose(); }
+      cabin.removeFromParent();
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+function makeMetroTrain(isHsr = false) {
+  const train = new THREE.Group();
+  const shell = new THREE.MeshPhysicalMaterial({ color: 0xf1f5f9, metalness: 0.25, roughness: 0.20, clearcoat: 0.92, clearcoatRoughness: 0.1 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.45, roughness: 0.42 });
+  const windowGlass = new THREE.MeshPhysicalMaterial({ color: 0x0f2537, roughness: 0.10, metalness: 0.35, clearcoat: 1.0 });
+  const cabinLit = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: isHsr ? 0xfef3c7 : 0xbae6fd, emissiveIntensity: 0.45, roughness: 0.18 });
+  const trim = new THREE.MeshPhysicalMaterial({ color: isHsr ? 0xdc2626 : 0x0f766e, metalness: 0.35, roughness: 0.26, clearcoat: 0.8 });
+  const goldAccent = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.75, roughness: 0.22 });
+  const black = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.58, metalness: 0.45 });
+  const headlamp = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfef08a, emissiveIntensity: 2.2, roughness: 0.1 });
+  const taillamp = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.8, roughness: 0.2 });
+
+  const profile = new THREE.Shape([
+    [-1.28, 0.52], [-1.50, 0.98], [-1.50, 2.86], [-1.16, 3.28], [1.16, 3.28],
+    [1.50, 2.86], [1.50, 0.98], [1.28, 0.52],
+  ].map(([x, y]) => new THREE.Vector2(x, y)));
+  const carGeo = new THREE.ExtrudeGeometry(profile, { depth: 15.0, bevelEnabled: true, bevelSize: 0.09, bevelThickness: 0.12, bevelSegments: 2 });
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.20, 16);
+
+  const buildCar = (zOffset: number, endMode: "front" | "mid" | "rear") => {
+    const car = new THREE.Group();
+    car.position.z = zOffset;
+    const carbody = new THREE.Mesh(carGeo, shell);
+    carbody.position.z = -7.5;
+    car.add(carbody);
+
+    const add = (material: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number) => {
+      const mesh = new THREE.Mesh(box, material);
+      mesh.position.set(x, y, z);
+      mesh.scale.set(w, h, d);
+      car.add(mesh);
+      return mesh;
+    };
+    // Roof HVAC pods + pantograph on center car
+    add(roofMat, 0, 3.42, -3.2, 1.65, 0.22, 3.4);
+    add(roofMat, 0, 3.42, 3.2, 1.65, 0.22, 3.4);
+    if (endMode === "mid") {
+      add(black, 0, 3.68, 0, 1.15, 0.08, 1.4);
+      add(goldAccent, 0, 3.92, 0, 1.35, 0.06, 0.14);
+    }
+    for (const side of [-1, 1]) {
+      // Livery waist stripe + gold pinstripe for Fuxing HSR
+      add(trim, side * 1.57, 1.34, 0, 0.036, 0.22, 14.8);
+      if (isHsr) add(goldAccent, side * 1.575, 1.50, 0, 0.032, 0.06, 14.8);
+      // Recessed sliding doors + illuminated panoramic windows
+      for (const z of [-5.8, -1.95, 1.95, 5.8]) {
+        add(black, side * 1.565, 1.90, z, 0.035, 2.02, 1.48);
+        for (const leaf of [-1, 1]) {
+          add(shell, side * 1.588, 1.90, z + leaf * 0.365, 0.03, 1.94, 0.70);
+          add(cabinLit, side * 1.608, 2.26, z + leaf * 0.365, 0.022, 0.82, 0.52);
+        }
+      }
+      for (const z of [-3.9, 0, 3.9]) {
+        add(windowGlass, side * 1.572, 2.26, z, 0.034, 0.96, 2.08);
+        add(cabinLit, side * 1.586, 2.26, z, 0.022, 0.84, 1.92);
+      }
+      // Bogie frame & steel wheels
+      for (const bz of [-5.2, 5.2]) {
+        add(black, side * 0.92, 0.44, bz, 0.24, 0.32, 2.1);
+      }
+      for (const z of [-5.8, -4.5, 4.5, 5.8]) {
+        const wheel = new THREE.Mesh(wheelGeo, black);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(side * 0.85, 0.38, z);
+        car.add(wheel);
       }
     }
-    for (const z of [-4, 0, 4]) add(windowGlass, side * 1.57, 2.25, z, 0.038, 0.91, 1.96);
-    for (const z of [-5.8, -4.45, 4.45, 5.8]) {
-      const wheel = new THREE.Mesh(wheels, black);
-      wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(side * 0.83, 0.36, z);
-      train.add(wheel);
+    // Aerodynamic streamlined bullet nose (HSR) or modern sloped cab front (Metro)
+    if (endMode === "front" || endMode === "rear") {
+      const dir = endMode === "front" ? 1 : -1;
+      if (isHsr) {
+        const nose = new THREE.Mesh(new THREE.SphereGeometry(1.48, 20, 14, 0, Math.PI * 2, 0, Math.PI / 2), shell);
+        nose.rotation.x = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        nose.scale.set(1.0, 2.65, 0.88);
+        nose.position.set(0, 1.62, dir * 7.52);
+        car.add(nose);
+        const noseMask = new THREE.Mesh(new THREE.SphereGeometry(1.42, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.42), windowGlass);
+        noseMask.rotation.x = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        noseMask.scale.set(0.92, 1.55, 0.62);
+        noseMask.position.set(0, 2.28, dir * 8.2);
+        car.add(noseMask);
+        for (const x of [-0.88, 0.88]) {
+          add(dir > 0 ? headlamp : taillamp, x, 1.36, dir * 9.55, 0.38, 0.16, 0.14);
+        }
+      } else {
+        add(windowGlass, 0, 2.38, dir * 7.66, 2.52, 0.96, 0.08);
+        add(trim, 0, 1.34, dir * 7.66, 2.65, 0.24, 0.08);
+        for (const x of [-0.94, 0.94]) {
+          add(dir > 0 ? headlamp : taillamp, x, 1.48, dir * 7.70, 0.42, 0.18, 0.08);
+        }
+      }
     }
-    add(windowGlass, 0, 2.39, side * 7.756, 2.58, 0.94, 0.057);
-    for (const x of [-0.92, 0.92]) add(headlamp, x, 1.48, side * 7.78, 0.4, 0.19, 0.065);
+    train.add(car);
+  };
+
+  // 3-Car articulated consist with dark rubber gangway bellows between cars
+  buildCar(15.7, "front");
+  buildCar(0, "mid");
+  buildCar(-15.7, "rear");
+  for (const gz of [-7.85, 7.85]) {
+    const gangway = new THREE.Mesh(box, black);
+    gangway.position.set(0, 1.92, gz);
+    gangway.scale.set(2.35, 2.45, 0.72);
+    train.add(gangway);
   }
   return train;
 }
 
-export async function preparePassengerModel(kind: TripKind) {
+export async function preparePassengerModel(kind: TripKind, isHsr = false) {
   if (kind === "taxi") return createRemoteRideVisual("出租车");
   if (kind === "bus") return createCityBus().root;
   if (kind === "ferry") return makeCoastalFerry();
   if (kind === "plane") return makeAirliner();
-  if (kind === "metro") return makeMetroTrain();
+  if (kind === "metro") return makeMetroTrain(isHsr);
   const { scene: model } = await createGLTFLoader().loadAsync("./models/world/vehicles/utility_helicopter.glb");
   const extent = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
   if (extent.x > extent.z * 1.12) model.rotation.y = -Math.PI / 2;
@@ -239,20 +470,30 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
   const target = new THREE.Vector3();
   const tunnel = new THREE.Group();
   const metroRide = kind === "metro";
-  const metro = metroRide ? createMetroRideScenes(scene, root, stationNames ?? ["出发", "到达"], peopleRig) : null;
-  const tube = metroRide ? new THREE.CylinderGeometry(5.6, 5.6, 112, 16, 1, true, Math.PI / 2, Math.PI * 2) : null;
-  const tunnelMaterial = new THREE.MeshBasicMaterial({ color: 0x30434a, side: THREE.BackSide });
-  const lightMaterial = new THREE.MeshBasicMaterial({ color: 0xb5d8eb });
-  const lampShape = new THREE.BoxGeometry(0.32, 0.06, 2.9);
+  const isHsr = metroRide && (
+    total > 4200 ||
+    Boolean(stationNames?.some((n) => /北站|南站|东站|西站|高铁|城际|西九龙|机场|广州|珠海|佛山|东莞|惠州|中山|江门|肇庆/.test(n)))
+  );
+  const metro = metroRide ? createMetroRideScenes(scene, root, stationNames ?? ["出发", "到达"], peopleRig, isHsr) : null;
+  const planeCabin = kind === "plane" ? createPlaneCabinScene(root, peopleRig) : null;
+  const tube = metroRide ? new THREE.CylinderGeometry(5.6, 5.6, 120, 20, 1, true, Math.PI / 2, Math.PI * 2) : null;
+  const tunnelMaterial = new THREE.MeshStandardMaterial({ color: 0x26353d, roughness: 0.85, side: THREE.BackSide });
+  const ribMaterial = new THREE.MeshStandardMaterial({ color: 0x3a4d57, roughness: 0.72 });
+  const lightMaterial = new THREE.MeshBasicMaterial({ color: isHsr ? 0xfef08a : 0x7dd3fc });
+  const lampShape = new THREE.BoxGeometry(0.28, 0.05, 3.2);
+  const ribShape = new THREE.TorusGeometry(5.52, 0.14, 6, 20);
   if (tube) {
     const lining = new THREE.Mesh(tube, tunnelMaterial);
     lining.rotation.x = -Math.PI / 2;
-    lining.rotation.y = Math.PI / 16;
+    lining.rotation.y = Math.PI / 20;
     tunnel.add(lining);
     for (let i = -7; i <= 7; i++) {
       const lamp = new THREE.Mesh(lampShape, lightMaterial);
-      lamp.position.set(0, 5.1, i * 7);
+      lamp.position.set(0, 5.05, i * 7.5);
       tunnel.add(lamp);
+      const rib = new THREE.Mesh(ribShape, ribMaterial);
+      rib.position.set(0, 0, i * 7.5);
+      tunnel.add(rib);
     }
     scene.add(tunnel);
   }
@@ -288,7 +529,11 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
       if (inTunnel) {
         tunnel.position.set(pos.x, pos.y + 0.9, pos.z);
         tunnel.rotation.y = root.rotation.y;
-        for (let i = 1; i < tunnel.children.length; i++) tunnel.children[i]!.position.z = (i - 8) * 7 - (elapsed * 19) % 7;
+        const speedScroll = (elapsed * (isHsr ? 32 : 19)) % 7.5;
+        for (let i = 1; i < tunnel.children.length; i++) {
+          const idx = Math.floor((i - 1) / 2);
+          tunnel.children[i]!.position.z = (idx - 7) * 7.5 - speedScroll;
+        }
       }
       const distance = seaTrip ? 30 : metroRide ? 18 : kind === "plane" ? 47 : aircraft ? 23 : 8.4;
       const side = seaTrip ? 14 : metroRide ? (inTunnel ? 2.6 : 9.5) : kind === "plane" ? 17 : aircraft ? 9 : 2.7;
@@ -305,11 +550,21 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
           tunnel.visible = false;
           metro.stage(pos, h, arriving ? 1 : 0, inTunnel,
             departing ? elapsed / departureTime : 1 - (elapsed - departureTime - travelDuration) / platformTime, view, target);
-        } else if (inTunnel) {
+        } else if (inTunnel || (isHsr && travel > 0.28 && travel < 0.72)) {
           model.visible = false;
           metro.inside(view, target, dt);
         } else {
           metro.outside(pos, h);
+        }
+      } else if (planeCabin) {
+        // Showcase the sleek airliner during takeoff & approach, and switch smoothly to the
+        // Sky Interior Airplane Cabin during mid-flight cruise!
+        const inCruiseCabin = progress > 0.30 && progress < 0.72;
+        model.visible = !inCruiseCabin;
+        if (inCruiseCabin) {
+          planeCabin.update(view, target, dt);
+        } else {
+          planeCabin.setVisible(false);
         }
       }
       audio.update(metroRide ? "rail" : seaTrip ? "boat" : kind === "taxi" || kind === "bus" ? "car" : kind,
@@ -319,9 +574,10 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
     dispose() {
       audio.dispose();
       metro?.dispose();
+      planeCabin?.dispose();
       root.removeFromParent();
       tunnel.removeFromParent();
-      tube?.dispose(); tunnelMaterial.dispose(); lightMaterial.dispose(); lampShape.dispose();
+      tube?.dispose(); tunnelMaterial.dispose(); ribMaterial.dispose(); lightMaterial.dispose(); lampShape.dispose(); ribShape.dispose();
       if (kind !== "taxi") {
         model.traverse((object) => {
           const mesh = object as THREE.Mesh;

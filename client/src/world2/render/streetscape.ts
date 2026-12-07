@@ -659,7 +659,7 @@ export function createStreetscape(
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.copy(position);
     mesh.rotation.y = rotationY;
-    mesh.castShadow = true;
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
     root.add(mesh);
     return mesh;

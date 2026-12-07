@@ -318,7 +318,7 @@ export function createStreamedGroundCover(
       const distance = (cell: SceneryCell) => (cell.x - (x + 0.5) * 48) ** 2 + (cell.z - (z + 0.5) * 48) ** 2;
       sceneryQueue = [];
       for (const cell of localScenery.values()) {
-        if (distance(cell) > 290 ** 2) {
+        if (distance(cell) > 195 ** 2) {
           if (!cell.mesh) continue;
           cell.mesh.removeFromParent();
           geometries.delete(cell.mesh.geometry);

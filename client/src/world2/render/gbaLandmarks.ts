@@ -1851,7 +1851,7 @@ export function createGbaLandmarks(
   // dense Futian / Nanshan CBD draw calls < 500 and frame rate locked above 60-90+ FPS!
   const VISIBLE_RADIUS_SUPERTALL = 1_550;
   const VISIBLE_RADIUS_REGULAR = 820;
-  const MAX_VISIBLE_LANDMARKS = 4;
+  const MAX_VISIBLE_LANDMARKS = 2;
   const MAX_VISIBLE_WOW_REPLICAS = 14;
   const nightUniform: NightWindowUniform = { value: 0 };
   let currentNight = 0;

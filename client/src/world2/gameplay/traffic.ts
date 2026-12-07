@@ -1058,7 +1058,8 @@ export function createTraffic(
           actor.castsShadow = castsShadow;
           actor.group.traverse((object) => {
             const mesh = object as THREE.Mesh;
-            if (mesh.isMesh && !(mesh as THREE.SkinnedMesh).isSkinnedMesh) mesh.castShadow = castsShadow;
+            // Ambient street traffic skips shadow-map casting (45+ meshes per GLB!) so dense HK/Macau avenues stay 60+ FPS
+            if (mesh.isMesh) mesh.castShadow = false;
           });
         }
         if (actor.collisionBody) {

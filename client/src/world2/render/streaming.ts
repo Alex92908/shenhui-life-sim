@@ -753,7 +753,8 @@ export function createChunkStreamer(
       if (mode === "street" && (Math.floor(focus.x / CHUNK) !== streetCellX || Math.floor(focus.z / CHUNK) !== streetCellZ)) {
         syncStreet(focus.x, focus.z);
       }
-      return processQueue(Math.min(frameBudgetMs, workBudgetMs));
+      const cap = mode === "street" ? Math.min(4.5, frameBudgetMs) : frameBudgetMs;
+      return processQueue(Math.min(cap, workBudgetMs));
     },
     buildNow,
     visitVisibleChunks(visit): void {

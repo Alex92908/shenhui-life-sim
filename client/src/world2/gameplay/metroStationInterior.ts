@@ -25,15 +25,81 @@ export function buildMetroStationInterior(
   const direction = grade === "underground" ? -1 : grade === "elevated" ? 1 : 0;
   const hallY = direction * 3.35;
   const platformY = streetPlatform ? 0 : direction ? direction * 6.35 : 1.08;
-  const painted = new THREE.MeshStandardMaterial({ color: 0xdfe5e4, roughness: 0.88, side: THREE.DoubleSide });
-  const trim = new THREE.MeshStandardMaterial({ color: 0x37616b, roughness: 0.62 });
-  const stone = new THREE.MeshStandardMaterial({ color: 0xb2b8b6, roughness: 0.88 });
-  const titanium = new THREE.MeshStandardMaterial({ color: 0x899ca0, roughness: 0.43, metalness: 0.28 });
-  const tread = new THREE.MeshStandardMaterial({ color: 0x3b5156, roughness: 0.91 });
-  const safety = new THREE.MeshStandardMaterial({ color: 0xdca52e, roughness: 0.9 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x9ebec5, transparent: true, opacity: 0.52, roughness: 0.42, depthWrite: false });
-  const lamp = new THREE.MeshBasicMaterial({ color: grade === "elevated" ? 0xebf8ff : 0xe4feff });
-  const marker = new THREE.MeshBasicMaterial({ color: 0xc94f43 });
+  const makeStationTex = (w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void, rep?: [number, number]) => {
+    if (typeof document === "undefined") return null;
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    draw(ctx);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    if (rep) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); }
+    return t;
+  };
+  const terrazzoMap = makeStationTex(256, 256, (ctx) => {
+    ctx.fillStyle = "#cfd8dc";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "rgba(15,23,42,0.09)";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 256; i += 64) {
+      ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 256); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(256, i); ctx.stroke();
+    }
+    for (let i = 0; i < 360; i++) {
+      const rx = ((Math.sin(i * 19.3) * 43758.5) % 1 + 1) % 1 * 256;
+      const ry = ((Math.sin(i * 71.7) * 43758.5) % 1 + 1) % 1 * 256;
+      ctx.fillStyle = i % 2 ? "rgba(255,255,255,0.45)" : "rgba(30,41,59,0.14)";
+      ctx.fillRect(rx, ry, 2.4, 2.4);
+    }
+  }, [6, 6]);
+  const tvmScreenMap = makeStationTex(256, 192, (ctx) => {
+    ctx.fillStyle = "#0b2538";
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = "#0ea5a4";
+    ctx.fillRect(0, 0, 256, 36);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "700 20px system-ui";
+    ctx.fillText("自助购票 · TICKETS", 18, 25);
+    for (let r = 0; r < 2; r++) {
+      for (let col = 0; col < 3; col++) {
+        ctx.fillStyle = r === 0 ? "#0284c7" : "#0f766e";
+        ctx.fillRect(16 + col * 76, 52 + r * 58, 66, 44);
+        ctx.fillStyle = "#e0f2fe";
+        ctx.font = "700 18px system-ui";
+        ctx.fillText(`¥${2 + r * 3 + col * 2}`, 32 + col * 76, 80 + r * 58);
+      }
+    }
+  });
+  const psdRouteMap = makeStationTex(1024, 96, (ctx) => {
+    ctx.fillStyle = "#08202c";
+    ctx.fillRect(0, 0, 1024, 96);
+    ctx.fillStyle = service === "rail" ? "#2563eb" : "#10b981";
+    ctx.fillRect(0, 0, 1024, 12);
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(80, 46); ctx.lineTo(944, 46); ctx.stroke();
+    for (let i = 0; i < 7; i++) {
+      const sx = 80 + i * 144;
+      ctx.fillStyle = i === 3 ? "#facc15" : "#e0f2fe";
+      ctx.beginPath(); ctx.arc(sx, 46, i === 3 ? 11 : 7, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 24px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText(`${metroStationLabel(station)}  ·  下一班列车 约 2 分钟到达  ·  NEXT TRAIN 2 MIN`, 512, 82);
+  });
+
+  const painted = new THREE.MeshStandardMaterial({ color: 0xe6eef0, roughness: 0.44, metalness: 0.14, side: THREE.DoubleSide });
+  const trim = new THREE.MeshStandardMaterial({ color: service === "rail" ? 0x1e3a8a : 0x0f766e, roughness: 0.36, metalness: 0.35 });
+  const stone = new THREE.MeshStandardMaterial({ color: 0xd8e1e4, map: terrazzoMap, roughness: 0.28, metalness: 0.08 });
+  const titanium = new THREE.MeshStandardMaterial({ color: 0xb8c7ce, roughness: 0.24, metalness: 0.78 });
+  const tread = new THREE.MeshStandardMaterial({ color: 0x26353d, roughness: 0.68, metalness: 0.35 });
+  const safety = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.48 });
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0xbbe6f7, transparent: true, opacity: 0.42, roughness: 0.10, metalness: 0.15, clearcoat: 0.9, depthWrite: false });
+  const lamp = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: grade === "elevated" ? 0xe0f2fe : 0xcffafe, emissiveIntensity: 1.5, roughness: 0.15 });
+  const accentGlow = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.3, roughness: 0.2 });
+  const marker = new THREE.MeshPhysicalMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.65, transparent: true, opacity: 0.78, roughness: 0.12, clearcoat: 0.8 });
   const cube = new THREE.BoxGeometry(1, 1, 1);
   const items = new Map<THREE.Material, THREE.Matrix4[]>();
   const setup = new THREE.Object3D();
@@ -68,7 +134,13 @@ export function buildMetroStationInterior(
       }
     }
     panel(0, y + 3.31, mid, w + 0.3, 0.14, d, painted, true);
-    panel(0, y + 3.22, mid, w * 0.18, 0.05, Math.max(0.5, d - 0.5), lamp);
+    // Dual recessed architectural LED light coves + suspended linear acoustic ceiling baffles
+    for (const lx of [-w * 0.26, w * 0.26]) {
+      panel(lx, y + 3.22, mid, 0.22, 0.05, Math.max(0.5, d - 0.6), lamp);
+    }
+    for (let bz = back + 0.9; bz < front - 0.5; bz += 1.6) {
+      panel(0, y + 3.16, bz, w * 0.92, 0.12, 0.08, titanium);
+    }
   }
 
   function flight(front: number, back: number, top: number, bottom: number, width: number) {
@@ -125,21 +197,27 @@ export function buildMetroStationInterior(
   }
 
   function sign(text: string, x: number, y: number, z: number, width: number, reverse = false) {
+    if (typeof document === "undefined") return;
     const canvas = document.createElement("canvas");
-    canvas.width = 768;
-    canvas.height = 112;
+    canvas.width = 1024;
+    canvas.height = 144;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.fillStyle = "#105a51";
-    ctx.fillRect(0, 0, 768, 112);
-    ctx.fillStyle = "#e9fbf8";
+    const grad = ctx.createLinearGradient(0, 0, 1024, 0);
+    grad.addColorStop(0, service === "rail" ? "#0f172a" : "#0b3b3c");
+    grad.addColorStop(1, service === "rail" ? "#1e3a8a" : "#0f766e");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1024, 144);
+    ctx.fillStyle = service === "rail" ? "#f59e0b" : "#2dd4bf";
+    ctx.fillRect(0, 132, 1024, 12);
+    ctx.fillStyle = "#f0fdfa";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = "700 54px system-ui";
-    ctx.fillText(text, 384, 55, 726);
+    ctx.font = "800 58px system-ui, sans-serif";
+    ctx.fillText(text, 512, 68, 960);
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 112 / 768), new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 144 / 1024), new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
     mesh.name = text;
     mesh.position.set(x, y, z);
     if (reverse) mesh.rotation.y = Math.PI;
@@ -164,6 +242,15 @@ export function buildMetroStationInterior(
   sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "高架站台" : grade === "surface" ? "地面站台" : "地下站台"}`, 0, platformY + 2.63, -19.045, 5.8);
   panel(0, platformY + 0.014, -18.85, 13.8, 0.028, 0.34, safety);
   panel(0, platformY + 2.77, -19.16, 14.1, 0.95, 0.16, painted, true);
+  // Full-width illuminated PSD dynamic route strip & next-train arrival bar above screen doors
+  if (psdRouteMap) {
+    const psdBar = new THREE.Mesh(
+      new THREE.PlaneGeometry(13.2, 0.44),
+      new THREE.MeshBasicMaterial({ map: psdRouteMap }),
+    );
+    psdBar.position.set(0, platformY + 2.48, -19.04);
+    group.add(psdBar);
+  }
   for (const side of [-1, 1]) {
     for (let n = 0; n < 5; n++) {
       const x = side * (0.89 + 1.22 * (n + 0.5));
@@ -199,16 +286,26 @@ export function buildMetroStationInterior(
     panel(cabinX, 2.56, 0, 1.46, 0.06, 0.9, lamp);
     sign("站内无障碍电梯", cabinX, 2.22, -1.08, 1.67);
     for (const x of [-5.3, -4.16, -3.02]) {
-      panel(x, hallY + 0.87, 1.3, 0.76, 1.74, 0.54, trim, true);
-      panel(x, hallY + 1.29, 1.60, 0.57, 0.37, 0.05, lamp);
+      panel(x, hallY + 0.87, 1.3, 0.78, 1.78, 0.56, titanium, true);
+      panel(x, hallY + 1.66, 1.3, 0.80, 0.14, 0.58, trim);
+      if (tvmScreenMap) {
+        const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.42), new THREE.MeshBasicMaterial({ map: tvmScreenMap }));
+        scr.position.set(x, hallY + 1.28, 1.59);
+        group.add(scr);
+      } else {
+        panel(x, hallY + 1.29, 1.60, 0.57, 0.37, 0.05, lamp);
+      }
     }
   }
   for (const x of [-4.8, 4.8]) {
-    panel(x, platformY + 0.46, -15.2, 2.8, 0.16, 0.58, trim, true);
-    panel(x, platformY + 0.77, -14.94, 2.8, 0.52, 0.095, trim, true);
+    panel(x, platformY + 0.46, -15.2, 2.8, 0.12, 0.58, titanium, true);
+    panel(x, platformY + 0.77, -14.94, 2.8, 0.48, 0.08, trim, true);
+    panel(x - 1.25, platformY + 0.24, -15.2, 0.12, 0.44, 0.46, titanium);
+    panel(x + 1.25, platformY + 0.24, -15.2, 0.12, 0.44, 0.46, titanium);
   }
   for (const x of streetPlatform ? [] : [-2.65, -0.88, 0.88, 2.65]) {
-    panel(x, hallY + 0.52, GATE, 0.43, 1.04, 0.78, titanium, true);
+    panel(x, hallY + 0.52, GATE, 0.38, 1.04, 0.92, titanium, true);
+    panel(x, hallY + 1.05, GATE + 0.30, 0.24, 0.03, 0.24, accentGlow);
   }
 
   const barrier = new THREE.Group();
@@ -232,8 +329,13 @@ export function buildMetroStationInterior(
     batch.instanceMatrix.needsUpdate = true;
     group.add(batch);
   }
-  const light = new THREE.HemisphereLight(0xe7fafe, 0xbecfce, grade === "elevated" ? 1.55 : 1.25);
+  const light = new THREE.HemisphereLight(0xe7fafe, 0x94a3b8, grade === "elevated" ? 1.55 : 1.25);
   group.add(light);
+  const hallLight = new THREE.PointLight(0xe0f2fe, 2.2, 24, 1.3);
+  hallLight.position.set(0, hallY + 2.8, 0.5);
+  const platLight = new THREE.PointLight(0xe0f7ff, 2.4, 24, 1.3);
+  platLight.position.set(0, platformY + 2.8, -15.5);
+  group.add(hallLight, platLight);
   const staff = rig ? ([
     ["security", 3.45, hallY, -1.25], ["cashier", -4.18, hallY, 0.56], ["cleaner", 4.66, platformY, -16.92],
   ] as const).filter(([id]) => !streetPlatform || id === "cleaner").map(([id, x, y, z]) => {

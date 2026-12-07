@@ -64,7 +64,561 @@ export const CAFE_TABLES = [
   { x: -3.6, z: -0.8 },
 ] as const;
 
+function makeCivicCanvasTex(
+  w: number,
+  h: number,
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
+): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  if (!ctx) return null;
+  draw(ctx, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+type HighResCivicLayout =
+  | "clinic"
+  | "szNorthHsr"
+  | "baoanAirportT3"
+  | "metroHubHall"
+  | "mall"
+  | "market"
+  | "cafe"
+  | "restaurant"
+  | "techOffice"
+  | "officeLobby";
+
+function buildHighResCivicInterior(
+  layout: HighResCivicLayout,
+  width: number,
+  depth: number,
+): { mesh: THREE.Group; obstacles: InteriorFixture[] } {
+  const group = new THREE.Group();
+  const obstacles: InteriorFixture[] = [];
+  const occupy = (x: number, z: number, w: number, d: number, h: number) => obstacles.push({ x, z, w, d, h });
+  const rear = -depth / 2;
+  const halfW = width * 0.5;
+
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 16);
+  const corianMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, roughness: 0.22, metalness: 0.05, clearcoat: 0.65 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.24, metalness: 0.84 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.40, metalness: 0.55 });
+  const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.36, roughness: 0.08, metalness: 0.15, clearcoat: 0.95, depthWrite: false });
+  const cyanLed = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.4, roughness: 0.2 });
+  const greenLed = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.4, roughness: 0.2 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.26, metalness: 0.78 });
+  const redCrossMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 0.85, roughness: 0.25 });
+  const tealMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.42, metalness: 0.18 });
+  const blueSeatMat = new THREE.MeshStandardMaterial({ color: 0x1e40af, roughness: 0.52, metalness: 0.12 });
+  const curtainMat = new THREE.MeshStandardMaterial({ color: 0x99f6e4, roughness: 0.78, side: THREE.DoubleSide });
+
+  const addBox = (mat: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number, rx = 0, ry = 0) => {
+    const m = new THREE.Mesh(boxGeo, mat);
+    m.position.set(x, y, z);
+    m.scale.set(w, h, d);
+    m.rotation.set(rx, ry, 0);
+    m.receiveShadow = true;
+    group.add(m);
+    return m;
+  };
+  const addCyl = (mat: THREE.Material, x: number, y: number, z: number, rTop: number, rBot: number, h: number) => {
+    const g = rTop === rBot ? cylGeo : new THREE.CylinderGeometry(rTop, rBot, h, 18);
+    const m = new THREE.Mesh(g, mat);
+    m.position.set(x, y, z);
+    if (rTop === rBot) m.scale.set(rTop, h, rTop);
+    m.receiveShadow = true;
+    group.add(m);
+    return m;
+  };
+  const addScreen = (tex: THREE.CanvasTexture | null, x: number, y: number, z: number, w: number, h: number, ry = 0) => {
+    const mat = new THREE.MeshBasicMaterial({ map: tex ?? undefined, color: tex ? 0xffffff : 0x0f172a });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    m.position.set(x, y, z);
+    m.rotation.y = ry;
+    group.add(m);
+    return m;
+  };
+
+  if (layout === "clinic") {
+    group.name = "深圳市人民医院 · 多科室智慧门诊与急诊大厅";
+    // 1. Central Triage & Registration Nurse Station (分诊导诊大厅)
+    addBox(tealMat, 0, 0.52, rear + 1.4, 4.8, 1.04, 0.84);
+    addBox(corianMat, 0, 1.08, rear + 1.4, 4.96, 0.08, 0.94);
+    addBox(glassMat, 0, 1.52, rear + 1.84, 4.6, 0.78, 0.04);
+    addBox(cyanLed, 0, 0.14, rear + 1.84, 4.7, 0.05, 0.03);
+    for (const mx of [-1.2, 1.2]) {
+      addBox(darkMetal, mx, 1.36, rear + 1.35, 0.52, 0.34, 0.05);
+      addBox(steelMat, mx, 1.16, rear + 1.35, 0.10, 0.16, 0.08);
+    }
+    occupy(0, rear + 1.4, 4.96, 0.94, 1.2);
+
+    // Glowing 3D Red Cross Emblem + Multi-Department LED Calling Queue Board
+    addBox(darkMetal, 0, 2.55, rear + 0.16, 5.4, 1.08, 0.10);
+    const queueTex = makeCivicCanvasTex(1024, 224, (ctx, w, h) => {
+      ctx.fillStyle = "#081c30";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#0f766e";
+      ctx.fillRect(0, 0, w, 48);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 30px system-ui";
+      ctx.fillText("✚  城市人民医院 · 智慧分诊叫号   PEOPLE'S HOSPITAL", 26, 34);
+      ctx.fillStyle = "#38bdf8"; ctx.font = "700 24px system-ui";
+      ctx.fillText("【内科诊室】108号 → 1号诊室", 28, 92);
+      ctx.fillStyle = "#4ade80";
+      ctx.fillText("【影像CT室】302号 → CT 扫描区", 520, 92);
+      ctx.fillStyle = "#facc15";
+      ctx.fillText("【急诊抢救】205号 → 抢救床 2", 28, 146);
+      ctx.fillStyle = "#f472b6";
+      ctx.fillText("【中心药房】089号 → 1号取药窗", 520, 146);
+      ctx.fillStyle = "#94a3b8"; ctx.font = "600 20px system-ui";
+      ctx.fillText("请持医保电子凭证按科室指引候诊 · 急危重症优先绿色通道", 28, 198);
+    });
+    addScreen(queueTex, 0.34, 2.55, rear + 0.22, 4.35, 0.92);
+    addBox(redCrossMat, -2.22, 2.55, rear + 0.24, 0.48, 0.15, 0.06);
+    addBox(redCrossMat, -2.22, 2.55, rear + 0.24, 0.15, 0.48, 0.06);
+
+    // Helper for crisp Department Header Signs (不同科室发光牌)
+    const addDeptSign = (title: string, sub: string, bg: string, x: number, y: number, z: number, ry = 0) => {
+      const tex = makeCivicCanvasTex(512, 112, (ctx, w, h) => {
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#ffffff"; ctx.fillRect(0, h - 8, w, 8);
+        ctx.font = "800 38px system-ui"; ctx.textAlign = "center";
+        ctx.fillText(title, w / 2, 48);
+        ctx.fillStyle = "#e0f2fe"; ctx.font = "600 22px system-ui";
+        ctx.fillText(sub, w / 2, 86);
+      });
+      addScreen(tex, x, y, z, 2.55, 0.54, ry);
+    };
+
+    // 2. Department A (West Rear): 内科诊室 (Internal Medicine) + X-Ray Lightbox
+    addDeptSign("🩺 内科诊室", "INTERNAL MEDICINE", "#0369a1", -halfW + 3.2, 2.95, rear + 0.26);
+    addBox(glassMat, -4.1, 1.48, rear + 2.25, 0.06, 2.55, 3.6);
+    occupy(-4.1, rear + 2.25, 0.12, 3.65, 2.7);
+    const xrayTex = makeCivicCanvasTex(384, 256, (ctx, w, h) => {
+      ctx.fillStyle = "#091826"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#7dd3fc"; ctx.lineWidth = 4;
+      ctx.strokeRect(12, 12, w - 24, h - 24);
+      // Stylized chest X-ray ribs silhouette
+      ctx.strokeStyle = "rgba(186,230,253,0.75)"; ctx.lineWidth = 5;
+      for (let r = 0; r < 5; r++) {
+        ctx.beginPath(); ctx.ellipse(w / 2, 82 + r * 26, 78 - r * 6, 12, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.fillStyle = "#38bdf8"; ctx.font = "700 22px monospace";
+      ctx.fillText("DR CHEST · NORMAL", 26, 40);
+    });
+    addScreen(xrayTex, -halfW + 0.16, 1.75, rear + 2.2, 1.35, 0.92, Math.PI / 2);
+
+    // 3. Department B (East Rear): 外科 / 急诊抢救室 (Emergency & Surgery + ECG Monitor + Surgical Light)
+    addDeptSign("🚑 外科 · 急诊抢救", "EMERGENCY & SURGERY", "#b91c1c", halfW - 3.2, 2.95, rear + 0.26);
+    addBox(curtainMat, 4.1, 1.48, rear + 2.25, 0.05, 2.55, 3.6);
+    addCyl(steelMat, 4.1, 2.78, rear + 2.25, 0.02, 0.02, 3.6);
+    occupy(4.1, rear + 2.25, 0.12, 3.65, 2.7);
+    const ecgTex = makeCivicCanvasTex(256, 160, (ctx, w, h) => {
+      ctx.fillStyle = "#05141c"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(10, 88); ctx.lineTo(70, 88); ctx.lineTo(86, 32); ctx.lineTo(102, 128);
+      ctx.lineTo(118, 88); ctx.lineTo(175, 88); ctx.lineTo(192, 40); ctx.lineTo(206, 118); ctx.lineTo(246, 88);
+      ctx.stroke();
+      ctx.fillStyle = "#4ade80"; ctx.font = "700 24px monospace";
+      ctx.fillText("HR 72   SpO2 99%", 16, 28);
+    });
+    const bx = 5.6;
+    addBox(steelMat, bx, 0.36, rear + 2.6, 0.84, 0.52, 1.92);
+    addBox(corianMat, bx, 0.68, rear + 2.6, 0.94, 0.18, 2.04);
+    addBox(corianMat, bx, 0.82, rear + 1.82, 0.64, 0.12, 0.34);
+    addBox(steelMat, bx - 0.48, 0.82, rear + 2.5, 0.04, 0.24, 1.35);
+    addCyl(steelMat, bx + 0.58, 1.05, rear + 1.75, 0.018, 0.025, 2.05);
+    addBox(darkMetal, bx + 0.64, 1.24, rear + 2.25, 0.38, 0.28, 0.16);
+    addScreen(ecgTex, bx + 0.64, 1.24, rear + 2.34, 0.34, 0.22);
+    // Overhead surgical lamp ring
+    const surgLamp = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.06, 10, 24), cyanLed);
+    surgLamp.rotation.x = Math.PI / 2;
+    surgLamp.position.set(bx, 2.75, rear + 2.4);
+    group.add(surgLamp);
+    occupy(bx, rear + 2.6, 0.96, 2.06, 0.88);
+
+    // 4. Department C (West Mid-Front): 影像检验科 · CT 扫描仪 (Radiology CT Gantry Ring + Patient Table)
+    const ctX = -halfW + 2.4, ctZ = 2.4;
+    addDeptSign("🩻 影像检验科 · CT室", "RADIOLOGY & CT SCAN", "#1d4ed8", ctX, 2.95, ctZ - 1.2);
+    const ctRing = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.26, 14, 28), corianMat);
+    ctRing.position.set(ctX, 1.18, ctZ - 0.55);
+    group.add(ctRing);
+    const ctGlow = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.04, 8, 24), cyanLed);
+    ctGlow.position.set(ctX, 1.18, ctZ - 0.32);
+    group.add(ctGlow);
+    addBox(corianMat, ctX, 0.42, ctZ + 0.55, 0.72, 0.76, 1.75); // CT patient table
+    addBox(blueSeatMat, ctX, 0.84, ctZ + 0.55, 0.64, 0.08, 1.65);
+    occupy(ctX, ctZ, 2.1, 2.4, 2.0);
+
+    // 5. Department D (East Mid-Front): 中心西药房 (Central Pharmacy Dispensing Counter)
+    const phX = halfW - 2.3, phZ = 2.4;
+    addDeptSign("💊 中心西药房 · 取药窗", "CENTRAL PHARMACY", "#047857", phX, 2.95, phZ - 1.1);
+    addBox(tealMat, phX, 0.52, phZ, 3.2, 1.04, 0.78);
+    addBox(corianMat, phX, 1.08, phZ, 3.32, 0.08, 0.88);
+    addBox(glassMat, phX, 1.65, phZ + 0.36, 3.1, 1.05, 0.04);
+    occupy(phX, phZ, 3.35, 0.92, 1.8);
+
+    // Central Ergonomic Waiting Bench Rows
+    for (const bz of [0.4, 2.6]) {
+      addBox(steelMat, 0, 0.24, bz, 2.6, 0.08, 0.14);
+      for (const ox of [-0.85, 0, 0.85]) {
+        addBox(blueSeatMat, ox, 0.44, bz, 0.68, 0.10, 0.50);
+        addBox(blueSeatMat, ox, 0.72, bz - 0.22, 0.68, 0.48, 0.08, -0.12);
+      }
+      occupy(0, bz, 2.7, 0.60, 0.92);
+    }
+    const medLight = new THREE.PointLight(0xe0f7ff, 2.5, 26, 1.2);
+    medLight.position.set(0, 3.6, 0.2);
+    group.add(medLight);
+  } else if (layout === "cafe") {
+    group.name = "精品手冲咖啡馆（home-designer 样板风格）";
+    // Warm timber-slat feature wall + backlit artisan coffee menu board + warm pendant globes (zero clipping with GLBs!)
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.48 });
+    const warmLed = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 1.45, roughness: 0.2 });
+    for (let sx = -4.2; sx <= 4.2; sx += 0.35) {
+      addBox(woodMat, sx, 1.75, rear + 0.10, 0.12, 3.2, 0.08);
+    }
+    const menuTex = makeCivicCanvasTex(768, 224, (ctx, w, h) => {
+      ctx.fillStyle = "#18181b"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#d97706"; ctx.lineWidth = 6; ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = "#fbbf24"; ctx.font = "800 34px system-ui"; ctx.fillText("☕ BAY AREA ROASTERS · 精品手冲", 32, 54);
+      ctx.fillStyle = "#f8fafc"; ctx.font = "600 24px system-ui";
+      ctx.fillText("手冲耶加雪菲  ¥32      澳白 Flat White  ¥28", 32, 114);
+      ctx.fillText("生椰拿铁      ¥26      海盐焦糖可颂    ¥22", 32, 166);
+    });
+    addScreen(menuTex, 0.6, 2.42, rear + 0.18, 4.4, 1.12);
+    for (const px of [-1.2, 0.6, 2.4]) {
+      addCyl(darkMetal, px, 3.0, rear + 1.65, 0.015, 0.015, 0.9);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), warmLed);
+      bulb.position.set(px, 2.52, rear + 1.65);
+      group.add(bulb);
+    }
+    occupy(0.6, rear + 1.65, 3.7, 0.98, 1.1);
+    const cafeLight = new THREE.PointLight(0xffedd5, 2.4, 20, 1.2);
+    cafeLight.position.set(0, 3.1, 0.4);
+    group.add(cafeLight);
+  } else if (layout === "restaurant") {
+    group.name = "湾区粤味 · 精品餐饮与茶楼（home-designer 样板风格）";
+    // Crimson/walnut Lingnan lattice backdrop + backlit restaurant crest + glowing warm pendant lanterns (fits real GLBs cleanly!)
+    const walnutMat = new THREE.MeshStandardMaterial({ color: 0x5c2c16, roughness: 0.46 });
+    const crimsonMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 });
+    const warmGlow = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 1.4, roughness: 0.2 });
+    addBox(walnutMat, 0, 1.85, rear + 0.12, 8.4, 3.2, 0.10);
+    const restTex = makeCivicCanvasTex(768, 160, (ctx, w, h) => {
+      ctx.fillStyle = "#450a0a"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 6; ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = "#fde68a"; ctx.font = "800 44px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("🏮 湾区粤味 · 烧腊点心酒楼", w / 2, 72);
+      ctx.fillStyle = "#fef3c7"; ctx.font = "600 24px system-ui";
+      ctx.fillText("CANTONESE DIM SUM & ROAST GOOSE", w / 2, 122);
+    });
+    addScreen(restTex, 0, 2.75, rear + 0.20, 5.2, 1.02);
+    for (const lx of [-3.2, 0, 3.2]) {
+      addCyl(darkMetal, lx, 3.3, 1.2, 0.015, 0.015, 0.8);
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 10), crimsonMat);
+      lantern.scale.set(1, 0.82, 1);
+      lantern.position.set(lx, 2.82, 1.2);
+      group.add(lantern);
+      addBox(warmGlow, lx, 2.60, 1.2, 0.14, 0.06, 0.14);
+    }
+    occupy(0, rear + 1.55, 4.4, 0.98, 1.1);
+    const restLight = new THREE.PointLight(0xffedd5, 2.6, 22, 1.2);
+    restLight.position.set(0, 3.3, 0.8);
+    group.add(restLight);
+  } else if (layout === "techOffice" || layout === "officeLobby") {
+    group.name = layout === "techOffice" ? "南山科技大厂 · 开放研发办公大厅" : "甲级写字楼 · 挑高商务大堂";
+    // Sleek corporate glass-and-aluminum wall + live GBA Tech/KPI LED screen + linear architectural ceiling light bars
+    addBox(darkMetal, 0, 2.25, rear + 0.14, 6.4, 2.4, 0.10);
+    const corpTex = makeCivicCanvasTex(1024, 256, (ctx, w, h) => {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, "#0f172a"); grad.addColorStop(1, "#0c4a6e");
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#38bdf8"; ctx.fillRect(0, 0, w, 10);
+      ctx.fillStyle = "#ffffff"; ctx.font = "800 44px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(layout === "techOffice" ? "BAY AREA AI LAB · 湾区科创研发中心" : "GBA TOWER · 湾区甲级商务中心", w / 2, 105);
+      ctx.fillStyle = "#7dd3fc"; ctx.font = "600 26px monospace";
+      ctx.fillText(layout === "techOffice" ? "Q4 SPRINT · 11-CITY DIGITAL TWIN · 99.98% UPTIME" : "WELCOME · 礼宾前台 · 1F–68F 高速电梯厅", w / 2, 178);
+    });
+    addScreen(corpTex, 0, 2.38, rear + 0.21, 5.8, 1.48);
+    for (const lx of [-3.6, 0, 3.6]) {
+      addBox(cyanLed, lx, 3.85, 0, 0.14, 0.05, depth - 3.0);
+    }
+    if (layout === "officeLobby") {
+      // Marble concierge desk + twin brushed-steel elevator doors with glowing floor indicators
+      addBox(darkMetal, 0, 0.52, rear + 2.2, 4.2, 1.04, 0.90);
+      addBox(corianMat, 0, 1.08, rear + 2.2, 4.35, 0.08, 0.98);
+      occupy(0, rear + 2.2, 4.4, 1.0, 1.15);
+      for (const ex of [-5.2, 5.2]) {
+        addBox(steelMat, ex, 1.35, rear + 0.16, 1.65, 2.6, 0.12);
+        addBox(goldMat, ex, 2.82, rear + 0.18, 0.55, 0.18, 0.08);
+      }
+    } else {
+      occupy(0, rear + 2.4, 3.6, 1.55, 0.8);
+    }
+    const offLight = new THREE.PointLight(0xe0f2fe, 2.5, 26, 1.2);
+    offLight.position.set(0, 3.6, 0.5);
+    group.add(offLight);
+  } else if (layout === "mall" || layout === "market") {
+    group.name = layout === "mall" ? "旗舰购物中心中庭（大仟里 / 万象城）" : "盒马鲜生 / 湾区生鲜大卖场";
+    // Overhead architectural skylight coves + glowing category/brand fascia boards
+    for (const lx of [-width * 0.28, 0, width * 0.28]) {
+      addBox(cyanLed, lx, 4.6, 0, 0.24, 0.06, depth - 2.4);
+    }
+    if (layout === "mall") {
+      const brands: Array<[string, string, number, number]> = [
+        ["✨ 国际轻奢", "#1e293b", -halfW + 1.8, -3.5],
+        ["📱 数码旗舰", "#0c4a6e", -halfW + 1.8, 2.5],
+        ["🍽️ 环球美食", "#7c2d12", halfW - 1.8, -3.5],
+        ["🎬 IMAX 影城", "#312e81", halfW - 1.8, 2.5],
+      ];
+      for (const [label, bg, sx, sz] of brands) {
+        addBox(corianMat, sx, 0.54, sz, 3.2, 1.08, 1.2);
+        addBox(glassMat, sx, 1.65, sz, 3.0, 1.12, 1.05);
+        const bTex = makeCivicCanvasTex(384, 96, (ctx, w, h) => {
+          ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = "#fde68a"; ctx.font = "800 38px system-ui"; ctx.textAlign = "center";
+          ctx.fillText(label, w / 2, 60);
+        });
+        addScreen(bTex, sx, 2.65, sz + 0.58, 2.8, 0.62);
+        occupy(sx, sz, 3.3, 1.3, 2.2);
+      }
+      // Central atrium water/planter feature island
+      addCyl(corianMat, 0, 0.36, 0.2, 2.1, 2.25, 0.72);
+      addCyl(cyanLed, 0, 0.75, 0.2, 1.75, 1.75, 0.06);
+      occupy(0, 0.2, 4.4, 4.4, 0.9);
+    } else {
+      // Fresh supermarket refrigerated glass chiller wall + 3 stocked grocery gondolas + checkout lanes
+      const mktTex = makeCivicCanvasTex(1024, 144, (ctx, w, h) => {
+        ctx.fillStyle = "#064e3b"; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#34d399"; ctx.fillRect(0, h - 10, w, 10);
+        ctx.fillStyle = "#ffffff"; ctx.font = "800 44px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("🥬 鲜果蔬菜  ·  🦞 活鲜水产  ·  🥖 现烤烘焙  ·  🥛 乳品冷链", w / 2, 82);
+      });
+      addScreen(mktTex, 0, 2.85, rear + 0.22, Math.min(12.0, width * 0.68), 1.05);
+      addBox(corianMat, 0, 1.15, rear + 0.45, 9.2, 2.25, 0.65);
+      addBox(glassMat, 0, 1.25, rear + 0.80, 8.9, 1.85, 0.05);
+      occupy(0, rear + 0.45, 9.2, 0.75, 2.25);
+      const aisleColors = [0x16a34a, 0xea580c, 0x0284c7];
+      [-4.2, 0, 4.2].forEach((ax, idx) => {
+        addBox(steelMat, ax, 0.82, -0.5, 2.4, 1.62, 0.78);
+        addBox(new THREE.MeshStandardMaterial({ color: aisleColors[idx]!, roughness: 0.45 }), ax, 1.70, -0.5, 2.45, 0.14, 0.82);
+        occupy(ax, -0.5, 2.5, 0.85, 1.75);
+      });
+      for (const cx of [-2.8, 2.8]) {
+        addBox(darkMetal, cx, 0.46, depth / 2 - 2.1, 2.6, 0.92, 0.82);
+        addBox(cyanLed, cx + 0.9, 1.12, depth / 2 - 2.1, 0.42, 0.32, 0.06);
+        occupy(cx, depth / 2 - 2.1, 2.65, 0.85, 1.1);
+      }
+    }
+    const retailLight = new THREE.PointLight(0xf0f9ff, 2.6, 30, 1.1);
+    retailLight.position.set(0, 4.2, 0);
+    group.add(retailLight);
+  } else if (layout === "szNorthHsr") {
+    group.name = "深圳北站 · 宏伟高铁出发大厅";
+    // 5 Vaulted Steel-Truss Roof Arches + Cylindrical Columns + Skylight Strips
+    for (let i = 0; i < 5; i++) {
+      const az = rear + 2.4 + i * ((depth - 4.8) / 4);
+      addBox(steelMat, 0, 8.6, az, width - 0.8, 0.38, 0.44);
+      addCyl(steelMat, -halfW + 0.6, 4.3, az, 0.34, 0.38, 8.6);
+      addCyl(steelMat, halfW - 0.6, 4.3, az, 0.34, 0.38, 8.6);
+      addBox(cyanLed, 0, 8.84, az + 1.35, width - 4.2, 0.12, 1.15);
+    }
+    // Giant High-Res LED HSR Departure Board
+    const boardW = Math.min(14.0, width * 0.56);
+    addBox(darkMetal, 0, 5.4, rear + 0.26, boardW, 2.65, 0.18);
+    const hsrTex = makeCivicCanvasTex(1024, 256, (ctx, w, h) => {
+      ctx.fillStyle = "#061224";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#1d4ed8";
+      ctx.fillRect(0, 0, w, 52);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 32px system-ui";
+      ctx.fillText("🚄  深圳北站 · 高铁出发信息   SHENZHEN NORTH HSR", 28, 36);
+      const rows = [
+        ["G6201", "广州南", "09:15", "A2 检票口", "#4ade80", "正在检票"],
+        ["G5605", "香港西九龙", "09:28", "A5 检票口", "#38bdf8", "候车中"],
+        ["G6032", "珠海 · 拱北", "09:40", "A7 检票口", "#4ade80", "正在检票"],
+        ["D7552", "惠州北 / 东莞", "09:55", "A8 检票口", "#facc15", "准点"],
+      ];
+      rows.forEach(([trainNo, dest, time, gate, col, status], idx) => {
+        const y = 94 + idx * 42;
+        ctx.fillStyle = "#facc15"; ctx.font = "800 26px monospace"; ctx.fillText(trainNo!, 28, y);
+        ctx.fillStyle = "#f8fafc"; ctx.font = "700 25px system-ui"; ctx.fillText(dest!, 165, y);
+        ctx.fillStyle = "#cbd5e1"; ctx.font = "700 25px monospace"; ctx.fillText(time!, 455, y);
+        ctx.fillStyle = "#38bdf8"; ctx.font = "700 25px system-ui"; ctx.fillText(gate!, 605, y);
+        ctx.fillStyle = col!; ctx.font = "800 25px system-ui"; ctx.fillText(status!, 835, y);
+      });
+    });
+    addScreen(hsrTex, 0, 5.4, rear + 0.37, boardW - 0.5, 2.35);
+
+    // Glass-Balustrade Mezzanine Galleries
+    for (const sx of [-halfW + 2.2, halfW - 2.2]) {
+      addBox(corianMat, sx, 4.2, 0, 3.6, 0.24, depth - 3.0);
+      addBox(glassMat, sx + (sx < 0 ? 1.75 : -1.75), 4.85, 0, 0.06, 1.12, depth - 3.0);
+      addBox(steelMat, sx + (sx < 0 ? 1.75 : -1.75), 5.42, 0, 0.09, 0.06, depth - 3.0);
+    }
+    // 8 Brushed-Steel Automatic HSR Ticket Turnstile Gates (A1-A8)
+    for (let i = 0; i < 8; i++) {
+      const gx = -8.4 + i * 2.4;
+      addBox(steelMat, gx, 0.56, rear + 3.2, 0.34, 1.12, 1.42);
+      addBox(greenLed, gx, 1.14, rear + 3.65, 0.22, 0.04, 0.26);
+      if (i < 7) addBox(glassMat, gx + 1.2, 0.64, rear + 3.2, 1.55, 0.72, 0.04);
+      occupy(gx, rear + 3.2, 0.45, 1.45, 1.25);
+    }
+    // Ergonomic Stainless Waiting Bench Islands
+    for (const bx of [-5.2, 5.2]) {
+      for (const bz of [-1.2, 2.2, 5.4]) {
+        addBox(steelMat, bx, 0.22, bz, 4.1, 0.10, 0.16);
+        for (const ox of [-1.5, -0.5, 0.5, 1.5]) {
+          addBox(blueSeatMat, bx + ox, 0.44, bz, 0.78, 0.10, 0.54);
+          addBox(blueSeatMat, bx + ox, 0.74, bz - 0.26, 0.78, 0.50, 0.09, -0.14);
+        }
+        occupy(bx, bz, 4.3, 1.05, 0.95);
+      }
+    }
+    // Central HSR Service Island + Miniature Fuxing CR400AF Display Model
+    addBox(blueSeatMat, 0, 0.52, 1.8, 3.4, 1.04, 2.2);
+    addBox(corianMat, 0, 1.08, 1.8, 3.6, 0.10, 2.4);
+    addBox(corianMat, 0, 1.32, 1.8, 2.4, 0.26, 0.32); // CR400AF scale body
+    addBox(redCrossMat, 0, 1.32, 1.97, 2.2, 0.06, 0.02);
+    addBox(glassMat, 0, 1.38, 1.8, 2.65, 0.46, 0.58);
+    occupy(0, 1.8, 3.6, 2.4, 1.35);
+    const hsrLight = new THREE.PointLight(0xe0f2fe, 2.8, 34, 1.1);
+    hsrLight.position.set(0, 7.6, 0);
+    group.add(hsrLight);
+  } else if (layout === "baoanAirportT3") {
+    group.name = "深圳宝安国际机场 · T3 大飞鱼航站楼";
+    // Iconic White Honeycomb Diagrid Skylight Ceiling (大飞鱼蜂窝穹顶)
+    for (let ix = -3; ix <= 3; ix++) {
+      for (let iz = -2; iz <= 2; iz++) {
+        addBox(corianMat, ix * 3.8, 9.2, iz * 3.8, 3.4, 0.22, 0.32);
+        addBox(corianMat, ix * 3.8, 9.2, iz * 3.8, 0.32, 0.22, 3.4);
+        addBox(cyanLed, ix * 3.8 + 1.8, 9.35, iz * 3.8 + 1.8, 1.55, 0.10, 1.55);
+      }
+    }
+    // 4 Sculptural Fluted White Tree-Like Air-Conditioning Cones (T3 标志性白色树形空调柱)
+    for (const [tx, tz] of [[-9.5, -4.5], [9.5, -4.5], [-9.5, 4.5], [9.5, 4.5]] as const) {
+      addCyl(corianMat, tx, 2.3, tz, 0.72, 0.52, 4.6);
+      addCyl(corianMat, tx, 5.2, tz, 1.55, 0.72, 1.5);
+      addCyl(cyanLed, tx, 6.05, tz, 1.62, 1.62, 0.16);
+      occupy(tx, tz, 1.35, 1.35, 5.0);
+    }
+    // Giant International Flight Information Board
+    const fidsW = Math.min(15.0, width * 0.54);
+    addBox(darkMetal, 0, 5.8, rear + 0.28, fidsW, 2.55, 0.20);
+    const fidsTex = makeCivicCanvasTex(1024, 256, (ctx, w, h) => {
+      ctx.fillStyle = "#061426";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#0284c7";
+      ctx.fillRect(0, 0, w, 52);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 32px system-ui";
+      ctx.fillText("✈  深圳宝安国际机场 T3 · 航班动态   FLIGHT DEPARTURES", 28, 36);
+      const flights = [
+        ["ZH9101", "大湾区空中观光", "10:15", "303 登机口", "#4ade80", "正在登机"],
+        ["CA1304", "北京首都 PEK", "10:40", "304 登机口", "#38bdf8", "值机开放"],
+        ["CZ3558", "上海虹桥 SHA", "11:05", "312 登机口", "#facc15", "准点"],
+        ["CX788", "香港 / 国际中转", "11:30", "318 登机口", "#38bdf8", "准点"],
+      ];
+      flights.forEach(([fn, dest, tm, gt, col, st], idx) => {
+        const y = 94 + idx * 42;
+        ctx.fillStyle = "#facc15"; ctx.font = "800 26px monospace"; ctx.fillText(fn!, 28, y);
+        ctx.fillStyle = "#f8fafc"; ctx.font = "700 25px system-ui"; ctx.fillText(dest!, 170, y);
+        ctx.fillStyle = "#cbd5e1"; ctx.font = "700 25px monospace"; ctx.fillText(tm!, 465, y);
+        ctx.fillStyle = "#38bdf8"; ctx.font = "700 25px system-ui"; ctx.fillText(gt!, 600, y);
+        ctx.fillStyle = col!; ctx.font = "800 25px system-ui"; ctx.fillText(st!, 835, y);
+      });
+    });
+    addScreen(fidsTex, 0, 5.8, rear + 0.40, fidsW - 0.5, 2.25);
+
+    // 3 Curved Check-in Islands (A / B / C 值机岛 + 行李传送带)
+    (["A 岛 · 国内值机", "B 岛 · 港澳台/国际", "C 岛 · 头等舱/VIP"] as const).forEach((label, idx) => {
+      const ix = -7.2 + idx * 7.2;
+      addBox(corianMat, ix, 0.52, -2.5, 3.9, 1.04, 1.65);
+      addBox(cyanLed, ix, 1.07, -2.5, 4.02, 0.08, 1.78);
+      addBox(darkMetal, ix, 0.26, -4.1, 3.5, 0.48, 0.88);
+      const islandTex = makeCivicCanvasTex(512, 96, (ctx, w, h) => {
+        ctx.fillStyle = "#0c4a6e"; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#38bdf8"; ctx.fillRect(0, h - 10, w, 10);
+        ctx.fillStyle = "#ffffff"; ctx.font = "800 42px system-ui"; ctx.textAlign = "center";
+        ctx.fillText(label, w / 2, 60);
+      });
+      addScreen(islandTex, ix, 2.95, -2.5, 3.1, 0.56);
+      occupy(ix, -2.5, 4.0, 2.4, 1.2);
+    });
+    // Luxury Duty-Free Boutique Showcases
+    for (const dx of [-5.8, 5.8]) {
+      addBox(darkMetal, dx, 0.56, 4.6, 4.4, 1.12, 1.4);
+      addBox(goldMat, dx, 1.18, 4.6, 4.45, 0.12, 1.45);
+      addBox(glassMat, dx, 1.72, 4.6, 4.2, 0.96, 1.22);
+      occupy(dx, 4.6, 4.5, 1.5, 1.4);
+    }
+    // Arched Security Screening Portals
+    for (const sx of [-3.2, 0, 3.2]) {
+      addBox(steelMat, sx - 0.72, 1.3, rear + 2.4, 0.18, 2.6, 0.56);
+      addBox(steelMat, sx + 0.72, 1.3, rear + 2.4, 0.18, 2.6, 0.56);
+      addBox(cyanLed, sx, 2.58, rear + 2.4, 1.62, 0.18, 0.58);
+    }
+    const t3Light = new THREE.PointLight(0xe0f7ff, 2.8, 36, 1.1);
+    t3Light.position.set(0, 8.2, 0);
+    group.add(t3Light);
+  } else {
+    group.name = "深圳地铁 · 超级枢纽换乘站厅";
+    // Color-coded illuminated transfer beams (Line 1 Green, Line 4 Red, Line 11 Purple)
+    const beamColors = [0x16a34a, 0xdc2626, 0x7c3aed];
+    [-width * 0.28, 0, width * 0.28].forEach((bx, idx) => {
+      const bm = new THREE.MeshStandardMaterial({ color: beamColors[idx]!, emissive: beamColors[idx]!, emissiveIntensity: 1.1, roughness: 0.25 });
+      addBox(bm, bx, 4.6, 0, 0.42, 0.42, depth - 2.0);
+    });
+    // Central glass-walled Customer Service Center
+    addBox(tealMat, 0, 0.55, 1.2, 3.2, 1.1, 2.4);
+    addBox(corianMat, 0, 1.14, 1.2, 3.35, 0.08, 2.55);
+    addBox(glassMat, 0, 1.80, 1.2, 3.1, 1.24, 2.3);
+    addBox(cyanLed, 0, 2.46, 1.2, 3.25, 0.10, 2.42);
+    occupy(0, 1.2, 3.3, 2.5, 2.4);
+    // 6 Modern Ticket Vending Machines
+    for (let i = 0; i < 6; i++) {
+      const mz = -4.5 + i * 1.8;
+      addBox(steelMat, -width * 0.44, 1.05, mz, 0.65, 2.1, 0.95);
+      addBox(cyanLed, -width * 0.44 + 0.34, 1.28, mz, 0.04, 0.52, 0.62);
+      occupy(-width * 0.44, mz, 0.75, 1.0, 2.1);
+    }
+    // 8 Brushed-Steel Metro Fare Gates with glowing emerald tap pads & glass wings
+    for (let i = 0; i < 8; i++) {
+      const gx = -7.0 + i * 2.0;
+      addBox(steelMat, gx, 0.52, rear + 3.0, 0.32, 1.04, 1.28);
+      addBox(greenLed, gx, 1.06, rear + 3.4, 0.22, 0.04, 0.26);
+      if (i < 7) addBox(glassMat, gx + 1.0, 0.62, rear + 3.0, 1.35, 0.68, 0.04);
+      occupy(gx, rear + 3.0, 0.4, 1.3, 1.15);
+    }
+    const hubLight = new THREE.PointLight(0xe0f2fe, 2.4, 28, 1.2);
+    hubLight.position.set(0, 4.1, 0);
+    group.add(hubLight);
+  }
+  return { mesh: group, obstacles };
+}
+
 export function placeCommercialInterior(layout: CommercialLayout, width: number, depth: number) {
+  if (
+    layout === "clinic" ||
+    layout === "szNorthHsr" ||
+    layout === "baoanAirportT3" ||
+    layout === "metroHubHall" ||
+    layout === "mall" ||
+    layout === "market" ||
+    layout === "cafe" ||
+    layout === "restaurant" ||
+    layout === "techOffice" ||
+    layout === "officeLobby"
+  ) {
+    return buildHighResCivicInterior(layout, width, depth);
+  }
   const parts: { position: [number, number, number]; scale: [number, number, number]; color: number }[] = [];
   const obstacles: InteriorFixture[] = [];
   const add = (x: number, y: number, z: number, w: number, h: number, d: number, color: number) =>
