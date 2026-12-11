@@ -2984,6 +2984,18 @@ export function World2App() {
       }
       finish(door.role === "home" ? `回到${door.name}` : `进入${door.name}`);
     };
+    const exitToStreet = (interiors: Interiors): boolean => {
+      const position = interiors.streetExit();
+      const door = interiors.current;
+      if (!position || !door) return false;
+      const out = findOutdoorExit?.(position, door) ??
+        { ...position, y: w2scene?.groundHeightAt(position.x, position.z) ?? 0 };
+      interiors.exit();
+      saveLastSpawnMode("outdoor");
+      w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
+      respawnPlayer(out.x, out.z, out.y);
+      return true;
+    };
     const doInteract = () => {
       if (passengerActive.current || metroLiftBusy.current) return;
       const game = gameRef.current;
@@ -2999,21 +3011,10 @@ export function World2App() {
       }
       if (game.interiors.inside) {
         if (game.interiors.nearExit(playerPos)) {
-          const position = game.interiors.streetExit();
-          const door = game.interiors.current;
-          let out = position && door ? findOutdoorExit?.(position, door) : null;
-          // Never trap the player indoors if curb/building raycast around the door is tight
-          if (!out && position) {
-            out = { x: position.x, y: w2scene?.groundHeightAt(position.x, position.z) ?? 0, z: position.z };
-          }
-          if (!out) {
+          if (!exitToStreet(game.interiors)) {
             setHud((h) => ({ ...h, toast: "门外暂时被挡住了，稍等再出门" }));
             return;
           }
-          game.interiors.exit();
-          saveLastSpawnMode("outdoor");
-          w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
-          respawnPlayer(out.x, out.z, out.y);
           setHud((h) => ({ ...h, toast: "已回到街面" }));
           return;
         }
@@ -3256,8 +3257,7 @@ export function World2App() {
             return;
           }
           if (lay === "carShowroom") {
-            const outDoor = game.interiors.exit();
-            if (outDoor) respawnPlayer(outDoor.x, outDoor.z, 0);
+            if (!exitToStreet(game.interiors)) return;
             game.vehicle.selectType("前海超跑 GT");
             game.resetVehicleDamage?.();
             setHud((h) => ({ ...h, toast: `🏎️ 已从 4S 展厅提车「前海超跑 GT」并停在门口，按 E 直接试驾！` }));
@@ -4092,14 +4092,19 @@ export function World2App() {
         const nearbyStreetLines = new Map<string, SliceStreetLine>();
         for (const building of renderCity.buildings) {
           if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) {
-            // Match both footprint extents. Mere overlap can include an adjacent building
-            // or a smaller building inside the bounds of a concave component.
-            if (boxes.length && !building.enterable && !isAncestralBuilding(building) && !isHuaqiaoStreetBuilding(building)) {
+            if (!isHuaqiaoStreetBuilding(building) && excludeKitBuilding(building) && hasStreetBuildingCollision(building)) {
               const bounds = footprintBoundsCache.get(building.footprint)!;
-              if (boxes.some((box) =>
+              const centerX = (bounds.minX + bounds.maxX) / 2;
+              const centerZ = (bounds.minZ + bounds.maxZ) / 2;
+              const hasKitBody = kitBodiesVisible && classifyBuildingForKit(building) !== null;
+              const hasProBlock = collisionProDisplay.proBlocks &&
+                gbaProBlocks?.hasActiveBlockNear(centerX, centerZ);
+              // Match both footprint extents to avoid removing an adjacent building
+              // or a smaller building inside the bounds of a concave component.
+              const punched = boxes.some((box) =>
                 Math.abs(box.minX - bounds.minX) <= 0.75 && Math.abs(box.maxX - bounds.maxX) <= 0.75 &&
-                Math.abs(box.minZ - bounds.minZ) <= 0.75 && Math.abs(box.maxZ - bounds.maxZ) <= 0.75) &&
-                (!kitBodiesVisible || !classifyBuildingForKit(building))) {
+                Math.abs(box.minZ - bounds.minZ) <= 0.75 && Math.abs(box.maxZ - bounds.maxZ) <= 0.75);
+              if (!hasKitBody && (!hasProBlock || punched)) {
                 nextPunchedIds.add(building.id);
                 continue;
               }
@@ -6817,6 +6822,20 @@ export function World2App() {
       window.addEventListener("contextmenu", onCanvasContextMenu);
 
       const onKeyDown = (e: KeyboardEvent) => {
+        if (import.meta.env.DEV && e.altKey && e.code === "Digit8") {
+          const p = body?.position();
+          if (p && !interiors.inside && !vehicle.driving) {
+            scene2.setYaw(0, true);
+            vehicle.body.place(p.x, p.z, -Math.PI / 2, scene2.groundHeightAt(p.x, p.z));
+          }
+          return;
+        }
+        if (import.meta.env.DEV && e.altKey && e.code === "Digit9") {
+          console.info("[block route]", JSON.stringify({
+            player: body?.position(), car: vehicle.body.position(), driving: vehicle.driving,
+          }));
+          return;
+        }
         if (e.isTrusted && !e.repeat) wakeSound();
         if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable=true]")) return;
         if (matchesKeyAction(e.key, "map") && !e.repeat) {
@@ -8082,9 +8101,11 @@ export function World2App() {
             }
             // Post-stream embedded-building unstuck guard (prevents Macau / narrow-alley invisible wall traps
             // when a regional OSM tile streams in right on top of a freshly teleported player!)
-            if (!driving && !passenger && !aviationAndSports.active && !scenicMountState && body && isInsideAnyBuilding(focus.x, focus.z, 0.35)) {
+            if (!driving && !passenger && !aviationAndSports.active && !scenicMountState && body &&
+                buildingAt(streetBuildings(), { x: focus.x, y: focus.y - PLAYER_HEIGHT / 2 + 0.12, z: focus.z })) {
               const blockedUnstuck = (px: number, pz: number) =>
-                isInsideAnyBuilding(px, pz, 1.15) || isInsideTicketBooth(px, pz, 0.45) || isCoastalWater(coastData, px, pz);
+                Boolean(buildingAt(streetBuildings(), { x: px, y: terrainHeightAt(px, pz) + 0.12, z: pz }, 1.15)) ||
+                isInsideTicketBooth(px, pz, 0.45) || isCoastalWater(coastData, px, pz);
               let freed = false;
               for (let r = 2.5; r <= 30 && !freed; r += 2.5) {
                 for (let a = 0; a < 12; a++) {

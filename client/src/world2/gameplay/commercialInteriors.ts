@@ -1196,7 +1196,8 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     // Curio display shelf (博古架) + celadon vases + elevated tatami tea platforms + low carved rosewood tea tables
     add(0, 1.35, rear + 0.42, 5.8, 2.45, 0.48, 0x4a2c18); // Bogujia curio shelf
     occupy(0, rear + 0.42, 5.85, 0.55, 2.5);
-    for (const tx of [-3.2, 0, 3.2]) {
+    // Keep the center aisle open between the entrance and the tea seating.
+    for (const tx of [-3.2, 3.2]) {
       for (const tz of [-0.2, 2.2]) {
         add(tx, 0.08, tz, 2.2, 0.14, 1.8, 0xc8b88a); // Tatami mat
         add(tx, 0.32, tz, 1.15, 0.34, 0.72, 0x5c2c16); // Low rosewood tea table

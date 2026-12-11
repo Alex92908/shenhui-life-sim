@@ -2704,7 +2704,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const isTwoWheel = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(RIDE_TYPES[selectedIndex]!.name);
       const targetPitch = (isTwoWheel
         ? THREE.MathUtils.clamp(-longAccel * 0.0045, -0.04, 0.04)
-        : THREE.MathUtils.clamp(-longAccel * 0.0065, -0.055, 0.055));
+        : THREE.MathUtils.clamp(-longAccel * (longAccel > 0 ? 0.002 : 0.0065), -0.018, 0.055));
       // 2-wheelers lean INTO the turn; 4-wheel cars have subtle, silky luxury-sedan body roll (zero left-right wobble!)
       const speedFactor = Math.min(1, Math.abs(curSpeedMs) / 12);
       const targetRoll = isTwoWheel

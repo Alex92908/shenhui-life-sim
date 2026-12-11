@@ -2147,6 +2147,9 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       if (def.customHomeBlueprint?.floorplanId === "villa_pbr") {
         return { x: origin.x - 3.5, y: origin.y, z: origin.z + 0.8 };
       }
+      if (def.layout === "apartment" && def.id.startsWith("filmset:")) {
+        return { x: origin.x, y: origin.y, z: origin.z + def.size.d / 2 - 3.3 };
+      }
       return def.role === "home"
         ? { x: origin.x - 1.5, y: origin.y, z: origin.z - 1.2 }
         : { x: origin.x, y: origin.y, z: origin.z + def.size.d / 2 - 3.3 };

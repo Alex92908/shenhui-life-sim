@@ -1309,6 +1309,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
           pruneFloatingRooftopComponents(targetEntry.holder);
           deZFightProBlockWalls(gltf.scene);
           targetEntry.loaded = true;
+          if (targetEntry.holder.visible) punchCounter++;
           evictIfNeeded();
           pumpQueue();
         },
@@ -1334,6 +1335,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       entry = { meta, holder, loaded: false, loading: false, lastUsed: tickSeq, punchedRoadRev: -1, punchedExclRev: -1 };
       loadedEntries.set(key, entry);
     }
+    if (entry.loaded && !entry.holder.visible) punchCounter++;
     entry.holder.visible = true;
     entry.lastUsed = tickSeq;
     if (entry.loaded || entry.loading || disposed) return;
@@ -1396,7 +1398,8 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       pumpQueue();
 
       for (const [k, entry] of loadedEntries) {
-        if (!activeKeys.has(k)) {
+        if (!activeKeys.has(k) && entry.holder.visible) {
+          if (entry.loaded) punchCounter++;
           entry.holder.visible = false;
         }
       }
