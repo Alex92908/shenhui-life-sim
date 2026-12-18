@@ -39,7 +39,11 @@ export type CommercialLayout =
   | "szNorthHsr"
   | "baoanAirportT3"
   | "busTerminal"
-  | "metroHubHall";
+  | "metroHubHall"
+  | "hkChaChaanTeng"
+  | "gzDimSumHall"
+  | "macauCasinoHall"
+  | "universityCampus";
 
 /** Published Elements directory: GF–L3 and the five zones. This is not a traced floor plan. */
 export const ELEMENTS_FLOORS = ["GF", "L1", "L2", "L3"] as const;
@@ -1019,6 +1023,90 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
         occupy(x, z + 0.66, 0.43, 0.42, 0.87);
       }
     }
+  } else if (layout === "hkChaChaanTeng") {
+    // Hong Kong Retro Cha Chaan Teng (冰室): emerald wainscot, crimson vinyl booths, milk-tea counter & pastry case
+    add(0, 1.05, rear + 0.18, 10.6, 2.1, 0.12, 0x166534); // Classic emerald green tile back wall
+    add(0, 2.25, rear + 0.24, 5.4, 0.72, 0.08, 0xfef3c7); // Illuminated Cantonese menu board
+    add(0, 0.54, rear + 1.25, 5.8, 1.08, 0.86, 0xd4d4d8); // Stainless steel milk-tea & pineapple-bun bar
+    add(-1.9, 1.26, rear + 1.25, 1.45, 0.44, 0.62, 0xfbbf24); // Warm golden pastry showcase
+    add(1.6, 1.32, rear + 1.25, 0.78, 0.56, 0.52, 0x94a3b8); // Silk-stocking milk tea urns
+    occupy(0, rear + 1.25, 5.8, 0.86, 1.35);
+    // Retro crimson booths (卡座) & marble tables on left & right walls
+    for (const side of [-1, 1]) {
+      const bx = side * 3.65;
+      for (const bz of [-1.2, 1.35]) {
+        add(bx, 0.72, bz, 1.65, 0.08, 0.92, 0xf1f5f9); // Marble tabletop
+        add(bx, 0.36, bz, 0.22, 0.70, 0.22, 0x334155);
+        add(bx, 0.44, bz - 0.76, 1.65, 0.88, 0.48, 0x991b1b); // Crimson vinyl booth bench
+        add(bx, 0.44, bz + 0.76, 1.65, 0.88, 0.48, 0x991b1b);
+        occupy(bx, bz, 1.72, 2.02, 0.95);
+      }
+    }
+  } else if (layout === "gzDimSumHall") {
+    // Guangzhou Xiguan Dim Sum Teahouse (西关早茶楼): Manchu stained-glass screen, red lacquer columns, round rosewood banquet tables & bamboo steamers
+    add(0, 1.85, rear + 0.18, 9.6, 3.2, 0.14, 0x7c2d12); // Carved teak wood wall
+    for (const wx of [-3.4, -1.7, 0, 1.7, 3.4]) {
+      add(wx, 2.05, rear + 0.27, 1.18, 1.65, 0.06, wx === 0 ? 0xf59e0b : Math.abs(wx) > 2 ? 0x0284c7 : 0x16a34a); // Stained-glass Manchu windows (满洲窗)
+    }
+    for (const px of [-4.6, 4.6]) {
+      for (const pz of [-2.0, 1.8]) {
+        add(px, 1.9, pz, 0.42, 3.8, 0.42, 0x991b1b); // Red lacquer Lingnan columns
+        occupy(px, pz, 0.48, 0.48, 3.8);
+      }
+    }
+    // Round dim-sum banquet tables with white cloths & stacked bamboo steamer baskets
+    for (const [tx, tz] of [[-2.3, -1.2], [2.3, -1.2], [-2.3, 1.7], [2.3, 1.7]] as const) {
+      add(tx, 0.76, tz, 1.85, 0.09, 1.85, 0xf8fafc); // Crisp white banquet tablecloth
+      add(tx, 0.38, tz, 0.48, 0.74, 0.48, 0x5c2d18);
+      add(tx - 0.32, 0.92, tz - 0.18, 0.34, 0.24, 0.34, 0xd6b072); // Bamboo dim sum steamers
+      add(tx + 0.28, 0.96, tz + 0.22, 0.34, 0.32, 0.34, 0xd6b072);
+      add(tx, 0.90, tz, 0.24, 0.22, 0.24, 0x0f766e); // Ceramic Kung Fu teapot
+      occupy(tx, tz, 1.92, 1.92, 1.0);
+    }
+  } else if (layout === "macauCasinoHall") {
+    // Macau Grand Casino Hall (澳门娱乐场大厅): gold-trimmed marble columns, crimson velvet carpet, emerald felt gaming tables & VIP cashier
+    add(0, 0.03, 0, 10.8, 0.06, 9.2, 0x7f1d1d); // Crimson velvet carpet
+    add(0, 1.45, rear + 0.28, 6.2, 2.7, 0.22, 0xd97706); // Grand gilded VIP cashier & backdrop
+    add(0, 0.56, rear + 1.25, 5.2, 1.12, 0.78, 0x1e1b4b);
+    occupy(0, rear + 1.25, 5.2, 0.85, 1.2);
+    for (const px of [-4.6, 4.6]) {
+      for (const pz of [-2.2, 1.8]) {
+        add(px, 1.95, pz, 0.56, 3.9, 0.56, 0xfef3c7); // Cream marble column
+        add(px, 3.72, pz, 0.76, 0.28, 0.76, 0xf59e0b); // Gold-leaf capital
+        occupy(px, pz, 0.62, 0.62, 3.9);
+      }
+    }
+    // Curved emerald-felt Baccarat / Blackjack / Roulette gaming tables
+    for (const [gx, gz] of [[-2.4, -0.8], [2.4, -0.8], [-2.4, 1.9], [2.4, 1.9]] as const) {
+      add(gx, 0.42, gz, 2.35, 0.82, 1.28, 0x451a03); // Mahogany table base
+      add(gx, 0.86, gz, 2.22, 0.08, 1.16, 0x047857); // Emerald felt surface
+      add(gx, 0.92, gz, 2.42, 0.09, 0.14, 0x78350f); // Padded leather rail
+      add(gx - 0.55, 0.94, gz, 0.18, 0.12, 0.18, 0xfacc15); // Chip stacks
+      add(gx + 0.55, 0.94, gz, 0.18, 0.12, 0.18, 0xef4444);
+      occupy(gx, gz, 2.45, 1.35, 1.0);
+    }
+  } else if (layout === "universityCampus") {
+    // GBA University Tiered Lecture Hall & Campus Classroom (湾区大学阶梯讲堂)
+    add(0, 2.15, rear + 0.18, 8.8, 2.15, 0.10, 0x14532d); // Giant university chalkboard
+    add(0, 2.25, rear + 0.25, 3.6, 1.75, 0.05, 0xe0f2fe); // Smart lecture projection screen
+    add(0, 0.16, rear + 1.35, 7.2, 0.32, 1.65, 0x92400e); // Elevated oak professor stage
+    add(-1.8, 0.78, rear + 1.45, 1.55, 1.05, 0.72, 0x78350f); // Multimedia lectern podium
+    occupy(-1.8, rear + 1.45, 1.6, 0.78, 1.3);
+    // Campus trophy & library cabinet on left wall
+    add(-4.9, 1.25, -0.2, 0.58, 2.45, 3.4, 0x713f12);
+    occupy(-4.9, -0.2, 0.65, 3.4, 2.45);
+    // 3 stepped rows of long university lecture benches & desks
+    const rowZs = [-1.15, 0.65, 2.45];
+    for (let r = 0; r < rowZs.length; r++) {
+      const rz = rowZs[r]!;
+      const stepY = r * 0.16;
+      for (const side of [-2.2, 2.2]) {
+        add(side, stepY + 0.08, rz + 0.2, 3.6, 0.16, 1.45, 0x64748b); // Tiered concrete riser
+        add(side, stepY + 0.78, rz - 0.15, 3.45, 0.08, 0.54, 0xd6b072); // Continuous oak lecture desk
+        add(side, stepY + 0.46, rz + 0.45, 3.35, 0.10, 0.44, 0x1e3a8a); // Cushioned auditorium bench
+        occupy(side, rz, 3.55, 1.25, stepY + 0.85);
+      }
+    }
   } else if (layout === "clinic") {
     // Triage Nurse Station + Pharmacy Window + Medical Imaging Screen + Examination Beds with Privacy Curtains
     for (const x of [-4.25, 4.25]) {
@@ -1405,6 +1493,10 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     baoanAirportT3: "深圳宝安国际机场 · T3 大飞鱼航站楼",
     busTerminal: "湾区长途客运汽车总站大厅",
     metroHubHall: "深圳地铁 · 超级枢纽换乘站厅",
+    hkChaChaanTeng: "香港复古冰室 · 丝袜奶茶与卡座茶餐厅",
+    gzDimSumHall: "广州西关早茶楼 · 满洲窗点心大厅",
+    macauCasinoHall: "澳门金碧辉煌娱乐场大厅",
+    universityCampus: "湾区大学阶梯讲堂 & 校园教学楼",
   }[layout];
   mesh.receiveShadow = true;
   const transform = new THREE.Object3D();

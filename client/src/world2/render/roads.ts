@@ -16,6 +16,7 @@
 import * as THREE from "three";
 import { applyDetailMaps, detailMapsFromCanvas, disposeDetailMaps, type DetailMaps } from "./pbrMaps";
 import { paintSurface, whenSurfaceReady } from "./surfaceKit";
+import { registerWetPavement } from "./wetPavement";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { latLonToEnu, type SliceCity, type SliceRoad } from "../cityData";
 import type { BBox } from "./buildings";
@@ -190,8 +191,18 @@ export const ROAD_Y = 0.042;
 export const SIDEWALK_Y = 0.060;
 export const MARKING_Y = 0.073;
 
+// The short mapped ground links at Tai Po Road form the approach to
+// the interchange. Start and end the grades at adjoining street nodes.
+// Jordan Road uses the same continuous approach across its short mapped ways.
+const EXTENDED_BRIDGE_APPROACHES = new Set([
+  "r157931309", "r868844365",
+  "r1387278571", "r1387278563", "r102640408",
+  "r151706011", "r151706016", "r151706012", "r1489776284", "r151705900", "r151705902",
+]);
+
 export function isElevatedRoad(road: SliceRoad): boolean {
-  return (road.layer ?? 0) >= 0 && (Boolean(road.bridge && road.bridge !== "no") || (road.layer ?? 0) > 0);
+  return road.kind !== "corridor" && (road.layer ?? 0) >= 0 && (EXTENDED_BRIDGE_APPROACHES.has(road.id) ||
+    Boolean(road.bridge && road.bridge !== "no") || (road.layer ?? 0) > 0);
 }
 
 /** OSM surface tags tint the shared grain texture so mapped paving reads
@@ -507,7 +518,12 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
       disposeDetailMaps(heldEntry.detail);
       heldEntry.detail = next;
       const scale = kind === "asphalt" ? 0.8 : 0.7;
-      for (const material of heldEntry.materials) applyDetailMaps(material, next, scale, 0.8);
+      for (const material of heldEntry.materials) {
+        const { roughness, metalness } = material;
+        applyDetailMaps(material, next, scale, 0.8);
+        material.roughness = roughness;
+        material.metalness = metalness;
+      }
     });
   }
   entry.refs++;
@@ -525,6 +541,7 @@ function roadSurfaceMaterial(kind: "asphalt" | "concrete", roughness: number): T
   });
   applyDetailMaps(material, held.detail, kind === "asphalt" ? 1.15 : 0.9, 0.92);
   material.roughness = roughness / 0.92; // keep each road type's overall roughness
+  registerWetPavement(material, kind === "concrete");
   held.materials.add(material);
   let released = false;
   material.addEventListener("dispose", () => {
@@ -700,10 +717,10 @@ function mergedMesh(
  * Build the whole slice road network: merged asphalt, sidewalk, curb,
  * crossing-ramp, and marking meshes.
  */
-export function buildRoads(
+export function* buildRoadSteps(
   city: SliceCity,
   options: { clipRect?: BBox; detail?: RoadDetail } = {},
-): THREE.Group {
+): Generator<void, THREE.Group> {
   const group = new THREE.Group();
   const asphalt: THREE.BufferGeometry[] = [];
   const sidewalks: THREE.BufferGeometry[] = [];
@@ -715,7 +732,7 @@ export function buildRoads(
   const tactileBumpPositions: THREE.Vector3[] = [];
   // A malformed optional OSM feature must not poison merged buffers for an
   // entire streamed city tile. Valid source ways remain untouched.
-  const validRoads = city.roads.filter((road) => (road.layer ?? 0) === 0 && !isElevatedRoad(road) && road.points.length >= 2 && road.points.every(([x, z]) => Number.isFinite(x) && Number.isFinite(z)));
+  const validRoads = city.roads.filter((road) => road.kind !== "corridor" && (road.layer ?? 0) === 0 && !isElevatedRoad(road) && road.points.length >= 2 && road.points.every(([x, z]) => Number.isFinite(x) && Number.isFinite(z)));
   const byId = new Map(validRoads.map((r) => [r.id, r]));
   // Out-of-range geometry: clip every road to the render bounds (slice
   // bbox + 100 m). Intersections are computed from the ORIGINAL ways and
@@ -752,6 +769,7 @@ export function buildRoads(
     intersections.some((ix) => ix.roadIds.includes(road.id) && Math.hypot(ix.x - x, ix.z - z) < radius);
 
   for (const road of localRoads) {
+    yield;
     if (road.points.length < 2) continue;
     const w = roadWidth(road.kind, road.widthM);
     const pavedFootway = /^(footway|pedestrian|steps)$/.test(road.kind)
@@ -995,6 +1013,7 @@ export function buildRoads(
   for (const crossing of mappedCrossings) {
     const [x, z] = crossing.position;
     if (!fullDetail || !inBounds(x, z)) continue;
+    yield;
     let nearest: { road: SliceRoad; a: [number, number]; b: [number, number]; distance: number; t: number } | null = null;
     for (const road of localRoads) {
       if (/footway|pedestrian|path|steps|cycleway/i.test(road.kind)) continue;
@@ -1020,6 +1039,7 @@ export function buildRoads(
   // Driveways and link ramps only get crossings when the map marks one.
   const eligibleJunctionRoad = /^(primary|secondary|tertiary|residential|unclassified)$/;
   for (const ix of intersections) {
+    yield;
     const a = byId.get(ix.roadIds[0]);
     const b = byId.get(ix.roadIds[1]);
     if (!a || !b || !eligibleJunctionRoad.test(a.kind) || !eligibleJunctionRoad.test(b.kind)) continue;
@@ -1087,6 +1107,7 @@ export function buildRoads(
   if (tactileMesh) { tactileMesh.name = "crossing-warning-paving"; group.add(tactileMesh); }
   group.userData = {
     kind: "world2-roads",
+    coverageRoads: aMesh !== null,
     roadCount: localRoads.length,
     intersections: intersections.length,
     renderBounds: bounds,
@@ -1099,6 +1120,16 @@ export function buildRoads(
   });
   group.userData.ownedMaterials = [...ownedMaterials];
   return group;
+}
+
+export function buildRoads(
+  city: SliceCity,
+  options: { clipRect?: BBox; detail?: RoadDetail } = {},
+): THREE.Group {
+  const steps = buildRoadSteps(city, options);
+  let result = steps.next();
+  while (!result.done) result = steps.next();
+  return result.value;
 }
 
 /** Free a group built by `buildRoads` (geometries AND its own materials). */

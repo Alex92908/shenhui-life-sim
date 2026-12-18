@@ -322,6 +322,19 @@ def height_library_city(bbox: dict[str, float]) -> str:
     return best_city
 
 
+def normalize_kowloon_pier(city: dict) -> None:
+    """The public landing is an open promenade, not a four-storey block."""
+    for b in city["buildings"][:]:
+        if b["id"] != "b184574181":
+            continue
+        city["buildings"].remove(b)
+        areas = city["greenAreas"]
+        areas[:] = [a for a in areas if a["id"] != "g184574181"]
+        areas.append(dict(id="g184574181", osmId=b["osmId"], name=b["name"],
+                          kind="pedestrian_area", surface="paving_stones",
+                          footprint=b["footprint"], holes=b.get("holes", [])))
+
+
 def convert_spools(source: str) -> dict[str, int]:
     root = SCRATCH / source
     out = OUT / "tiles"
@@ -347,7 +360,6 @@ def convert_spools(source: str) -> dict[str, int]:
             include_walkable=False,
         )
         target = out / (spool_path.stem + ".json.gz")
-        payload = json.dumps(city, separators=(",", ":"), ensure_ascii=False).encode()
         if target.exists():
             with gzip.open(target, "rt", encoding="utf-8") as handle:
                 previous = json.load(handle)
@@ -372,7 +384,8 @@ def convert_spools(source: str) -> dict[str, int]:
                     item for item in city.get("underground", [])
                     if not (item.get("kind") == "underground_parking" and str(item.get("osmId")) in surface_parking_ids)
                 ]
-            payload = json.dumps(city, separators=(",", ":"), ensure_ascii=False).encode()
+        normalize_kowloon_pier(city)
+        payload = json.dumps(city, separators=(",", ":"), ensure_ascii=False).encode()
         target.write_bytes(gzip.compress(payload, compresslevel=9, mtime=0))
         result[key] = result.get(key, 0) + 1
         print(f"{source} {key}: b={len(city['buildings'])} r={len(city['roads'])} w={len(city['walkable'])} -> {target.stat().st_size:,} B", flush=True)

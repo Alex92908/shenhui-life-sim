@@ -1,3 +1,6 @@
+import { setPavementWetness } from "./wetPavement";
+import { updateVisibleWorldMatrices } from "./visibleWorldMatrices";
+import type { WorldFrameCallbacks } from "./worldFrameQueue";
 // Bay Area Life 2.0 — renderer: scene (real meters).
 //
 // `createWorld2Scene(container, city)` owns the renderer, camera, lights,
@@ -15,7 +18,7 @@
 //   * Map fog near 800 / far 2000 keeps the current 1.2 km slice visible.
 //   * Street camera: ~3.5 m behind the player, height floor 1.6 m (legacy
 //     street-mode numbers); eye height 2.4 m, looking at focus + 1.5 m.
-//   * Sun shadows ONLY in street mode, in a ~60 m box following the focus.
+//   * Sun shadows ONLY in street mode, in a local shadow map aligned to the world.
 //     Map mode turns the shadow caster off (a 500 m shadow map would be a
 //     blurry waste).
 //   * pixelRatio is capped at 1.25 on desktop and 1 on narrow/mobile
@@ -53,11 +56,13 @@ const STREET_CAMERA_FAR = 2_400;
 export const MAP_FOG_NEAR = 220_000;
 export const MAP_FOG_FAR = 600_000;
 /** Third-person street camera: distance behind the focus, eye height, height floor. */
-export const STREET_CAM_DIST = 6.2;
-export const STREET_CAM_HEIGHT = 3.0;
-export const STREET_CAM_HEIGHT_FLOOR = 1.6;
-/** Sun shadow box half-extent (m): a ~72 m box following the focus so shadow boundaries stay well away from the car. */
-export const SHADOW_HALF_EXTENT = 36;
+export const STREET_CAM_DIST = 3.6;
+export const STREET_CAM_HEIGHT = 1.85;
+export const STREET_CAM_HEIGHT_FLOOR = 1.15;
+
+export type StreetCameraPreset = "medium" | "close" | "far" | "fpp";
+/** Cover the nearby street with margin for the camera and shadow-map recentering. */
+export const SHADOW_HALF_EXTENT = 68;
 
 let nanSphereTraceInstalled = false;
 function traceInvalidGeometryBounds(scene: THREE.Scene): void {
@@ -111,8 +116,8 @@ export interface World2Scene {
   camera: THREE.PerspectiveCamera;
   isHighRefresh(): boolean;
   update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs?: number, indoors?: boolean, moving?: boolean, aircraftDistance?: number, allowWarmup?: boolean): void;
-  /** Upload one mesh material to a tiny offscreen target per frame, then expose the model. */
-  warmObject(object: THREE.Object3D, onReady: () => void, priority?: boolean): void;
+  /** Prepare textures and shader programs in separate idle jobs. */
+  warmObject(object: THREE.Object3D, onReady: () => void, priority?: boolean | "street" | "ground", prepareMorphs?: boolean): () => void;
   /** Upload a large layer's textures in small batches before making it visible. */
   warmTextures(object: THREE.Object3D, onReady: () => void): void;
   setMode(mode: "street" | "map"): void;
@@ -139,6 +144,10 @@ export interface World2Scene {
   setRain(enabled: boolean): void;
   /** Camera yaw (radians) — the character controller steers against this. */
   getCameraYaw(): number;
+  getCameraPitch?(): number;
+  cycleCameraPreset?(): StreetCameraPreset;
+  getCameraPreset?(): StreetCameraPreset;
+  setCameraPreset?(preset: StreetCameraPreset): void;
   /** Render the current view and return a PNG data URL. Called in the same turn as the draw, so the buffer is still readable. */
   captureFrame(): string;
   captureNextFrame(callback: (png: string) => void): void;
@@ -147,7 +156,7 @@ export interface World2Scene {
   /** Scenic lens looks out from the eyes. Selfie lens faces the character. */
   setPhotoLook(mode: "scene" | "selfie" | null): void;
   addCameraShake?(trauma: number, pitchKick?: number): void;
-  setAimZoom?(active: boolean): void;
+  setAimZoom?(active: boolean, scopeZoom?: boolean): void;
   setRideCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setYaw(yaw: number, snap?: boolean): void;
@@ -155,12 +164,14 @@ export interface World2Scene {
   /** GTA 6 / Sleeping Dogs gentle auto-follow camera: softly aligns behind moving character when not manually orbiting. */
   nudgeYawToward?(targetYaw: number, dt: number, rate?: number): void;
   /** Rapier broadphase query for the third-person camera spring arm. */
-  setBuildingRaycast(query: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number) => number | null) | null): void;
+  setBuildingCameraCast(query: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number, radius: number) => number | null) | null): void;
   /** Install the matching Rapier surface when the asynchronous near DEM arrives. */
   setUnderwater(active: boolean): void;
+  setUnderwaterDepth?(depthM: number): void;
   setCameraGroundHeightAt(sample: (x: number, z: number) => number): void;
   setTerrainColliderSink(sink: ((positions: Float32Array, indices: Uint32Array) => void) | null): void;
   updateStreetGround(focus: { x: number; z: number }, city: SliceCity): void;
+  updateVisualGround(focus: { x: number; z: number }): void;
   groundHeightAt(x: number, z: number): number;
   /** Feed chunk numbers into stats() (harness-owned streamer). */
   attachChunkStreamer(streamer: ChunkStreamer | null): void;
@@ -168,7 +179,7 @@ export interface World2Scene {
   dispose(): void;
 }
 
-export function createWorld2Scene(container: HTMLElement, city: SliceCity, coastData?: Promise<CoastData | null>): World2Scene {
+export function createWorld2Scene(container: HTMLElement, city: SliceCity, coastData?: Promise<CoastData | null>, terrainFrames?: WorldFrameCallbacks): World2Scene {
   const compactViewport = window.innerWidth < 900;
   const renderer = new THREE.WebGLRenderer({
     // Standard hardware 24-bit depth buffer (near=0.55) enables full GPU Early-Z & Hi-Z culling
@@ -180,11 +191,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // Keep default pixel ratio capped at 1.0 (<=1.65M px) so Retina / 4K displays stay locked at 100–120 FPS
   // instead of burning 2x fragment-shader fillrate at 1.35x; Ultra mode still enables full native Retina DPR.
   const deviceRatio = window.devicePixelRatio || 1;
-  const PR_LADDER = [0.75, 0.85, 1.0, 1.25].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, 1.25)));
-  const ULTRA_PR_LADDER = [1.0, 1.15, 1.32, 1.5].map((r) => Math.min(deviceRatio, r));
-  const SUPREME_PR_LADDER = [1.0, 1.25, 1.5, 1.75, 2.0].map((r) => Math.min(deviceRatio, r));
+  const PR_LADDER = [0.75, 0.85, 1.0, 1.2].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, 1.2)));
+  const ULTRA_PR_LADDER = [1.0, 1.25, 1.5].map((r) => Math.min(deviceRatio, r));
+  const supremePixelRatio = Math.min(deviceRatio, 2);
   let ultraPrIndex = ULTRA_PR_LADDER.length - 1;
-  let supremePrIndex = SUPREME_PR_LADDER.length - 1;
   const maxRenderPixels = compactViewport ? 1_250_000 : 1_850_000;
   let prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
   while (prIndex > 0 && container.clientWidth * container.clientHeight * PR_LADDER[prIndex]! ** 2 > maxRenderPixels) prIndex--;
@@ -194,8 +204,12 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let highRefreshSamples = 0;
   let highRefresh = false;
   let lastShadowAt = -Infinity;
-  let lastShadowX = Infinity;
-  let lastShadowZ = Infinity;
+  const lastShadowFocus = new THREE.Vector3(Infinity, Infinity, Infinity);
+  const lastShadowLight = new THREE.Vector3();
+  const shadowFocus = new THREE.Vector3();
+  const shadowLight = new THREE.Vector3();
+  const shadowRight = new THREE.Vector3();
+  const shadowUp = new THREE.Vector3();
   let warmupFrames = 0;
   let prevOrbitYaw = 0;
   let prevOrbitPitch = 0;
@@ -272,19 +286,33 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const skyCol = new Float32Array(skyPos.count * 3);
   const skyColorAttr = new THREE.BufferAttribute(skyCol, 3);
   skyGeo.setAttribute("color", skyColorAttr);
+  const drawAtFarDepth: THREE.Material["onBeforeCompile"] = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <project_vertex>",
+      "#include <project_vertex>\n gl_Position.z = gl_Position.w;",
+    );
+  };
+  // Fill the background after opaque scenery so the depth test rejects sky
+  // pixels already covered by terrain. Keep the same dome gradient and sun.
+  const skyMaterial = new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false,
+  });
+  skyMaterial.onBeforeCompile = drawAtFarDepth;
   const sky = new THREE.Mesh(
     skyGeo,
-    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false }),
+    skyMaterial,
   );
-  sky.renderOrder = -1;
+  sky.renderOrder = 10_000;
   scene.add(sky);
   const sunDir = new THREE.Vector3(0.5, 1, 0.35).normalize();
   const moonDir = new THREE.Vector3(-0.5, 0.85, -0.35).normalize();
+  const sunDiscMaterial = new THREE.MeshBasicMaterial({ color: 0xfff2c0, fog: false, depthWrite: false });
+  sunDiscMaterial.onBeforeCompile = drawAtFarDepth;
   const sunDisc = new THREE.Mesh(
     new THREE.CircleGeometry(48, 28),
-    new THREE.MeshBasicMaterial({ color: 0xfff2c0, fog: false, depthWrite: false, depthTest: false }),
+    sunDiscMaterial,
   );
-  sunDisc.renderOrder = -0.8;
+  sunDisc.renderOrder = sky.renderOrder + 1;
   // GTA 6 Subtropical Sun Halo & Volumetric Crepuscular God-Ray Corona
   const sunHaloCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
   if (sunHaloCanvas && typeof sunHaloCanvas.getContext === "function") {
@@ -614,6 +642,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   sun.shadow.radius = 5.5;
   scene.add(sun);
   scene.add(sun.target);
+  const underwaterFill = new THREE.HemisphereLight(0xb6e9f3, 0x718178, 1.52);
+  underwaterFill.visible = false;
+  scene.add(underwaterFill);
+  const underwaterKey = new THREE.DirectionalLight(0xc5eaff, 0.57);
+  underwaterKey.position.set(-18, 40, 20);
+  underwaterKey.visible = false;
+  scene.add(underwaterKey);
 
   // Local 4,800 m street-mode ground plane (snapped in 24 m tile steps around the player so UV values stay
   // tiny ~0..100 even 65 km away in Dapeng/Guangzhou/HK — completely eliminating GPU UV shimmer/flicker!).
@@ -621,7 +656,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const STREET_GROUND_TILE_M = 24;
   const STREET_GROUND_M = 4_800;
   const groundW = Math.max(CITY_GROUND_M, REGION_GROUND_M);
-  const groundD = groundW;
   const groundCx = 0;
   const groundCz = 0;
   const groundTextureCanvas = document.createElement("canvas");
@@ -721,8 +755,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let terrainMesh: SrtmTerrain | null = null;
   let terrainColliderSink: ((positions: Float32Array, indices: Uint32Array) => void) | null = null;
   let streetRelief: ReturnType<typeof createStreetRelief> | null = null;
-  let cachedBuildingHit: number | null = null;
-  void buildSrtmTerrain(city, coastData).then((mesh) => {
+  void buildSrtmTerrain(city, coastData, terrainFrames).then((mesh) => {
     if (disposed) {
       mesh?.disposeCoast();
       mesh?.traverse((object) => {
@@ -756,38 +789,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const rain = new THREE.Points(rainGeometry, new THREE.PointsMaterial({ color: 0xb9d8f2, size: 0.075, transparent: true, opacity: 0.62, depthWrite: false }));
   rain.visible = false;
   scene.add(rain);
-  // GTA 6 Physical Mirror-Puddle Wet Road Sheet: uses MeshPhysicalMaterial
-  // with clearcoat=1.0, low roughness, and procedural puddle mask + normal ripples
-  // Lightweight single-pass MeshStandardMaterial wet sheen (replaces dual MeshPhysicalMaterial clearcoat layers for 60-90+ FPS in rain!)
-  const wetMat = new THREE.MeshStandardMaterial({
-    color: 0x1a2a38,
-    roughness: 0.16,
-    metalness: 0.28,
-    envMapIntensity: 0.85,
-    transparent: true,
-    opacity: 0.24,
-    depthWrite: false,
-  });
-  const wet = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), wetMat);
-  wet.rotation.x = -Math.PI / 2;
-  wet.position.y = 0.062;
-  wet.visible = false;
-  wet.renderOrder = 2;
-  const wetSheen = new THREE.Mesh(
-    new THREE.CircleGeometry(12, 16),
-    new THREE.MeshBasicMaterial({
-      color: 0x5c7c99,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    }),
-  );
-  wetSheen.visible = false;
-  wetSheen.rotation.x = -Math.PI / 2;
-  wetSheen.position.y = 0.008;
-  wet.add(wetSheen);
-  scene.add(wet);
-
   // One map for Shenzhen, Hong Kong and Huizhou. The frame is their
   // shores and 1.0 places, so opening the map shows all three cities.
   const mapBox = { ...CITY_FRAME };
@@ -819,12 +820,16 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let cloudElapsed = 0;
   let yaw = Math.PI; // camera starts south of the player, looking north (World2App stub convention)
   let lastManualOrbitAt = 0;
-  // Third-person look pitch; default preserves the current shoulder camera.
-  let streetCameraPitch = 0.24;
+  // Third-person look pitch; default uses GTA 6 eye-level shoulder framing.
+  let streetCameraPitch = 0.13;
   let cameraShakeTrauma = 0;
   let cameraRecoilPitch = 0;
   let aimZoomActive = false;
-  let currentAimFov = 54;
+  let aimScopeZoom = false;
+  let smoothAimBlend = 0;
+  let smoothShoulderOffset = 0.32;
+  let cameraPreset: StreetCameraPreset = "medium";
+  let currentAimFov = 56;
   let photoLook: "scene" | "selfie" | null = null;
   let scenicFov = 46;
   let selfieDistance = 1.65;
@@ -845,35 +850,212 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let passengerCamera: { view: THREE.Vector3; target: THREE.Vector3 } | null = null;
   let disposed = false;
   const frameMs: number[] = []; // ring buffer of recent frame times (ms)
+  let lastGpuBreakdownAt = -Infinity;
+  let cachedTopGpuSummary: string | undefined;
   let renderMs = 0;
   let warmupMs = 0;
   let warmupTextures = 0;
   let warmupMaterials = 0;
   let warmupFailures = 0;
+  let lastWarmupKind = "none";
+  let warmupIdleHandle = 0;
   let sceneSyncMs = 0;
   let cameraRayMs = 0;
   let cameraUpdateMs = 0;
   const warmupScene = new THREE.Scene();
+  const warmMorphTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
+  const initializedMorphs = new WeakSet<THREE.BufferGeometry>();
   const warmupGeometry = new THREE.BoxGeometry(0.6, 0.6, 0.6);
   const warmupMaterial = new THREE.MeshBasicMaterial();
   const warmupMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(warmupGeometry, warmupMaterial);
   warmupMesh.receiveShadow = true;
-  warmupScene.add(warmupMesh);
+  const warmupInstancedMesh = new THREE.InstancedMesh(warmupGeometry, warmupMaterial, 1);
+  const warmupSkinnedMesh = new THREE.SkinnedMesh(warmupGeometry, warmupMaterial);
+  warmupInstancedMesh.count = 1;
+  warmupInstancedMesh.frustumCulled = false;
   const warmupCamera = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
   warmupCamera.position.z = 2.2;
   warmupCamera.lookAt(0, 0, 0);
-  const warmedMaterials = new WeakMap<THREE.Material, Set<string>>();
+  type WarmupProgram = { isReady(): boolean };
+  const warmedMaterials = new WeakMap<THREE.Material, Map<string, WarmupProgram | null>>();
   const emissiveMaterials = new Set<THREE.MeshStandardMaterial>();
   let emissiveRegistryBuilt = false;
   const initializedTextures = new WeakSet<THREE.Texture>();
   const supportsBackgroundCompile = Boolean(renderer.getContext().getExtension("KHR_parallel_shader_compile"));
-  const shaderChecks = new Set<{ isReady(): boolean }>();
-  type WarmupJob =
+  type WarmupJob = (
     | { kind: "texture"; texture: THREE.Texture }
+    | { kind: "morph"; geometry: THREE.BufferGeometry }
     | { kind: "batch"; textureBatch: THREE.Texture[]; textureIndex: number; ready: () => void }
-    | { kind: "mesh"; material: THREE.Material; geometry: THREE.BufferGeometry; castShadow: boolean; receiveShadow: boolean }
-    | { kind: "ready"; ready: () => void };
+    | { kind: "mesh"; material: THREE.Material; key: string; geometry: THREE.BufferGeometry; castShadow: boolean; receiveShadow: boolean; instanced: boolean; instanceColor: boolean; skinned: boolean; programs: Set<WarmupProgram> }
+    | { kind: "ready"; name: string; ready: () => void; programs: Set<WarmupProgram> }
+  ) & { priority?: boolean | "street" | "ground"; owner?: object };
   const warmupQueue: WarmupJob[] = [];
+  let warmupDeadline = 0;
+  let foregroundWarmupStreak = 0;
+  let nextStreetPriority: "ground" | "street" = "ground";
+  const nextWarmupIndex = () => {
+    // A burst of vehicle or city-block jobs must still leave time for the
+    // ground layer that is waiting to replace the currently displayed one.
+    if (foregroundWarmupStreak < 3 || warmupQueue[0]?.priority !== true) return 0;
+    const preferred = warmupQueue.findIndex((job) => job.priority === nextStreetPriority);
+    const other = preferred < 0 ? warmupQueue.findIndex((job) => job.priority === "ground" || job.priority === "street") : preferred;
+    return Math.max(0, other);
+  };
+  let warmupJobsRun = 0;
+  let warmupObjectsReady = 0;
+  const recentWarmupObjects: string[] = [];
+  const scheduleWarmupDrain = () => {
+    if (disposed || warmupQueue.length === 0) return;
+    const priority = warmupQueue[nextWarmupIndex()]?.priority;
+    const deadlineAt = performance.now() + (priority === "ground" ? 16 : priority === "street" ? 24 : priority ? 40 : 220);
+    if (warmupIdleHandle) {
+      if (warmupDeadline <= deadlineAt || !("cancelIdleCallback" in window)) return;
+      window.cancelIdleCallback(warmupIdleHandle);
+      warmupDeadline = deadlineAt;
+    }
+    if (!warmupDeadline) warmupDeadline = deadlineAt;
+    const run = (deadline?: IdleDeadline) => {
+      warmupIdleHandle = 0;
+      if (disposed || warmupQueue.length === 0) return;
+      // At 120 Hz the entire frame is only 8.3 ms. Prefer an idle gap,
+      // but let one job through when that gap never arrives.
+      const timedOut = deadline?.didTimeout || performance.now() >= warmupDeadline;
+      if (deadline && !timedOut && deadline.timeRemaining() < 2) {
+        scheduleWarmupDrain();
+        return;
+      }
+      warmupDeadline = 0;
+      const firstIndex = nextWarmupIndex();
+      const priority = warmupQueue[firstIndex]?.priority;
+      const isStreetWork = priority === "street" || priority === "ground";
+      const started = performance.now();
+      const programsBefore = renderer.info.programs?.length ?? 0;
+      let jobsRun = 0;
+      do {
+        const index = jobsRun === 0 ? firstIndex : warmupQueue.findIndex((job) => job.priority === priority);
+        if (index < 0) break;
+        const [warmup] = warmupQueue.splice(index, 1);
+        if (!warmup) break;
+        jobsRun++;
+        lastWarmupKind = warmup.kind;
+        foregroundWarmupStreak = warmup.priority === true ? Math.min(foregroundWarmupStreak + 1, 3) : 0;
+        if (isStreetWork) nextStreetPriority = priority === "ground" ? "street" : "ground";
+        try {
+          if (warmup.kind === "batch") {
+            const texture = warmup.textureBatch[warmup.textureIndex++];
+            if (texture) uploadTexture(texture);
+            if (warmup.textureIndex < warmup.textureBatch.length) warmupQueue.unshift(warmup);
+            else warmup.ready();
+          } else if (warmup.kind === "ready") {
+            for (const program of warmup.programs) if (program.isReady()) warmup.programs.delete(program);
+            if (warmup.programs.size) warmupQueue.unshift(warmup);
+            else {
+              warmup.ready();
+              warmupObjectsReady++;
+              recentWarmupObjects.push(warmup.name);
+              if (recentWarmupObjects.length > 8) recentWarmupObjects.shift();
+            }
+          } else if (warmup.kind === "texture") {
+            uploadTexture(warmup.texture);
+          } else if (warmup.kind === "morph") {
+            primeMorphBuffers(warmup.geometry);
+          } else {
+            const variants = warmedMaterials.get(warmup.material) ?? new Map<string, WarmupProgram | null>();
+            const cached = variants.get(warmup.key);
+            if (cached !== undefined) {
+              if (cached) warmup.programs.add(cached);
+            } else {
+              const proxy = warmup.skinned ? warmupSkinnedMesh : warmup.instanced ? warmupInstancedMesh : warmupMesh;
+              proxy.material = warmup.material;
+              proxy.geometry = warmup.geometry;
+              proxy.castShadow = warmup.castShadow;
+              proxy.receiveShadow = warmup.receiveShadow;
+              proxy.frustumCulled = false;
+              if (warmup.instanced) {
+                warmupInstancedMesh.instanceColor = warmup.instanceColor
+                  ? new THREE.InstancedBufferAttribute(new Float32Array([1, 1, 1]), 3)
+                  : null;
+              }
+              warmupScene.add(proxy);
+              try {
+                renderer.compile(warmupScene, warmupCamera, scene);
+              const { currentProgram, programs } = renderer.properties.get(warmup.material) as {
+                currentProgram?: WarmupProgram;
+                programs?: Map<string, WarmupProgram>;
+              };
+              const pending = supportsBackgroundCompile && currentProgram && !currentProgram.isReady() ? currentProgram : null;
+              if (pending) warmup.programs.add(pending);
+              if (isStreetWork && supportsBackgroundCompile && programs) {
+                for (const program of programs.values()) {
+                  if (program !== currentProgram && !program.isReady()) warmup.programs.add(program);
+                }
+              }
+                variants.set(warmup.key, pending);
+                warmedMaterials.set(warmup.material, variants);
+                warmupMaterials++;
+              } finally {
+                warmupScene.remove(proxy);
+                warmupInstancedMesh.instanceColor = null;
+                proxy.geometry = warmupGeometry;
+                proxy.material = warmupMaterial;
+              }
+            }
+          }
+        } catch (error) {
+          warmupFailures++;
+          const debugWindow = window as Window & { __world2WarmupErrors?: string[] };
+          const errors = debugWindow.__world2WarmupErrors ??= [];
+          errors.push(String(error));
+          if (errors.length > 20) errors.shift();
+        }
+        if (warmup.kind === "ready" || warmup.kind === "morph") break;
+      } while (isStreetWork && jobsRun < 8 && performance.now() - started < 1.5 &&
+        (renderer.info.programs?.length ?? 0) === programsBefore);
+      warmupJobsRun += jobsRun;
+      warmupMs = performance.now() - started;
+      container.setAttribute("data-gpu-warmup", JSON.stringify({
+        jobsRun: warmupJobsRun, queued: warmupQueue.length,
+        textures: warmupTextures, materials: warmupMaterials, errors: warmupFailures,
+        objectsReady: warmupObjectsReady, recentObjects: recentWarmupObjects,
+        kind: lastWarmupKind, ms: Math.round(warmupMs * 10) / 10,
+      }));
+      if (warmupQueue.length > 0) scheduleWarmupDrain();
+    };
+    if ("requestIdleCallback" in window) {
+      warmupIdleHandle = window.requestIdleCallback(run, { timeout: Math.max(1, Math.ceil(warmupDeadline - performance.now())) });
+    } else {
+      warmupIdleHandle = (window as Window).setTimeout(() => run(), priority === "ground" ? 16 : priority === "street" ? 24 : priority ? 40 : 80);
+    }
+  };
+  const primeMorphBuffers = (geometry: THREE.BufferGeometry) => {
+    if (initializedMorphs.has(geometry)) return;
+    const oldTarget = renderer.getRenderTarget();
+    const oldCubeFace = renderer.getActiveCubeFace();
+    const oldMipmapLevel = renderer.getActiveMipmapLevel();
+    const oldAutoClear = renderer.autoClear;
+    const { start, count } = geometry.drawRange;
+    warmupMesh.geometry = geometry;
+    warmupMesh.updateMorphTargets();
+    warmupMesh.frustumCulled = false;
+    warmupScene.add(warmupMesh);
+    // Three creates the morph data texture at setProgram, before submitting
+    // triangles. A zero-count draw primes it and the vertex buffers offscreen.
+    geometry.setDrawRange(0, 0);
+    try {
+      renderer.autoClear = false;
+      renderer.setRenderTarget(warmMorphTarget);
+      renderer.render(warmupScene, warmupCamera);
+      initializedMorphs.add(geometry);
+    } finally {
+      renderer.setRenderTarget(oldTarget, oldCubeFace, oldMipmapLevel);
+      renderer.autoClear = oldAutoClear;
+      geometry.setDrawRange(start, count);
+      warmupScene.remove(warmupMesh);
+      warmupMesh.geometry = warmupGeometry;
+      warmupMesh.morphTargetDictionary = undefined;
+      warmupMesh.morphTargetInfluences = undefined;
+    }
+  };
   const uploadTexture = (texture: THREE.Texture) => {
     if (initializedTextures.has(texture)) return;
     const image = texture.image as { width?: number; height?: number } | undefined;
@@ -896,7 +1078,25 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let smoothLookReady = false;
   let smoothCamDist = STREET_CAM_DIST;
   const cameraRayDirection = new THREE.Vector3();
-  let buildingRaycast: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number) => number | null) | null = null;
+  const cameraSweepOrigin = new THREE.Vector3();
+  const cameraAimDirection = new THREE.Vector3();
+  let buildingCameraCast: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number, radius: number) => number | null) | null = null;
+
+  const cameraClearance = (origin: THREE.Vector3, target: THREE.Vector3): number => {
+    cameraRayDirection.subVectors(target, origin);
+    const length = cameraRayDirection.length();
+    if (length <= 0.001) return length;
+    cameraRayDirection.multiplyScalar(1 / length);
+    if (!buildingCameraCast) return length;
+    const started = performance.now();
+    // Enclose the near plane, including its diagonal corners on wide displays.
+    // A small additional margin allows camera shake without exposing the shell.
+    const halfHeight = 0.24 * Math.tan(THREE.MathUtils.degToRad(Math.max(camera.fov, 68) / 2));
+    const radius = Math.hypot(0.24, halfHeight, halfHeight * camera.aspect) + 0.10;
+    const hit = buildingCameraCast(origin, cameraRayDirection, length, radius);
+    cameraRayMs += performance.now() - started;
+    return hit === null ? length : Math.max(0, hit - 0.04);
+  };
 
   const applyMode = () => {
     if (mode === "street") {
@@ -908,6 +1108,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       camera.near = 0.28;
       camera.far = STREET_CAMERA_FAR;
       sun.castShadow = true;
+      if (sun.shadow.intensity > 0) renderer.shadowMap.needsUpdate = true;
     } else {
       fog.near = MAP_FOG_NEAR;
       fog.far = MAP_FOG_FAR;
@@ -916,11 +1117,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       sun.castShadow = false;
     }
     camera.updateProjectionMatrix();
-    // Only show the wet-puddle sheen during actual rain so dry grass parks never reflect like water!
-    const activeWet = rainEnabled ? Math.max(0.65, roadWetness) : 0;
-    wet.visible = activeWet > 0.02 && mode === "street";
-    wetMat.opacity = activeWet * 0.26;
-    (wetSheen.material as THREE.MeshBasicMaterial).opacity = 0;
+    setPavementWetness(rainEnabled && mode === "street" ? Math.max(0.65, roadWetness) : 0);
     terrainMesh?.setOverview(mode === "map");
     streetRelief?.mesh.traverse((object) => object.layers.set(mode === "map" ? 1 : 0));
     // Keep the fallback ground plane 5 cm below street datum so OSM grass/parks
@@ -950,13 +1147,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     // visibly above the buildings in third-person street view.
     moonDir.set(-sunAzimuth * 0.72, THREE.MathUtils.clamp(-sunElevation * 0.36 + 0.16, 0.22, 0.34), -0.58).normalize();
 
-    renderer.toneMappingExposure = 1.04 - night * 0.14 + twilight * 0.05;
+    const isSupreme = qualityPreset === "supreme";
+    renderer.toneMappingExposure = (isSupreme ? 1.12 : 1.04) - night * 0.14 + twilight * 0.06;
 
-    // Sky palette: crisp South China coastal azure day (vibrant Shenzhen sunlit look) -> golden dusk -> midnight indigo
-    const zenithDay = new THREE.Color(0x1b74dc);
+    // Sky palette: richer South China coastal azure in Supreme -> golden dusk -> midnight indigo
+    const zenithDay = new THREE.Color(isSupreme ? 0x0e58c8 : 0x1b74dc);
     const zenithTwilight = new THREE.Color(0x213a68);
     const zenithNight = new THREE.Color(0x050914);
-    const horizonDay = new THREE.Color(0xd6ecfc);
+    const horizonDay = new THREE.Color(isSupreme ? 0xc2e2fc : 0xd6ecfc);
     const horizonTwilight = new THREE.Color(dawnGlow >= duskGlow ? 0xf5bc7e : 0xea985f);
     const horizonNight = new THREE.Color(0x0d192b);
 
@@ -992,24 +1190,33 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     scene.fog = underwater ? underwaterFog : mode === "map" && mapTilt < 0.2 ? null : aerialFog;
 
     // Warm-Key / Cool-Shadow photographic balance:
-    // Crisp sky-blue shadow fill against bright warm sunlight so rooftops & facades pop with 3D depth.
-    hemi.color.copy(new THREE.Color(0x4264a0).lerp(new THREE.Color(0xb8dcf8), daylight).lerp(new THREE.Color(0xffb480), twilight * 0.55));
-    hemi.groundColor.copy(new THREE.Color(0x3a2e24).lerp(new THREE.Color(0x9ea8b2), daylight));
-    hemi.intensity = 0.54 + daylight * 0.52 + twilight * 0.22;
-    cityFill.intensity = 0.20 + daylight * 0.10;
+    // Lower ambient fill + stronger warm directional sunlight in Supreme so buildings, cars & ground pop with true 3D shadow contrast!
+    hemi.color.copy(new THREE.Color(0x4264a0).lerp(new THREE.Color(isSupreme ? 0x93c5fd : 0xb8dcf8), daylight).lerp(new THREE.Color(0xffb480), twilight * 0.55));
+    hemi.groundColor.copy(new THREE.Color(0x3a2e24).lerp(new THREE.Color(isSupreme ? 0x64748b : 0x9ea8b2), daylight));
+    hemi.intensity = isSupreme ? (0.34 + daylight * 0.34 + twilight * 0.18) : (0.54 + daylight * 0.52 + twilight * 0.22);
+    cityFill.intensity = isSupreme ? (0.12 + daylight * 0.06) : (0.20 + daylight * 0.10);
 
     if (daylight > 0.08) {
-      sun.intensity = 0.48 + daylight * 3.18;
-      sun.color.set(0xff8e4a).lerp(new THREE.Color(0xfff5e4), THREE.MathUtils.smoothstep(daylight, 0.18, 0.72));
-      sun.castShadow = mode === "street";
+      sun.intensity = isSupreme ? (0.65 + daylight * 3.85) : (0.48 + daylight * 3.18);
+      sun.color.set(0xff8e4a).lerp(new THREE.Color(isSupreme ? 0xfff1d6 : 0xfff5e4), THREE.MathUtils.smoothstep(daylight, 0.18, 0.72));
     } else {
       // Crisp coastal moonlight without low-horizon 1024px shadow-map banding across beaches & ground
       sun.intensity = 0.64;
       sun.color.set(0x9ac0f5);
-      sun.castShadow = false;
     }
-    // Calibrated HDRI reflections so glass curtain walls reflect bright blue sky without washing out shadows
-    scene.environmentIntensity = 0.18 + daylight * (rainEnabled ? 0.28 : 0.44) + twilight * 0.16;
+    // Preserve the street shader variant across dusk. At night the shadow
+    // contributes zero, and out-of-bounds coordinates skip the atlas lookup.
+    const sunShadows = daylight > 0.08;
+    if ((sun.shadow.intensity > 0) !== sunShadows) {
+      sun.shadow.intensity = sunShadows ? 1 : 0;
+      sun.shadow.autoUpdate = sunShadows;
+      if (sunShadows) renderer.shadowMap.needsUpdate = true;
+      else sun.shadow.matrix.makeScale(0, 0, 0).setPosition(2, 2, 2);
+    }
+    // Calibrated HDRI reflections: boosted in Supreme so car clearcoat, glass curtain walls & sea gleam!
+    scene.environmentIntensity = isSupreme
+      ? (0.34 + daylight * (rainEnabled ? 0.55 : 0.88) + twilight * 0.32)
+      : (0.18 + daylight * (rainEnabled ? 0.28 : 0.44) + twilight * 0.16);
 
     sunDisc.visible = daylight > 0.04;
     (sunDisc.material as THREE.MeshBasicMaterial).color.set(0xff773d).lerp(new THREE.Color(0xfff4c8), THREE.MathUtils.smoothstep(daylight, 0.1, 0.65));
@@ -1027,7 +1234,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     stars.visible = deepNight > 0.55 && !rainEnabled;
     starMat.opacity = THREE.MathUtils.smoothstep(deepNight, 0.55, 0.92) * 0.96;
     lastNightFactor = deepNight;
-    searchlightGroup.visible = deepNight > 0.50 && mode === "street";
+    searchlightGroup.visible = !underwater && deepNight > 0.50 && mode === "street";
 
     const nightGlow = Math.max(night, twilight * 0.65);
     streetLampPool.intensity = mode === "street" ? nightGlow * 28 : 0;
@@ -1077,6 +1284,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     renderer.domElement.setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: PointerEvent) => {
+    // CF / PUBG-style tactical Pointer-Lock free mouse-look (aim 360° smoothly without holding drag!)
+    if (typeof document !== "undefined" && document.pointerLockElement === renderer.domElement && mode === "street") {
+      yaw -= e.movementX * 0.0028;
+      lastManualOrbitAt = performance.now();
+      streetCameraPitch = THREE.MathUtils.clamp(streetCameraPitch + e.movementY * 0.0022, -0.95, 0.78);
+      return;
+    }
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (mode === "map") {
@@ -1175,34 +1389,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         if (on120HzCadence) highRefresh = ++highRefreshSamples >= 12;
       }
       if (prCooldown > 0) prCooldown--;
-      if (qualityPreset === "supreme" && ++prCheckFrames >= 48 && frameMs.length >= 40 && prCooldown === 0) {
+      // Supreme is a fidelity lock: never trade its selected Retina render
+      // scale for FPS, and avoid sorting/allocating a rolling frame copy here.
+      if (qualityPreset === "supreme") {
         prCheckFrames = 0;
-        const recent = frameMs.slice(-40).sort((a, b) => a - b);
-        const p50 = recent[Math.floor(recent.length * 0.50)]!;
-        const p75 = recent[Math.floor(recent.length * 0.75)]!;
-        // 2.0x Native Retina Supreme mode with smooth 60 FPS dynamic floor (2.0x -> 1.75x -> 1.5x -> 1.25x)
-        const nextSup = p75 > 18.5
-          ? Math.max(0, supremePrIndex - 1)
-          : (p50 < 12.2 && p75 < 14.2)
-            ? Math.min(SUPREME_PR_LADDER.length - 1, supremePrIndex + 1)
-            : supremePrIndex;
-        if (nextSup !== supremePrIndex) {
-          prCooldown = nextSup < supremePrIndex ? 120 : 240;
-          supremePrIndex = nextSup;
-          const targetPr = SUPREME_PR_LADDER[supremePrIndex]!;
-          if (Math.abs(renderer.getPixelRatio() - targetPr) > 0.01) {
-            renderer.setPixelRatio(targetPr);
-            renderer.setSize(container.clientWidth, container.clientHeight);
-            if (composer) {
-              composer.setPixelRatio(targetPr);
-              composer.setSize(container.clientWidth, container.clientHeight);
-              bloomPass?.setSize(
-                Math.max(1, Math.round(container.clientWidth * 0.5)),
-                Math.max(1, Math.round(container.clientHeight * 0.5)),
-              );
-            }
-          }
-        }
       } else if ((qualityPreset === "ultra" || qualityPreset === "high") && ++prCheckFrames >= 48 && frameMs.length >= 40 && prCooldown === 0) {
         prCheckFrames = 0;
         const recent = frameMs.slice(-40).sort((a, b) => a - b);
@@ -1291,10 +1481,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         (rainGeometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       }
-      if (wet.visible) {
-        wet.position.x = focus.x;
-        wet.position.z = focus.z;
-      }
       cloudElapsed += clampedDt;
       cloudRingGroup.position.set(focus.x, 0, focus.z);
       cloudRingGroup.scale.setScalar(mode === "map" ? 1 : 0.15);
@@ -1338,7 +1524,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           camera.near = 0.24;
           camera.updateProjectionMatrix();
         }
-        camera.position.lerp(mountedCamera.view, 1 - Math.exp(-clampedDt * 12));
+        if (underwater && !passengerCamera) camera.position.copy(mountedCamera.view);
+        else camera.position.lerp(mountedCamera.view, 1 - Math.exp(-clampedDt * 12));
         camera.lookAt(mountedCamera.target);
       } else if (photoLook && mode === "street") {
         // Physics focus is the capsule centre, 0.9 m above the feet. Eyes sit on the 1.76 m body.
@@ -1376,30 +1563,61 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         camera.position.set(focus.x + Math.sin(mapAzimuth) * horizontal, h * Math.cos(mapTilt), focus.z + Math.cos(mapAzimuth) * horizontal);
         camera.lookAt(focus.x, 0, focus.z);
       } else {
-        const distance = indoors ? Math.min(streetCameraDistance, 4.5) : aircraftDistance ?? streetCameraDistance;
+        const baseDistance = indoors ? Math.min(streetCameraDistance, 3.4) : aircraftDistance ?? streetCameraDistance;
+        const aimDistBlend = !aircraftDistance && cameraPreset !== "fpp" ? smoothAimBlend : 0;
+        const distance = THREE.MathUtils.lerp(baseDistance, indoors ? 1.75 : 1.95, aimDistBlend);
+        // Smooth GTA 6 / PUBG over-the-shoulder right offset (0 in far/flight/fpp, +0.32m default, +0.54m ADS)
+        const targetShoulder =
+          aircraftDistance !== undefined || cameraPreset === "fpp" || cameraPreset === "far"
+            ? 0
+            : aimZoomActive
+              ? 0.54
+              : cameraPreset === "close"
+                ? 0.42
+                : 0.30;
+        smoothAimBlend += ((aimZoomActive ? 1 : 0) - smoothAimBlend) * (1 - Math.exp(-clampedDt * 12));
+        smoothShoulderOffset += (targetShoulder - smoothShoulderOffset) * (1 - Math.exp(-clampedDt * 10));
         // Widen the near plane in flight for depth precision while keeping
         // the street ground above the coarse terrain backdrop.
-        const highFlight = !indoors && (aircraftDistance !== undefined || fy > 22);
-        const desiredNear = highFlight ? 2.5 : 0.28;
-        if (Math.abs(camera.near - desiredNear) > 0.05) {
-          camera.near = desiredNear;
-          camera.updateProjectionMatrix();
-        }
+        const highFlight = !indoors && ((aircraftDistance !== undefined && aircraftDistance >= 14) || fy > 22);
+        const desiredNear = cameraPreset === "fpp" ? 0.14 : highFlight ? 2.5 : 0.24;
         if (cameraRecoilPitch > 0.0005) {
           cameraRecoilPitch *= Math.exp(-11 * Math.min(0.05, dt));
         } else {
           cameraRecoilPitch = 0;
         }
         const pitch = (indoors ? Math.min(streetCameraPitch, Math.PI / 9) : streetCameraPitch) - cameraRecoilPitch;
+        if (cameraPreset === "fpp" && aircraftDistance === undefined) {
+          // CF / PUBG First-Person view: eye-level camera looking cleanly along yaw + pitch
+          if (camera.near !== desiredNear) {
+            camera.near = desiredNear;
+            camera.updateProjectionMatrix();
+          }
+          const eyeY = fy + 1.62;
+          const fwdX = -Math.sin(yaw);
+          const fwdZ = -Math.cos(yaw);
+          const cosP = Math.cos(pitch);
+          camera.position.set(focus.x + fwdX * 0.26, eyeY, focus.z + fwdZ * 0.26);
+          smoothLookTarget.set(
+            camera.position.x + fwdX * cosP * 12,
+            camera.position.y - Math.sin(pitch) * 12,
+            camera.position.z + fwdZ * cosP * 12,
+          );
+          snapStreetCamera = false;
+          camera.lookAt(smoothLookTarget);
+        } else {
         // When pitching upward (pitch < 0), raise the look target smoothly while keeping
         // the camera safely above ground so players can look all the way up at 600m skyscrapers!
         const upwardLookLift = pitch < 0 ? -Math.sin(pitch) * distance * 1.45 : 0;
-        lookTarget.set(focus.x, fy + (indoors ? 0.2 : 1.5) + upwardLookLift, focus.z);
+        const camRightX = Math.cos(yaw) * smoothShoulderOffset;
+        const camRightZ = -Math.sin(yaw) * smoothShoulderOffset;
+        const eyeAnchorY = fy + (indoors ? 0.22 : THREE.MathUtils.lerp(1.48, 1.56, smoothAimBlend));
+        lookTarget.set(focus.x + camRightX, eyeAnchorY + upwardLookLift, focus.z + camRightZ);
         const cameraHorizontal = distance * Math.cos(pitch);
         camTarget.set(
-          focus.x + Math.sin(yaw) * cameraHorizontal,
-          Math.max(fy + STREET_CAM_HEIGHT_FLOOR, fy + (indoors ? 0.2 : 1.5) + Math.sin(pitch) * distance),
-          focus.z + Math.cos(yaw) * cameraHorizontal,
+          focus.x + camRightX + Math.sin(yaw) * cameraHorizontal,
+          Math.max(fy + STREET_CAM_HEIGHT_FLOOR, eyeAnchorY + Math.sin(pitch) * distance),
+          focus.z + camRightZ + Math.cos(yaw) * cameraHorizontal,
         );
         if (!smoothLookReady || snapStreetCamera) {
           smoothLookTarget.copy(lookTarget);
@@ -1412,143 +1630,118 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           smoothLookTarget.y += (lookTarget.y - smoothLookTarget.y) * vRate;
           smoothLookTarget.z = lookTarget.z;
         }
-        const rayLength = camTarget.distanceTo(smoothLookTarget);
-        cameraRayDirection.subVectors(camTarget, smoothLookTarget).normalize();
-        if (buildingRaycast) {
-          const rayStart = performance.now();
-          let hit = buildingRaycast(smoothLookTarget, cameraRayDirection, rayLength);
-          // Multi-ray frustum whisker check (±0.50m horizontal & ±0.28m vertical)
-          // wider than the near-plane frustum corners (near=0.28m) so the camera can NEVER
-          // peek inside a building wall even when rubbing against a narrow alley facade!
-          const rightX = cameraRayDirection.z;
-          const rightZ = -cameraRayDirection.x;
-          for (const [ox, oy, oz] of [
-            [rightX * 0.68, 0, rightZ * 0.68],
-            [-rightX * 0.68, 0, -rightZ * 0.68],
-            [0, 0.32, 0],
-            [0, -0.26, 0],
-          ] as const) {
-            const whiskerOrigin = new THREE.Vector3(smoothLookTarget.x + ox, smoothLookTarget.y + oy, smoothLookTarget.z + oz);
-            const wHit = buildingRaycast(whiskerOrigin, cameraRayDirection, rayLength);
-            if (wHit !== null && Number.isFinite(wHit) && (hit === null || wHit < hit)) {
-              hit = wHit;
-            }
-          }
-          cachedBuildingHit = hit;
-          cameraRayMs = performance.now() - rayStart;
-        }
-        const hitDistance = cachedBuildingHit;
-        const obstruction = hitDistance !== null && Number.isFinite(hitDistance) && hitDistance < rayLength;
-        const desiredDist = obstruction ? Math.max(0.18, hitDistance - 0.78) : rayLength;
-        // Apply the nearest camera obstruction this frame and ease out after it clears.
-        if (snapStreetCamera || desiredDist < smoothCamDist) {
-          smoothCamDist = desiredDist;
-        } else {
-          smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * 6.5));
-        }
-        camTarget.copy(smoothLookTarget).addScaledVector(cameraRayDirection, smoothCamDist);
+        // Start from the player, because the shoulder-offset target can
+        // already sit on the far side of a wall before the arm is cast.
+        cameraSweepOrigin.set(focus.x, smoothLookTarget.y, focus.z);
         if (!indoors) {
-          // Keep the street camera & its entire near-plane frustum strictly above steep mountain
-          // hillsides so orbiting uphill NEVER slices through single-sided terrain!
-          const r = 1.35;
           const sampleGround = cameraGroundHeightAt ?? api.groundHeightAt;
-          const midX = (smoothLookTarget.x + camTarget.x) * 0.5;
-          const midZ = (smoothLookTarget.z + camTarget.z) * 0.5;
+          const r = 1.35;
           const terrainAtCam = Math.max(
             sampleGround(camTarget.x, camTarget.z),
             sampleGround(camTarget.x + r, camTarget.z),
             sampleGround(camTarget.x - r, camTarget.z),
             sampleGround(camTarget.x, camTarget.z + r),
             sampleGround(camTarget.x, camTarget.z - r),
-            sampleGround(midX, midZ) - 0.35,
+            sampleGround((cameraSweepOrigin.x + camTarget.x) * 0.5, (cameraSweepOrigin.z + camTarget.z) * 0.5) - 0.35,
           );
-          if (camTarget.y < terrainAtCam + 1.25) {
-            camTarget.y = terrainAtCam + 1.25;
-          }
+          camTarget.y = Math.max(camTarget.y, terrainAtCam + 1.25);
+        }
+        const rayLength = camTarget.distanceTo(cameraSweepOrigin);
+        cameraAimDirection.subVectors(smoothLookTarget, camTarget);
+        const desiredDist = cameraClearance(cameraSweepOrigin, camTarget);
+        const obstructed = desiredDist < rayLength - 0.001;
+        if (snapStreetCamera || desiredDist < smoothCamDist) {
+          smoothCamDist = desiredDist;
+        } else {
+          smoothCamDist += (desiredDist - smoothCamDist) * (1 - Math.exp(-clampedDt * 6.5));
+        }
+        camTarget.copy(cameraSweepOrigin).addScaledVector(cameraRayDirection, smoothCamDist);
+        const safeNear = obstructed ? Math.min(0.24, Math.max(0.05, smoothCamDist * 0.45)) : desiredNear;
+        if (Math.abs(camera.near - safeNear) > 0.005) {
+          camera.near = safeNear;
+          camera.updateProjectionMatrix();
         }
         camera.position.copy(camTarget);
         snapStreetCamera = false;
-        camera.lookAt(smoothLookTarget);
-        // Refresh the directional shadow box only when the player moves >= 135m (moving) / 48m (idle)
-        // or on long sun-angle drift (18s idle, 16s moving) so high-speed driving stays locked at 90-120 FPS!
-        const shadowStepM = moving ? 135 : 48;
-        const shadowMoved = Math.hypot(focus.x - lastShadowX, focus.z - lastShadowZ) >= shadowStepM;
-        const shadowIntervalMs = moving ? 16000 : 18000;
-        const shadowDue = lastShadowAt === 0 || performance.now() - lastShadowAt >= shadowIntervalMs;
-        if (shadowMoved || shadowDue) {
-          const activeLightDir = sunDisc.visible ? sunDir : moonDir;
-          sun.position.set(
-            focus.x + activeLightDir.x * 120,
-            fy + Math.max(25, activeLightDir.y * 120),
-            focus.z + activeLightDir.z * 120,
-          );
-          sun.target.position.set(focus.x, fy, focus.z);
-          sun.target.updateMatrixWorld();
-          lastShadowX = focus.x;
-          lastShadowZ = focus.z;
-          lastShadowAt = performance.now();
-          renderer.shadowMap.needsUpdate = true;
+        camera.lookAt(camTarget.add(cameraAimDirection));
         }
-        sun.target.updateMatrixWorld();
+        shadowFocus.set(focus.x, fy, focus.z);
+        shadowLight.copy(sunDisc.visible ? sunDir : moonDir);
+        shadowLight.y = Math.max(0.22, shadowLight.y);
+        shadowLight.normalize();
+        const shadowMoved = lastShadowFocus.distanceToSquared(shadowFocus) > 16 ** 2;
+        const lightChanged = lastShadowLight.dot(shadowLight) < 0.9995;
+        if (shadowMoved || lightChanged) {
+          lastShadowFocus.copy(shadowFocus);
+          lastShadowLight.copy(shadowLight);
+          shadowRight.crossVectors(THREE.Object3D.DEFAULT_UP, shadowLight).normalize();
+          shadowUp.crossVectors(shadowLight, shadowRight);
+          const texel = 2 * SHADOW_HALF_EXTENT / sun.shadow.mapSize.x;
+          const u = shadowFocus.dot(shadowRight), v = shadowFocus.dot(shadowUp);
+          // Recenter by whole light-space texels. Static geometry keeps the
+          // same shadow sampling grid in world space when the camera moves.
+          sun.target.position.copy(shadowFocus)
+            .addScaledVector(shadowRight, Math.round(u / texel) * texel - u)
+            .addScaledVector(shadowUp, Math.round(v / texel) * texel - v);
+          sun.position.copy(sun.target.position).addScaledVector(shadowLight, 145);
+          sun.target.updateMatrixWorld();
+        }
+        if (sun.castShadow && sun.shadow.intensity > 0 && renderer.shadowMap.enabled) {
+          const now = performance.now();
+          const interval = indoors ? 650 : moving ? (frameIntervalMs > 18 ? 140 : 95) : 320;
+          if ((!indoors && shadowMoved) || lightChanged || now - lastShadowAt >= interval) {
+            renderer.shadowMap.needsUpdate = true;
+            lastShadowAt = now;
+          }
+        }
+        // Indoor frustum culling + M06 studio PBR IBL boost: keep nearby park/street/trees out the windows (<=165m)
+        // while culling distant city blocks for 60+ FPS, and lift indoor PBR envMap reflections for wood/tile/metal realism!
+        const targetFar = indoors ? 165 : STREET_CAMERA_FAR;
+        if (camera.far !== targetFar) {
+          camera.far = targetFar;
+          camera.updateProjectionMatrix();
+        }
+        if (indoors && scene.environmentIntensity < 0.62) {
+          scene.environmentIntensity = 0.62;
+        }
+        // Keep indoor Supreme/Ultra DPR capped at 1.25x (razor-sharp >1080p) so high-poly PBR interiors hold 60+ FPS!
+        if (indoors && qualityPreset === "ultra" && renderer.getPixelRatio() > 1.26) {
+          const capPr = Math.min(window.devicePixelRatio || 1, 1.25);
+          renderer.setPixelRatio(capPr);
+          renderer.setSize(container.clientWidth, container.clientHeight);
+          if (composer) {
+            composer.setPixelRatio(capPr);
+            composer.setSize(container.clientWidth, container.clientHeight);
+          }
+        }
       }
       cameraUpdateMs = performance.now() - cameraStart - cameraRayMs;
-      warmupMs = 0;
-      for (const program of shaderChecks) if (program.isReady()) shaderChecks.delete(program);
       const isOrbitingNow =
         pointers.size > 0 ||
         Math.abs(yaw - prevOrbitYaw) > 0.0015 ||
         Math.abs(streetCameraPitch - prevOrbitPitch) > 0.0015;
       prevOrbitYaw = yaw;
       prevOrbitPitch = streetCameraPitch;
-      // Non-blocking frame-budget throttle (never freezes warmupQueue onReady callbacks!):
-      // During camera orbit or movement, only compile when frame time < 13ms (or gentle 1-per-10-frames fallback).
-      const busy = moving || isOrbitingNow;
-      const needsFrameTime = frameIntervalMs >= (highRefresh ? 9.5 : busy ? 10.5 : 16);
-      const fallbackMod = busy ? 16 : 6;
       const canWarmup = allowWarmup && !renderer.shadowMap.needsUpdate;
-      const warmup = canWarmup && (!needsFrameTime || ++warmupFrames % fallbackMod === 0)
-        ? warmupQueue.shift() : undefined;
-      if (warmup) {
-        const warmStart = performance.now();
-        if (warmup.kind === "batch") {
-          const texture = warmup.textureBatch[warmup.textureIndex++];
-          if (texture) uploadTexture(texture);
-          if (warmup.textureIndex < warmup.textureBatch.length) warmupQueue.unshift(warmup);
-          else warmup.ready();
-        }
-        else if (warmup.kind === "ready") {
-          if (shaderChecks.size) warmupQueue.unshift(warmup);
-          else warmup.ready();
-        }
-        else if (warmup.kind === "texture") {
-          uploadTexture(warmup.texture);
-        } else {
-          warmupMesh.material = warmup.material;
-          warmupMesh.geometry = warmup.geometry;
-          warmupMesh.castShadow = warmup.castShadow;
-          warmupMesh.receiveShadow = warmup.receiveShadow;
-          warmupMesh.frustumCulled = false;
-          // Submit the actual scene's shader variant without drawing a
-          // second shadow pass or waiting for an offscreen draw to finish.
-          renderer.compile(warmupScene, warmupCamera, scene);
-          if (supportsBackgroundCompile) {
-            const { currentProgram } = renderer.properties.get(warmup.material) as { currentProgram?: { isReady(): boolean } };
-            if (currentProgram && !currentProgram.isReady()) shaderChecks.add(currentProgram);
-          }
-          warmupMaterials++;
-          warmupMesh.geometry = warmupGeometry;
-          warmupMesh.castShadow = false;
-          warmupMesh.receiveShadow = true;
-          warmupMesh.frustumCulled = true;
-        }
-        warmupMs = performance.now() - warmStart;
-      }
+      if (canWarmup) scheduleWarmupDrain();
       const programsBefore = renderer.info.programs?.length ?? 0;
       const geometriesBefore = renderer.info.memory.geometries;
       const texturesBefore = renderer.info.memory.textures;
+      const shadowPassBeforeRender = renderer.shadowMap.needsUpdate;
       const renderStart = performance.now();
-      // GTA 6 smooth Over-the-Shoulder FOV zoom when aiming
-      const targetFov = photoLook === "scene" ? scenicFov : photoLook === "selfie" ? 61 : aimZoomActive && mode === "street" ? 41 : 54;
+      // GTA 6 / PUBG smooth Over-the-Shoulder & Scope FOV zoom when aiming
+      const presetFov =
+        cameraPreset === "fpp" ? 66 : cameraPreset === "close" ? 58 : cameraPreset === "far" ? 54 : 56;
+      const targetFov =
+        photoLook === "scene"
+          ? scenicFov
+          : photoLook === "selfie"
+            ? 61
+            : aimZoomActive && mode === "street"
+              ? aimScopeZoom
+                ? 30
+                : 41
+              : presetFov;
       if (Math.abs(currentAimFov - targetFov) > 0.05) {
         currentAimFov += (targetFov - currentAimFov) * Math.min(1, dt * 11);
         camera.fov = currentAimFov;
@@ -1571,10 +1764,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       // Direct primary render on Ultra (90-120 FPS day & night); only engage EffectComposer + Bloom
       // when the user explicitly toggles the optional "电影泛光 Bloom" switch (bloomStrength > 0)!
       const runBloomNow = consoleUltraMode && bloomStrength > 0;
-      if (runBloomNow) {
-        ensureComposer().render();
-      } else {
-        renderer.render(scene, camera);
+      updateVisibleWorldMatrices(scene);
+      const autoUpdateWorld = scene.matrixWorldAutoUpdate;
+      scene.matrixWorldAutoUpdate = false;
+      try {
+        if (runBloomNow) ensureComposer().render();
+        else renderer.render(scene, camera);
+      } finally {
+        scene.matrixWorldAutoUpdate = autoUpdateWorld;
       }
       if (nextPhoto) {
         const capture = nextPhoto;
@@ -1607,6 +1804,24 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         });
         if (rows.length > 40) rows.splice(0, rows.length - 40);
       }
+      if (renderMs >= 20 || updateMs >= 25) {
+        const slowRender = {
+          updateMs,
+          renderMs,
+          warmupMs,
+          shadowPass: shadowPassBeforeRender,
+          programDelta: (renderer.info.programs?.length ?? 0) - programsBefore,
+          geometryDelta: renderer.info.memory.geometries - geometriesBefore,
+          textureDelta: renderer.info.memory.textures - texturesBefore,
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          at: performance.now(),
+          x: focus.x,
+          z: focus.z,
+        };
+        const fpsOutput = document.querySelector<HTMLOutputElement>(".world2-fps");
+        fpsOutput?.setAttribute("data-scene-slow", JSON.stringify(slowRender));
+      }
     },
     setMode(m: "street" | "map"): void {
       if (m === mode) return;
@@ -1617,14 +1832,19 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       mode = m;
       applyMode();
     },
-    warmObject(object: THREE.Object3D, onReady: () => void, priority = false): void {
+    warmObject(object: THREE.Object3D, onReady: () => void, priority: boolean | "street" | "ground" = false, prepareMorphs = false): () => void {
+      const owner = {};
+      const queuedAt = performance.now();
       const textures = new Set<THREE.Texture>();
+      const programs = new Set<WarmupProgram>();
+      const scheduledMorphs = new Set<THREE.BufferGeometry>();
+      const scheduledVariants = new Map<THREE.Material, Set<string>>();
       const jobs: WarmupJob[] = [];
       let meshCount = 0;
       let materialCount = 0;
       object.traverse((child) => {
         const mesh = child as THREE.Mesh;
-        if (!mesh.isMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh) return;
+        if (!mesh.isMesh) return;
         meshCount++;
         for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
           const standard = material as THREE.MeshStandardMaterial;
@@ -1641,28 +1861,62 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       if (warmupObjects.length > 80) warmupObjects.splice(0, warmupObjects.length - 80);
       for (const texture of textures) {
         if (initializedTextures.has(texture)) continue;
-        jobs.push({ kind: "texture", texture });
+        jobs.push({ kind: "texture", texture, priority });
       }
       object.traverse((child) => {
         const mesh = child as THREE.Mesh;
-          if (!mesh.isMesh || !mesh.visible || (mesh as THREE.SkinnedMesh).isSkinnedMesh) return;
+        if (!mesh.isMesh || !mesh.visible) return;
+        const geometry = mesh.geometry;
+        if (prepareMorphs && geometry.morphAttributes.position?.length &&
+            !initializedMorphs.has(geometry) && !scheduledMorphs.has(geometry)) {
+          scheduledMorphs.add(geometry);
+          jobs.push({ kind: "morph", geometry, priority });
+        }
         for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-          const key = `${Object.keys(mesh.geometry.attributes).sort().join(",")}:${mesh.castShadow}:${mesh.receiveShadow}`;
-          let warmed = warmedMaterials.get(material);
-          if (!warmed) {
-            warmed = new Set();
-            warmedMaterials.set(material, warmed);
+          const instanced = (mesh as THREE.InstancedMesh).isInstancedMesh;
+          const instanceColor = instanced && Boolean((mesh as THREE.InstancedMesh).instanceColor);
+          const skinned = Boolean((mesh as THREE.SkinnedMesh).isSkinnedMesh);
+          const morphs = Object.entries(mesh.geometry.morphAttributes).map(([name, targets]) => `${name}:${targets.length}`).join(",");
+          const key = `${Object.keys(mesh.geometry.attributes).sort().join(",")}:${morphs}:${mesh.castShadow}:${mesh.receiveShadow}:i${instanced}:c${instanceColor}:s${skinned}`;
+          const cached = warmedMaterials.get(material)?.get(key);
+          if (cached !== undefined) {
+            if (cached) programs.add(cached);
+            continue;
           }
-          if (warmed.has(key)) continue;
-          warmed.add(key);
+          let scheduled = scheduledVariants.get(material);
+          if (!scheduled) {
+            scheduled = new Set();
+            scheduledVariants.set(material, scheduled);
+          }
+          if (scheduled.has(key)) continue;
+          scheduled.add(key);
           materialCount++;
-          jobs.push({ kind: "mesh", material, geometry: mesh.geometry, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow });
+          jobs.push({ kind: "mesh", material, key, geometry: mesh.geometry, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow, instanced, instanceColor, skinned, programs, priority });
         }
       });
       if (warmupObjects.length > 0) warmupObjects[warmupObjects.length - 1]!.materials = materialCount;
-      jobs.push({ kind: "ready", ready: onReady });
-      if (priority) warmupQueue.unshift(...jobs);
+      jobs.push({ kind: "ready", name: object.name || object.type, ready: () => {
+        if ((priority === "street" || priority === "ground") && import.meta.env.DEV) {
+          const debugWindow = window as Window & { __world2StreetWarmup?: { name: string; queuedAt: number; readyAt: number }[] };
+          const records = debugWindow.__world2StreetWarmup ??= [];
+          records.push({ name: object.name || object.type, queuedAt, readyAt: performance.now() });
+          if (records.length > 120) records.shift();
+        }
+        onReady();
+      }, programs, priority });
+      for (const job of jobs) job.owner = owner;
+      if (priority === true) warmupQueue.unshift(...jobs);
+      else if (priority === "street" || priority === "ground") {
+        const background = warmupQueue.findIndex((job) => !job.priority || (priority === "ground" && job.priority === "street"));
+        warmupQueue.splice(background < 0 ? warmupQueue.length : background, 0, ...jobs);
+      }
       else warmupQueue.push(...jobs);
+      scheduleWarmupDrain();
+      return () => {
+        for (let index = warmupQueue.length - 1; index >= 0; index--) {
+          if (warmupQueue[index]?.owner === owner) warmupQueue.splice(index, 1);
+        }
+      };
     },
     warmTextures(object: THREE.Object3D, onReady: () => void): void {
       const textures = new Set<THREE.Texture>();
@@ -1685,6 +1939,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       }) });
       if (warmupObjects.length > 80) warmupObjects.splice(0, warmupObjects.length - 80);
       warmupQueue.unshift({ kind: "batch", textureBatch: ordered, textureIndex: 0, ready: onReady });
+      scheduleWarmupDrain();
     },
     getMapZoom: () => mapZoom,
     setMapTilt(tilt: number, azimuth?: number): void {
@@ -1708,9 +1963,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         consoleUltraMode = false;
         prIndex = 0;
         renderer.shadowMap.enabled = false;
-        renderer.setPixelRatio(0.85);
+        renderer.setPixelRatio(Math.min(dpr, 1.0));
         renderer.setSize(container.clientWidth, container.clientHeight);
-        renderer.toneMappingExposure = 0.96;
+        renderer.toneMappingExposure = 0.98;
       } else if (preset === "balanced") {
         consoleUltraMode = false;
         prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
@@ -1730,23 +1985,34 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         renderer.setSize(container.clientWidth, container.clientHeight);
         renderer.toneMappingExposure = 1.02;
       } else if (preset === "supreme") {
-        consoleUltraMode = true;
+        // Render directly to native hardware-MSAA 2.0x Retina canvas when Bloom is off (razor-sharp signs & edges!)
+        consoleUltraMode = bloomStrength > 0.01;
         prIndex = PR_LADDER.length - 1;
-        supremePrIndex = SUPREME_PR_LADDER.length - 1;
         prCooldown = 90;
         renderer.shadowMap.enabled = true;
+        if (sun.shadow.mapSize.x !== 1024) {
+          sun.shadow.mapSize.set(1024, 1024);
+          sun.shadow.map?.dispose();
+          sun.shadow.map = null;
+        }
         renderer.shadowMap.needsUpdate = true;
-        renderer.setPixelRatio(Math.min(dpr, 2.0));
+        renderer.setPixelRatio(supremePixelRatio);
         renderer.setSize(container.clientWidth, container.clientHeight);
-        renderer.toneMappingExposure = 1.18;
-        const comp = ensureComposer();
-        comp.setPixelRatio(renderer.getPixelRatio());
-        comp.setSize(container.clientWidth, container.clientHeight);
-        bloomPass?.setSize(
-          Math.max(1, Math.round(container.clientWidth * 0.5)),
-          Math.max(1, Math.round(container.clientHeight * 0.5)),
-        );
-        if (bloomPass) bloomPass.strength = bloomStrength;
+        // Never apply CSS filter on the full-screen Retina WebGL <canvas>: Chromium/macOS Metal
+        // forces an extra full-screen compositor pass every frame (~40 FPS cap). AgX tone mapping
+        // already delivers punchy contrast & saturation at zero extra fill-rate cost.
+        renderer.domElement.style.filter = "";
+        applyTimeOfDay();
+        if (consoleUltraMode) {
+          const comp = ensureComposer();
+          comp.setPixelRatio(renderer.getPixelRatio());
+          comp.setSize(container.clientWidth, container.clientHeight);
+          bloomPass?.setSize(
+            Math.max(1, Math.round(container.clientWidth * 0.5)),
+            Math.max(1, Math.round(container.clientHeight * 0.5)),
+          );
+          if (bloomPass) bloomPass.strength = bloomStrength;
+        }
       } else {
         consoleUltraMode = true;
         prIndex = PR_LADDER.length - 1;
@@ -1767,6 +2033,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           Math.max(1, Math.round(container.clientHeight * 0.5)),
         );
         if (bloomPass) bloomPass.strength = bloomStrength;
+      }
+      if (preset !== "supreme") {
+        renderer.domElement.style.filter = "";
+        if (sun.shadow.mapSize.x !== 1024) {
+          sun.shadow.mapSize.set(1024, 1024);
+          sun.shadow.map?.dispose();
+          sun.shadow.map = null;
+        }
       }
       if (composer && !consoleUltraMode) {
         composer.setPixelRatio(renderer.getPixelRatio());
@@ -1811,6 +2085,24 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     getCameraYaw(): number {
       return yaw;
     },
+    getCameraPitch(): number {
+      return streetCameraPitch;
+    },
+    cycleCameraPreset(): StreetCameraPreset {
+      const order: StreetCameraPreset[] = ["medium", "close", "far", "fpp"];
+      const next = order[(order.indexOf(cameraPreset) + 1) % order.length]!;
+      api.setCameraPreset?.(next);
+      return next;
+    },
+    getCameraPreset(): StreetCameraPreset {
+      return cameraPreset;
+    },
+    setCameraPreset(preset: StreetCameraPreset): void {
+      cameraPreset = preset;
+      if (preset === "close") streetCameraDistance = 2.45;
+      else if (preset === "medium") streetCameraDistance = STREET_CAM_DIST;
+      else if (preset === "far") streetCameraDistance = 5.6;
+    },
     captureFrame(): string {
       if (consoleUltraMode && bloomStrength > 0) ensureComposer().render();
       else renderer.render(scene, camera);
@@ -1844,8 +2136,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         cameraRecoilPitch = Math.min(0.065, cameraRecoilPitch + Math.max(0, pitchKick) * 0.6);
       }
     },
-    setAimZoom(active: boolean): void {
+    setAimZoom(active: boolean, scopeZoom = false): void {
       aimZoomActive = active;
+      aimScopeZoom = active && scopeZoom;
     },
     setRideCamera(pose): void {
       if (pose && !rideCamera && !passengerCamera && mode === "street") camera.position.copy(pose.view);
@@ -1873,13 +2166,19 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       if (Math.abs(d) > Math.PI * 0.82) return;
       yaw += d * Math.min(1, dt * rate);
     },
-    setBuildingRaycast(query): void {
-      buildingRaycast = query;
+    setBuildingCameraCast(query): void {
+      buildingCameraCast = query;
     },
     setUnderwater(active): void {
       const enabled = active && mode === "street";
       if (underwater === enabled) return;
       underwater = enabled;
+      if (enabled) searchlightGroup.visible = false;
+      underwaterFill.visible = enabled;
+      underwaterKey.visible = enabled;
+      hemi.visible = !enabled;
+      cityFill.visible = !enabled;
+      sun.visible = !enabled;
       scene.fog = enabled ? underwaterFog : mode === "map" && mapTilt < 0.2 ? null : aerialFog;
       scene.background = enabled ? underwaterColor : aboveWaterBackground;
       sky.visible = !enabled;
@@ -1891,6 +2190,19 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       if (terrainMesh) terrainMesh.visible = !enabled;
       if (streetRelief) streetRelief.mesh.visible = !enabled;
     },
+    setUnderwaterDepth(depthM: number): void {
+      if (!underwater) return;
+      const t = THREE.MathUtils.clamp((depthM - 4) / 22, 0, 1);
+      // Smoothly transition from sunlit turquoise shallow reef -> deep cobalt shelf -> abyssal midnight blue hole
+      const r = THREE.MathUtils.lerp(0.06, 0.012, t);
+      const g = THREE.MathUtils.lerp(0.43, 0.08, t);
+      const b = THREE.MathUtils.lerp(0.52, 0.16, t);
+      underwaterColor.setRGB(r, g, b);
+      underwaterFog.color.setRGB(r, g, b);
+      underwaterFog.density = THREE.MathUtils.lerp(0.022, 0.055, t);
+      underwaterKey.intensity = THREE.MathUtils.lerp(1.45, 0.45, t);
+      underwaterFill.intensity = THREE.MathUtils.lerp(0.85, 0.32, t);
+    },
     setCameraGroundHeightAt(sample): void {
       cameraGroundHeightAt = sample;
     },
@@ -1901,6 +2213,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       if (mode !== "street") return;
       terrainMesh?.updateHorizon(focus.x, focus.z);
       streetRelief?.rebuild(focus.x, focus.z, snapshot);
+    },
+    updateVisualGround(focus): void {
+      if (mode === "street") terrainMesh?.updateHorizon(focus.x, focus.z);
     },
     groundHeightAt(x, z): number {
       return streetRelief?.heightAt(x, z) ?? 0;
@@ -1926,8 +2241,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       const l = streamer?.ledgerStats();
       // Skip the 9,500-mesh recursive scene walk during normal 2Hz street FPS polling
       // (only walk when explicitly requested for F3 diagnostics — eliminates idle stutter!)
-      let topGpuSummary: string | undefined;
-      if (includeGpuBreakdown) {
+      // The F3 diagnostic breakdown walks every visible scene object and sorts
+      // the results. Keep its report fresh, but never make that diagnostic walk
+      // a 4 Hz source of its own frame spikes while the user is inspecting it.
+      const now = performance.now();
+      if (includeGpuBreakdown && now - lastGpuBreakdownAt >= 2_000) {
         const rootRows: { name: string; dc: number; tris: number; shadows: number }[] = [];
         for (let i = 0; i < scene.children.length; i++) {
           const root = scene.children[i]!;
@@ -1960,7 +2278,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           .map((r) => `${r.name}(${r.dc}dc/${(r.tris / 1000).toFixed(0)}k${r.shadows ? `/sh${r.shadows}` : ""})`).join(" | ");
         const byTri = [...rootRows].sort((a, b) => b.tris - a.tris).slice(0, 5)
           .map((r) => `${r.name}(${(r.tris / 1000).toFixed(0)}k/${r.dc}dc)`).join(" | ");
-        topGpuSummary = `topDC: ${byDc}\ntopTri: ${byTri}`;
+        cachedTopGpuSummary = `topDC: ${byDc}\ntopTri: ${byTri}`;
+        lastGpuBreakdownAt = now;
       }
       const usingBloom = Boolean(composer && bloomPass && consoleUltraMode && bloomStrength > 0);
       return {
@@ -1977,19 +2296,26 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         chunksSimple: s?.simple ?? 0,
         renderMs,
         warmupMs,
+        warmupKind: lastWarmupKind,
         warmupTextures,
         warmupMaterials,
         warmupFailures,
         sceneSyncMs,
         cameraRayMs,
         cameraUpdateMs,
-        topGpuSummary,
+        topGpuSummary: includeGpuBreakdown ? cachedTopGpuSummary : undefined,
       };
     },
     dispose(): void {
       disposed = true;
       warmupQueue.length = 0;
-      shaderChecks.clear();
+      if (warmupIdleHandle) {
+        if ("cancelIdleCallback" in window) {
+          (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(warmupIdleHandle);
+        } else (window as Window).clearTimeout(warmupIdleHandle);
+        warmupIdleHandle = 0;
+      }
+      warmMorphTarget.dispose();
       warmupGeometry.dispose();
       warmupMaterial.dispose();
       resizeObserver.disconnect();
@@ -2032,10 +2358,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       }
       rainGeometry.dispose();
       (rain.material as THREE.Material).dispose();
-      wet.geometry.dispose();
-      (wet.material as THREE.Material).dispose();
-      wetSheen.geometry.dispose();
-      (wetSheen.material as THREE.Material).dispose();
       moonHaloTex?.dispose();
       beamConeGeo.dispose();
       for (const sl of searchlights) sl.mat.dispose();

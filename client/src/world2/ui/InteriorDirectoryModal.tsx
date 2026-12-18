@@ -64,7 +64,7 @@ export const ALL_39_INTERIORS: readonly InteriorShowcaseItem[] = [
 const TABS: { id: InteriorShowcaseItem["category"]; label: string }[] = [
   { id: "hub", label: "🚆 交通枢纽 (5)" },
   { id: "commerce", label: "🛍️ 商圈食肆 (10)" },
-  { id: "home", label: "🏠 7大装修 (8)" },
+  { id: "home", label: "🏠 精装样板间 (8)" },
   { id: "civic", label: "🏢 公共职场 (10)" },
   { id: "leisure", label: "🎮 娱乐酒店 (6)" },
 ];

@@ -8,7 +8,7 @@
  *   4. `demolition`     — 城中村旧改拆迁队 / 拆房子 (bulldozer + excavator, rubble, rising dust clouds)
  *
  * Performance:
- *   - Shared cached materials + cloned GLB heavy machinery (`tracked_excavator.glb`, `tracked_bulldozer.glb`, `heavy_truck.glb`)
+ *   - Shared cached materials + cloned GLB heavy machinery (`excavator-street.glb`, `bulldozer-street.glb`, `tipper-8x4-street.glb`)
  *   - Strict 190m distance culling so distant sites cost 0 GPU draw calls
  *   - Exposes `isBlocked(x, z, radius)` so AI traffic, Police, and L4 Autopilot detour around active fenced work zones
  */
@@ -88,9 +88,9 @@ interface InternalSite {
 
 const CULL_RADIUS_M = 190;
 const MACHINERY_URLS = {
-  excavator: "./models/world/vehicles/tracked_excavator.glb",
-  bulldozer: "./models/world/vehicles/tracked_bulldozer.glb",
-  truck: "./models/world/vehicles/heavy_truck.glb",
+  excavator: "./models/vehicles/excavator-street.glb",
+  bulldozer: "./models/vehicles/bulldozer-street.glb",
+  truck: "./models/vehicles/tipper-8x4-street.glb",
 } as const;
 
 let cachedMachineryPromise: Promise<Partial<Record<keyof typeof MACHINERY_URLS, THREE.Object3D>>> | null = null;

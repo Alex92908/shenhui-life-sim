@@ -15,6 +15,10 @@ import { latLonToEnu } from "../cityData";
 
 const GBA_ORIGIN = { lat: 22.54875, lon: 113.9515 };
 
+export function gbaLatLonToEnu(lat: number, lon: number): { x: number; z: number } {
+  return enu(lat, lon);
+}
+
 function enu(lat: number, lon: number): { x: number; z: number } {
   const [x, z] = latLonToEnu(lat, lon, GBA_ORIGIN);
   return { x, z };
@@ -201,6 +205,11 @@ export const SCENIC_SPOT_GPS: Readonly<Record<string, ScenicSpotLocation>> = {
   zq_starlake_fish: { lat: 23.0745, lon: 112.4690 },
   zq_song_wall: { lat: 23.0488, lon: 112.4638, checkpointOffsets: [[0, 7.5], [-6.0, -2.0], [6.0, -2.0]] },
   zq_ziyungu: { lat: 23.0675, lon: 112.5642, checkpointOffsets: [[0, 7.5], [-6.0, -2.0], [6.0, -2.0]] },
+
+  // ======================== 专业体育场馆与街道赛道 ========================
+  sz_baoan_stadium: { lat: 22.5636, lon: 113.8810 }, // 深圳宝安体育中心（宝体 · 篮球馆/主足球场）
+  sz_bay_sports: { lat: 22.5178, lon: 113.9498 }, // 深圳湾体育中心（春茧 · 羽毛球馆/乒乓球馆）
+  mo_guia_road: { lat: 22.1828, lon: 113.5388 }, // 澳门西湾湖景大马路（东望洋格兰披治开阔海滨直道）
 };
 
 export function getScenicSpotEnu(spotId: string): { x: number; z: number } | null {

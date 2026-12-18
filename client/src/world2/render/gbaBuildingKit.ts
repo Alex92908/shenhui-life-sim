@@ -1,3 +1,4 @@
+import { hasPodiumVehiclePassage } from "./westKowloonVehiclePassages";
 import huaqiaoFacadePilot from "../data/huaqiaoFacadePilot.json";
 import huaqiaoMappedBuildings from "../data/huaqiaoMappedBuildings.json";
 import * as THREE from "three";
@@ -41,15 +42,15 @@ export interface KitPlacement {
 }
 
 const ARCHETYPE_URLS: Record<GbaKitArchetype, string> = {
-  "office-glass": "/models/world/buildings/gba-office-glass.glb",
+  "office-glass": "/models/world/buildings/gba-office-glass.glb?v=3",
   "office-champagne": "/models/world/buildings/gba-office-champagne.glb",
-  "res-modern": "/models/world/buildings/gba-res-modern-tower.glb",
+  "res-modern": "/models/world/buildings/gba-res-modern-tower.glb?v=3",
   "res-jade": "/models/world/buildings/gba-res-jade-tower.glb",
-  "urban-village": "/models/world/buildings/gba-urban-village.glb",
-  "qilou": "/models/world/buildings/gba-qilou-shophouse.glb",
-  "commercial-mall": "/models/world/buildings/gba-commercial-mall.glb",
+  "urban-village": "/models/world/buildings/gba-urban-village.glb?v=3",
+  "qilou": "/models/world/buildings/gba-qilou-shophouse.glb?v=3",
+  "commercial-mall": "/models/world/buildings/gba-commercial-mall.glb?v=3",
   "tech-campus": "/models/world/buildings/gba-tech-campus.glb",
-  "hk-screen-tower": "/models/world/buildings/gba-hk-screen-tower.glb",
+  "hk-screen-tower": "/models/world/buildings/gba-hk-screen-tower.glb?v=3",
   "curved-glass-mall": "/models/world/buildings/gba-curved-glass-mall.glb",
   "redbrick-estate": "/models/world/buildings/gba-redbrick-estate.glb",
   "village-shopfront": "/models/world/buildings/gba-village-shopfront.glb",
@@ -194,6 +195,7 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
   if (isHuaqiaoStreetBuilding(b)) return false;
   const name = b.name ?? "";
   if (
+    b.id === "b37664321" || // Former Kowloon–Canton Railway Clock Tower
     b.id === "b268336867" ||
     b.id === "b489106862" ||
     name.includes("创维半导体设计大厦") ||
@@ -282,7 +284,7 @@ const SHOP_SIGN_ARCHETYPES = new Set<GbaKitArchetype>([
  * by one of the 16 Blender photorealistic GBA modular archetypes via GPU InstancedMesh.
  */
 export function classifyBuildingForKit(b: SliceBuilding): KitPlacement | null {
-  if (isHuaqiaoStreetBuilding(b)) return null;
+  if (hasPodiumVehiclePassage(b.id) || isHuaqiaoStreetBuilding(b)) return null;
   if (b.enterable) return null;
   if (b.footprint.length < 3 || b.footprint.length > 14) return null;
   if (isAncestralHallBuilding(b)) return null;
@@ -485,6 +487,7 @@ export interface GbaKitDisplayOptions {
 export interface GbaBuildingKitController {
   isReady(): boolean;
   setCity(city: SliceCity): void;
+  setHiddenBuildings(ids: ReadonlySet<string>): void;
   update(focusX: number, focusZ: number, force?: boolean): void;
   setVisible(visible: boolean): void;
   setDisplayOptions(opts: Partial<GbaKitDisplayOptions>): void;
@@ -547,10 +550,11 @@ function paintBuildingNameAtlas(names: string[], existing?: THREE.CanvasTexture 
 
 export function createGbaBuildingKitController(
   scene: THREE.Scene,
-  opts: { onReady?: () => void } = {},
+  opts: { onReady?: () => void; roofHeightAt?: (x: number, z: number) => number | undefined; warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void } = {},
 ): GbaBuildingKitController {
   const root = new THREE.Group();
   root.name = "world2-gba-building-kit";
+  root.visible = false;
   scene.add(root);
 
   const partsByArchetype = new Map<GbaKitArchetype, ArchetypeMeshPart[]>();
@@ -561,6 +565,8 @@ export function createGbaBuildingKitController(
   let lastFocusZ = Infinity;
   let activeInstances = 0;
   let currentNight = 0;
+  let desiredVisible = true;
+  let warmed = false;
   const displayOpts: GbaKitDisplayOptions = {
     showBuildings: true,
     showRooftopSigns: true,
@@ -684,6 +690,8 @@ export function createGbaBuildingKitController(
     }
   };
 
+  let hiddenBuildings: ReadonlySet<string> = new Set();
+
   const refreshInstances = (focusX: number, focusZ: number, force = false) => {
     if (!ready || disposed) return;
     if (!force && Math.hypot(focusX - lastFocusX, focusZ - lastFocusZ) < REFRESH_MOVE_M) return;
@@ -700,6 +708,7 @@ export function createGbaBuildingKitController(
 
     for (let i = 0; i < placements.length; i++) {
       const p = placements[i]!;
+      if (hiddenBuildings.has(p.id)) continue;
       const maxR = p.height >= TOWER_HEIGHT_M ? TOWER_RADIUS_M : NEAR_RADIUS_M;
       const dx = p.cx - focusX;
       const dz = p.cz - focusZ;
@@ -761,10 +770,14 @@ export function createGbaBuildingKitController(
           ? Math.min(Math.max(5.2, [...p.displayName].length * 1.15), Math.min(p.width * 0.84, 18.0))
           : Math.min(Math.max(3.6, [...p.displayName].length * 0.65), Math.min(p.width * 0.78, 9.2));
         const plaqueH = isTowerSign ? Math.min(3.2, Math.max(1.8, p.height * 0.045)) : 1.3;
-        const plaqueY = isTowerSign ? p.height + plaqueH * 0.46 : Math.min(p.height - 0.8, p.hasShopSign ? 5.65 : 4.6);
         const sinY = Math.sin(p.yaw);
         const cosY = Math.cos(p.yaw);
-        const frontOffset = p.depth * 0.46;
+        // A replacement tile may have a shorter building or exclude this parcel.
+        // Anchor the lettering to the roof that is actually rendered there.
+        const roof = displayOpts.showBuildings ? p.height : opts.roofHeightAt?.(p.cx, p.cz);
+        if (roof === undefined || roof < 3 || Math.abs(roof - p.height) > Math.max(5, p.height * 0.22)) continue;
+        const plaqueY = isTowerSign ? roof - plaqueH * 0.7 : Math.min(roof - 0.8, p.hasShopSign ? 5.65 : 4.6);
+        const frontOffset = p.depth * 0.5 + 0.07;
         dummyPos.set(p.cx + sinY * frontOffset, plaqueY, p.cz + cosY * frontOffset);
         dummyScale.set(plaqueW, plaqueH, 1);
         dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
@@ -879,7 +892,14 @@ export function createGbaBuildingKitController(
         if (Number.isFinite(lastFocusX) && Number.isFinite(lastFocusZ)) {
           refreshInstances(lastFocusX, lastFocusZ, true);
         }
-        opts.onReady?.();
+        const reveal = () => {
+          if (disposed) return;
+          warmed = true;
+          root.visible = desiredVisible;
+          opts.onReady?.();
+        };
+        if (opts.warmObject) opts.warmObject(root, reveal, true);
+        else reveal();
       }
     });
   }
@@ -921,6 +941,12 @@ export function createGbaBuildingKitController(
         refreshInstances(lastFocusX, lastFocusZ, true);
       }
     },
+    setHiddenBuildings(ids: ReadonlySet<string>) {
+      hiddenBuildings = ids;
+      if (ready && Number.isFinite(lastFocusX) && Number.isFinite(lastFocusZ)) {
+        refreshInstances(lastFocusX, lastFocusZ, true);
+      }
+    },
     update(focusX: number, focusZ: number, force = false) {
       if (!ready) {
         lastFocusX = focusX;
@@ -930,10 +956,14 @@ export function createGbaBuildingKitController(
       refreshInstances(focusX, focusZ, force);
     },
     setVisible(visible: boolean) {
-      root.visible = visible;
+      desiredVisible = visible;
+      root.visible = ready && warmed && visible;
     },
     setDisplayOptions(opts: Partial<GbaKitDisplayOptions>) {
-      if (typeof opts.showBuildings === "boolean") displayOpts.showBuildings = opts.showBuildings;
+      if (typeof opts.showBuildings === "boolean" && opts.showBuildings !== displayOpts.showBuildings) {
+        displayOpts.showBuildings = opts.showBuildings;
+        if (Number.isFinite(lastFocusX)) refreshInstances(lastFocusX, lastFocusZ, true);
+      }
       if (typeof opts.showRooftopSigns === "boolean") displayOpts.showRooftopSigns = opts.showRooftopSigns;
       if (typeof opts.showShopSigns === "boolean") displayOpts.showShopSigns = opts.showShopSigns;
       for (const parts of partsByArchetype.values()) {

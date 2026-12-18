@@ -46,6 +46,33 @@ try {
   progressive.dispose();
   sync.dispose();
   console.log(`PASS progressive ground cover matches sync mesh count over ${frameCount} frames (max slice ${progressive.buildMaxBatchMs.toFixed(1)}ms)`);
+
+  const warmScene = new THREE.Scene();
+  const warmCallbacks = new Set<() => void>();
+  let readyCalls = 0;
+  const preparation = {
+    warm: (_mesh: THREE.Mesh, ready: () => void) => {
+      warmCallbacks.add(ready);
+      return () => { warmCallbacks.delete(ready); };
+    },
+    ready: () => { readyCalls++; },
+  };
+  const staged = createStreamedGroundCover(warmScene, city, new Set(), new Set(), false, preparation);
+  assert.ok(warmCallbacks.size > 0);
+  assert.equal(warmScene.children[0]?.visible, false);
+  assert.equal(readyCalls, 0);
+  for (const ready of warmCallbacks) ready();
+  assert.equal(readyCalls, 1);
+  staged.update(true, false);
+  assert.equal(warmScene.children[0]?.visible, true);
+  staged.dispose();
+  warmCallbacks.clear();
+  const abandoned = createStreamedGroundCover(warmScene, city, new Set(), new Set(), false, preparation);
+  assert.ok(warmCallbacks.size > 0);
+  abandoned.dispose();
+  assert.equal(warmCallbacks.size, 0);
+  assert.equal(readyCalls, 1);
+  console.log("PASS replacement ground cover waits for shader work and cancels abandoned jobs");
 } finally {
   globalThis.requestAnimationFrame = oldRequestAnimationFrame;
   globalThis.cancelAnimationFrame = oldCancelAnimationFrame;

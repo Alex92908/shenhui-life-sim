@@ -25,6 +25,7 @@ export function buildMappedAerialBackdrop(
   fabric: RegionWorldIndex,
   loadTile: (key: string) => Promise<SliceCity>,
   facadeMap?: THREE.Texture,
+  warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void,
 ): GreaterBayWorld {
   const existingCells = new Set(fabric.cells);
   const size = index.cellSizeM;
@@ -49,7 +50,7 @@ export function buildMappedAerialBackdrop(
       }
     }
     return { buildings, roads };
-  }, facadeMap);
+  }, facadeMap, warmObject);
 }
 
 /**
@@ -57,7 +58,12 @@ export function buildMappedAerialBackdrop(
  * 24 km x 24 km neighborhood around the player; cells outside that neighborhood
  * are hidden and released as the player travels across the shared ENU frame.
  */
-export function buildGreaterBayWorld(index: RegionWorldIndex, loadCell: (key: string) => Promise<RegionWorldData>, facadeMap?: THREE.Texture): GreaterBayWorld {
+export function buildGreaterBayWorld(
+  index: RegionWorldIndex,
+  loadCell: (key: string) => Promise<RegionWorldData>,
+  facadeMap?: THREE.Texture,
+  warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void,
+): GreaterBayWorld {
   const group = new THREE.Group();
   group.name = "Greater Bay Area streamed backdrop";
   const cellSize = index.cellSizeM > 0 ? index.cellSizeM : CELL_M;
@@ -295,25 +301,37 @@ if (uUseCoverage) {
             const [fx, fz] = keyOf(lastFocus.x, lastFocus.z).split(",").map(Number) as [number, number];
             if (Math.max(Math.abs(px - fx), Math.abs(pz - fz)) > CACHE_RADIUS) { pending.delete(key); return; }
             const chunk = await createCell(key, data);
-            pending.delete(key);
             if (disposed) {
+              pending.delete(key);
               chunk.traverse((object) => {
                 const mesh = object as THREE.Mesh;
                 if (mesh.isMesh) mesh.geometry.dispose();
               });
               return;
             }
-            const [nowX, nowZ] = keyOf(lastFocus.x, lastFocus.z).split(",").map(Number) as [number, number];
-            chunk.visible = Math.max(Math.abs(px - nowX), Math.abs(pz - nowZ)) <= ACTIVE_RADIUS;
-            if (Math.max(Math.abs(px - nowX), Math.abs(pz - nowZ)) > CACHE_RADIUS) {
-              chunk.traverse((object) => {
-                const mesh = object as THREE.Mesh;
-                if (mesh.isMesh) mesh.geometry.dispose();
-              });
-              return;
-            }
-            live.set(key, chunk);
-            group.add(chunk);
+            const install = () => {
+              pending.delete(key);
+              if (disposed) {
+                chunk.traverse((object) => {
+                  const mesh = object as THREE.Mesh;
+                  if (mesh.isMesh) mesh.geometry.dispose();
+                });
+                return;
+              }
+              const [nowX, nowZ] = keyOf(lastFocus.x, lastFocus.z).split(",").map(Number) as [number, number];
+              chunk.visible = Math.max(Math.abs(px - nowX), Math.abs(pz - nowZ)) <= ACTIVE_RADIUS;
+              if (Math.max(Math.abs(px - nowX), Math.abs(pz - nowZ)) > CACHE_RADIUS) {
+                chunk.traverse((object) => {
+                  const mesh = object as THREE.Mesh;
+                  if (mesh.isMesh) mesh.geometry.dispose();
+                });
+                return;
+              }
+              live.set(key, chunk);
+              group.add(chunk);
+            };
+            if (warmObject) warmObject(chunk, install, true);
+            else install();
           }).catch((error: unknown) => {
             pending.delete(key);
             retryAt.set(key, Date.now() + 5_000);

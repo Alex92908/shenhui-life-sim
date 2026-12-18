@@ -213,8 +213,8 @@ export function employerHere(s: { employer?: string; cityKey: CityKey }): Compan
   return s.cityKey === "sz" ? companyById("startup") : null;
 }
 
-export type NpcBehavior = "stay" | "patrol" | "wander" | "commute";
-export type NpcAccessory = "cap" | "apron" | "tie" | "vest" | "bag" | "helmet" | "none";
+export type NpcBehavior = "stay" | "patrol" | "wander" | "commute" | "stroll";
+export type NpcAccessory = "cap" | "apron" | "tie" | "vest" | "bag" | "helmet" | "glasses" | "backpack" | "briefcase" | "tote" | "none";
 export type NpcGender = "female" | "male";
 export type NpcBuild = "slim" | "average" | "broad" | "heavy";
 export type NpcHairStyle = "ponytail" | "bun" | "long" | "curls" | "cropped";
@@ -517,7 +517,8 @@ export type LocType =
   | "museum" | "library" | "factory"
   /** Round-2 (audit table 1): market split by subtype. "market" is now ONLY
       the true wet market (北角·春秧街街市); every other market has its own type. */
-  | "electronics" | "oilpainting" | "secondhand" | "seafood" | "oldtown" | "womensstreet";
+  | "electronics" | "oilpainting" | "secondhand" | "seafood" | "oldtown" | "womensstreet"
+  | "office" | "shop" | "plaza" | "park" | "residential";
 
 /** Round-2 walk-in interior id (audit tables 1–3). Reuses an existing LifeSet
     name where one fits (coaster/safari/aquarium/cablecar/cruise/beach/park/

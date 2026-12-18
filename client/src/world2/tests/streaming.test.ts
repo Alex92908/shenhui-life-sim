@@ -36,6 +36,8 @@ import {
   createChunkContentIndex,
   createChunkContentIndexSteps,
   groupGeometryBytes,
+  roadKeysForCity,
+  sameChunkRoads,
 } from "../render/streaming";
 import type { ChunkStreamer } from "../render/streaming";
 import { buildingAreaM2 } from "../cityData";
@@ -47,6 +49,7 @@ const CITY = JSON.parse(
 
 /** Content keys as a set (only ~half the cells in the bbox hold a building). */
 const CONTENT_KEYS = new Set(contentKeysForCity(CITY));
+
 /** The content chunk nearest the origin — a known-good focus / guard key. */
 function nearestContentKey(x: number, z: number): string {
   let best = "";
@@ -123,6 +126,34 @@ function sceneGeometryBytes(scene: THREE.Scene): number {
 /* ------------------------------------------------------------------ */
 /* 1. deterministic chunk keying                                       */
 /* ------------------------------------------------------------------ */
+
+test("road-only snapshot changes rebuild the resident mesh", () => {
+  const scene = new THREE.Scene();
+  const base = { ...CITY, buildings: [], roads: [] };
+  const next: SliceCity = { ...base, roads: [
+    { id: "new-road", osmId: 1, kind: "residential", points: [[3, 7], [29, 7]] },
+  ] };
+  const seen: SliceCity[] = [];
+  const streamer = createChunkStreamer(scene, base, (key, _content, city) => {
+    if (key === "0,0") seen.push(city);
+    const group = fakeChunkGroup(key);
+    group.userData.coverageRoads = city.roads.length > 0;
+    return group;
+  }, { additionalContentKeys: ["0,0"], additionalContentKeysForCity: roadKeysForCity, sameChunkRoads });
+  try {
+    streamer.update({ x: 16, z: 16 });
+    let covered = false;
+    streamer.visitVisibleChunks((_x, _z, _buildings, roads) => { covered ||= roads; });
+    assert.equal(covered, false, "empty meshes leave the regional road visible");
+    streamer.setCityData(next);
+    streamer.update({ x: 16, z: 16 });
+    assert.deepEqual(seen, [base, next]);
+    streamer.visitVisibleChunks((_x, _z, _buildings, roads) => { covered ||= roads; });
+    assert.equal(covered, true);
+  } finally {
+    streamer.dispose();
+  }
+});
 
 test("chunkKeyOf is deterministic for a position", () => {
   for (const [x, z] of [

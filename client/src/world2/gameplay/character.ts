@@ -1,3 +1,5 @@
+import { createRaincoatFit } from "./raincoatFit";
+import { attachFishingRod, disposeFishingRod, updateFishingRod } from "./fishingRod";
 import { fitScubaUnderlayer } from "./scubaSuit";
 // Bay Area Life 2.0 — Stage 1 slice: character rig + third-person controller.
 //
@@ -26,6 +28,15 @@ import { fitScubaUnderlayer } from "./scubaSuit";
 // X/Z span <= 4 cm (in place — no root-motion teleporting).
 
 import * as THREE from "three";
+import { createPlayerShadow } from "./playerShadow";
+import {
+  buildRaincoatMesh,
+  buildUmbrellaMesh,
+  isWorldRaining,
+  RAINCOAT_CATALOG,
+  NPC_RAINCOAT_CATALOG,
+  UMBRELLA_CATALOG,
+} from "../render/umbrellas";
 import { createGLTFLoader } from "./modelLoader";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { addAccessory, disposeGroup, faceSpecFor, makeFigure } from "../../figure";
@@ -49,7 +60,7 @@ export const MIXAMO_SCALE = 1.22;
  *  to `remy` (lightweight 20k-vert urban male) and lets the player switch live
  *  to `athletic_man` (Ara 3D Gen female athletic model, note: filename/node is
  *  named `Athletic_man` in the source GLB). */
-export type CharacterVariant = "michelle" | "remy" | "hero_exec" | "npc_boss" | "athletic_man" | "quaternius";
+export type CharacterVariant = "michelle" | "remy" | "hero_exec" | "npc_boss" | "athletic_man" | "band_man" | "band_asian_girl" | "quaternius";
 export const CHARACTER_VARIANT: CharacterVariant = "michelle";
 export const PLAYER_HERO_VARIANT: CharacterVariant = "hero_exec";
 
@@ -62,6 +73,8 @@ interface VariantDef {
   mixamo: boolean;
   /** Avaturn GLBs use bare Mixamo bone names ("Hips", "Spine") without the "mixamorig:" prefix. */
   stripMixamoPrefix?: boolean;
+  /** Sketchfab-exported Mixamo GLBs append numeric indices ("mixamorig:Hips_01") to bone names. */
+  stripBoneNumericSuffix?: boolean;
 }
 
 export const VARIANT_DEFS: Record<CharacterVariant, VariantDef> = {
@@ -70,6 +83,8 @@ export const VARIANT_DEFS: Record<CharacterVariant, VariantDef> = {
   hero_exec: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
   npc_boss: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
   athletic_man: { url: `${CHARACTER_DIR}/athletic_man.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
+  band_man: { url: `${CHARACTER_DIR}/band_man.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
+  band_asian_girl: { url: `${CHARACTER_DIR}/band_asian_girl.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
   quaternius: {
     url: `${CHARACTER_DIR}/quaternius-casual-female-locomotion.glb`,
     scale: QUATERNIUS_SCALE,
@@ -123,9 +138,11 @@ export const BODY_CENTER_OFFSET = 0.9;
 export type AnimState = "idle" | "walk" | "run" | "jump" | "sit";
 
 export interface CharacterActorOpts {
+  playerShadow?: boolean;
   shirt?: number;
   pants?: number;
   faceSeed?: string;
+  seed?: string;
   accessory?: string;
   gender?: "female" | "male";
   build?: "slim" | "average" | "broad" | "heavy";
@@ -137,6 +154,7 @@ export interface CharacterActorOpts {
 }
 
 export type WeaponPosture = "none" | "pistol" | "rifle" | "minigun" | "rpg" | "melee" | "cuffed";
+export type FacialExpression = "neutral" | "happy" | "focused" | "eating" | "tired" | "angry" | "hurt";
 
 export interface CharacterActor {
   group: THREE.Group;
@@ -169,19 +187,25 @@ export interface CharacterActor {
   setProne?(active: boolean): void;
   /** Switch into resort swimwear/wetsuit, remove headphones/street gear, and attach swim goggles. */
   setSwimwear?(active: boolean, scuba?: boolean): void;
-  alignScubaFeetToFloor?(floorY: number): void;
-  setScubaGear?(active: boolean, motion?: { effort: number; pitch: number; roll: number; grounded?: boolean }): void;
+  alignScubaFeetToFloor?(floorY: number, dt: number): void;
+  setScubaGear?(active: boolean, motion?: { effort: number; pitch: number; roll: number; strafe?: number; boosting?: boolean; grounded?: boolean }): void;
   /** Real procedural swimming stroke skeleton animation (overrides running clip in water). */
   setSwimPose?(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke"): void;
   updateTrekkingPole?(groundHeightAt: (x: number, z: number) => number, moving: boolean): void;
   setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
+  /** Drive live facial morph targets (smile, jaw chew, eye blink, brow focus) & natural head/breathing micro-expressions. */
+  setFacialExpression?(mood: FacialExpression): void;
+  /** Open/close or cycle a realistic 3D umbrella held in the right hand with upper-body IK. */
+  setUmbrella?(active: boolean, styleIndex?: number): string | null;
+  /** Put on / remove a sculpted 3D waterproof hooded raincoat/poncho. */
+  setFishingReelSpeed?(radiansPerSecond: number): void;
+  setRaincoat?(active: boolean, styleIndex?: number): string | null;
   /** Real-time terrain slope angle in degrees (15-34° uphill lean, 34°+ hand-and-foot scrambling). */
   setSlopeGrade?(slopeDeg: number): void;
-  /** Align the character's pelvis/hips flush onto a bench/chair seat surface (world Y in metres). */
-  alignHipsToSurface?(seatWorldY: number): void;
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
-  update(dt: number, alignSeat?: () => void): void;
+  gripHand?(side: "Left" | "Right"): void;
+  update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number }): void;
   dispose(): void;
 }
 
@@ -244,7 +268,11 @@ export function rotateBoneToward(
   child: THREE.Object3D,
   targetWorld: THREE.Vector3,
 ): void {
+  aimBoneAt(bone, child, targetWorld);
   root.updateMatrixWorld(true);
+}
+
+function aimBoneAt(bone: THREE.Object3D, child: THREE.Object3D, targetWorld: THREE.Vector3): void {
   const start = bone.getWorldPosition(new THREE.Vector3());
   const currentEnd = child.getWorldPosition(new THREE.Vector3());
   const from = currentEnd.sub(start).normalize();
@@ -254,7 +282,6 @@ export function rotateBoneToward(
   const desiredWorld = align.multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
   const local = bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(desiredWorld);
   bone.quaternion.copy(local);
-  root.updateMatrixWorld(true);
 }
 
 const mixamoBoneCache = new WeakMap<THREE.Object3D, Map<string, THREE.Object3D | null>>();
@@ -559,12 +586,12 @@ export function applyCyclingLimbIK(
   sideSign: 1 | -1,
   localTarget: THREE.Vector3,
   bendPole: THREE.Vector3,
+  updateWholeRig = true,
 ): void {
   const upper = mixamoBone(root, `${side}${limb}`);
   const fore = mixamoBone(root, `${side}${lowerLimb}`);
   const end = mixamoBone(root, `${side}${endLimb}`);
   if (!upper || !fore || !end) return;
-  root.updateMatrixWorld(true);
   const start = upper.getWorldPosition(_ikStart);
   const elbow = fore.getWorldPosition(_ikElbow);
   const wrist = end.getWorldPosition(_ikWrist);
@@ -585,11 +612,12 @@ export function applyCyclingLimbIK(
   if (pole.lengthSq() < 1e-8) pole.set(sideSign, -0.5, -0.5);
   pole.normalize();
   const elbowTarget = _ikElbowTarget.copy(start).addScaledVector(direction, along).addScaledVector(pole, bend);
-  rotateBoneToward(root, upper, fore, elbowTarget);
-  rotateBoneToward(root, fore, end, target);
+  aimBoneAt(upper, fore, elbowTarget);
+  aimBoneAt(fore, end, target);
+  if (updateWholeRig) root.updateMatrixWorld(true);
 }
 
-function bindRideHand(
+export function bindRideHand(
   root: THREE.Object3D,
   side: "Left" | "Right",
   grip: THREE.Vector3,
@@ -605,6 +633,7 @@ function bindRideHand(
   const wrist = palmTarget.clone().addScaledVector(rearward, palmLength);
   applyCyclingLimbIK(root, side, "Arm", "ForeArm", "Hand", side === "Left" ? 1 : -1,
     root.worldToLocal(wrist), new THREE.Vector3(0.33, 0.70, 0.29));
+  // The grip is already in world space, including the moving vehicle's pose.
   if (hand && knuckle) rotateBoneToward(root, hand, knuckle, palmTarget);
 }
 
@@ -690,7 +719,7 @@ function createGlbActor(
     // (> 6k verts per primitive or athletic_man.glb); contact shadows keep 120 FPS walking
     // silky smooth with zero skinned shadow-map stalls.
     const vertCount = (m.geometry as THREE.BufferGeometry | undefined)?.getAttribute("position")?.count ?? 0;
-    m.castShadow = !isAthleticMesh && !(m instanceof THREE.SkinnedMesh && vertCount > 6000);
+    m.castShadow = !opts.playerShadow && !isAthleticMesh && !(m instanceof THREE.SkinnedMesh && vertCount > 6000);
     // Keep all SkinnedMeshes exempt from static bind-pose frustum culling AND compute bone matrices
     // in mesh-local Float64 space so far-from-origin regions (e.g. Dapeng/Yangmeikeng at x=63,000m)
     // NEVER suffer GPU Float32 (+63000 - 63000) skin-vertex quantization flicker on ANY submesh!
@@ -781,9 +810,19 @@ function createGlbActor(
             }
           }
         } else {
-          if (isOutfit) clone.color.set(opts.shirt ?? 0xffffff);
-          else if (isShoesOrBottom) clone.color.set(opts.pants ?? 0xffffff);
-          else if (isSkin && opts.skinTone && meshName !== "ch03") clone.color.set(opts.skinTone);
+          // For street NPCs (not the player protagonist), clear dark base albedo maps on shirt/pants
+          // while preserving fabric normalMap & roughnessMap so every citizen wears genuinely distinct
+          // crisp PBR clothing colors instead of dark-navy clones!
+          const isStreetNpc = Boolean(opts.faceSeed && opts.faceSeed !== "slice-player");
+          if (isOutfit && opts.shirt) {
+            if (isStreetNpc) clone.map = null;
+            clone.color.set(opts.shirt);
+            clone.needsUpdate = true;
+          } else if (isShoesOrBottom && opts.pants) {
+            if (isStreetNpc) clone.map = null;
+            clone.color.set(opts.pants);
+            clone.needsUpdate = true;
+          } else if (isSkin && opts.skinTone && meshName !== "ch03") clone.color.set(opts.skinTone);
           else if (isHair && opts.hairColor) clone.color.set(opts.hairColor);
         }
       }
@@ -838,18 +877,110 @@ function createGlbActor(
   if (opts.accessory && opts.accessory !== "none") {
     group.add(accessories);
     const attachTo = /^(cap|helmet)$/.test(opts.accessory) ? head : mixamoBone(group, "Spine1");
-    if (opts.accessory === "helmet" && head) {
-      // The 1.0 primitive helmet is a full sphere at a fixed figure height.
-      // Fit an open shell to the actual crown and bind it to the head joint.
-      const shell = new THREE.Mesh(
-        new THREE.SphereGeometry(0.129 * identityScale, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
-        new THREE.MeshStandardMaterial({ color: 0xe8af47, roughness: 0.55 }),
-      );
+    if ((opts.accessory === "helmet" || opts.accessory === "cap") && head) {
       const crown = modelBounds.max.y + modelBaseY;
       const headPosition = group.worldToLocal(head.getWorldPosition(new THREE.Vector3()));
-      shell.position.set(headPosition.x, crown - 0.09, headPosition.z);
-      shell.scale.set(1, 1, 1.12);
-      accessories.add(shell);
+      if (opts.accessory === "helmet") {
+        // Sleek glossy clearcoat delivery/scooter helmet with rubber gasket, dark curved flip-visor & ear guards
+        const helmetGroup = new THREE.Group();
+        const shellMat = new THREE.MeshPhysicalMaterial({
+          color: 0xf0b429,
+          roughness: 0.22,
+          metalness: 0.06,
+          clearcoat: 0.92,
+          clearcoatRoughness: 0.12,
+        });
+        const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.78, metalness: 0.08 });
+        const visorMat = new THREE.MeshPhysicalMaterial({
+          color: 0x162230,
+          roughness: 0.08,
+          metalness: 0.28,
+          clearcoat: 1.0,
+          transparent: true,
+          opacity: 0.84,
+        });
+        const r = 0.124 * identityScale;
+        const shell = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
+          shellMat,
+        );
+        shell.scale.set(1.0, 1.02, 1.12);
+        helmetGroup.add(shell);
+        // Dark matte rubber edge gasket around helmet rim
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(r * 0.98, 0.0085 * identityScale, 8, 28), trimMat);
+        rim.rotation.x = Math.PI / 2;
+        rim.position.y = -r * 0.16;
+        rim.scale.set(1.0, 1.12, 1.0);
+        helmetGroup.add(rim);
+        // Curved tinted polycarbonate front flip-visor
+        const visor = new THREE.Mesh(
+          new THREE.SphereGeometry(r * 1.045, 20, 10, -Math.PI * 0.34, Math.PI * 0.68, Math.PI * 0.36, Math.PI * 0.28),
+          visorMat,
+        );
+        visor.rotation.y = Math.PI / 2;
+        visor.scale.set(1.12, 1.0, 1.0);
+        helmetGroup.add(visor);
+        // Side cheek/ear pads
+        for (const sx of [-1, 1]) {
+          const pad = new THREE.Mesh(new THREE.BoxGeometry(0.022 * identityScale, 0.062 * identityScale, 0.075 * identityScale), trimMat);
+          pad.position.set(sx * r * 0.94, -r * 0.36, -0.01 * identityScale);
+          helmetGroup.add(pad);
+        }
+        helmetGroup.position.set(headPosition.x, crown - 0.092 * identityScale, headPosition.z - 0.004 * identityScale);
+        accessories.add(helmetGroup);
+      } else {
+        // Fitted sculpted 6-panel cotton-twill baseball cap bound cleanly to the head crown
+        const capGroup = new THREE.Group();
+        const fabricColors = [0x1f2a44, 0x2a313a, 0x3b352c, 0x233d36, 0x4a2c2a];
+        const colorIdx = Math.abs((opts.seed ?? "cap").split("").reduce((a, c) => a * 31 + c.charCodeAt(0), 0)) % fabricColors.length;
+        const capMat = new THREE.MeshStandardMaterial({
+          color: fabricColors[colorIdx] ?? 0x1f2a44,
+          roughness: 0.88,
+          metalness: 0.02,
+        });
+        const underBrimMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.92, metalness: 0.0 });
+        const r = 0.114 * identityScale;
+        // Soft curved 6-panel crown dome
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          capMat,
+        );
+        dome.scale.set(1.0, 0.94, 1.10);
+        capGroup.add(dome);
+        // Top crown button
+        const button = new THREE.Mesh(new THREE.SphereGeometry(0.011 * identityScale, 10, 6), capMat);
+        button.position.set(0, r * 0.93, 0);
+        capGroup.add(button);
+        // Curved downward-sloping visor peak (tapered curved cylinder segment, NOT a flat Lego box!)
+        const brimGeo = new THREE.CylinderGeometry(
+          r * 1.02,
+          r * 1.10,
+          0.010 * identityScale,
+          20,
+          1,
+          false,
+          -Math.PI * 0.34,
+          Math.PI * 0.68,
+        );
+        const brim = new THREE.Mesh(brimGeo, capMat);
+        brim.position.set(0, r * 0.02, r * 0.54);
+        brim.scale.set(0.92, 1.0, 1.22);
+        brim.rotation.x = 0.14;
+        capGroup.add(brim);
+        const underBrim = new THREE.Mesh(brimGeo, underBrimMat);
+        underBrim.position.set(0, r * 0.012, r * 0.54);
+        underBrim.scale.set(0.91, 0.85, 1.21);
+        underBrim.rotation.x = 0.14;
+        capGroup.add(underBrim);
+        // Fitted browband seam
+        const band = new THREE.Mesh(new THREE.TorusGeometry(r * 0.99, 0.006 * identityScale, 8, 24), underBrimMat);
+        band.rotation.x = Math.PI / 2;
+        band.position.y = r * 0.01;
+        band.scale.set(1.0, 1.10, 1.0);
+        capGroup.add(band);
+        capGroup.position.set(headPosition.x, crown - 0.088 * identityScale, headPosition.z - 0.004 * identityScale);
+        accessories.add(capGroup);
+      }
     } else {
       addAccessory(accessories, opts.accessory);
       accessories.scale.setScalar(0.8 * identityScale);
@@ -865,9 +996,18 @@ function createGlbActor(
     jump: clips.jump,
     sit: clips.sit,
   };
+  const walkCadenceSeed = Math.abs((opts.seed ?? "npc").split("").reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
+  const walkCadenceScale = 0.94 + (walkCadenceSeed % 13) * 0.01; // 0.94..1.06 subtle per-NPC cadence
+  const walkPhaseOffset = ((walkCadenceSeed % 97) / 97) * 1.0;
   for (const s of ["idle", "walk", "run", "jump", "sit"] as const) {
     const clip = byState[s];
-    if (clip) actions.set(s, mixer.clipAction(clip, group));
+    if (clip) {
+      const act = mixer.clipAction(clip, group);
+      if (s === "walk") {
+        act.time = walkPhaseOffset * (clip.duration || 1);
+      }
+      actions.set(s, act);
+    }
   }
   let current: AnimState = "idle";
   let jumpTimer = 0;
@@ -963,7 +1103,10 @@ function createGlbActor(
   let scubaGearActive = false;
   const scubaStreetwear = new Map<{ visible: boolean }, boolean>();
   let scubaEffort = 0;
+  let scubaStrafe = 0;
+  let scubaBoosting = false;
   let scubaGrounded = false;
+  let scubaFloorCorrection = 0;
   let scubaNeoprene: THREE.MeshStandardMaterial | undefined;
   const scubaLinings: { mesh: THREE.SkinnedMesh; street: THREE.BufferGeometry; suit: THREE.BufferGeometry; skin: THREE.Material }[] = [];
   const scubaSuitPanels: { start: THREE.Object3D; end: THREE.Object3D; mesh: THREE.Mesh }[] = [];
@@ -973,6 +1116,10 @@ function createGlbActor(
   const scubaParts: THREE.Group[] = [];
   const scubaFins: THREE.Group[] = [];
   const scubaFinBounds = new THREE.Box3();
+  const scubaHip = new THREE.Vector3();
+  const scubaKnee = new THREE.Vector3();
+  const scubaAnkle = new THREE.Vector3();
+  const scubaToe = new THREE.Vector3();
   const propForward = new THREE.Vector3();
   const propDirection = new THREE.Vector3();
   const arrowAxis = new THREE.Vector3(0, 1, 0);
@@ -980,17 +1127,76 @@ function createGlbActor(
   const propParentQ = new THREE.Quaternion();
   let swimPoseMode: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
   let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
+  let facialExpression: FacialExpression = "neutral";
+  let expressionClock = 0;
+  let cachedFaceMorphMeshes: THREE.Mesh[] | null = null;
+  let umbrellaActive = false;
+  let umbrellaOpenProgress = 0;
+  let umbrellaStyleIdx = 0;
+  let umbrellaMesh: THREE.Group | null = null;
+  let raincoatActive = false;
+  let raincoatStyleIdx = 0;
+  let raincoatMesh: THREE.Group | null = null;
+  let fitRaincoat: ((seated: boolean, elapsed: number) => void) | undefined;
+  const raincoatFitter = (visual: THREE.Group) => {
+    fitRaincoat = createRaincoatFit(visual, (name) => mixamoBone(group, name));
+  };
+  let manualRainGearOverride = false;
+  const actorSeed = (() => {
+    const s = opts.faceSeed ?? `${opts.shirt ?? 0}-${opts.pants ?? 0}`;
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return Math.abs(h);
+  })();
   let sportsActionT = 0;
   const _spTarget = new THREE.Vector3();
   const _spPole = new THREE.Vector3();
+  const _umbrellaPole = new THREE.Vector3(-0.38, 1.12, 0.04);
+  const _umbrellaWristWorld = new THREE.Vector3();
+  const _umbrellaKnuckleWorld = new THREE.Vector3();
+  const _umbrellaVerticalTarget = new THREE.Vector3();
+  const _umbrellaPalmWorld = new THREE.Vector3();
+  const _umbrellaChestWorld = new THREE.Vector3();
+  const _umbrellaFingerDirection = new THREE.Vector3();
+  /** Character-local fist direction (knuckles forward, slightly toward the midline). */
+  const _umbrellaFistForwardLocal = new THREE.Vector3(0.42, 0, 1).normalize();
+  /** Character-local palm normal for the right hand: faces the body midline (thumb up). */
+  const _umbrellaPalmLocal = new THREE.Vector3(0, 1, 0).cross(_umbrellaFistForwardLocal).normalize();
+  const _umbrellaFistAxis = new THREE.Vector3();
+  const _umbrellaDesiredPalm = new THREE.Vector3();
+  const _umbrellaCurrentPalm = new THREE.Vector3();
+  const _umbrellaRollCross = new THREE.Vector3();
+  const _umbrellaRollQuaternion = new THREE.Quaternion();
+  const _umbrellaParentWorldQuaternion = new THREE.Quaternion();
+  const _umbrellaGroupWorldQuaternion = new THREE.Quaternion();
+  // Tight power-grip curl (radians, applied ON TOP of each bone's bind rotation)
+  // so the four fingers close fully around a ~3 cm umbrella handle.
+  const _umbrellaFingerCurl = new Map<string, [number, number, number]>([
+    ["Thumb", [0.34, 0.48, 0.26]],
+    ["Index", [1.10, 1.30, 0.90]],
+    ["Middle", [1.15, 1.35, 0.95]],
+    ["Ring", [1.20, 1.40, 0.98]],
+    ["Pinky", [1.25, 1.45, 1.00]],
+  ]);
+  const _umbrellaCurlQuaternion = new THREE.Quaternion();
+  const _umbrellaCurlEuler = new THREE.Euler();
+  const _umbrellaRingPoint = new THREE.Vector3();
+  const _umbrellaWorldQuaternion = new THREE.Quaternion();
+  const _umbrellaHandWorldQuaternion = new THREE.Quaternion();
+  const _umbrellaEuler = new THREE.Euler();
   let sportsPhase = 0;
   const trekkingGrip = new THREE.Vector3();
   const trekkingTip = new THREE.Vector3();
   const trekkingDown = new THREE.Vector3(0, -1, 0);
   let sportsHandProp: THREE.Object3D | null = null;
   let sportsBackQuiver: THREE.Object3D | null = null;
-  let cachedReelCrank: THREE.Object3D | null = null;
-  let cachedReelKnob: THREE.Object3D | null = null;
+  const fishingUp = new THREE.Vector3(0, 1, 0);
+  const fishingDirection = new THREE.Vector3();
+  const fishingRotation = new THREE.Quaternion();
+  const fishingHandRotation = new THREE.Quaternion();
+  let fishingExtension = 0.12;
+  let fishingCrankAngle = 0;
+  let fishingCrankSpeed = 0;
   let sportsHandPropKind: "none" | "paddle" | "racket" | "rod" | "bow" | "guitar" | "bass" | "drumsticks" | "speargun" | "trek_pole" | "skewer" | "food_steak" | "food_oyster" | "food_wing" | "food_corn" | "food_beer" = "none";
   let swimPhase = 0;
   let swimGogglesGroup: THREE.Group | null = null;
@@ -1045,12 +1251,46 @@ function createGlbActor(
         return bone ? [{ bone, side, digit, joint, restX: bone.rotation.x }] : [];
       })));
   const bikeFingerBones: Array<{ bone: THREE.Object3D; angle: number }> = [];
-  for (const side of ["Left", "Right"]) {
-    for (const finger of ["Index", "Middle", "Ring", "Pinky"]) {
+  const gripFingerBones: Array<{ bone: THREE.Object3D; side: "Left" | "Right"; digit: "Thumb" | "Index" | "Middle" | "Ring" | "Pinky"; joint: number }> = [];
+  const wrapCurl = [0.58, 0.78, 0.58] as const;
+  const lightCurl = [0.34, 0.47, 0.32] as const;
+  const pinchCurl = [0.24, 0.38, 0.24] as const;
+  const triggerCurl = [0.22, 0.40, 0.28] as const;
+  const thumbWrapCurl = [0.38, 0.48, 0.28] as const;
+  const thumbLightCurl = [0.16, 0.24, 0.12] as const;
+  const thumbPinchCurl = [0.28, 0.40, 0.18] as const;
+  const umbrellaGripFingerBones: Array<{ bone: THREE.Object3D; digit: string; joint: number; rest: THREE.Quaternion }> = [];
+  for (const side of ["Left", "Right"] as const) {
+    for (const finger of ["Thumb", "Index", "Middle", "Ring", "Pinky"] as const) {
       for (const joint of [1, 2, 3]) {
         const bone = mixamoBone(group, `${side}Hand${finger}${joint}`);
-        if (bone) bikeFingerBones.push({ bone, angle: THREE.MathUtils.degToRad(joint === 1 ? 35 : 48) });
+        if (!bone) continue;
+        gripFingerBones.push({ bone, side, digit: finger, joint });
+        if (finger !== "Thumb") bikeFingerBones.push({ bone, angle: THREE.MathUtils.degToRad(joint === 1 ? 35 : 48) });
       }
+    }
+  }
+  // Set an actual opposing thumb plus curled fingers after limb IK. Keeping
+  // these references cached avoids a skeleton lookup on every animation frame.
+  const poseGrip = (side: "Left" | "Right", style: "wrap" | "trigger" | "pinch" | "light" = "wrap") => {
+    for (const entry of gripFingerBones) {
+      if (entry.side !== side) continue;
+      const { digit, joint, bone } = entry;
+      if (digit === "Thumb") {
+        const curl = style === "light" ? thumbLightCurl : style === "pinch" ? thumbPinchCurl : thumbWrapCurl;
+        bone.rotation.x = curl[joint - 1]!;
+        bone.rotation.z = (side === "Right" ? -1 : 1) * (style === "pinch" ? 0.40 : 0.30) / joint;
+      } else {
+        const isTriggerIndex = style === "trigger" && digit === "Index";
+        const curl = style === "light" ? lightCurl : style === "pinch" && digit === "Index" ? pinchCurl : isTriggerIndex ? triggerCurl : wrapCurl;
+        bone.rotation.x = curl[joint - 1]!;
+      }
+    }
+  };
+  for (const digit of ["Thumb", "Index", "Middle", "Ring", "Pinky"]) {
+    for (const joint of [1, 2, 3]) {
+      const bone = mixamoBone(group, `RightHand${digit}${joint}`);
+      if (bone) umbrellaGripFingerBones.push({ bone, digit, joint, rest: bone.quaternion.clone() });
     }
   }
   const bikePoseEulers: THREE.Euler[] = [];
@@ -1064,6 +1304,7 @@ function createGlbActor(
   let footGroundAccum = 0;
   let cachedFootLiftTarget: number | null = null;
   // Pre-cached sit IK bone references & scratch vectors (zero per-frame tree traversal or GC churn)
+  const playerShadow = opts.playerShadow ? createPlayerShadow(group, (name) => mixamoBone(model, name)) : null;
   const sitLFoot = mixamoBone(model, "LeftFoot");
   const sitRFoot = mixamoBone(model, "RightFoot");
   const sitLToe = mixamoBone(model, "LeftToeBase");
@@ -1094,9 +1335,12 @@ function createGlbActor(
         const nextDur = action.getClip().duration || 1;
         action.enabled = true;
         action.time = ((prev.time % prevDur) / prevDur) * nextDur;
-        action.setEffectiveTimeScale(1).setEffectiveWeight(1);
+        action.setEffectiveTimeScale(next === "walk" ? walkCadenceScale : 1).setEffectiveWeight(1);
       } else {
-        action.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
+        action.reset().setEffectiveTimeScale(next === "walk" ? walkCadenceScale : 1).setEffectiveWeight(1);
+        if (next === "walk") {
+          action.time = walkPhaseOffset * (action.getClip().duration || 1);
+        }
       }
       // Crossfade 0.2s — inside the 0.15–0.25s band from the loader plan.
       prev.crossFadeTo(action, 0.2, false);
@@ -1106,6 +1350,7 @@ function createGlbActor(
   };
 
   return {
+    gripHand: poseGrip,
     group,
     isGlb: true,
     setState(state: AnimState) {
@@ -1167,6 +1412,60 @@ function createGlbActor(
       pole.quaternion.setFromUnitVectors(trekkingDown, trekkingTip.divideScalar(length));
       pole.scale.y = length / 1.14;
     },
+    setFacialExpression(mood: FacialExpression) {
+      facialExpression = mood;
+    },
+    setUmbrella(active: boolean, styleIndex?: number) {
+      manualRainGearOverride = true;
+      const nextIdx = styleIndex !== undefined
+        ? ((styleIndex % UMBRELLA_CATALOG.length) + UMBRELLA_CATALOG.length) % UMBRELLA_CATALOG.length
+        : umbrellaStyleIdx;
+      const spec = UMBRELLA_CATALOG[nextIdx]!;
+      if (!active) {
+        umbrellaActive = false;
+        return null;
+      }
+      if (raincoatMesh) raincoatMesh.visible = false;
+      raincoatActive = false;
+      if (!umbrellaMesh || nextIdx !== umbrellaStyleIdx) {
+        if (umbrellaMesh) umbrellaMesh.removeFromParent();
+        umbrellaStyleIdx = nextIdx;
+        umbrellaMesh = buildUmbrellaMesh(spec);
+        umbrellaMesh.position.set(-0.20, 1.38, 0.22);
+        umbrellaMesh.rotation.set(-0.08, 0, -0.06);
+        group.add(umbrellaMesh);
+      }
+      umbrellaActive = true;
+      umbrellaMesh.visible = true;
+      return spec.label;
+    },
+    setFishingReelSpeed(radiansPerSecond) {
+      fishingCrankSpeed = radiansPerSecond;
+    },
+    setRaincoat(active: boolean, styleIndex?: number) {
+      manualRainGearOverride = true;
+      const nextIdx = styleIndex !== undefined
+        ? ((styleIndex % RAINCOAT_CATALOG.length) + RAINCOAT_CATALOG.length) % RAINCOAT_CATALOG.length
+        : raincoatStyleIdx;
+      const spec = RAINCOAT_CATALOG[nextIdx]!;
+      if (!active) {
+        raincoatActive = false;
+        if (raincoatMesh) raincoatMesh.visible = false;
+        return null;
+      }
+      if (umbrellaMesh) umbrellaMesh.visible = false;
+      umbrellaActive = false;
+      if (!raincoatMesh || nextIdx !== raincoatStyleIdx) {
+        if (raincoatMesh) raincoatMesh.removeFromParent();
+        raincoatStyleIdx = nextIdx;
+        fitRaincoat = undefined;
+        raincoatMesh = buildRaincoatMesh(spec, raincoatFitter);
+        group.add(raincoatMesh);
+      }
+      raincoatActive = true;
+      raincoatMesh.visible = true;
+      return spec.label;
+    },
     setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
       if ((sportsPoseMode === "guitar_play" || sportsPoseMode === "bass_play") && pose !== "guitar_play" && pose !== "bass_play") {
         for (const { bone, restX } of guitarDigits) bone.rotation.x = restX;
@@ -1207,8 +1506,10 @@ function createGlbActor(
                                   : "none";
       if (wantProp !== sportsHandPropKind) {
         if (sportsHandProp) {
+          if (sportsHandPropKind === "rod") disposeFishingRod(sportsHandProp);
           sportsHandProp.removeFromParent();
           sportsHandProp = null;
+          fishingCrankSpeed = 0;
         }
         if (sportsBackQuiver) {
           sportsBackQuiver.removeFromParent();
@@ -1287,8 +1588,8 @@ function createGlbActor(
               crankKnob.rotation.z = Math.PI / 2;
               crankKnob.position.set(0.028, 0.064, 0);
               reelCrank.add(crankArm, crankKnob);
-              cachedReelCrank = reelCrank;
-              cachedReelKnob = crankKnob;
+              prop.userData.fishingRod = { crank: reelCrank, knob: crankKnob };
+              attachFishingRod(prop);
               const tip = new THREE.Object3D();
               tip.name = "sports-fishing-rod-tip";
               tip.position.y = blank.position.y + 1.65 / 2;
@@ -1489,7 +1790,9 @@ function createGlbActor(
               const bandMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
               const steelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
               const grip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.11, 0.042), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.7 }));
-              grip.position.set(0, 0.02, 0);
+              const barrelAssembly = new THREE.Group();
+              barrelAssembly.position.y = 0.075;
+              barrelAssembly.rotation.x = Math.PI / 2;
               const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.92, 12), carbonMat);
               barrel.position.set(0, 0.46, 0.03);
               const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.05, 0.036), new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 }));
@@ -1501,14 +1804,15 @@ function createGlbActor(
               for (const bx of [-0.022, 0.022]) {
                 const band = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.62, 8), bandMat);
                 band.position.set(bx, 0.58, 0.028);
-                prop.add(band);
+                barrelAssembly.add(band);
               }
               // Stainless steel spear shaft + barbed tip extending ahead of muzzle
               const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 1.24, 8), steelMat);
               shaft.position.set(0, 0.68, 0.018);
               const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.095, 6), steelMat);
               tip.position.set(0, 1.32, 0.018);
-              prop.add(grip, barrel, muzzle, reel, shaft, tip);
+              barrelAssembly.add(barrel, muzzle, reel, shaft, tip);
+              prop.add(grip, barrelAssembly);
             } else if (wantProp === "trek_pole") {
               const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.015, 0.15, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 }));
               const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 1.12, 10), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.28 }));
@@ -1551,7 +1855,7 @@ function createGlbActor(
               prop.add(cob);
             } else if (wantProp === "food_beer") {
               // Frothy amber craft beer mug: handle centered in RightHand palm, glass body cleanly forward of fingers!
-              const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.14, transmission: 0.35, clearcoat: 0.9 });
+              const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.14, transparent: true, opacity: 0.78, depthWrite: false, clearcoat: 0.9 });
               const handle = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.007, 8, 14, Math.PI), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25 }));
               handle.rotation.z = Math.PI / 2;
               handle.position.set(0.012, 0.015, 0.0);
@@ -1579,7 +1883,7 @@ function createGlbActor(
             if (wantProp === "guitar") {
               prop.scale.setScalar(0.82);
               prop.position.set(-0.08, 1.03, 0.28);
-            } else if (wantProp === "bow") {
+            } else if (wantProp === "bow" || wantProp === "speargun") {
               prop.position.set(0, 0, 0);
             } else {
               prop.position.set(0, 0.04 * inv, 0.02 * inv);
@@ -1590,23 +1894,28 @@ function createGlbActor(
         }
       }
     },
-    alignScubaFeetToFloor(floorY) {
+    alignScubaFeetToFloor(floorY, dt) {
       if (!scubaGearActive || !scubaGrounded || !scubaFins.length) return;
       let sole = Infinity;
       for (const fin of scubaFins) {
         fin.updateWorldMatrix(true, false);
         sole = Math.min(sole, scubaFinBounds.setFromObject(fin).min.y);
       }
-      if (Number.isFinite(sole)) group.position.y += floorY - sole;
+      if (Number.isFinite(sole)) {
+        scubaFloorCorrection = THREE.MathUtils.damp(scubaFloorCorrection, floorY - sole, 8, dt);
+        group.position.y += scubaFloorCorrection;
+      }
     },
     setScubaGear(active, motion) {
       if (active) {
         group.rotation.order = "YXZ";
         scubaGrounded = Boolean(motion?.grounded);
-        // Natural dynamic diving trim (~62° forward glide instead of flat-dead 88° hanging corpse!)
-        group.rotation.x = scubaGrounded ? 0 : Math.PI * 0.34 + (motion?.pitch ?? 0);
+        if (!scubaGrounded) scubaFloorCorrection = 0;
+        group.rotation.x = scubaGrounded ? 0 : (motion?.pitch ?? 0.72);
         group.rotation.z = scubaGrounded ? 0 : (motion?.roll ?? 0);
         scubaEffort = motion?.effort ?? 0;
+        scubaStrafe = motion?.strafe ?? 0;
+        scubaBoosting = motion?.boosting ?? false;
       }
       if (scubaGearActive === active) return;
       scubaGearActive = active;
@@ -1717,6 +2026,14 @@ function createGlbActor(
           blade.rotation.x = Math.PI / 2;
           blade.position.y = -0.082;
           fin.add(boot, blade);
+          const foot = mixamoBone(group, `${side}Foot`);
+          const toe = mixamoBone(group, `${side}ToeBase`);
+          if (foot && toe) {
+            group.worldToLocal(foot.getWorldPosition(scubaAnkle));
+            group.worldToLocal(toe.getWorldPosition(scubaToe));
+            scubaToe.sub(scubaAnkle).normalize();
+            if (scubaToe.lengthSq() > 0.5) fin.quaternion.setFromUnitVectors(scubaKnee.set(0, 0, 1), scubaToe);
+          }
           attach(`${side}Foot`, fin, new THREE.Vector3());
           if (fin.parent) scubaFins.push(fin);
         }
@@ -1824,10 +2141,6 @@ function createGlbActor(
       weaponActionTimer = kind === "fire" ? 0.18 : 0.32;
       if (kind === "fire") weaponAimHoldTimer = 1.65;
       if (kind === "melee") meleeComboParity = (meleeComboParity + 1) % 3;
-    },
-    stopGesture() {
-      gestureSerial += 1;
-      gestureTimer = 0.01;
     },
     setSelfiePose(active) {
       if (active === Boolean(selfieHold)) return;
@@ -2005,19 +2318,6 @@ function createGlbActor(
       landSquashTimer = 0.22;
       landSquashStrength = THREE.MathUtils.clamp((impactSpeed - 1.5) / 8.0, 0.22, 1.0);
     },
-    alignHipsToSurface(seatWorldY: number) {
-      const hips = mixamoBone(model, "Hips");
-      if (!hips) return;
-      group.updateMatrixWorld(true);
-      const hipsWorld = hips.getWorldPosition(new THREE.Vector3());
-      // In Mixamo Sitting_Idle, the Hips joint sits ~0.13m above the bottom of the glutes/thighs.
-      const targetHipsY = seatWorldY + 0.13;
-      const deltaY = targetHipsY - hipsWorld.y;
-      if (Number.isFinite(deltaY)) {
-        model.position.y += THREE.MathUtils.clamp(deltaY, -1.2, 1.2);
-        group.updateMatrixWorld(true);
-      }
-    },
     setBikePedaling(cadence: number, vehicleName = "自行车", contacts: BikeRiderContactPoints | null = null) {
       const next = Math.max(0, cadence);
       if (next > 0 && current !== "sit") crossfadeTo("sit");
@@ -2028,7 +2328,7 @@ function createGlbActor(
       bikeVehicleName = vehicleName;
       bikeContacts = contacts;
     },
-    update(dt: number, alignSeat?: () => void) {
+    update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number }) {
       // On 120Hz displays, cap AnimationMixer + procedural bone/IK evaluation to smooth 60Hz
       // for ALL unmounted on-foot states (camera & world position still run at full 120Hz!),
       // eliminating the 120 -> 50 FPS drop during jumps, rolls, gestures, and weapon actions!
@@ -2043,11 +2343,9 @@ function createGlbActor(
         idleMixerAccum = 0;
       }
       mixer.update(dt);
-      // athletic_man.glb's embedded Run clip pitches Spine ~+20 deg forward compared
-      // to Walk (+66.8 deg vs +46.9 deg). Gently counter-pitch Spine when running so
-      // the torso stays naturally upright instead of hunching forward.
+      // Keep running and walking posture naturally upright instead of hunched forward.
       if (spineBone) {
-        const targetBlend = !alignSeat && current === "run" ? 1 : 0;
+        const targetBlend = !alignSeat && current === "run" ? 1 : (!alignSeat && !isAthleticHero && current === "walk" ? 0.36 : 0);
         runUprightBlend += (targetBlend - runUprightBlend) * Math.min(1, dt * 10);
         if (runUprightBlend > 0.005) {
           runUprightQuat.setFromAxisAngle(runUprightAxis, THREE.MathUtils.degToRad(-15) * runUprightBlend);
@@ -2056,7 +2354,9 @@ function createGlbActor(
       }
       model.position.y = modelBaseY;
       const sitActionActive = current === "sit" || (activeMocapAction !== null && activeMocapAction === actions.get("sit"));
-      if (!alignSeat && !isAthleticHero && current !== "jump" && footBones.length) {
+      // Only apply foot-lift compensation during sitting clips (Mixamo Sitting_Idle drops hips below y=0);
+      // applying it during walk/run fights Mixamo's natural hip bounce and causes stiff zombie-like stomping.
+      if (sitActionActive && !alignSeat && !bench && !isAthleticHero && footBones.length) {
         // A retargeted clip (especially Mixamo sittingidle) can move hips below y=0.
         // Sample lowestFoot() at 60Hz instead of 120Hz to halve full-hierarchy worldMatrix inversions.
         footGroundAccum += dt;
@@ -2072,27 +2372,36 @@ function createGlbActor(
         cachedFootLiftTarget = null;
       }
       alignSeat?.();
+      if (bench && sitActionActive) {
+        const hips = mixamoBone(model, "Hips");
+        if (hips) {
+          const hipY = hips.getWorldPosition(sitTmpA).y;
+          const target = bench.seatY + 0.13 * identityScale;
+          model.position.y += THREE.MathUtils.clamp(target - hipY, -1.2, 1.2);
+        }
+      }
       // Natural seated feet-on-ground + hand placement on benches (when not riding a custom vehicle/coaster seat):
       // Plant both feet flat on the ground in front of the bench via 2-bone leg IK, then rest hands on top of mid-thighs!
       if (sitActionActive && bikeCadence === 0) {
         if (!alignSeat) {
           group.updateMatrixWorld(true);
           if (sitLFoot && sitRFoot) {
+            const floor = bench ? bench.floorY - group.position.y : 0;
             group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
             group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
-            sitTmpC.set(sitTmpA.x, 0.09, Math.max(0.32, sitTmpA.z + 0.04));
-            sitTmpD.set(sitTmpB.x, 0.09, Math.max(0.32, sitTmpB.z + 0.04));
+            sitTmpC.set(sitTmpA.x, floor + 0.09, Math.max(0.32, sitTmpA.z + 0.04));
+            sitTmpD.set(sitTmpB.x, floor + 0.09, Math.max(0.32, sitTmpB.z + 0.04));
             applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, sitTmpC, sitPoleLLeg);
             applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, sitTmpD, sitPoleRLeg);
             group.updateMatrixWorld(true);
             if (sitLToe) {
               group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
-              sitTmpC.set(sitTmpA.x, 0.03, sitTmpA.z + 0.14);
+              sitTmpC.set(sitTmpA.x, floor + 0.03, sitTmpA.z + 0.14);
               rotateBoneToward(group, sitLFoot, sitLToe, group.localToWorld(sitTmpC));
             }
             if (sitRToe) {
               group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
-              sitTmpD.set(sitTmpB.x, 0.03, sitTmpB.z + 0.14);
+              sitTmpD.set(sitTmpB.x, floor + 0.03, sitTmpB.z + 0.14);
               rotateBoneToward(group, sitRFoot, sitRToe, group.localToWorld(sitTmpD));
             }
           }
@@ -2115,9 +2424,9 @@ function createGlbActor(
           }
         }
       }
-      if (bikeCadence > 0 && bikePoseBones.every((bone): bone is THREE.Object3D => bone !== undefined)) {
+      if (bikeCadence > 0) {
         if (!pedalBase) {
-          pedalBase = bikePoseBones.map((bone) => bone.quaternion.clone());
+          pedalBase = bikePoseBones.map((bone) => bone?.quaternion.clone() ?? new THREE.Quaternion());
           bikePoseEulers.length = 0;
           pedalBase.forEach((quaternion) => bikePoseEulers.push(new THREE.Euler().setFromQuaternion(quaternion, "XYZ")));
         }
@@ -2127,54 +2436,66 @@ function createGlbActor(
           // Calibrate torso lean & neck/head counter-pitch so the rider ALWAYS looks
           // straight ahead down the road (0° eye level), never staring down at the front wheel!
           const driver = bikeContacts?.posture === "driver";
+          const horseback = bikeVehicleName === "马匹";
           const uprightScooter = bikeVehicleName === "电动车" || bikeVehicleName === "踏板摩托";
-          bikeAngles.set("mixamorig:Hips", THREE.MathUtils.degToRad(driver ? 4 : uprightScooter ? 4 : 8));
-          bikeAngles.set("mixamorig:Spine", THREE.MathUtils.degToRad(driver ? 1 : uprightScooter ? 11 : 20));
-          bikeAngles.set("mixamorig:Spine1", THREE.MathUtils.degToRad(driver ? 1 : uprightScooter ? 7 : 12));
-          bikeAngles.set("mixamorig:Spine2", THREE.MathUtils.degToRad(driver ? 0 : uprightScooter ? 4 : 6));
-          bikeAngles.set("mixamorig:Neck", THREE.MathUtils.degToRad(driver ? -4 : uprightScooter ? -13 : -22));
-          bikeAngles.set("mixamorig:Head", THREE.MathUtils.degToRad(driver ? -6 : uprightScooter ? -15 : -24));
+          bikeAngles.set("mixamorig:Hips", THREE.MathUtils.degToRad(driver ? 4 : horseback ? 6 : uprightScooter ? 4 : 8));
+          bikeAngles.set("mixamorig:Spine", THREE.MathUtils.degToRad(driver ? 1 : horseback ? 14 : uprightScooter ? 11 : 20));
+          bikeAngles.set("mixamorig:Spine1", THREE.MathUtils.degToRad(driver ? 1 : horseback ? 9 : uprightScooter ? 7 : 12));
+          bikeAngles.set("mixamorig:Spine2", THREE.MathUtils.degToRad(driver ? 0 : horseback ? 4 : uprightScooter ? 4 : 6));
+          bikeAngles.set("mixamorig:Neck", THREE.MathUtils.degToRad(driver ? -4 : horseback ? -14 : uprightScooter ? -13 : -22));
+          bikeAngles.set("mixamorig:Head", THREE.MathUtils.degToRad(driver ? -6 : horseback ? -15 : uprightScooter ? -15 : -24));
           bikePoseBones.forEach((bone, index) => {
+            if (!bone) return;
             const base = bikePoseEulers[index]!;
             const x = bikeAngles.get(bikePoseNames[index]!) ?? base.x;
             bone.quaternion.setFromEuler(new THREE.Euler(x, base.y, base.z, "XYZ"));
           });
-          for (let i = 0; i < bikeFingerBones.length; i++) {
-            const entry = bikeFingerBones[i]!;
-            entry.bone.rotation.x = entry.angle;
-          }
           alignSeat?.();
           group.updateMatrixWorld(true);
           const layout = BIKE_POSES[bikeVehicleName as keyof typeof BIKE_POSES] ?? BIKE_POSES["自行车"];
           // The bike marker is the center of the rubber grip. Put the wrist
           // just behind and above it so the palm/fingers wrap around the bar
           // instead of the wrist being driven into the handlebar mesh.
-          if (bikeContacts) {
-            bindRideHand(group, "Left", bikeContacts.leftGrip, bikeContacts.rearward, driver);
-            bindRideHand(group, "Right", bikeContacts.rightGrip, bikeContacts.rearward, driver);
+          if (horseback) {
+            // Direct actor-local 2-bone IK matching the anatomical horse tack (seat y=1.28, z=-0.22;
+            // actor.group.y = 0.52): hands low above the pommel gripping both leather reins,
+            // knees angled forward & outward along the saddle flaps, boots resting down in the stirrups!
+            const reinPole = new THREE.Vector3(0.42, 0.62, -0.38);
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, new THREE.Vector3(0.15, 0.88, 0.26), reinPole);
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, new THREE.Vector3(-0.15, 0.88, 0.26), reinPole);
+            const stirrupKneePole = new THREE.Vector3(0.36, 0.42, 0.78);
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, new THREE.Vector3(0.26, 0.32, 0.06), stirrupKneePole);
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, new THREE.Vector3(-0.26, 0.32, 0.06), stirrupKneePole);
           } else {
-            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-              bikePointInActorSpace(group, layout.grips[0], layout.scale), new THREE.Vector3(0.42, 0.76, 0.38));
-            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-              bikePointInActorSpace(group, layout.grips[1], layout.scale), new THREE.Vector3(0.42, 0.76, 0.38));
+            if (bikeContacts) {
+              bindRideHand(group, "Left", bikeContacts.leftGrip, bikeContacts.rearward, driver);
+              bindRideHand(group, "Right", bikeContacts.rightGrip, bikeContacts.rearward, driver);
+            } else {
+              applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+                bikePointInActorSpace(group, layout.grips[0], layout.scale), new THREE.Vector3(0.42, 0.76, 0.38));
+              applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+                bikePointInActorSpace(group, layout.grips[1], layout.scale), new THREE.Vector3(0.42, 0.76, 0.38));
+            }
+            const pedalTarget = (sideSign: 1 | -1, phase: number) => bikePointInActorSpace(group, new THREE.Vector3(
+              sideSign * layout.pedalSide,
+              layout.crank.y + Math.cos(phase) * layout.radius + 0.09,
+              layout.crank.z + Math.sin(phase) * layout.radius,
+            ), layout.scale);
+            const footTarget = (side: "leftPedal" | "rightPedal", sideSign: 1 | -1, phase: number) => bikeContacts
+              // IK endpoint is the ankle joint; place it above the pedal so the
+              // sole, rather than the ankle, makes contact with the pedal face.
+              ? group.worldToLocal(bikeContacts[side].clone().add(new THREE.Vector3(0, 0.105, 0)))
+              : pedalTarget(sideSign, phase);
+            const kneePole = uprightScooter
+              ? new THREE.Vector3(0.13, 0.56, 0.72)
+              : new THREE.Vector3(0.32, 0.48, 0.65);
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
+              footTarget("leftPedal", 1, pedalPhase - 0.52), kneePole);
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
+              footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), kneePole);
           }
-          const pedalTarget = (sideSign: 1 | -1, phase: number) => bikePointInActorSpace(group, new THREE.Vector3(
-            sideSign * layout.pedalSide,
-            layout.crank.y + Math.cos(phase) * layout.radius + 0.09,
-            layout.crank.z + Math.sin(phase) * layout.radius,
-          ), layout.scale);
-          const footTarget = (side: "leftPedal" | "rightPedal", sideSign: 1 | -1, phase: number) => bikeContacts
-            // IK endpoint is the ankle joint; place it above the pedal so the
-            // sole, rather than the ankle, makes contact with the pedal face.
-            ? group.worldToLocal(bikeContacts[side].clone().add(new THREE.Vector3(0, 0.105, 0)))
-            : pedalTarget(sideSign, phase);
-          const kneePole = uprightScooter
-            ? new THREE.Vector3(0.13, 0.56, 0.72)
-            : new THREE.Vector3(0.32, 0.48, 0.65);
-          applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
-            footTarget("leftPedal", 1, pedalPhase - 0.52), kneePole);
-          applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
-            footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), kneePole);
+          poseGrip("Left");
+          poseGrip("Right");
         }
       }
       if (dodgeRollTimer > 0) {
@@ -2392,7 +2713,7 @@ function createGlbActor(
       }
       // Procedural swimming stroke skeleton animation (replaces running leg/arm clip in water!)
       if (swimPoseMode !== "none") {
-        const strokeFreq = scubaGearActive ? 1.8 + scubaEffort * 4.2 : swimPoseMode === "freestyle" ? 5.6 : swimPoseMode === "breaststroke" ? 3.8 : swimPoseMode === "backstroke" ? 4.8 : 2.6;
+        const strokeFreq = scubaGearActive ? 1.4 + scubaEffort * 5.2 + (scubaBoosting ? 1.6 : 0) : swimPoseMode === "freestyle" ? 5.6 : swimPoseMode === "breaststroke" ? 3.8 : swimPoseMode === "backstroke" ? 4.8 : 2.6;
         swimPhase = (swimPhase + dt * strokeFreq) % (Math.PI * 2);
         const s = Math.sin(swimPhase);
         const c = Math.cos(swimPhase);
@@ -2407,19 +2728,31 @@ function createGlbActor(
         const neckBone = mixamoBone(group, "Neck");
         const headBone = mixamoBone(group, "Head");
         if (scubaGearActive) {
-          // Living, fluid reef-diver motion: active continuous flutter fin kick, spine undulation,
-          // left arm graceful sculling for balance, head lifted scanning the coral reef!
-          const kick = scubaGrounded ? scubaEffort * 0.24 : 0.22 + scubaEffort * 0.30;
-          if (lArm) { lArm.rotation.x = scubaGrounded ? 0.12 : -0.35 + c * 0.18; lArm.rotation.z = 0.38 + s * 0.14; }
-          if (rArm) { rArm.rotation.x = scubaGrounded ? 0.12 : -0.35 - c * 0.18; rArm.rotation.z = -0.38 - s * 0.14; }
-          if (lFore) lFore.rotation.x = scubaGrounded ? -0.35 : -0.52 + s * 0.14;
-          if (rFore) rFore.rotation.x = scubaGrounded ? -0.35 : -0.52 - s * 0.14;
-          if (lUpLeg) lUpLeg.rotation.x = s * kick;
-          if (rUpLeg) rUpLeg.rotation.x = -s * kick;
-          if (lLeg) lLeg.rotation.x = 0.16 + Math.max(0, -s) * kick * 0.85;
-          if (rLeg) rLeg.rotation.x = 0.16 + Math.max(0, s) * kick * 0.85;
-          if (neckBone) neckBone.rotation.x = scubaGrounded ? 0 : -0.20;
-          if (headBone) headBone.rotation.x = scubaGrounded ? 0 : -0.36;
+          // Solve in actor space. The GLB leg axes are authored differently across rigs.
+          const ankleSwing = 0.055 + scubaEffort * (scubaBoosting ? 0.17 : 0.12);
+          for (const side of ["Left", "Right"] as const) {
+            const sign = side === "Left" ? 1 : -1;
+            const hip = side === "Left" ? lUpLeg : rUpLeg;
+            const knee = side === "Left" ? lLeg : rLeg;
+            const ankle = mixamoBone(group, `${side}Foot`);
+            const toe = mixamoBone(group, `${side}ToeBase`);
+            if (!hip || !knee || !ankle || !toe) continue;
+            group.worldToLocal(hip.getWorldPosition(scubaHip));
+            group.worldToLocal(knee.getWorldPosition(scubaKnee));
+            group.worldToLocal(ankle.getWorldPosition(scubaAnkle));
+            const reach = scubaHip.distanceTo(scubaKnee) + scubaKnee.distanceTo(scubaAnkle);
+            const kick = sign * s * ankleSwing * (1 + sign * scubaStrafe * 0.28);
+            scubaAnkle.set(
+              scubaHip.x + sign * (0.025 + Math.max(0, sign * scubaStrafe) * 0.055),
+              scubaHip.y - reach * (scubaBoosting ? 0.98 : 0.95),
+              scubaHip.z - 0.02 + kick,
+            );
+            scubaKnee.set(scubaHip.x + sign * 0.04, scubaHip.y - 0.16, scubaHip.z + 0.32);
+            applyCyclingLimbIK(group, side, "UpLeg", "Leg", "Foot", sign, scubaAnkle, scubaKnee);
+            group.worldToLocal(ankle.getWorldPosition(scubaAnkle));
+            scubaToe.copy(scubaAnkle).add(scubaKnee.set(sign * 0.015, -0.25, kick * 0.45 + 0.045));
+            rotateBoneToward(group, ankle, toe, group.localToWorld(scubaToe));
+          }
         } else if (swimPoseMode === "tread") {
           // Upright chest-deep treading water: gentle sculling arms & slow flutter kick
           if (lArm) { lArm.rotation.x = 0.25 + s * 0.22; lArm.rotation.z = 0.55 + c * 0.18; }
@@ -2465,8 +2798,6 @@ function createGlbActor(
         sportsPhase = (sportsPhase + dt * 6.2) % (Math.PI * 2);
         const lArm = mixamoBone(group, "LeftArm");
         const rArm = mixamoBone(group, "RightArm");
-        const lFore = mixamoBone(group, "LeftForeArm");
-        const rFore = mixamoBone(group, "RightForeArm");
         const spineBone = mixamoBone(group, "Spine");
         const neckBone = mixamoBone(group, "Neck");
         const t = THREE.MathUtils.clamp(sportsActionT, 0, 1);
@@ -2668,10 +2999,25 @@ function createGlbActor(
               _spPole.set(-0.42, (1.10 + 0.22 * wind + (isFight ? 0.14 : 0)) * fScaleY, -0.10));
           }
 
-          // Update spinning reel crank rotation & read exact knob position (cached — zero per-frame traverse!)
-          if (cachedReelCrank) {
-            if (isFight) cachedReelCrank.rotation.x = sportsPhase * 9.5;
-            else if (sportsPoseMode === "fishing_hold") cachedReelCrank.rotation.x = 0.35;
+          // Keep the rod origin on the palm while the blank follows the cast.
+          let reelKnob: THREE.Object3D | undefined;
+          const palm = mixamoBone(group, "RightHandMiddle1");
+          if (sportsHandProp?.parent && palm) {
+            const prop = sportsHandProp;
+            const hand = prop.parent!;
+            const castArc = isCast ? wind * 1.52 - whip * 1.67 : 0;
+            const pitch = (isNet ? 0.84 : isFight ? 0.64 + tensionPull * 0.40 : isKeepnet ? 0.85 : 0.37) + castArc;
+            fishingDirection.set(isKeepnet ? -0.4 : -0.16, Math.sin(pitch), Math.cos(pitch)).normalize();
+            fishingRotation.setFromUnitVectors(fishingUp, fishingDirection);
+            group.getWorldQuaternion(fishingHandRotation);
+            fishingRotation.premultiply(fishingHandRotation);
+            hand.getWorldQuaternion(fishingHandRotation).invert();
+            prop.quaternion.copy(fishingRotation.premultiply(fishingHandRotation));
+            prop.position.copy(palm.position).multiplyScalar(0.76);
+            const extension = isBait || isKeepnet ? 0.12 : isCast ? THREE.MathUtils.smoothstep(t, 0.1, 0.43) : 1;
+            fishingExtension = THREE.MathUtils.damp(fishingExtension, extension, 16, dt);
+            if (isFight) fishingCrankAngle = (fishingCrankAngle + dt * fishingCrankSpeed) % (Math.PI * 2);
+            reelKnob = updateFishingRod(prop, fishingExtension, fishingCrankAngle);
           }
 
           // Left hand (reel crank lock / baiting / landing net scoop / fish-to-keepnet)
@@ -2704,14 +3050,10 @@ function createGlbActor(
                 0.38 + swingRight * 0.14,
               ),
               _spPole.set(0.34 - swingRight * 0.22, 1.12 * fScaleY, 0.06));
-          } else if ((isFight || sportsPoseMode === "fishing_hold") && cachedReelKnob && !isCast) {
-            // Physically lock LeftHand onto the live spinning-reel crank handle knob!
-            cachedReelKnob.updateWorldMatrix(true, false);
-            cachedReelKnob.getWorldPosition(_spTarget);
-            group.worldToLocal(_spTarget);
-            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-              _spTarget,
-              _spPole.set(0.38, 1.02 * fScaleY, -0.04));
+          } else if ((isFight || sportsPoseMode === "fishing_hold") && reelKnob && !isCast) {
+            reelKnob.getWorldPosition(_spTarget);
+            fishingDirection.set(0.88, -0.12, -0.42).transformDirection(group.matrixWorld);
+            bindRideHand(group, "Left", _spTarget, fishingDirection, true);
           } else {
             // Overhead cast follow-through
             applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
@@ -2719,32 +3061,33 @@ function createGlbActor(
               _spPole.set(0.38, 1.02 * fScaleY, -0.10));
           }
         } else if (sportsPoseMode === "archery_draw") {
-          // Authentic side-on Olympic archery IK: left palm grips bow riser straight ahead,
-          // right hand draws arrow nock + bowstring straight back to cheek/jaw anchor!
+          // Authentic side-on Olympic archery IK: left palm grips bow riser straight ahead at shoulder/sight height,
+          // right hand draws arrow nock + bowstring horizontally straight back to cheek/jaw anchor!
           let aScaleY = 1.0;
           if (rArm) {
             group.updateMatrixWorld(true);
             aScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
           }
           const drawP = t > 0
-            ? (t < 0.42 ? THREE.MathUtils.smoothstep(t, 0, 0.42) : 1 - THREE.MathUtils.smoothstep(t, 0.42, 0.65))
-            : 0.82 + Math.sin(sportsPhase * 0.4) * 0.05;
-          const recoil = t > 0.42 ? Math.sin(THREE.MathUtils.clamp((t - 0.42) / 0.32, 0, 1) * Math.PI) : 0;
+            ? (t < 0.42 ? THREE.MathUtils.smoothstep(t, 0.04, 0.42) : 1 - THREE.MathUtils.smoothstep(t, 0.42, 0.62))
+            : 0.18 + Math.sin(sportsPhase * 0.4) * 0.03;
+          const recoil = t > 0.42 ? Math.sin(THREE.MathUtils.clamp((t - 0.42) / 0.30, 0, 1) * Math.PI) : 0;
           // Textbook side-on Olympic archery stance: rotate torso so LEFT shoulder points toward target (+Z)
           // and RIGHT shoulder pulls back (-Z); head turns back toward target (+Z).
           // (Mixamo local: +X is character-left, -X is character-right, +Z is forward.)
-          if (spineBone) spineBone.rotation.y -= 0.72;
-          if (neckBone) neckBone.rotation.y += 0.65;
+          const stanceTurn = THREE.MathUtils.lerp(0.45, 0.74, Math.min(1, drawP * 1.4));
+          if (spineBone) spineBone.rotation.y -= stanceTurn;
+          if (neckBone) neckBone.rotation.y += stanceTurn * 0.90;
           group.updateMatrixWorld(true);
-          const sightY = 1.38 * aScaleY;
-          // Left arm extended straight forward holding the bow riser
+          const sightY = 1.40 * aScaleY;
+          // Left arm extended straight forward at sight height holding the bow riser
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-            _spTarget.set(0.04, sightY + recoil * 0.02, 0.64),
-            _spPole.set(0.48, sightY - 0.04, 0.28));
-          // Right hand draws bowstring cleanly back to right cheek/jaw with high horizontal back-tension elbow!
+            _spTarget.set(0.03, sightY + recoil * 0.015, 0.64),
+            _spPole.set(0.44, sightY - 0.05, 0.28));
+          // Right hand draws bowstring horizontally back at the EXACT same sight height (level arrow!)
           applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-            _spTarget.set(-0.07 - recoil * 0.06, sightY + 0.02, 0.24 - drawP * 0.16),
-            _spPole.set(-0.55, sightY + 0.06, -0.45));
+            _spTarget.set(-0.04 - recoil * 0.05, sightY + 0.01, 0.32 - drawP * 0.24),
+            _spPole.set(-0.54, sightY + 0.05, -0.36));
           const drawWrist = mixamoBone(group, "RightHand");
           if (drawWrist) drawWrist.rotation.set(0, 0, 0);
           // Curl fingers naturally around bow grip & bowstring
@@ -2771,8 +3114,8 @@ function createGlbActor(
               const arrow = sportsHandProp.getObjectByName("sports-bow-arrow");
               if (arrow) {
                 arrow.visible = t <= 0.48;
-                // Tail nock sits directly in the right hand on the bowstring; steel arrowhead aims forward across the bow rest!
-                propDirection.set(0.018, 0.035, 0.06).sub(propForward).normalize();
+                // Tail nock sits directly on the bowstring at draw hand; arrow rests horizontally across the bow shelf (+Z)
+                propDirection.set(0.018, 0.02, 0.04).sub(propForward).normalize();
                 arrow.position.copy(propForward);
                 arrow.quaternion.setFromUnitVectors(arrowAxis, propDirection);
               }
@@ -2977,28 +3320,38 @@ function createGlbActor(
             }
           }
         } else if (sportsPoseMode === "spearfishing") {
-          // Underwater Coral Reef Spearfishing 2-Bone IK:
-          // Right hand aims the carbon-fiber speargun forward (with pull-back charge & crisp fire recoil!),
-          // Left hand sculls gracefully for underwater balance or braces the barrel when firing!
-          let sScaleY = 1.0;
+          const recoil = t > 0 ? Math.sin(t * Math.PI) * 0.14 : 0;
+          const aimX = Math.sin(group.rotation.y);
+          const aimZ = Math.cos(group.rotation.y);
           if (rArm) {
-            group.updateMatrixWorld(true);
-            sScaleY = THREE.MathUtils.clamp(group.worldToLocal(rArm.getWorldPosition(_spPole)).y / 1.44, 0.78, 1.18);
+            rArm.getWorldPosition(scubaAnkle);
+            scubaAnkle.x += aimX * (0.33 - recoil);
+            scubaAnkle.z += aimZ * (0.33 - recoil);
+            scubaAnkle.y -= 0.14;
+            group.worldToLocal(scubaAnkle);
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+              scubaAnkle, _spPole.set(-0.47, scubaAnkle.y - 0.25, scubaAnkle.z - 0.16));
           }
-          const recoil = t > 0 ? Math.sin(t * Math.PI) * 0.16 : 0;
-          const scull = Math.sin(sportsPhase * 2.2);
-          // Right arm extends forward aiming speargun (pulls back smoothly on fire recoil)
-          applyCyclingLimbIK(
-            group, "Right", "Arm", "ForeArm", "Hand", -1,
-            _spTarget.set(-0.16, (1.36 + recoil * 0.25) * sScaleY, 0.56 - recoil),
-            _spPole.set(-0.44, 1.16 * sScaleY, 0.16),
-          );
-          // Left arm gracefully sculls outward for underwater balance (or stabilizes forward on shot)
-          applyCyclingLimbIK(
-            group, "Left", "Arm", "ForeArm", "Hand", 1,
-            _spTarget.set(0.38 + scull * 0.08, (1.18 + Math.cos(sportsPhase * 2.2) * 0.09) * sScaleY, 0.24 + scull * 0.06),
-            _spPole.set(0.52, 1.04 * sScaleY, -0.08),
-          );
+          const gun = sportsHandProp;
+          const gripHand = mixamoBone(group, "RightHand");
+          if (gun && gripHand) {
+            const knuckle = mixamoBone(group, "RightHandMiddle1");
+            gripHand.getWorldPosition(scubaAnkle);
+            propForward.copy(scubaAnkle).add(propDirection.set(aimX, -0.06, aimZ).multiplyScalar(0.1));
+            if (knuckle) rotateBoneToward(group, gripHand, knuckle, propForward);
+            // Hold the pistol grip in the palm and aim the barrel along the dive heading.
+            if (knuckle) scubaAnkle.lerp(knuckle.getWorldPosition(propForward), 0.74);
+            gun.position.copy(gripHand.worldToLocal(scubaAnkle));
+            propWorldQ.setFromAxisAngle(propDirection.set(0, 1, 0), group.rotation.y);
+            gripHand.getWorldQuaternion(propParentQ).invert();
+            gun.quaternion.copy(propParentQ.multiply(propWorldQ));
+            if (lArm) {
+              // The support hand catches the underside of the stock instead of hanging at the hip.
+              gun.localToWorld(scubaAnkle.set(0.033, 0.026, scubaBoosting ? 0.20 : 0.25));
+              bindRideHand(group, "Left", scubaAnkle, propDirection.set(-aimX, 0, -aimZ), true);
+            }
+            for (const { bone, angle } of bikeFingerBones) bone.rotation.x = angle * 0.8;
+          }
           if (spineBone) spineBone.rotation.x -= recoil * 0.22;
         } else if (sportsPoseMode === "hiking_pole") {
           // Smooth alpine trekking pole IK: natural forward plant & push-off with uphill lean!
@@ -3074,11 +3427,35 @@ function createGlbActor(
           }
         }
       }
+      // Every prop animation solves the arms first; finish with a matching
+      // palm-and-thumb pose so later IK cannot reopen fingers or erase grip.
+      if (sportsPoseMode !== "none") {
+        if (sportsPoseMode === "guitar_play" || sportsPoseMode === "bass_play" || sportsPoseMode === "keys_play") {
+          // These have dedicated fretting/playing finger animation.
+        } else if (sportsPoseMode === "archery_draw") {
+          poseGrip("Left");
+          poseGrip("Right", "pinch");
+        } else if (sportsPoseMode.startsWith("fishing_")) {
+          poseGrip("Right");
+          poseGrip("Left", sportsPoseMode === "fishing_bait" ? "pinch" : sportsPoseMode === "fishing_net" || sportsPoseMode === "fishing_keepnet" ? "light" : "wrap");
+        } else if (sportsPoseMode.startsWith("camp_eat") || sportsPoseMode === "camp_drink_beer") {
+          poseGrip("Right", sportsPoseMode === "camp_drink_beer" ? "wrap" : "light");
+        } else if (sportsPoseMode === "camp_roast") {
+          poseGrip("Right");
+          poseGrip("Left", "light");
+        } else if (sportsPoseMode === "drums_play" || sportsPoseMode === "hiking_pole") {
+          poseGrip("Left");
+          poseGrip("Right");
+        } else if (sportsHandPropKind !== "none") {
+          poseGrip("Right");
+        }
+      }
       if (weaponAimHoldTimer > 0) weaponAimHoldTimer = Math.max(0, weaponAimHoldTimer - dt);
       const activeMeleeOrGuard =
+        sportsPoseMode === "none" &&
         (weaponPosture === "none" || weaponPosture === "melee") &&
         ((weaponActionKind === "melee" && weaponActionTimer > 0) || weaponAiming);
-      if (!alignSeat && bikeCadence === 0 && (weaponPosture !== "none" || activeMeleeOrGuard)) {
+      if (!alignSeat && bikeCadence === 0 && (weaponPosture === "cuffed" || (sportsPoseMode === "none" && (weaponPosture !== "none" || activeMeleeOrGuard)))) {
         // Procedural upper-body aiming & weapon-holding IK layered over locomotion
         const isFirearm =
           weaponPosture === "pistol" ||
@@ -3156,15 +3533,15 @@ function createGlbActor(
             pitchRad = 0.0 - recoilT * 0.06;
           } else if (weaponPosture === "rifle") {
             rightTarget = new THREE.Vector3(
-              THREE.MathUtils.lerp(-0.16, -0.14, a),
-              (THREE.MathUtils.lerp(1.18, 1.30, a) + recoilT * 0.014) * rigScaleY,
-              THREE.MathUtils.lerp(0.18, 0.22, a) - recoilT * 0.025,
+              THREE.MathUtils.lerp(-0.14, -0.13, a),
+              (THREE.MathUtils.lerp(1.24, 1.34, a) + recoilT * 0.014) * rigScaleY,
+              THREE.MathUtils.lerp(0.28, 0.30, a) - recoilT * 0.025,
             );
-            foregripLocal = new THREE.Vector3(0.0, 0.04, 0.24);
-            rightPole = new THREE.Vector3(0.42, THREE.MathUtils.lerp(1.04, 1.12, a) * rigScaleY, -0.14);
-            leftPole = new THREE.Vector3(0.24, THREE.MathUtils.lerp(0.96, 1.02, a) * rigScaleY, 0.14);
-            pitchRad = THREE.MathUtils.lerp(0.10, 0.0, a) - recoilT * 0.045;
-            yawOffsetRad = THREE.MathUtils.lerp(0.20, 0.0, a);
+            foregripLocal = new THREE.Vector3(0.0, 0.03, 0.25);
+            rightPole = new THREE.Vector3(0.46, THREE.MathUtils.lerp(0.94, 1.02, a) * rigScaleY, -0.06);
+            leftPole = new THREE.Vector3(0.28, THREE.MathUtils.lerp(0.94, 1.00, a) * rigScaleY, 0.16);
+            pitchRad = THREE.MathUtils.lerp(0.06, 0.0, a) - recoilT * 0.045;
+            yawOffsetRad = THREE.MathUtils.lerp(0.14, 0.0, a);
           } else {
             rightTarget = new THREE.Vector3(
               THREE.MathUtils.lerp(-0.10, -0.04, a),
@@ -3196,7 +3573,10 @@ function createGlbActor(
             group.updateMatrixWorld(true);
             if (rHandBone) {
               const palmLocal = group.worldToLocal(rHandBone.getWorldPosition(new THREE.Vector3()));
-              const palmOffset = new THREE.Vector3(0, -0.018, 0.032).applyQuaternion(localWeaponQuat);
+              const palmOffset =
+                weaponPosture === "rifle"
+                  ? new THREE.Vector3(-0.025, 0.016, 0.068).applyQuaternion(localWeaponQuat)
+                  : new THREE.Vector3(0, -0.018, 0.032).applyQuaternion(localWeaponQuat);
               gunSocket.position.copy(palmLocal).add(palmOffset);
             } else {
               gunSocket.position.copy(rightTarget);
@@ -3205,11 +3585,8 @@ function createGlbActor(
           }
           // Note: firearm-aim-socket owns the gun orientation in character space, so we keep RightHand
           // at its natural forearm wrist alignment (zero 180° twisted/broken wrist!).
-          // Curl fingers tightly into a firm grip around the trigger & foregrip
-          for (let i = 0; i < bikeFingerBones.length; i++) {
-            const entry = bikeFingerBones[i]!;
-            entry.bone.rotation.x = entry.angle * 1.32;
-          }
+          poseGrip("Right", "trigger");
+          poseGrip("Left");
         } else if (weaponPosture === "melee" || activeMeleeOrGuard) {
           group.updateMatrixWorld(true);
           const spine1 = mixamoBone(group, "Spine1");
@@ -3267,6 +3644,8 @@ function createGlbActor(
             const entry = bikeFingerBones[i]!;
             entry.bone.rotation.x = entry.angle * 1.42;
           }
+          poseGrip("Left");
+          poseGrip("Right");
         } else if (weaponPosture === "cuffed") {
           // Arrested handcuffed posture: both wrists locked together in front of waist + live-snapped 3D cuffs!
           group.updateMatrixWorld(true);
@@ -3296,6 +3675,305 @@ function createGlbActor(
             cuffs.position.copy(rW).lerp(lW, 0.5);
             cuffs.position.y += 0.015;
             cuffs.rotation.set(0.18, Math.atan2(rW.z - lW.z, lW.x - rW.x), 0);
+          }
+        }
+      }
+      // M07/M08 Living Facial Expressions, Eye Blink, Chewing Jaw & Natural Breathing Micro-Motion
+      expressionClock += dt;
+      if (cachedFaceMorphMeshes === null) {
+        cachedFaceMorphMeshes = [];
+        group.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+            cachedFaceMorphMeshes!.push(obj);
+          }
+        });
+      }
+      const blinkCycle = expressionClock % 4.3;
+      const blinkVal = blinkCycle > 4.12 ? Math.sin(((blinkCycle - 4.12) / 0.18) * Math.PI) : 0;
+      const chewVal = facialExpression === "eating" ? Math.max(0, Math.sin(expressionClock * 11.5)) * 0.42 : 0;
+      const smileVal = facialExpression === "happy" ? 0.65 : facialExpression === "eating" ? 0.25 : 0;
+      const frownVal = facialExpression === "angry" || facialExpression === "hurt" ? 0.6 : facialExpression === "tired" ? 0.28 : 0;
+      for (let mi = 0; mi < cachedFaceMorphMeshes.length; mi++) {
+        const mesh = cachedFaceMorphMeshes[mi]!;
+        const dict = mesh.morphTargetDictionary!;
+        const inf = mesh.morphTargetInfluences!;
+        const setMorph = (keys: readonly string[], target: number) => {
+          for (let ki = 0; ki < keys.length; ki++) {
+            const idx = dict[keys[ki]!];
+            if (idx !== undefined) {
+              inf[idx] = THREE.MathUtils.damp(inf[idx] ?? 0, target, 12, dt);
+            }
+          }
+        };
+        setMorph(["eyeBlinkLeft", "eyeBlinkRight", "blink", "eyesClosed"], facialExpression === "tired" ? Math.max(blinkVal, 0.35) : blinkVal);
+        setMorph(["mouthSmile", "mouthSmileLeft", "mouthSmileRight", "smile"], smileVal);
+        setMorph(["jawOpen", "mouthOpen"], facialExpression === "hurt" ? 0.35 : chewVal);
+        setMorph(["browDownLeft", "browDownRight", "mouthFrownLeft", "mouthFrownRight"], frownVal);
+      }
+      const exprHead = mixamoBone(group, "Head");
+      const exprSpine2 = mixamoBone(group, "Spine2");
+      if (exprSpine2 && !alignSeat) {
+        exprSpine2.rotation.x += Math.sin(expressionClock * 2.1) * (facialExpression === "tired" ? 0.028 : 0.012);
+      }
+      if (exprHead && !alignSeat && sportsPoseMode === "none") {
+        if (facialExpression === "tired") {
+          exprHead.rotation.x += 0.14;
+        } else if (facialExpression === "happy") {
+          exprHead.rotation.z += Math.sin(expressionClock * 1.8) * 0.04;
+        } else if (facialExpression === "hurt") {
+          exprHead.rotation.x -= 0.09;
+        } else if (facialExpression === "focused" || facialExpression === "angry") {
+          exprHead.rotation.x += 0.06;
+        }
+      }
+      // Auto-equip diverse umbrellas (~70%) or waterproof hooded raincoats (~30%, and 100% for bike/scooter riders!)
+      // on EVERY street NPC across the entire world whenever it rains!
+      const worldRain = isWorldRaining();
+      const onHorseback = bikeCadence > 0 && bikeVehicleName === "马匹";
+      if (onHorseback) {
+        umbrellaActive = false;
+        raincoatActive = false;
+      } else if (!manualRainGearOverride) {
+        if (worldRain && sportsPoseMode === "none" && weaponPosture === "none") {
+          const preferCoat = bikeCadence > 0 || (actorSeed % 10) < 3;
+          if (preferCoat) {
+            umbrellaActive = false;
+            if (!raincoatMesh) {
+              raincoatStyleIdx = actorSeed % NPC_RAINCOAT_CATALOG.length;
+              raincoatMesh = buildRaincoatMesh(NPC_RAINCOAT_CATALOG[raincoatStyleIdx]!, raincoatFitter);
+              group.add(raincoatMesh);
+            }
+            raincoatActive = true;
+          } else {
+            raincoatActive = false;
+            if (!umbrellaMesh) {
+              umbrellaStyleIdx = actorSeed % UMBRELLA_CATALOG.length;
+              umbrellaMesh = buildUmbrellaMesh(UMBRELLA_CATALOG[umbrellaStyleIdx]!);
+              group.add(umbrellaMesh);
+            }
+            umbrellaActive = true;
+          }
+        } else {
+          umbrellaActive = false;
+          raincoatActive = false;
+        }
+      }
+      if (raincoatMesh) {
+        raincoatMesh.visible = raincoatActive && sportsPoseMode === "none";
+        if (raincoatMesh.visible) fitRaincoat?.(Boolean(alignSeat) || bikeCadence > 0, expressionClock);
+      }
+      // Realistic right-arm IK + live RightHand bone anchoring for held umbrella (auto-hides when seated/armed/in sport)
+      if (umbrellaMesh) {
+        const canHoldUmbrella = (umbrellaActive || umbrellaOpenProgress > 0.01) && !alignSeat && sportsPoseMode === "none" && weaponPosture === "none";
+        const openTarget = umbrellaActive ? 1 : 0;
+        umbrellaOpenProgress = THREE.MathUtils.damp(umbrellaOpenProgress, openTarget, umbrellaActive ? 8 : 5.5, dt);
+        const canopyAssembly = umbrellaMesh.getObjectByName("umbrella-canopy-assembly");
+        if (canopyAssembly) canopyAssembly.scale.setScalar(Math.max(0.015, umbrellaOpenProgress));
+        umbrellaMesh.visible = canHoldUmbrella && umbrellaOpenProgress > 0.012;
+        if (canHoldUmbrella && umbrellaOpenProgress > 0.012) {
+          const swayX = Math.sin(expressionClock * 2.4) * 0.016;
+          const swayY = Math.cos(expressionClock * 4.8) * 0.010;
+          // The umbrella group's origin is the grip centre. Drive the wrist
+          // just below that point so the handle passes through the palm,
+          // instead of pinning the end of the handle to the wrist joint.
+          // Natural thumb-up umbrella fist: knuckles point forward/inward, the
+          // palm faces the body midline and the shaft runs vertically through
+          // the closed fingers. The wrist sits BEHIND the grip along the fist.
+          const grip = _spTarget.set(-0.20 + swayX, 1.30 + swayY, 0.26);
+          const wrist = _spPole.copy(grip)
+            .addScaledVector(_umbrellaFistForwardLocal, -0.075)
+            .addScaledVector(_umbrellaPalmLocal, -0.018);
+          applyCyclingLimbIK(
+            group,
+            "Right",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            -1,
+            wrist,
+            _umbrellaPole,
+            false,
+          );
+          // Keep the shaft vertical through the palm. The middle finger axis
+          // points inward toward the chest, perpendicular to the shaft; aiming
+          // it up the shaft leaves the palm edge-on and never looks like a grip.
+          // Curl the fingers first (bind pose × curl, so the result never depends
+          // on whatever the locomotion clip left in the finger bones). The curled
+          // middle fingertip then tells us which side of the hand is the palm.
+          for (const entry of umbrellaGripFingerBones) {
+            const curl = _umbrellaFingerCurl.get(entry.digit);
+            if (!curl) continue;
+            const a = curl[entry.joint - 1]!;
+            if (entry.digit === "Thumb") {
+              // Keep the proven thumb wrap (absolute) — stacking it on the bind
+              // pose twisted the thumb into a "thumbs-up" spike.
+              entry.bone.rotation.x = a;
+              entry.bone.rotation.z = [-0.42, -0.18, -0.05][entry.joint - 1]!;
+              continue;
+            }
+            _umbrellaCurlEuler.set(a, 0, 0);
+            entry.bone.quaternion.copy(entry.rest).multiply(_umbrellaCurlQuaternion.setFromEuler(_umbrellaCurlEuler));
+          }
+          const rHandBone = mixamoBone(group, "RightHand");
+          const rKnuckle = mixamoBone(group, "RightHandMiddle1");
+          const rFingertip = mixamoBone(group, "RightHandMiddle3");
+          if (rHandBone && rKnuckle) {
+            // Parent the prop to the hand itself. Its origin is the handle's
+            // grip point, so the shaft cannot drift away as the wrist animates.
+            if (umbrellaMesh.parent !== rHandBone) rHandBone.attach(umbrellaMesh);
+            rHandBone.getWorldPosition(_umbrellaWristWorld);
+            rKnuckle.getWorldPosition(_umbrellaKnuckleWorld);
+            group.getWorldQuaternion(_umbrellaGroupWorldQuaternion);
+            // 1) Point the knuckles forward + slightly inward (horizontal).
+            _umbrellaFingerDirection.copy(_umbrellaFistForwardLocal).applyQuaternion(_umbrellaGroupWorldQuaternion);
+            _umbrellaVerticalTarget.copy(_umbrellaWristWorld).add(_umbrellaFingerDirection);
+            // These world-space reads update only the hand and its ancestors.
+            aimBoneAt(rHandBone, rKnuckle, _umbrellaVerticalTarget);
+            rHandBone.getWorldPosition(_umbrellaWristWorld);
+            rKnuckle.getWorldPosition(_umbrellaKnuckleWorld);
+            const fistAxis = _umbrellaFistAxis.subVectors(_umbrellaKnuckleWorld, _umbrellaWristWorld).normalize();
+            // 2) Roll the hand about its own axis so the palm faces the body midline
+            //    (thumb up). Without this the palm faced the ground and the shaft
+            //    stuck out of the back of the hand.
+            const desiredPalm = _umbrellaDesiredPalm.copy(_umbrellaPalmLocal).applyQuaternion(_umbrellaGroupWorldQuaternion);
+            desiredPalm.addScaledVector(fistAxis, -desiredPalm.dot(fistAxis)).normalize();
+            if (rFingertip) {
+              rFingertip.getWorldPosition(_umbrellaChestWorld);
+              const curPalm = _umbrellaCurrentPalm.subVectors(_umbrellaChestWorld, _umbrellaKnuckleWorld);
+              curPalm.addScaledVector(fistAxis, -curPalm.dot(fistAxis));
+              if (curPalm.lengthSq() > 1e-8 && desiredPalm.lengthSq() > 1e-8) {
+                curPalm.normalize();
+                const angle = Math.atan2(
+                  _umbrellaRollCross.crossVectors(curPalm, desiredPalm).dot(fistAxis),
+                  curPalm.dot(desiredPalm),
+                );
+                _umbrellaRollQuaternion.setFromAxisAngle(fistAxis, angle);
+                rHandBone.getWorldQuaternion(_umbrellaHandWorldQuaternion);
+                _umbrellaHandWorldQuaternion.premultiply(_umbrellaRollQuaternion);
+                rHandBone.parent!.getWorldQuaternion(_umbrellaParentWorldQuaternion).invert();
+                rHandBone.quaternion.copy(_umbrellaParentWorldQuaternion.multiply(_umbrellaHandWorldQuaternion));
+                rHandBone.updateMatrixWorld(true);
+              }
+            }
+            // 3) Seat the shaft in the HOLE of the closed fist. The hole is ringed
+            //    by knuckle → middle joints → fingertip → palm, so average all of
+            //    them (fingertip extrapolated when the rig has no end bone).
+            //    Joints alone bias the point forward ONTO the fingers.
+            rHandBone.updateMatrixWorld(true);
+            rKnuckle.getWorldPosition(_umbrellaKnuckleWorld);
+            const m2 = mixamoBone(group, "RightHandMiddle2");
+            const m3 = mixamoBone(group, "RightHandMiddle3");
+            const m4 = mixamoBone(group, "RightHandMiddle4");
+            if (m2 && m3) {
+              const p2 = m2.getWorldPosition(_umbrellaRingPoint);
+              const p3 = m3.getWorldPosition(_umbrellaCurrentPalm);
+              const tip = m4 ? m4.getWorldPosition(_umbrellaChestWorld) : _umbrellaChestWorld.subVectors(p3, p2).multiplyScalar(0.85).add(p3);
+              const palmPt = _umbrellaRollCross.copy(_umbrellaKnuckleWorld).addScaledVector(desiredPalm, 0.03).addScaledVector(fistAxis, -0.012);
+              _umbrellaPalmWorld.copy(_umbrellaKnuckleWorld).add(p2).add(p3).add(tip).add(palmPt).multiplyScalar(1 / 5);
+            } else {
+              _umbrellaPalmWorld.copy(_umbrellaKnuckleWorld).addScaledVector(desiredPalm, 0.024);
+            }
+            rHandBone.worldToLocal(_umbrellaPalmWorld);
+            umbrellaMesh.position.copy(_umbrellaPalmWorld);
+            _umbrellaEuler.set(-0.08 + swayY * 1.2, 0, -0.05 + swayX * 1.4);
+            _umbrellaWorldQuaternion.setFromEuler(_umbrellaEuler);
+            rHandBone.getWorldQuaternion(_umbrellaHandWorldQuaternion).invert();
+            umbrellaMesh.quaternion.copy(_umbrellaHandWorldQuaternion.multiply(_umbrellaWorldQuaternion));
+          } else {
+            umbrellaMesh.position.copy(grip);
+            umbrellaMesh.rotation.set(-0.08 + swayY * 1.2, 0, -0.05 + swayX * 1.4);
+          }
+        }
+      }
+      // ── Live Facial Expressions (Morph Targets), Natural Blinking, Breathing & Refined Human Posture ──
+      {
+        const nowS = performance.now() * 0.001;
+        // Cache morph-target meshes once on first frame (zero per-frame scene.traverse!)
+        let morphMeshes = group.userData.__morphMeshes as THREE.Mesh[] | undefined;
+        if (!morphMeshes) {
+          morphMeshes = [];
+          model.traverse((obj) => {
+            if (obj instanceof THREE.Mesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+              morphMeshes!.push(obj);
+            }
+          });
+          group.userData.__morphMeshes = morphMeshes;
+        }
+        // Natural asynchronous blink every ~4.1s (140ms crisp blink curve)
+        const blinkCycle = nowS % 4.15;
+        const blinkAmt = blinkCycle < 0.14 ? Math.sin((blinkCycle / 0.14) * Math.PI) : 0;
+        const isEating =
+          sportsPoseMode === "camp_eat" ||
+          sportsPoseMode === "camp_eat_steak" ||
+          sportsPoseMode === "camp_eat_oyster" ||
+          sportsPoseMode === "camp_eat_wing" ||
+          sportsPoseMode === "camp_eat_corn";
+        const isDrinking = sportsPoseMode === "camp_drink_beer";
+        const isCombat = weaponAiming || weaponActionTimer > 0 || (weaponPosture !== "none" && weaponPosture !== "cuffed");
+        const isRelaxed = current === "sit" || lyingDown;
+
+        const smileTarget = isEating || isDrinking ? 0.42 : isRelaxed ? 0.36 : isCombat ? 0.0 : 0.18;
+        const jawTarget = isEating
+          ? Math.max(0, Math.sin(nowS * 9.5)) * 0.32
+          : isDrinking
+            ? 0.16
+            : current === "run"
+              ? 0.08 + Math.max(0, Math.sin(nowS * 5.2)) * 0.06
+              : 0.0;
+        const browDownTarget = isCombat ? 0.48 : current === "run" ? 0.20 : 0.0;
+
+        for (let mi = 0; mi < morphMeshes.length; mi++) {
+          const mesh = morphMeshes[mi]!;
+          const dict = mesh.morphTargetDictionary!;
+          const inf = mesh.morphTargetInfluences!;
+          const setM = (keys: readonly string[], val: number) => {
+            for (let ki = 0; ki < keys.length; ki++) {
+              const idx = dict[keys[ki]!];
+              if (idx !== undefined && idx < inf.length) {
+                inf[idx] = inf[idx]! + (val - inf[idx]!) * Math.min(1, dt * 14);
+              }
+            }
+          };
+          setM(["eyeBlinkLeft", "eyeBlinkRight", "eyesClosed", "Blink", "blink"], blinkAmt);
+          setM(["mouthSmileLeft", "mouthSmileRight", "mouthSmile", "Smile", "smile"], smileTarget);
+          setM(["jawOpen", "mouthOpen", "JawOpen"], jawTarget);
+          setM(["browDownLeft", "browDownRight", "browFurrow"], browDownTarget);
+          setM(["cheekSquintLeft", "cheekSquintRight"], smileTarget * 0.45);
+        }
+
+        // Subtle lifelike chest breathing + relaxed human sitting & standing shoulder posture
+        const spineB = mixamoBone(group, "Spine1") ?? mixamoBone(group, "Spine");
+        const neckB = mixamoBone(group, "Neck");
+        const lArmB = mixamoBone(group, "LeftArm");
+        const rArmB = mixamoBone(group, "RightArm");
+        const breath = Math.sin(nowS * (current === "run" ? 4.4 : 1.85));
+        if (spineB && !lyingDown && swimPoseMode === "none") {
+          spineB.rotation.x += breath * (current === "run" ? 0.022 : 0.012);
+          // Relaxed backrest recline when seated on indoor sofas/chairs (not driving)
+          if (current === "sit" && !alignSeat && bikeCadence === 0 && sportsPoseMode === "none") {
+            spineB.rotation.x -= 0.09;
+          }
+        }
+        if (neckB && current === "idle" && sportsPoseMode === "none" && !weaponAiming && !lyingDown) {
+          // Gentle natural ambient head glance when standing idle
+          neckB.rotation.y += Math.sin(nowS * 0.42) * 0.055;
+        }
+        // Relax stiff wide elbows/shoulders when sitting or standing unarmed
+        if (
+          sportsPoseMode === "none" &&
+          weaponPosture === "none" &&
+          !weaponAiming &&
+          !alignSeat &&
+          bikeCadence === 0 &&
+          !lyingDown &&
+          swimPoseMode === "none"
+        ) {
+          if (current === "sit") {
+            if (lArmB) lArmB.rotation.z += 0.14;
+            if (rArmB) rArmB.rotation.z -= 0.14;
+          } else if (current === "idle" || current === "walk") {
+            if (lArmB) lArmB.rotation.z += 0.06;
+            if (rArmB) rArmB.rotation.z -= 0.06;
           }
         }
       }
@@ -3358,11 +4036,11 @@ function createGlbActor(
         model.position.z = 0;
       }
       // When sitting on the ground (no chair/bench), lower hips onto the floor instead of hovering at chair height!
-      const isGroundSitting = !lyingDown && activeMocapAction !== null && activeMocapAction === actions.get("sit");
+      const isGroundSitting = !bench && !lyingDown && activeMocapAction !== null && activeMocapAction === actions.get("sit");
       groundSitBlend = THREE.MathUtils.damp(groundSitBlend, isGroundSitting ? 1 : 0, 10, dt);
       if (groundSitBlend > 0.005 && lieBlend <= 0.005) {
         model.position.y = modelBaseY - 0.38 * groundSitBlend;
-      } else if (lieBlend <= 0.005 && !scubaGearActive) {
+      } else if (lieBlend <= 0.005 && !scubaGearActive && !bench) {
         model.position.y = modelBaseY;
       }
       if (scubaGearActive) {
@@ -3399,8 +4077,11 @@ function createGlbActor(
         jumpTimer -= dt;
         if (jumpTimer <= 0) crossfadeTo(lastLocomotion);
       }
+      playerShadow?.update();
     },
     dispose() {
+      playerShadow?.dispose();
+      if (sportsHandProp && sportsHandPropKind === "rod") disposeFishingRod(sportsHandProp);
       selfieHold?.dispose();
       mixer.stopAllAction();
       // Source GLTF geometry/materials are cached across actors. Dispose
@@ -3617,16 +4298,24 @@ export function loadCharacterRig(variant: CharacterVariant = CHARACTER_VARIANT):
   return p;
 }
 
-async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
+let streetFemaleRig: Promise<CharacterRig> | undefined;
+
+/** Same skeleton and PBR appearance, with unused vertices removed per material. */
+export function loadStreetFemaleRig(): Promise<CharacterRig> {
+  return streetFemaleRig ??= loadRig("athletic_man", `${CHARACTER_DIR}/athletic-woman-street.glb`);
+}
+
+async function loadRig(variant: CharacterVariant, asset?: string): Promise<CharacterRig> {
   const def = VARIANT_DEFS[variant];
+  const url = asset ?? def.url;
   try {
-    const gltf = await gltfLoader.loadAsync(def.url);
+    const gltf = await gltfLoader.loadAsync(url);
     // NOTE: the character GLBs each embed one "mixamo.com" clip of their
     // own — it is NOT used. Locomotion always comes from the separate
     // anim GLBs (Mixamo) or the embedded clips (Quaternius).
     const clips = def.mixamo ? await loadMixamoCoreClips() : resolveClips(gltf.animations ?? []);
     if (!clips.idle && !clips.walk) {
-      console.warn(`[world2] ${def.url} loaded but has no Idle/Walk clips — falling back`);
+      console.warn(`[world2] ${url} loaded but has no Idle/Walk clips — falling back`);
       return fallbackRig(variant);
     }
     let scale = def.scale;
@@ -3653,6 +4342,13 @@ async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
       if (!clips.jump) clips.jump = stripPrefix(jumpClip, true);
       if (!clips.sit) clips.sit = stripPrefix(sitClip, true);
     } else if (def.mixamo) {
+      if (def.stripBoneNumericSuffix) {
+        gltf.scene.traverse((obj) => {
+          if (obj.name && /^mixamorig:.*_\d+$/.test(obj.name)) {
+            obj.name = obj.name.replace(/_\d+$/, "");
+          }
+        });
+      }
       const height = new THREE.Box3().setFromObject(gltf.scene, true).getSize(new THREE.Vector3()).y;
       scale = 1.76 / Math.max(0.1, height);
       const restHip = mixamoBone(gltf.scene, "Hips")?.position;
@@ -3693,12 +4389,12 @@ async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
     return {
       kind: "glb",
       variant,
-      url: def.url,
+      url,
       createActor: (opts) => createGlbActor(gltf.scene, clips, scale, opts),
     };
   } catch (err) {
     console.warn(
-      `[world2] character GLB not available (${def.url}) — falling back. ` +
+      `[world2] character GLB not available (${url}) — falling back. ` +
         `Copy the GLBs into client/public/models/characters/ to use the rigged models.`,
       err,
     );
@@ -3744,7 +4440,7 @@ export interface CharacterControllerOpts {
   onStopAutoForward?: () => void;
   playFootstep?: (running: boolean) => void;
   /** E / interact key — the caller supplies the context action. */
-  onInteract?: () => void;
+  onInteract?: (key: string) => void;
   /** When false (driving, a panel is open, inside a cutscene) input is ignored. */
   enabled?: () => boolean;
   walkSpeed?: number; // default 3 m/s
@@ -3823,7 +4519,7 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
     }
     if (matchesKeyAction(e.key, "interact")) {
       if (opts.enabled?.() === false) return;
-      opts.onInteract?.();
+      if (!e.repeat) opts.onInteract?.(k);
     }
   };
   const onKeyUp = (e: KeyboardEvent) => {

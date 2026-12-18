@@ -55,41 +55,41 @@ export type LandmarkArchetype =
   | "fs-qiandenghu-twin";
 
 export const LANDMARK_GLB_PATHS: Record<LandmarkArchetype, string> = {
-  "ancient-gate": "./models/world/landmarks/landmark-ancient-gate.glb?v=2",
-  "pagoda": "./models/world/landmarks/landmark-pagoda.glb?v=2",
-  "supertall-spire": "./models/world/landmarks/landmark-supertall-spire.glb?v=2",
-  "bay-wheel": "./models/world/landmarks/landmark-bay-wheel.glb?v=2",
-  "stadium-shell": "./models/world/landmarks/landmark-stadium-shell.glb?v=2",
-  "canton-tower": "./models/world/landmarks/landmark-canton-tower.glb?v=2",
-  "chunsun": "./models/world/landmarks/landmark-chunsun.glb?v=2",
-  "pingan": "./models/world/landmarks/landmark-pingan.glb?v=2",
-  "boc-tower": "./models/world/landmarks/landmark-boc-tower.glb?v=2",
-  "st-pauls": "./models/world/landmarks/landmark-st-pauls.glb?v=2",
-  "cocoon": "./models/world/landmarks/landmark-cocoon.glb?v=2",
-  "zhuhai-opera": "./models/world/landmarks/landmark-zhuhai-opera.glb?v=2",
-  "foshan-lotus": "./models/world/landmarks/landmark-foshan-lotus.glb?v=2",
-  "dongguan-ifc": "./models/world/landmarks/landmark-dongguan-ifc.glb?v=2",
-  "zhongshan-wheel": "./models/world/landmarks/landmark-zhongshan-wheel.glb?v=2",
-  "huizhou-sizhou": "./models/world/landmarks/landmark-huizhou-sizhou.glb?v=2",
-  "jiangmen-diaolou": "./models/world/landmarks/landmark-jiangmen-diaolou.glb?v=2",
-  "zhaoqing-qixing": "./models/world/landmarks/landmark-zhaoqing-qixing.glb?v=2",
+  "ancient-gate": "./models/world/landmarks/landmark-ancient-gate.glb?v=3",
+  "pagoda": "./models/world/landmarks/landmark-pagoda.glb?v=3",
+  "supertall-spire": "./models/world/landmarks/landmark-supertall-spire.glb?v=3",
+  "bay-wheel": "./models/world/landmarks/landmark-bay-wheel.glb?v=3",
+  "stadium-shell": "./models/world/landmarks/landmark-stadium-shell.glb?v=3",
+  "canton-tower": "./models/world/landmarks/landmark-canton-tower.glb?v=3",
+  "chunsun": "./models/world/landmarks/landmark-chunsun.glb?v=3",
+  "pingan": "./models/world/landmarks/landmark-pingan.glb?v=3",
+  "boc-tower": "./models/world/landmarks/landmark-boc-tower.glb?v=3",
+  "st-pauls": "./models/world/landmarks/landmark-st-pauls.glb?v=3",
+  "cocoon": "./models/world/landmarks/landmark-cocoon.glb?v=3",
+  "zhuhai-opera": "./models/world/landmarks/landmark-zhuhai-opera.glb?v=3",
+  "foshan-lotus": "./models/world/landmarks/landmark-foshan-lotus.glb?v=3",
+  "dongguan-ifc": "./models/world/landmarks/landmark-dongguan-ifc.glb?v=3",
+  "zhongshan-wheel": "./models/world/landmarks/landmark-zhongshan-wheel.glb?v=3",
+  "huizhou-sizhou": "./models/world/landmarks/landmark-huizhou-sizhou.glb?v=3",
+  "jiangmen-diaolou": "./models/world/landmarks/landmark-jiangmen-diaolou.glb?v=3",
+  "zhaoqing-qixing": "./models/world/landmarks/landmark-zhaoqing-qixing.glb?v=3",
   "skyworth": "./models/world/landmarks/landmark-skyworth.glb?v=3",
-  "tencent-binhai": "./models/world/landmarks/landmark-tencent-binhai.glb?v=2",
-  "dji-skycity": "./models/world/landmarks/landmark-dji-skycity.glb?v=2",
-  "hanking-center": "./models/world/landmarks/landmark-hanking-center.glb?v=2",
-  "gz-ctf": "./models/world/landmarks/landmark-gz-ctf.glb?v=2",
-  "hk-ifc2": "./models/world/landmarks/landmark-hk-ifc2.glb?v=2",
-  "sz-kk100": "./models/world/landmarks/landmark-sz-kk100.glb?v=2",
-  "sz-diwang": "./models/world/landmarks/landmark-sz-diwang.glb?v=2",
-  "sz-onebay": "./models/world/landmarks/landmark-sz-onebay.glb?v=2",
-  "gz-ifc": "./models/world/landmarks/landmark-gz-ifc.glb?v=2",
-  "gz-citic": "./models/world/landmarks/landmark-gz-citic.glb?v=2",
-  "hk-central-plaza": "./models/world/landmarks/landmark-hk-central-plaza.glb?v=2",
-  "hk-clock-tower": "./models/world/landmarks/landmark-hk-clock-tower.glb?v=2",
-  "mo-grand-lisboa": "./models/world/landmarks/landmark-mo-grand-lisboa.glb?v=2",
-  "mo-tower": "./models/world/landmarks/landmark-mo-tower.glb?v=2",
-  "zh-hengqin-ifc": "./models/world/landmarks/landmark-zh-hengqin-ifc.glb?v=2",
-  "fs-qiandenghu-twin": "./models/world/landmarks/landmark-fs-qiandenghu-twin.glb?v=2",
+  "tencent-binhai": "./models/world/landmarks/landmark-tencent-binhai.glb?v=3",
+  "dji-skycity": "./models/world/landmarks/landmark-dji-skycity.glb?v=3",
+  "hanking-center": "./models/world/landmarks/landmark-hanking-center.glb?v=3",
+  "gz-ctf": "./models/world/landmarks/landmark-gz-ctf.glb?v=3",
+  "hk-ifc2": "./models/world/landmarks/landmark-hk-ifc2.glb?v=3",
+  "sz-kk100": "./models/world/landmarks/landmark-sz-kk100.glb?v=3",
+  "sz-diwang": "./models/world/landmarks/landmark-sz-diwang.glb?v=3",
+  "sz-onebay": "./models/world/landmarks/landmark-sz-onebay.glb?v=3",
+  "gz-ifc": "./models/world/landmarks/landmark-gz-ifc.glb?v=3",
+  "gz-citic": "./models/world/landmarks/landmark-gz-citic.glb?v=3",
+  "hk-central-plaza": "./models/world/landmarks/landmark-hk-central-plaza.glb?v=3",
+  "hk-clock-tower": "./models/world/landmarks/landmark-hk-clock-tower.glb?v=7",
+  "mo-grand-lisboa": "./models/world/landmarks/landmark-mo-grand-lisboa.glb?v=3",
+  "mo-tower": "./models/world/landmarks/landmark-mo-tower.glb?v=3",
+  "zh-hengqin-ifc": "./models/world/landmarks/landmark-zh-hengqin-ifc.glb?v=3",
+  "fs-qiandenghu-twin": "./models/world/landmarks/landmark-fs-qiandenghu-twin.glb?v=3",
 };
 
 const GBA_ORIGIN = { lat: 22.54875, lon: 113.9515 };
@@ -505,14 +505,14 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "香港 · 尖沙咀海滨",
     name: "尖沙咀前九广铁路钟楼",
     kind: "historic",
-    ...enu(22.2936, 114.1695),
+    ...enu(22.293588, 114.169533),
     blurb: "44米红砖与花岗岩砌筑的百年爱德华古典钟楼，伫立于维港尖沙咀天星码头畔。",
     action: "漫步尖沙咀百年钟楼",
     cost: 0,
     mood: 25,
     radius: 26,
-    height: 44,
-    span: 22,
+    height: 51,
+    span: 7.85,
     gig: "维港历史文化导赏",
     workPay: 170,
     workEnergy: 18,
@@ -520,7 +520,7 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     eat: 1,
     shape: "civic",
     archetype: "hk-clock-tower",
-    guideNarration: "建于1915年的尖沙咀钟楼高44米，采用红砖与白色花岗岩相间筑成，曾是九广铁路总站的地标，如今与维多利亚港波光相映成趣。",
+    guideNarration: "建于1915年的尖沙咀钟楼塔身高44米，顶部另有7米避雷针，采用红砖与白色花岗岩相间筑成，曾是九广铁路总站的地标，如今与维多利亚港波光相映成趣。",
     highlights: ["1915年百年红砖花岗岩钟楼", "四面发光复古时钟", "尖沙咀天星码头旁", "维港海滨散步起点"],
   },
   {
@@ -1419,7 +1419,7 @@ function dressUntexturedTowerPodium(scene: THREE.Object3D, key: string): void {
   }
   const pack = sharedPodiumPack;
   scene.traverse((child) => {
-    if (!(child instanceof THREE.Mesh)) return;
+    if (!(child instanceof THREE.Mesh) || child.userData.preserveFacade === true) return;
     const n = `${child.parent?.name ?? ""} ${child.name ?? ""}`.toLowerCase();
     // Skip thin spires, antennas, roof caps, gold trim, or glowing logos; dress any large untextured base/podium/wall
     if (/(spire|antenna|mast|roof|cap|gold|logo|sign|light|beacon|crown|ring)/i.test(n)) return;
@@ -1634,6 +1634,8 @@ export interface GbaLandmarksLayer {
    * `undefined` = model not loaded yet (retry later), `null` = unusable (use a fallback box).
    */
   collisionMesh(siteId: string): LandmarkCollisionMesh | null | undefined;
+  walkableFloorAt(x: number, z: number): number | null;
+  blocksPedestrianAt(x: number, z: number, pad: number): boolean;
   placeCustomGlb(url: string, label: string, x: number, z: number, heightM: number, id?: string): Promise<boolean>;
   removeCustomGlb(id: string): void;
   dispose(): void;
@@ -1657,6 +1659,37 @@ function loadCustomGlbTemplate(url: string): Promise<THREE.Group | null> {
       box.getSize(size);
       box.getCenter(center);
       gltf.scene.position.set(-center.x, -box.min.y, -center.z);
+      // Layer 2 Unified PBR Material Calibration for all 365 pack100 named landmarks/scenic spots:
+      // keeps preserveFacade bespoke models untouched while eliminating plastic glare on stone/brick/wood
+      // and boosting authentic sky reflections on architectural glass and brushed metals (0 FPS cost).
+      gltf.scene.traverse((node) => {
+        if (!(node instanceof THREE.Mesh) || node.userData?.preserveFacade) return;
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        for (const m of mats) {
+          const std = m as THREE.MeshStandardMaterial;
+          if (!std || !std.isMeshStandardMaterial) continue;
+          const n = `${std.name || ""} ${node.name || ""}`.toLowerCase();
+          const isEmissive = std.emissive && (std.emissive.r + std.emissive.g + std.emissive.b > 0.25) && (std.emissiveIntensity ?? 1) > 0.2;
+          if (isEmissive || /glow|neon|lamp|light|sign|led/.test(n)) {
+            continue;
+          }
+          if (/glass|window|curtain|atrium|crystal|water|pool/.test(n) || (std.transparent && std.opacity < 0.92)) {
+            std.roughness = Math.min(0.16, Math.max(0.05, std.roughness || 0.10));
+            std.metalness = Math.max(0.26, Math.min(0.52, std.metalness || 0.34));
+            std.envMapIntensity = 1.55;
+          } else if (/gold|brass|bronze|steel|alum|metal|chrome|copper|iron|fin|spire/.test(n)) {
+            std.roughness = Math.min(0.38, Math.max(0.18, std.roughness || 0.28));
+            std.metalness = Math.max(0.62, std.metalness || 0.72);
+            std.envMapIntensity = 1.32;
+          } else {
+            // Matte stone, granite, brick, plaster, concrete, timber, ceramic roof tile, foliage
+            std.roughness = Math.max(0.76, std.roughness || 0.84);
+            std.metalness = Math.min(0.06, std.metalness || 0.0);
+            std.envMapIntensity = 0.56;
+          }
+          std.needsUpdate = true;
+        }
+      });
       root.add(gltf.scene);
       // Replica meshes can be under a metre. A 1 m floor makes the fitter squash them.
       root.userData.templateSize = {
@@ -1702,6 +1735,7 @@ export function createGbaLandmarks(
   scene: THREE.Scene,
   groundHeightAt: (x: number, z: number) => number,
   physics?: PhysicsWorld,
+  warmObject?: (object: THREE.Object3D, ready: () => void) => () => void,
 ): GbaLandmarksLayer {
   const root = new THREE.Group();
   root.name = "gba-11city-landmarks";
@@ -1712,6 +1746,7 @@ export function createGbaLandmarks(
     holder: THREE.Group;
     modelAttached: boolean;
     loadingCustom?: boolean;
+    cancelWarmup?: () => void;
   }> = [];
 
   const landmarkGroundY = (site: GbaLandmarkSite) => {
@@ -1720,7 +1755,7 @@ export function createGbaLandmarks(
     // and would otherwise float central monuments (Eiffel, Bull, Arch, Big Ben) in mid-air.
     if (site.id.includes("sz-wow-") || site.id === "gba-pack-sz-bay-bridge") return 0;
     const y = groundHeightAt(site.x, site.z);
-    return Number.isFinite(y) ? y : 0;
+    return Number.isFinite(y) ? Math.max(0, y) : 0;
   };
 
   for (const site of GBA_LANDMARK_SITES) {
@@ -1737,6 +1772,12 @@ export function createGbaLandmarks(
   const loadedTemplates: Map<LandmarkArchetype, THREE.Group> | null = cachedLandmarkTemplatesSync;
   const nodeById = new Map(nodes.map((node) => [node.site.id, node] as const));
   const collisionCache = new Map<string, LandmarkCollisionMesh | null>();
+  type LandmarkSurface = { holder: THREE.Group; mesh: THREE.Mesh; bounds: THREE.Box3 };
+  const walkableFloors: LandmarkSurface[] = [];
+  const pedestrianObstacles: LandmarkSurface[] = [];
+  const floorRay = new THREE.Raycaster();
+  floorRay.ray.direction.set(0, -1, 0);
+  const floorHits: THREE.Intersection[] = [];
 
   const buildCollisionMesh = (holder: THREE.Group): LandmarkCollisionMesh | null => {
     holder.updateMatrixWorld(true);
@@ -1752,7 +1793,7 @@ export function createGbaLandmarks(
       return true;
     };
     holder.traverse((obj) => {
-      if (overBudget || !(obj instanceof THREE.Mesh) || !obj.geometry || !shownInHolder(obj)) return;
+      if (overBudget || !(obj instanceof THREE.Mesh) || !obj.geometry || obj.userData.noLandmarkCollision || !shownInHolder(obj)) return;
       const geo = obj.geometry as THREE.BufferGeometry;
       const pos = geo.getAttribute("position");
       if (!pos) return;
@@ -1803,7 +1844,6 @@ export function createGbaLandmarks(
           child.updateMatrix();
           child.matrixAutoUpdate = false;
         });
-        node.holder.add(model);
         // Outdoor Window-of-the-World miniatures and bespoke emissive urban-village blocks
         // already carry native PBR/emissive lighting; skipping custom onBeforeCompile night-window
         // shaders avoids dozens of heavy shader compiles and keeps narrow-alley driving silky at 80+ FPS!
@@ -1811,7 +1851,7 @@ export function createGbaLandmarks(
             !node.site.id.startsWith("gba-pack-sz-wow-") && !node.site.id.startsWith("gba-pack-sz-hqxc-")) {
           registerNightMats(model);
         }
-        node.modelAttached = true;
+        publishModel(node, model);
       });
       return;
     }
@@ -1825,9 +1865,8 @@ export function createGbaLandmarks(
         const singleMap = new Map<LandmarkArchetype, THREE.Group>([[node.site.archetype, tpl]]);
         const model = instantiateLandmarkModel(singleMap, node.site.archetype, node.site.height, node.site.span);
         if (model) {
-          node.holder.add(model);
           registerNightMats(model);
-          node.modelAttached = true;
+          publishModel(node, model);
         }
       });
       return;
@@ -1840,10 +1879,31 @@ export function createGbaLandmarks(
       node.site.span,
     );
     if (model) {
-      node.holder.add(model);
       registerNightMats(model);
-      node.modelAttached = true;
+      publishModel(node, model);
     }
+  };
+
+  const publishModel = (node: (typeof nodes)[number], model: THREE.Group) => {
+    const attach = () => {
+      node.loadingCustom = false;
+      node.cancelWarmup = undefined;
+      if (disposed) return;
+      node.holder.add(model);
+      node.modelAttached = true;
+      model.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const surfaces = child.userData.walkableLandmarkFloor ? walkableFloors :
+          child.userData.blocksLandmarkPedestrians ? pedestrianObstacles : null;
+        if (!surfaces) return;
+        child.updateWorldMatrix(true, false);
+        surfaces.push({ holder: node.holder, mesh: child, bounds: new THREE.Box3().setFromObject(child) });
+      });
+    };
+    if (!warmObject) { attach(); return; }
+    node.loadingCustom = true;
+    model.name ||= node.site.id;
+    node.cancelWarmup = warmObject(model, attach);
   };
 
   // Distance-tiered visibility + hard cap of 10 simultaneous bespoke landmarks keeps
@@ -1905,10 +1965,11 @@ export function createGbaLandmarks(
     const ctx = c.getContext("2d");
     if (ctx) {
       const grad = ctx.createRadialGradient(128, 128, 52, 128, 128, 124);
-      grad.addColorStop(0, "rgba(255,255,255,1)");
-      grad.addColorStop(0.68, "rgba(255,255,255,0.96)");
-      grad.addColorStop(0.88, "rgba(255,255,255,0.45)");
-      grad.addColorStop(1, "rgba(255,255,255,0)");
+      // Three.js reads the green channel of an alphaMap.
+      grad.addColorStop(0, "#ffffff");
+      grad.addColorStop(0.68, "#f5f5f5");
+      grad.addColorStop(0.88, "#737373");
+      grad.addColorStop(1, "#000000");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 256, 256);
     }
@@ -1926,19 +1987,25 @@ export function createGbaLandmarks(
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 2,
   });
+  // Keep the Egypt overlay above mapped grass and below the paved footways
+  // at 0.034 m. Use the same depth bias as the mapped ground underneath.
+  const egyptSandY = 0.030;
+  const egyptSandMat = desertMat.clone();
+  egyptSandMat.polygonOffsetFactor = -1;
+  egyptSandMat.polygonOffsetUnits = -1;
   const gizaPatchGeo = new THREE.PlaneGeometry(185, 205, 1, 1);
   gizaPatchGeo.rotateX(-Math.PI / 2);
-  const gizaPatch = new THREE.Mesh(gizaPatchGeo, desertMat);
+  const gizaPatch = new THREE.Mesh(gizaPatchGeo, egyptSandMat);
   // Covers Khufu (1600.9,1379), Khafre (1575.9,1404), Menkaure (1625.9,1366),
   // Sphinx (1602.9,1401), Pharos (1570.9,1324), Abu Simbel (1660.9,1454)
-  gizaPatch.position.set(1612, 0.022, 1396);
+  gizaPatch.position.set(1612, egyptSandY, 1396);
   gizaPatch.receiveShadow = true;
   gizaPatch.castShadow = false;
   const karnakPatchGeo = new THREE.PlaneGeometry(92, 96, 1, 1);
   karnakPatchGeo.rotateX(-Math.PI / 2);
-  const karnakPatch = new THREE.Mesh(karnakPatchGeo, desertMat);
+  const karnakPatch = new THREE.Mesh(karnakPatchGeo, egyptSandMat);
   // Covers Karnak Temple (1624.9, 1584)
-  karnakPatch.position.set(1625, 0.022, 1574);
+  karnakPatch.position.set(1625, egyptSandY, 1574);
   karnakPatch.receiveShadow = true;
   karnakPatch.castShadow = false;
   egyptDesertGroup.add(gizaPatch, karnakPatch);
@@ -2058,7 +2125,7 @@ export function createGbaLandmarks(
 
   const registerNightMats = (obj: THREE.Object3D) => {
     obj.traverse((child) => {
-      if (!(child instanceof THREE.Mesh)) return;
+      if (!(child instanceof THREE.Mesh) || child.userData.preserveFacade === true) return;
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial;
@@ -2152,10 +2219,34 @@ export function createGbaLandmarks(
           node.holder.visible = shouldShow;
           if (shouldShow) {
             node.holder.position.y = landmarkGroundY(node.site);
+            for (const surfaces of [walkableFloors, pedestrianObstacles]) {
+              for (const surface of surfaces) {
+                if (surface.holder !== node.holder) continue;
+                surface.mesh.updateWorldMatrix(true, false);
+                surface.bounds.setFromObject(surface.mesh);
+              }
+            }
             ensureNodeModel(node);
           }
         }
       }
+    },
+    walkableFloorAt(x: number, z: number) {
+      let highest: number | null = null;
+      for (const { holder, mesh, bounds } of walkableFloors) {
+        if (!holder.visible || x < bounds.min.x || x > bounds.max.x || z < bounds.min.z || z > bounds.max.z) continue;
+        floorRay.ray.origin.set(x, bounds.max.y + 0.25, z);
+        floorHits.length = 0;
+        floorRay.intersectObject(mesh, false, floorHits);
+        if (floorHits.length) highest = Math.max(highest ?? -Infinity, floorHits[0]!.point.y);
+      }
+      return highest;
+    },
+    blocksPedestrianAt(x: number, z: number, pad: number) {
+      for (const { holder, bounds: { min, max } } of pedestrianObstacles) {
+        if (holder.visible && x >= min.x - pad && x <= max.x + pad && z >= min.z - pad && z <= max.z + pad) return true;
+      }
+      return false;
     },
     collisionMesh(siteId: string) {
       const node = nodeById.get(siteId);
@@ -2203,10 +2294,15 @@ export function createGbaLandmarks(
     },
     dispose() {
       disposed = true;
+      for (const node of nodes) node.cancelWarmup?.();
       collisionCache.clear();
+      walkableFloors.length = 0;
+      pedestrianObstacles.length = 0;
+      floorHits.length = 0;
       sandTex.dispose();
       desertAlphaTex.dispose();
       desertMat.dispose();
+      egyptSandMat.dispose();
       gizaPatchGeo.dispose();
       karnakPatchGeo.dispose();
       calcadaTex.dispose();

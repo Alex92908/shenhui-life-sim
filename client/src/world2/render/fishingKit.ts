@@ -268,7 +268,8 @@ export function createKeepnet(): { group: THREE.Group; addCaughtFish: (color?: n
   group.add(meshBody);
 
   const storedFishGroup = new THREE.Group();
-  storedFishGroup.position.set(0, -0.62, -0.10);
+  storedFishGroup.name = "keepnet-catch";
+  storedFishGroup.position.set(0, -0.18, -0.10);
   group.add(storedFishGroup);
   const storedFish: THREE.Object3D[] = [];
 
@@ -276,16 +277,24 @@ export function createKeepnet(): { group: THREE.Group; addCaughtFish: (color?: n
     group,
     addCaughtFish(color = 0xf59e0b) {
       if (storedFish.length >= 6) return;
-      const mini = createRealisticFish(color, 0xfde047, 0.42);
+      const mini = createRealisticFish(color, 0xfde047, 0.57);
       const idx = storedFish.length;
       const ang = idx * 1.15;
-      mini.group.position.set(Math.cos(ang) * 0.07, -0.05 + (idx % 3) * 0.09, Math.sin(ang) * 0.07);
+      mini.group.position.set(Math.cos(ang) * 0.083, -(idx % 3) * 0.068, Math.sin(ang) * 0.083);
       mini.group.rotation.y = ang + Math.PI / 2;
       storedFishGroup.add(mini.group);
       storedFish.push(mini.group);
     },
     clearFish() {
-      for (const f of storedFish) storedFishGroup.remove(f);
+      for (const f of storedFish) {
+        f.traverse((node) => {
+          if (!(node instanceof THREE.Mesh)) return;
+          node.geometry.dispose();
+          const materials = Array.isArray(node.material) ? node.material : [node.material];
+          for (const material of materials) material.dispose();
+        });
+        storedFishGroup.remove(f);
+      }
       storedFish.length = 0;
     },
   };

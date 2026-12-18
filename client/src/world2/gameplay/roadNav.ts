@@ -1,3 +1,4 @@
+import { browserFrameCallbacks, type WorldFrameCallbacks } from "../render/worldFrameQueue";
 import type { SliceBuilding, SliceFixture, SliceRoad } from "../cityData";
 import type { Vec3Like } from "./character";
 
@@ -177,6 +178,7 @@ function* buildRoadNavState(
 
 /** Lightweight walk graph built from the currently streamed OSM road cell. */
 export class RoadNavGraph {
+  constructor(private readonly frameCallbacks: WorldFrameCallbacks = browserFrameCallbacks) {}
   private nodes = new Map<string, RoadNode>();
   private obstacles: Obstacle[] = [];
   private obstacleGrid = new Map<string, number[]>();
@@ -187,7 +189,7 @@ export class RoadNavGraph {
 
   setRoads(roads: readonly SliceRoad[], focus: Vec3Like, buildings: readonly SliceBuilding[] = [], fixtures: readonly SliceFixture[] = []): void {
     this.rebuildGeneration++;
-    if (this.rebuildRaf) cancelAnimationFrame(this.rebuildRaf);
+    if (this.rebuildRaf) this.frameCallbacks.cancel(this.rebuildRaf);
     const work = buildRoadNavState(roads, focus, buildings, fixtures, this.obstacleCellM);
     let result = work.next();
     while (!result.done) result = work.next();
@@ -197,7 +199,7 @@ export class RoadNavGraph {
   /** Rebuild streamed city navigation in short slices, keeping the old graph usable meanwhile. */
   setRoadsProgressive(roads: readonly SliceRoad[], focus: Vec3Like, buildings: readonly SliceBuilding[] = [], fixtures: readonly SliceFixture[] = []): void {
     const generation = ++this.rebuildGeneration;
-    if (this.rebuildRaf) cancelAnimationFrame(this.rebuildRaf);
+    if (this.rebuildRaf) this.frameCallbacks.cancel(this.rebuildRaf);
     const work = buildRoadNavState(roads, focus, buildings, fixtures, this.obstacleCellM);
     this.rebuildMaxBatchMs = 0;
     const finish = (state: RoadNavState) => {
@@ -213,9 +215,9 @@ export class RoadNavGraph {
       while (!result.done && performance.now() - started < 3) result = work.next();
       this.rebuildMaxBatchMs = Math.max(this.rebuildMaxBatchMs, performance.now() - started);
       if (result.done) finish(result.value);
-      else this.rebuildRaf = requestAnimationFrame(buildBatch);
+      else this.rebuildRaf = this.frameCallbacks.request(buildBatch);
     };
-    if (typeof requestAnimationFrame === "function") this.rebuildRaf = requestAnimationFrame(buildBatch);
+    if (typeof requestAnimationFrame === "function") this.rebuildRaf = this.frameCallbacks.request(buildBatch);
     else {
       let result = work.next();
       while (!result.done) result = work.next();
@@ -227,7 +229,7 @@ export class RoadNavGraph {
 
   dispose(): void {
     this.rebuildGeneration++;
-    if (this.rebuildRaf) cancelAnimationFrame(this.rebuildRaf);
+    if (this.rebuildRaf) this.frameCallbacks.cancel(this.rebuildRaf);
     this.rebuildRaf = 0;
     this.nodes.clear();
     this.obstacles = [];

@@ -4,17 +4,17 @@ import type { Vec3Like } from "./character";
 
 const ANIMALS = [
   { id: "shiba", kind: "dog", name: "小柴", url: "./models/world/animals/ShibaInu.glb", offset: { x: -2.2, z: 1.2 }, height: 0.92, coatTint: 0xffffff, scaleMult: 1.0 },
-  { id: "husky", kind: "dog", name: "阿雪", url: "./models/world/animals/Husky.glb", offset: { x: 2.1, z: -1.3 }, height: 0.92, coatTint: 0xffffff, scaleMult: 1.0 },
-  { id: "cat", kind: "cat", name: "小橘", url: "./models/world/animals/Cat.glb", offset: { x: 0.4, z: 2.4 }, height: 0.38, coatTint: 0xffb366, scaleMult: 1.0 },
-  { id: "cat-courtyard", kind: "cat", name: "花花 (三花猫)", url: "./models/world/animals/Cat.glb", offset: { x: -24, z: 18 }, height: 0.36, coatTint: 0xffe6cc, scaleMult: 0.94 },
+  { id: "husky", kind: "dog", name: "阿雪", url: "./models/world/animals/siberian-husky-street.glb", offset: { x: 2.1, z: -1.3 }, height: 0.92, coatTint: 0xffffff, scaleMult: 1.0 },
+  { id: "cat", kind: "cat", name: "小橘", url: "./models/world/animals/orange-tabby-street.glb", offset: { x: 0.4, z: 2.4 }, height: 0.38, coatTint: 0xffb366, scaleMult: 1.0 },
+  { id: "cat-courtyard", kind: "cat", name: "花花 (三花猫)", url: "./models/world/animals/calico-street.glb", offset: { x: -24, z: 18 }, height: 0.36, coatTint: 0xffe6cc, scaleMult: 0.94 },
   { id: "shiba-street", kind: "dog", name: "旺财 (黑金柴)", url: "./models/world/animals/ShibaInu.glb", offset: { x: 32, z: -22 }, height: 0.90, coatTint: 0x8c6d53, scaleMult: 1.04 },
-  { id: "husky-park", kind: "dog", name: "大白 (雪地萨摩/白哈)", url: "./models/world/animals/Husky.glb", offset: { x: -38, z: -30 }, height: 0.94, coatTint: 0xf2f7ff, scaleMult: 1.06 },
-  { id: "cat-zoo", kind: "cat", name: "园喵 (玄猫)", url: "./models/world/animals/Cat.glb", offset: { x: 18, z: 34 }, height: 0.38, coatTint: 0x454954, scaleMult: 1.02 },
+  { id: "husky-park", kind: "dog", name: "大白 (雪地萨摩/白哈)", url: "./models/world/animals/siberian-husky-street.glb", offset: { x: -38, z: -30 }, height: 0.94, coatTint: 0xf2f7ff, scaleMult: 1.06 },
+  { id: "cat-zoo", kind: "cat", name: "园喵 (玄猫)", url: "./models/world/animals/black-cat-street.glb", offset: { x: 18, z: 34 }, height: 0.38, coatTint: 0x454954, scaleMult: 1.02 },
   { id: "shiba-plaza", kind: "dog", name: "阿黄 (赤金柴犬)", url: "./models/world/animals/ShibaInu.glb", offset: { x: -12, z: -15 }, height: 0.91, coatTint: 0xffc278, scaleMult: 0.96 },
-  { id: "husky-avenue", kind: "dog", name: "雷霆 (棕红阿拉斯加)", url: "./models/world/animals/Husky.glb", offset: { x: 15, z: 26 }, height: 0.98, coatTint: 0xc48b71, scaleMult: 1.12 },
-  { id: "cat-alley", kind: "cat", name: "咪咪 (英短银渐层)", url: "./models/world/animals/Cat.glb", offset: { x: -34, z: 8 }, height: 0.37, coatTint: 0xcbd6e2, scaleMult: 0.92 },
+  { id: "husky-avenue", kind: "dog", name: "雷霆 (棕红阿拉斯加)", url: "./models/world/animals/siberian-husky-street.glb", offset: { x: 15, z: 26 }, height: 0.98, coatTint: 0xc48b71, scaleMult: 1.12 },
+  { id: "cat-alley", kind: "cat", name: "咪咪 (英短银渐层)", url: "./models/world/animals/british-shorthair-street.glb", offset: { x: -34, z: 8 }, height: 0.37, coatTint: 0xcbd6e2, scaleMult: 0.92 },
   { id: "shiba-market", kind: "dog", name: "富贵 (白柴)", url: "./models/world/animals/ShibaInu.glb", offset: { x: 46, z: 14 }, height: 0.89, coatTint: 0xf7f2eb, scaleMult: 0.95 },
-  { id: "cat-shop", kind: "cat", name: "招财猫阿金 (金渐层)", url: "./models/world/animals/Cat.glb", offset: { x: -8, z: 28 }, height: 0.39, coatTint: 0xffcc66, scaleMult: 1.08 },
+  { id: "cat-shop", kind: "cat", name: "招财猫阿金 (金渐层)", url: "./models/world/animals/orange-tabby-street.glb", offset: { x: -8, z: 28 }, height: 0.39, coatTint: 0xffcc66, scaleMult: 1.08 },
 ] as const;
 const loader = createGLTFLoader();
 
@@ -89,7 +89,7 @@ export function createPets(scene: THREE.Scene, nav: PetNav, spawn: Vec3Like, sav
       const clip = (name: string) => animations.find((a) => a.name.toLowerCase().includes(name.toLowerCase()));
       const idleClip = clip("Idle") ?? animations[0]!;
       const walkClip = clip("Walk") ?? idleClip;
-      const petClip = clip("Eating") ?? clip("Idle_2_HeadLow") ?? idleClip;
+      const petClip = clip("Sit") ?? clip("Eating") ?? clip("Idle_2_HeadLow") ?? idleClip;
       const idle = mixer.clipAction(idleClip);
       const walk = mixer.clipAction(walkClip);
       const pet = mixer.clipAction(petClip);

@@ -1,75 +1,66 @@
 import * as THREE from "three";
+import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { createGLTFLoader } from "./modelLoader";
+import { createBirdFlight, PIGEON_MODEL } from "./birdFlight";
 import type { Vec3Like } from "./character";
 import type { PetNav } from "./pets";
 
-const BIRD_URL = "./models/world/animals/Pigeon.glb";
-const BIRD_COUNT = 10;
-const ROAM_RADIUS = 16;
+const BIRD_URL = `./models/world/animals/${PIGEON_MODEL}`;
+const BIRD_COUNT = 8;
 const loader = createGLTFLoader();
+type Pose = "idle" | "walk" | "fly" | "glide";
 
 interface Bird {
   group: THREE.Group;
   mixer: THREE.AnimationMixer;
-  idle: THREE.AnimationAction;
-  walk: THREE.AnimationAction;
-  position: THREE.Vector3;
+  actions: Record<Pose, THREE.AnimationAction>;
   origin: THREE.Vector3;
-  destination: THREE.Vector3 | null;
   route: THREE.Vector3[];
   wait: number;
-  walking: boolean;
-  flying: boolean;
-  flightAlt: number;
-  phase: number;
+  nextFlight: number;
+  pose: Pose;
+  flight: ReturnType<typeof createBirdFlight> | null;
 }
 
-/** A small flock of animated pigeons walking and wandering on the real slice navmesh. */
-export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3Like) {
+function setPose(bird: Bird, pose: Pose) {
+  if (bird.pose === pose) return;
+  bird.actions[bird.pose].fadeOut(0.18);
+  bird.actions[pose].reset().fadeIn(0.18).play();
+  bird.pose = pose;
+}
+
+export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3Like, groundAt = (_x: number, _z: number) => 0) {
   const birds: Bird[] = [];
   let disposed = false;
-  let template: THREE.Object3D | null = null;
-  let clips: THREE.AnimationClip[] = [];
+  let template: THREE.Group | null = null;
 
   void loader.loadAsync(BIRD_URL).then((gltf) => {
     template = gltf.scene;
-    clips = gltf.animations;
-    const bounds = new THREE.Box3().setFromObject(template);
-    const size = bounds.getSize(new THREE.Vector3());
-    const factor = 0.28 / Math.max(size.y, 0.01);
-    const origin = bounds.getCenter(new THREE.Vector3());
-    template.scale.multiplyScalar(factor);
-    template.position.set(-origin.x * factor, -bounds.min.y * factor, -origin.z * factor);
-    template.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
-    });
     if (disposed) { disposeObject(template); template = null; return; }
-
+    const clips = Object.fromEntries(gltf.animations.map((clip) => [clip.name.toLowerCase(), clip]));
+    const names = ["idle", "walk", "fly", "glide"] as const;
+    if (!names.every((name) => clips[name])) throw new Error("Pigeon animation clips incomplete");
     for (let i = 0; i < BIRD_COUNT; i++) {
-      const angle = (i / BIRD_COUNT) * Math.PI * 2;
-      const initial = nav.randomPointNear(center.x + Math.cos(angle) * 4, center.z + Math.sin(angle) * 4, 3);
-      const x = initial?.[0] ?? center.x + Math.cos(angle) * 4;
-      const z = initial?.[1] ?? center.z + Math.sin(angle) * 4;
+      const angle = i / BIRD_COUNT * Math.PI * 2;
+      const guessX = center.x + Math.cos(angle) * 4;
+      const guessZ = center.z + Math.sin(angle) * 4;
+      const [x, z] = nav.randomPointNear(guessX, guessZ, 3) ?? [guessX, guessZ];
+      const model = skeletonClone(template);
       const group = new THREE.Group();
-      group.position.set(x, 0, z);
-      group.rotation.y = Math.random() * Math.PI * 2;
-      group.add(template.clone(true));
+      group.name = "street-rock-pigeon";
+      group.position.set(x, groundAt(x, z), z);
+      group.rotation.y = angle;
+      group.add(model);
       scene.add(group);
-      const mixer = new THREE.AnimationMixer(group);
-      const idleClip = clips.find((clip) => clip.name.toLowerCase().includes("idle")) ?? clips[0]!;
-      const walkClip = clips.find((clip) => clip.name.toLowerCase().includes("walk")) ?? idleClip;
-      const idle = mixer.clipAction(idleClip);
-      const walk = mixer.clipAction(walkClip);
-      const flying = i >= 6;
-      const flightAlt = flying ? 2.6 + (i % 3) * 1.1 : 0;
-      (flying ? walk : idle).play();
-      const position = new THREE.Vector3(x, flightAlt, z);
-      group.position.y = flightAlt;
-      birds.push({
-        group, mixer, idle, walk, position, origin: position.clone(), destination: null,
-        route: [], wait: Math.random() * 2, walking: flying, flying, flightAlt, phase: Math.random() * Math.PI * 2,
-      });
+      const mixer = new THREE.AnimationMixer(model);
+      const actions = {
+        idle: mixer.clipAction(clips.idle!), walk: mixer.clipAction(clips.walk!),
+        fly: mixer.clipAction(clips.fly!), glide: mixer.clipAction(clips.glide!),
+      };
+      actions.idle.play();
+      mixer.update(0);
+      birds.push({ group, mixer, actions, origin: group.position.clone(), route: [], wait: i * 0.2,
+        nextFlight: 2 + i * 2.5, pose: "idle", flight: null });
     }
   }).catch((error: unknown) => console.warn(`[world2] street birds unavailable: ${BIRD_URL}`, error));
 
@@ -77,46 +68,49 @@ export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3L
     count: BIRD_COUNT,
     update(dt: number, focus: Vec3Like) {
       for (const bird of birds) {
-        bird.phase += dt;
-        const visible = Math.hypot(bird.position.x - focus.x, bird.position.z - focus.z) < 68;
-        bird.group.visible = visible;
-        if (!visible) continue;
-        if (!bird.destination) {
+        const { group } = bird;
+        const distanceToPlayer = Math.hypot(group.position.x - focus.x, group.position.z - focus.z);
+        group.visible = distanceToPlayer < 68;
+        if (!group.visible) continue;
+        bird.nextFlight -= dt;
+        if (!bird.flight && (bird.nextFlight <= 0 || (bird.nextFlight < 8 && distanceToPlayer < 3))) {
+          bird.route.length = 0;
+          bird.flight = createBirdFlight(group.position, group.rotation.y, 7 + Math.random() * 4, 3.5 + Math.random() * 2);
+        }
+        if (bird.flight) {
+          const pose = bird.flight.step(dt, groundAt, group.position, group.rotation);
+          setPose(bird, pose);
+          if (pose === "idle") {
+            bird.flight = null;
+            bird.nextFlight = 18 + Math.random() * 20;
+            bird.wait = 1.2;
+          }
+        } else {
           bird.wait -= dt;
-          if (bird.wait <= 0) {
-            const destination = nav.randomPointNear(bird.origin.x, bird.origin.z, bird.flying ? ROAM_RADIUS * 1.6 : ROAM_RADIUS);
-            if (destination && Math.hypot(destination[0] - bird.position.x, destination[1] - bird.position.z) > 1.2) {
-              const path = !bird.flying ? (nav.findPath?.([bird.position.x, bird.position.z], destination) ?? []) : [];
-              bird.route = path.length > 1
-                ? path.slice(1).map(([x, z]) => new THREE.Vector3(x, 0, z))
-                : [];
-              bird.destination = bird.route.shift() ?? new THREE.Vector3(destination[0], bird.flightAlt, destination[1]);
-            } else bird.wait = 1 + Math.random() * 2;
+          if (!bird.route.length && bird.wait <= 0) {
+            const destination = nav.randomPointNear(bird.origin.x, bird.origin.z, 11);
+            if (destination) {
+              const path = nav.findPath?.([group.position.x, group.position.z], destination) ?? [];
+              bird.route = path.slice(1).map(([x, z]) => new THREE.Vector3(x, 0, z));
+            }
+            bird.wait = 2 + Math.random() * 4;
           }
-        }
-        if (bird.destination) {
-          const dx = bird.destination.x - bird.position.x;
-          const dz = bird.destination.z - bird.position.z;
-          const distance = Math.hypot(dx, dz);
-          const speed = bird.flying ? 2.2 : 0.85;
-          const step = Math.min(distance, dt * speed);
-          bird.position.x += (dx / Math.max(distance, 1e-5)) * step;
-          bird.position.z += (dz / Math.max(distance, 1e-5)) * step;
-          bird.group.rotation.y = Math.atan2(dx, dz);
-          bird.position.y = bird.flying ? bird.flightAlt + Math.sin(bird.phase * 2.5) * 0.45 : 0;
-          bird.group.position.copy(bird.position);
-          if (distance < 0.08) {
-            bird.destination = bird.route.shift() ?? null;
-            if (!bird.destination) bird.wait = bird.flying ? 0.15 : 2 + Math.random() * 5;
+          const target = bird.route[0];
+          if (target) {
+            const dx = target.x - group.position.x, dz = target.z - group.position.z;
+            const distance = Math.hypot(dx, dz);
+            if (distance < 0.06) bird.route.shift();
+            else {
+              const heading = Math.atan2(dx, dz);
+              const turn = Math.atan2(Math.sin(heading - group.rotation.y), Math.cos(heading - group.rotation.y));
+              group.rotation.y += THREE.MathUtils.clamp(turn, -dt * 6, dt * 6);
+              const step = Math.min(distance, dt * 0.68);
+              group.position.x += dx / distance * step;
+              group.position.z += dz / distance * step;
+            }
           }
-        }
-        const walking = bird.flying || bird.destination !== null;
-        if (walking !== bird.walking) {
-          const from = bird.walking ? bird.walk : bird.idle;
-          const to = walking ? bird.walk : bird.idle;
-          from.fadeOut(0.2);
-          to.reset().fadeIn(0.2).play();
-          bird.walking = walking;
+          group.position.y = groundAt(group.position.x, group.position.z);
+          setPose(bird, bird.route.length ? "walk" : "idle");
         }
         bird.mixer.update(dt);
       }
@@ -124,7 +118,7 @@ export function createStreetBirds(scene: THREE.Scene, nav: PetNav, center: Vec3L
     dispose() {
       disposed = true;
       for (const bird of birds) {
-        scene.remove(bird.group);
+        bird.group.removeFromParent();
         bird.mixer.stopAllAction();
       }
       birds.length = 0;

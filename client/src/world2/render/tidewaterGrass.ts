@@ -10,7 +10,7 @@ export function attachTidewaterGrassShader(
   material: THREE.MeshStandardMaterial,
   variant: "meadow" | "forest" | "scrub" = "meadow",
 ): void {
-  const key = `world2-tidewater-grass-v3-${variant}`;
+  const key = `world2-tidewater-grass-v4-${variant}`;
   // Deep, rich photographic coastal lawn: zero pastel washout, zero glossy sheen.
   material.roughness = 0.98;
   material.metalness = 0.0;
@@ -57,6 +57,10 @@ export function attachTidewaterGrassShader(
         float bladeDetail = 0.72 + bladeA * 0.26 + bladeB * 0.24;
         // Modulate real sampled grass texture with deep linear-space turf color so it never washes out
         vec3 texTint = mix(vec3(1.0), diffuseColor.rgb * 1.35, 0.45);
+        #ifdef USE_MAP
+          float leafLuma = dot(texture2D(map, vMapUv).rgb, vec3(.2126,.7152,.0722));
+          texTint *= clamp(.48 + leafLuma * 5.2, .52, 1.85);
+        #endif
         diffuseColor.rgb = baseGrass * bladeDetail * texTint;
       `);
   };

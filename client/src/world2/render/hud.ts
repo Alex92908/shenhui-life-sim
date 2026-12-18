@@ -8,7 +8,18 @@ import type { ChunkStreamer } from "./streaming";
 
 export interface PerfStats {
   fps: number;
+  frameMsP50?: number;
   frameMsP95: number;
+  frameMsP99?: number;
+  onePercentLowFps?: number;
+  longFrames33ms?: number;
+  longFrames50ms?: number;
+  frameIntervalMs?: number;
+  frameWorkMs?: number;
+  maxGapInWindowMs?: number;
+  workAtMaxGapInWindowMs?: number;
+  browserLongFrameSummary?: string;
+  sceneTag?: string;
   drawCalls: number;
   triangles: number;
   /** performance.memory.usedJSHeapSize in MB, or null where unavailable (non-Chrome). */
@@ -19,6 +30,7 @@ export interface PerfStats {
   chunksSimple: number;
   renderMs?: number;
   warmupMs?: number;
+  warmupKind?: string;
   warmupTextures?: number;
   warmupMaterials?: number;
   warmupFailures?: number;
@@ -131,14 +143,27 @@ export function createPerfHud(): PerfHud {
       const phaseLine = stats.phaseMs
         ? Object.entries(stats.phaseMs).map(([name, ms]) => `${name} ${ms.toFixed(1)}`).join(" · ")
         : "n/a";
+      const p50Txt = stats.frameMsP50 !== undefined ? `P50 ${stats.frameMsP50.toFixed(1)} ` : "";
+      const p99Txt = stats.frameMsP99 !== undefined ? ` P99 ${stats.frameMsP99.toFixed(1)}` : "";
+      const lowTxt = stats.onePercentLowFps !== undefined ? `  1%low ${stats.onePercentLowFps.toFixed(0)}` : "";
+      const spikeTxt = stats.longFrames33ms !== undefined
+        ? `\nrecent ${stats.longFrames33ms} frames >33ms  ≥50ms:${stats.longFrames50ms ?? 0}  scene:${stats.sceneTag ?? "street"}`
+        : "";
+      const frameWorkTxt = stats.frameIntervalMs !== undefined && stats.frameWorkMs !== undefined
+        ? ` · latest RAF ${stats.frameIntervalMs.toFixed(1)} / app ${stats.frameWorkMs.toFixed(1)} ms` +
+          (stats.maxGapInWindowMs !== undefined && stats.workAtMaxGapInWindowMs !== undefined
+            ? ` · worst/250ms ${stats.maxGapInWindowMs.toFixed(1)} / ${stats.workAtMaxGapInWindowMs.toFixed(1)}`
+            : "")
+        : "";
       el.textContent =
-        `FPS ${stats.fps.toFixed(0)}  frame P95 ${stats.frameMsP95.toFixed(1)} ms\n` +
+        `FPS ${stats.fps.toFixed(0)}${lowTxt}  frame ${p50Txt}P95 ${stats.frameMsP95.toFixed(1)}${p99Txt} ms${frameWorkTxt}${spikeTxt}\n` +
         `draw calls ${stats.drawCalls}  triangles ${(stats.triangles / 1000).toFixed(0)}k\n` +
         `render buffer ${stats.renderWidth ?? "?"} × ${stats.renderHeight ?? "?"}\n` +
         `render ${stats.renderMs?.toFixed(1) ?? "n/a"} ms · GPU warm ${stats.warmupMs?.toFixed(1) ?? "n/a"} ms (${stats.warmupTextures ?? 0} tex/${stats.warmupMaterials ?? 0} mats, ${stats.warmupFailures ?? 0} errors)\n` +
         `scene sync ${stats.sceneSyncMs?.toFixed(1) ?? "n/a"} ms · camera ray ${stats.cameraRayMs?.toFixed(1) ?? "n/a"} · camera ${stats.cameraUpdateMs?.toFixed(1) ?? "n/a"} ms\n` +
         `updates ${phaseLine} ms\n` +
         `JS heap ${heap}\n` +
+        (stats.browserLongFrameSummary ? `${stats.browserLongFrameSummary}\n` : "") +
         `chunk geometry ${stats.geometryMB.toFixed(2)} MB  unreferenced ${stats.unreferencedMB.toFixed(2)} MB\n` +
         `chunks full ${stats.chunksLoaded}  simple ${stats.chunksSimple}` +
         (stats.streamQueued !== undefined ? `  queued ${stats.streamQueued}/${stats.streamTotal ?? "?"}` : "") +

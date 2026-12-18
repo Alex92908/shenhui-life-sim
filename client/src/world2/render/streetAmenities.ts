@@ -3,7 +3,7 @@ import RAPIER from "@dimforge/rapier3d-compat";
 import type { SliceCity, SliceFixture } from "../cityData";
 import { officialBusHops, type MappedBusRoute } from "../data/busRoutes";
 import type { PhysicsWorld } from "../physics";
-import { roadsideLampPoints } from "./streetscape";
+import { modeledBusBench, roadsideLampPoints } from "./streetscape";
 import { createCurbPlacement } from "./curbPlacement";
 import { isElevatedRoad, roadWidth } from "./roads";
 
@@ -428,19 +428,22 @@ export function createStreetAmenities(
         };
       }
       for (const stop of nearby(stops, x, z, 1)) {
-        const dSq = (stop.x - x) ** 2 + (stop.z - z) ** 2;
+        const bench = stop.alreadyRendered ? modeledBusBench(stop.x, stop.z, stop.yaw) : {
+          x: stop.x, z: stop.z, yaw: stop.yaw, seatY: 0.56,
+        };
+        const dSq = (bench.x - x) ** 2 + (bench.z - z) ** 2;
         if (dSq >= bestDistSq) continue;
         bestDistSq = dSq;
-        const floorY = groundHeight(stop.x, stop.z);
-        const nx = Math.sin(stop.yaw), nz = Math.cos(stop.yaw);
+        const surfaceY = stop.alreadyRendered ? 0 : groundHeight(stop.x, stop.z);
+        const nx = Math.sin(bench.yaw), nz = Math.cos(bench.yaw);
         best = {
-          x: stop.x + nx * 0.04,
-          z: stop.z + nz * 0.04,
-          floorY,
-          seatY: floorY + 0.56,
-          yaw: Math.atan2(nx, nz),
-          exitX: stop.x + nx * 0.78,
-          exitZ: stop.z + nz * 0.78,
+          x: bench.x + nx * 0.04,
+          z: bench.z + nz * 0.04,
+          floorY: groundHeight(bench.x + nx * 0.52, bench.z + nz * 0.52),
+          seatY: surfaceY + bench.seatY,
+          yaw: bench.yaw,
+          exitX: bench.x + nx * 0.78,
+          exitZ: bench.z + nz * 0.78,
         };
       }
       return best;

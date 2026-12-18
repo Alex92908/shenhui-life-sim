@@ -5,6 +5,8 @@ export interface HeroIdentityLook {
   variant: "hero_exec" | "npc_boss" | "athletic_man";
   gender: "male" | "female";
   shirt: number;
+  /** When true, replace clothing textures with the flat shirt/pants colours so a custom outfit is clearly visible. */
+  flatTint?: boolean;
   pants: number;
   hairColor: number;
   skinTone: number;
@@ -292,11 +294,23 @@ export function applyHeroIdentityProps(actorGroup: THREE.Object3D, look: HeroIde
       if (!std || !("color" in std)) continue;
       const n = (std.name || child.name || "").toLowerCase();
       if (/(skin|head|face|eye|teeth|hair|body)/i.test(n)) continue;
-      if (/(outfit_top|top|shirt|torso|jacket|hoodie|vest|cloth)/i.test(n)) {
-        std.color.lerp(shirtCol, 0.52);
-      } else if (/(outfit_bottom|bottom|pant|leg|trouser|short)/i.test(n)) {
-        std.color.lerp(pantsCol, 0.52);
+      const isTop = /(outfit_top|top|shirt|torso|jacket|hoodie|vest|cloth|^outfit$|camisole|dress)/i.test(n);
+      const isBottom = !isTop && /(outfit_bottom|bottom|pant|leg|trouser|short)/i.test(n);
+      if (!isTop && !isBottom) continue;
+      const ud = std.userData as { __origMap?: THREE.Texture | null; __origColor?: THREE.Color };
+      if (ud.__origColor === undefined) {
+        ud.__origColor = std.color.clone();
+        ud.__origMap = std.map ?? null;
       }
+      const target = isTop ? shirtCol : pantsCol;
+      if (look.flatTint) {
+        std.map = null;
+        std.color.copy(target);
+      } else {
+        std.map = ud.__origMap ?? null;
+        std.color.copy(ud.__origColor).lerp(target, 0.52);
+      }
+      std.needsUpdate = true;
     }
   });
 

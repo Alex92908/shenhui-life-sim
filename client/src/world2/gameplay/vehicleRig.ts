@@ -1,7 +1,10 @@
 import * as THREE from "three";
+import { SEDAN_STEERING_WHEEL, SEDAN_WIPER_PIVOT } from "./sedanFinish";
+import { UTILITY_STEERING } from "./rideContacts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
-type Wheel = { steer: THREE.Group; roll: THREE.Group; radius: number; front: boolean; restY: number };
+type WheelBinding = { radius: number; front: boolean; restY: number; lateral: number };
+type Wheel = { steer: THREE.Group; roll: THREE.Group; binding: WheelBinding };
 
 /** Thin vehicle glass can use alpha blending. Physical transmission would
  * redraw the opaque street scene into a refraction target for a windshield. */
@@ -19,72 +22,240 @@ export function simplifyVehicleGlass(root: THREE.Object3D) {
   });
 }
 
-/** Consolidate rigid body parts that use the same material. Keep the
- * windscreen and moving parts separate from the body. */
-export function batchVehicleBody(model: THREE.Object3D) {
+function materialVisualKey(mat: THREE.Material): string {
+  if (mat instanceof THREE.MeshStandardMaterial) {
+    const p = mat as THREE.MeshPhysicalMaterial;
+    return [
+      mat.type,
+      mat.color.getHexString(),
+      mat.roughness.toFixed(2),
+      mat.metalness.toFixed(2),
+      mat.emissive.getHexString(),
+      mat.emissiveIntensity.toFixed(2),
+      mat.transparent ? "t" : "o",
+      mat.opacity.toFixed(2),
+      mat.side,
+      mat.alphaTest.toFixed(2),
+      mat.vertexColors ? "vc" : "nvc",
+      mat.map?.uuid ?? "",
+      mat.normalMap?.uuid ?? "",
+      mat.roughnessMap?.uuid ?? "",
+      mat.metalnessMap?.uuid ?? "",
+      mat.emissiveMap?.uuid ?? "",
+      (p.clearcoat ?? 0).toFixed(2),
+    ].join("|");
+  }
+  return mat.uuid;
+}
+
+function copyAttrFloat32(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, itemSize: number): THREE.Float32BufferAttribute {
+  const count = attr.count;
+  const arr = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    arr[i * itemSize] = attr.getX(i);
+    if (itemSize > 1) arr[i * itemSize + 1] = attr.getY(i);
+    if (itemSize > 2) arr[i * itemSize + 2] = attr.getZ(i);
+    if (itemSize > 3) arr[i * itemSize + 3] = attr.getW(i);
+  }
+  return new THREE.Float32BufferAttribute(arr, itemSize);
+}
+
+function normalizeForBatch(
+  src: THREE.BufferGeometry,
+  matrix: THREE.Matrix4,
+  keepUv: boolean,
+  keepColor: boolean,
+  bakeSolidColor?: THREE.Color,
+): THREE.BufferGeometry {
+  const g = src.index ? src.toNonIndexed() : src.clone();
+  g.applyMatrix4(matrix);
+  if (!g.getAttribute("normal")) g.computeVertexNormals();
+  const pos = g.getAttribute("position");
+  const norm = g.getAttribute("normal");
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", copyAttrFloat32(pos, 3));
+  out.setAttribute("normal", copyAttrFloat32(norm, 3));
+  if (keepUv) {
+    const uv = g.getAttribute("uv");
+    out.setAttribute("uv", uv ? copyAttrFloat32(uv, 2) : new THREE.Float32BufferAttribute(new Float32Array(pos.count * 2), 2));
+  }
+  if (bakeSolidColor) {
+    const arr = new Float32Array(pos.count * 3);
+    const r = bakeSolidColor.r, gr = bakeSolidColor.g, b = bakeSolidColor.b;
+    for (let i = 0; i < pos.count; i++) {
+      arr[i * 3] = r;
+      arr[i * 3 + 1] = gr;
+      arr[i * 3 + 2] = b;
+    }
+    out.setAttribute("color", new THREE.Float32BufferAttribute(arr, 3));
+  } else if (keepColor) {
+    const col = g.getAttribute("color");
+    out.setAttribute("color", col ? copyAttrFloat32(col, 3) : new THREE.Float32BufferAttribute(new Float32Array(pos.count * 3).fill(1), 3));
+  }
+  g.dispose();
+  return out;
+}
+
+function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
   const batches = new Map<string, { material: THREE.Material; meshes: THREE.Mesh[] }>();
-  model.updateWorldMatrix(true, true);
-  const toRoot = model.matrixWorld.clone().invert();
-  model.traverse((object) => {
+  const solidBatches = new Map<string, { side: THREE.Side; glossy: boolean; meshes: Array<{ mesh: THREE.Mesh; color: THREE.Color }> }>();
+  root.updateWorldMatrix(true, true);
+  const toRoot = root.matrixWorld.clone().invert();
+  root.traverse((object) => {
     const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.visible || !mesh.geometry.index || Array.isArray(mesh.material)) return;
+    if (
+      !mesh.isMesh ||
+      !mesh.visible ||
+      (mesh as THREE.SkinnedMesh).isSkinnedMesh ||
+      Array.isArray(mesh.material) ||
+      mesh.parent?.name === SEDAN_STEERING_WHEEL ||
+      mesh.parent?.name === SEDAN_WIPER_PIVOT
+    ) return;
+    if (skipDynamicPivots) {
+      for (let part: THREE.Object3D | null = mesh.parent; part && part !== root; part = part.parent) {
+        if (part.name === UTILITY_STEERING || part.name === "vehicle-wheel-roll") return;
+      }
+    }
     const material = mesh.material as THREE.MeshPhysicalMaterial;
-    if (material.transparent || material.transmission > 0) return;
-    const layout = Object.entries(mesh.geometry.attributes).map(([name, attr]) =>
-      `${name}:${attr.itemSize}:${attr.array.constructor.name}:${attr.normalized}`).sort().join("/");
-    const key = `${material.uuid}/${layout}`;
+    if (material.transmission > 0) return;
+    const isUntexturedOpaqueSolid =
+      material instanceof THREE.MeshStandardMaterial &&
+      !material.map &&
+      !material.normalMap &&
+      !material.roughnessMap &&
+      !material.metalnessMap &&
+      !material.emissiveMap &&
+      !material.transparent &&
+      !material.vertexColors &&
+      (material.emissive.getHex() === 0 || material.emissiveIntensity <= 0.01);
+    if (isUntexturedOpaqueSolid) {
+      const glossy = material.roughness < 0.45 || material.metalness > 0.35;
+      const skey = `${material.side}|${glossy ? "g" : "m"}`;
+      const sb = solidBatches.get(skey) ?? { side: material.side, glossy, meshes: [] };
+      sb.meshes.push({ mesh, color: material.color });
+      solidBatches.set(skey, sb);
+      return;
+    }
+    const key = materialVisualKey(material);
     const batch = batches.get(key) ?? { material, meshes: [] };
     batch.meshes.push(mesh);
     batches.set(key, batch);
   });
-  for (const { material, meshes } of batches.values()) {
+  for (const { side, glossy, meshes } of solidBatches.values()) {
     if (meshes.length < 2) continue;
     const transform = new THREE.Matrix4();
-    const sources = meshes.map((mesh) => mesh.geometry.clone().applyMatrix4(transform.multiplyMatrices(toRoot, mesh.matrixWorld)));
-    const merged = mergeGeometries(sources);
+    const sources = meshes.map(({ mesh, color }) => {
+      transform.multiplyMatrices(toRoot, mesh.matrixWorld);
+      return normalizeForBatch(mesh.geometry, transform, false, false, color);
+    });
+    const merged = mergeGeometries(sources, false);
+    for (const source of sources) source.dispose();
+    if (!merged) continue;
+    for (const { mesh } of meshes) mesh.visible = false;
+    const sharedMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: glossy ? 0.34 : 0.78,
+      metalness: glossy ? 0.32 : 0.06,
+      envMapIntensity: glossy ? 1.05 : 0.75,
+      side,
+    });
+    const mergedMesh = new THREE.Mesh(merged, sharedMat);
+    mergedMesh.name = "vehicle-solid-batch";
+    mergedMesh.castShadow = false;
+    mergedMesh.receiveShadow = false;
+    root.add(mergedMesh);
+  }
+  for (const { material, meshes } of batches.values()) {
+    if (meshes.length < 2) continue;
+    const std = material as THREE.MeshStandardMaterial;
+    const keepUv = Boolean(std.map || std.normalMap || std.roughnessMap || std.metalnessMap || std.emissiveMap);
+    const keepColor = Boolean(std.vertexColors);
+    const transform = new THREE.Matrix4();
+    const sources = meshes.map((mesh) => {
+      transform.multiplyMatrices(toRoot, mesh.matrixWorld);
+      return normalizeForBatch(mesh.geometry, transform, keepUv, keepColor);
+    });
+    const merged = mergeGeometries(sources, false);
     for (const source of sources) source.dispose();
     if (!merged) continue;
     for (const mesh of meshes) mesh.visible = false;
-    const mesh = new THREE.Mesh(merged, material);
-    mesh.name = "vehicle-body-batch";
-    model.add(mesh);
+    const mergedMesh = new THREE.Mesh(merged, material);
+    mergedMesh.name = "vehicle-body-batch";
+    mergedMesh.castShadow = false;
+    mergedMesh.receiveShadow = false;
+    root.add(mergedMesh);
   }
+}
+
+/** Consolidate rigid body parts that share identical visual PBR properties, and
+ * merge untextured solid-color parts into vertex-colored batches.
+ * Never merge inside `vehicle-wheel-roll` pivots so wheel axle transforms stay exact! */
+export function batchVehicleBody(model: THREE.Object3D) {
+  batchSubtreeMeshes(model, true);
 }
 
 /** Build the axle pivots in the fitted vehicle's coordinate system (+Z forward). */
 export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) {
   const parts: THREE.Mesh[] = [];
-  model.traverse((node) => { if ((node as THREE.Mesh).isMesh) parts.push(node as THREE.Mesh); });
+  const authored: THREE.Object3D[] = [];
+  const wheels: Wheel[] = [];
+  root.traverse((node) => {
+    const binding = node.userData.vehicleWheel as WheelBinding | undefined;
+    const roll = binding && node.children.find((child) => child.name === "vehicle-wheel-roll");
+    if (node instanceof THREE.Group && roll instanceof THREE.Group && binding) {
+      wheels.push({ steer: node, roll, binding });
+    }
+  });
+  // A traffic handoff clones the full prepared scene, including the axle pivots.
+  if (wheels.length === 0) model.traverse((node) => {
+    if (node.userData.wheelAssembly) authored.push(node);
+    if (node instanceof THREE.Mesh) parts.push(node);
+  });
+  if (authored.length) parts.length = 0;
   root.updateWorldMatrix(true, true);
   const toRoot = root.matrixWorld.clone().invert();
   const centers = new Map<THREE.Mesh, THREE.Vector3>();
-  const wheels: Wheel[] = [];
   const splitGeometries: THREE.BufferGeometry[] = [];
-  const addWheel = (box: THREE.Box3, members: THREE.Mesh[], front?: boolean) => {
+  const addWheel = (box: THREE.Box3, members: THREE.Object3D[], front?: boolean, axleCenter = box.getCenter(new THREE.Vector3())) => {
     const steer = new THREE.Group();
     const roll = new THREE.Group();
     steer.name = "vehicle-axle";
     roll.name = "vehicle-wheel-roll";
-    steer.position.copy(root.worldToLocal(box.getCenter(new THREE.Vector3())));
+    steer.position.copy(root.worldToLocal(axleCenter));
     root.add(steer);
     steer.add(roll);
     for (const member of members) roll.attach(member);
     batchVehicleBody(roll);
     const radius = (box.max.y - box.min.y) / 2;
-    wheels.push({ steer, roll, radius, front: front ?? (steer.position.z > 0), restY: steer.position.y });
+    const binding: WheelBinding = {
+      radius, front: front ?? (steer.position.z > 0), restY: steer.position.y, lateral: steer.position.x,
+    };
+    steer.userData.vehicleWheel = binding;
+    wheels.push({ steer, roll, binding });
   };
+  for (const node of authored) {
+    const box = new THREE.Box3().setFromObject(node, true);
+    if (!box.isEmpty()) addWheel(box, [node], Boolean(node.userData.wheelSteers), node.getWorldPosition(new THREE.Vector3()));
+  }
   const handled = new Set<THREE.Mesh>();
-  const tires = new Set(parts.filter((part) => /^(front_tire|rear_tire|107_reused_sculpted_tyre|wheel[-_](?:front|rear|back))/i.test(part.name)));
+  // Truck GLBs split each wheel into rubber, rim and hub meshes. The tag
+  // axle is fixed, even if its tire name lacks a front/rear designation.
+  const wheelStem = (name: string) => /^(wheel[-_](?:(?:front|rear|back)[-_](?:left|right)|tag[-_]-?\d+))(?=$|[_/.-]|rubber|metal|accent|hub|rim)/i.exec(name)?.[1];
+  const primaryTire = (name: string) => /^(?:front_tire|rear_tire|107_reused_sculpted_tyre)(?:[._]?\d+)?$/i.test(name)
+    || Boolean(wheelStem(name) && (name === wheelStem(name) || /rubber$/i.test(name)));
+  const tires = new Set(parts.filter((part) => primaryTire(part.name)));
   for (const tire of tires) {
     if (handled.has(tire)) continue;
     const box = new THREE.Box3().setFromObject(tire, true);
     const center = box.getCenter(new THREE.Vector3());
+    const assembly = wheelStem(tire.name);
     const stem = tire.name.replace(/_\d+$/, "");
     const bikeSide = /^(front|rear)_tire$/i.exec(tire.name)?.[1];
     const radius = (box.max.y - box.min.y) / 2;
     const members = parts.filter((part) => {
       if (handled.has(part)) return false;
       if (part === tire) return true;
+      if (assembly) return wheelStem(part.name) === assembly;
       if (tires.has(part)) return false;
       if (part.name.startsWith(stem + "_")) return true;
       if (bikeSide) return new RegExp(`^${bikeSide}_(hub|rim|spoke|reflector)`, "i").test(part.name);
@@ -97,7 +268,7 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
       return partCenter.distanceToSquared(center) < radius * radius;
     });
     for (const member of members) handled.add(member);
-    addWheel(box, members);
+    addWheel(box, members, assembly ? /^wheel[-_]front/i.test(assembly) : undefined);
   }
 
   // These models export both wheels as one indexed mesh per material. Divide
@@ -154,8 +325,8 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
   const normal = new THREE.Vector3();
   return {
     fitGround(sample?: (x: number, z: number) => number) {
-      for (const wheel of wheels) wheel.steer.position.y = wheel.restY;
-      if (!sample || wheels.length !== 4) return;
+      for (const wheel of wheels) wheel.steer.position.y = wheel.binding.restY;
+      if (!sample || wheels.length < 4) return;
       root.updateWorldMatrix(true, true);
       for (const wheel of wheels) {
         if (!wheel.steer.parent) continue;
@@ -173,26 +344,27 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
         const travelProjection = normal.dot(suspension);
         if (travelProjection < 0.25) continue;
         const axleProjection = normal.dot(axle);
-        const treadReach = wheel.radius * scale * Math.sqrt(Math.max(0, 1 - axleProjection * axleProjection));
+        const treadReach = wheel.binding.radius * scale * Math.sqrt(Math.max(0, 1 - axleProjection * axleProjection));
         const gap = (hub.y - sample(hub.x, hub.z)) * normal.y - treadReach;
         if (Number.isFinite(gap)) wheel.steer.position.y -= THREE.MathUtils.clamp(gap / travelProjection, -0.22, 0.48);
       }
     },
     bindFrontAxleTo(fork: THREE.Group) {
       for (const wheel of wheels) {
-        if (!wheel.front) continue;
+        if (!wheel.binding.front) continue;
         fork.attach(wheel.steer);
-        wheel.front = false;
-        wheel.restY = wheel.steer.position.y;
+        wheel.binding.front = false;
+        wheel.binding.restY = wheel.steer.position.y;
       }
     },
     dispose() {
       for (const geometry of splitGeometries) geometry.dispose();
     },
-    update(distance: number, steer: number, dt: number) {
+    update(distance: number, steer: number, dt: number, yawDelta = 0) {
       for (const wheel of wheels) {
-        wheel.roll.rotation.x = (wheel.roll.rotation.x + distance / Math.max(0.08, wheel.radius)) % (2 * Math.PI);
-        if (wheel.front) wheel.steer.rotation.y = THREE.MathUtils.damp(wheel.steer.rotation.y, -steer * 0.36, 12, dt);
+        const travel = distance - wheel.binding.lateral * yawDelta;
+        wheel.roll.rotation.x = (wheel.roll.rotation.x + travel / Math.max(0.08, wheel.binding.radius)) % (2 * Math.PI);
+        if (wheel.binding.front) wheel.steer.rotation.y = THREE.MathUtils.damp(wheel.steer.rotation.y, -steer * 0.36, 12, dt);
       }
     },
   };

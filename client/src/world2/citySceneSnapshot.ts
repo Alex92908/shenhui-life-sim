@@ -21,11 +21,7 @@ function pointInRing(x: number, z: number, ring: ReadonlyArray<[number, number]>
  * matching `punchRoadCorridors` in `gbaProBlocks.ts` so visual meshes and physics colliders
  * never disagree or leave invisible walls on open plazas/shoulders.
  */
-function filterRoadBlockingBuildings(
-  buildings: readonly SliceBuilding[],
-  roads: readonly SliceRoad[],
-): SliceBuilding[] {
-  if (!buildings.length || !roads.length) return buildings as SliceBuilding[];
+function createRoadBuildingFilter(roads: readonly SliceRoad[]): (building: SliceBuilding) => boolean {
   const CELL = 32;
   const roadGrid = new Map<string, Array<[number, number, number]>>();
   const addSample = (x: number, z: number, halfW: number) => {
@@ -50,9 +46,9 @@ function filterRoadBlockingBuildings(
       }
     }
   }
-  if (!roadGrid.size) return buildings as SliceBuilding[];
+  if (!roadGrid.size) return () => true;
 
-  return buildings.filter((b) => {
+  return (b) => {
     if (b.enterable || b.footprint.length < 3) return true;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let i = 0; i < b.footprint.length; i++) {
@@ -82,7 +78,7 @@ function filterRoadBlockingBuildings(
       }
     }
     return true;
-  });
+  };
 }
 
 /**
@@ -283,13 +279,14 @@ export function createCitySceneSnapshot(
 ): CitySceneSnapshot {
   const rawDetailCity = mergeFullCityTiles(createEmptySliceCity(), detailTiles);
   const rawCity = mergeFullCityTiles(base, detailTiles);
+  const keepBuilding = createRoadBuildingFilter(rawCity.roads);
   const city: SliceCity = clearGroundRoadGuardRails({
     ...rawCity,
-    buildings: filterRoadBlockingBuildings(rawCity.buildings, rawCity.roads),
+    buildings: rawCity.buildings.filter(keepBuilding),
   });
   const detailCity: SliceCity = {
     ...rawDetailCity,
-    buildings: filterRoadBlockingBuildings(rawDetailCity.buildings, rawCity.roads),
+    buildings: rawDetailCity.buildings.filter(keepBuilding),
   };
   return Object.freeze({
     revision,

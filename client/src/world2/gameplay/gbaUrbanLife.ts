@@ -1147,6 +1147,7 @@ export function createGbaUrbanLife(
   initialCity: SliceCity,
   groundAt: (x: number, z: number) => number,
   rigs?: CharacterRig[],
+  warmActor?: (group: THREE.Group, ready: () => void) => () => void,
 ): GbaUrbanLife {
   const root = new THREE.Group();
   root.name = "gta6-gba-urban-life";
@@ -1223,6 +1224,7 @@ export function createGbaUrbanLife(
     holder: THREE.Group;
     markerRing: THREE.Mesh;
     actor: CharacterActor | null;
+    cancelWarmup?: () => void;
     phase: number;
   }> = [];
 
@@ -1234,6 +1236,7 @@ export function createGbaUrbanLife(
 
   const disposeActors = () => {
     for (const ev of encounterVisuals) {
+      ev.cancelWarmup?.();
       ev.actor?.dispose();
     }
     encounterVisuals.length = 0;
@@ -1346,18 +1349,65 @@ export function createGbaUrbanLife(
     }
   };
 
-  const buildStreetPropsAndNightStalls = (roads: SliceRoad[]) => {
-    let propCount = 0;
-    let stallCount = 0;
+  const createEncounterActor = (encounter: StreetEncounter, index: number): CharacterActor | null => {
+    if (!rigs?.length) return null;
+    const maleRig = rigs.find((candidate) => candidate.variant === "remy");
+    const femaleRig = rigs.find((candidate) => candidate.variant === "athletic_man" || candidate.variant === "michelle");
+    const rig = (index % 2 === 0 ? maleRig : femaleRig) ?? rigs[index % rigs.length]!;
+    const shirtByCategory: Record<StreetEncounter["category"], number> = {
+      police_patrol: 0x102542,
+      medical_aid: 0xf4f9fc,
+      kungfu_spar: 0x7c1d1d,
+      film_shoot: 0x22262e,
+      busker: 0x9d4edd,
+      livestream: 0xff4d6d,
+      car_trouble: 0x00b4d8,
+      night_stall: 0xffbe0b,
+    };
+    const actor = rig.createActor(
+      rig.variant === "michelle"
+        ? { faceSeed: encounter.id, gender: "female" }
+        : {
+            faceSeed: encounter.id,
+            gender: "male",
+            shirt: shirtByCategory[encounter.category],
+            pants: encounter.category === "medical_aid" ? 0x3b6e8c : 0x1e242b,
+          },
+    );
+    actor.setState("idle");
+    actor.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) mesh.castShadow = false;
+    });
+    return actor;
+  };
+
+  const buildStreetEncounters = (roads: SliceRoad[]) => {
+    const motorRoads = roads.flatMap((road) => {
+      if ((road.layer ?? 0) !== 0 || road.bridge || road.points.length < 2 ||
+          /footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(road.kind)) return [];
+      let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+      for (const [x, z] of road.points) {
+        minX = Math.min(minX, x);
+        minZ = Math.min(minZ, z);
+        maxX = Math.max(maxX, x);
+        maxZ = Math.max(maxZ, z);
+      }
+      const width = road.widthM && road.widthM > 0 ? road.widthM
+        : road.kind === "primary" || road.kind === "trunk" ? 14 : road.kind === "secondary" ? 10 : 7;
+      const clearance = width / 2 + 2.4;
+      return [{
+        points: road.points, minX: minX - clearance, minZ: minZ - clearance,
+        maxX: maxX + clearance, maxZ: maxZ + clearance, clearanceSq: clearance * clearance,
+      }];
+    });
     let encounterIdx = 0;
 
-    for (let r = 0; r < roads.length; r++) {
-      if (propCount >= 28 && stallCount >= 18 && encounterIdx >= 16) break;
+    for (let r = 2; r < roads.length && encounterIdx < 16; r += 7) {
       const road = roads[r]!;
       if ((road.layer ?? 0) !== 0 || road.points.length < 2) continue;
-      if (r % 4 !== 0 && r % 6 !== 1 && r % 7 !== 2) continue;
       if (!/^(primary|secondary|tertiary|residential|living_street|pedestrian)$/.test(road.kind)) continue;
-      if ((road.layer ?? 0) !== 0 || road.bridge) continue;
+      if (road.bridge) continue;
 
       const p0 = road.points[0]!;
       const p1 = road.points[Math.min(1, road.points.length - 1)]!;
@@ -1374,20 +1424,17 @@ export function createGbaUrbanLife(
       const curbOff = roadHalfW + 3.2;
       const midX = (p0[0] + p1[0]) / 2 + nx * curbOff;
       const midZ = (p0[1] + p1[1]) / 2 + nz * curbOff;
-      // Strict cross-road & multi-lane clearance so NO vending kiosk, parcel locker, police booth,
-      // or night-market stall can EVER land on any motor carriageway or zebra crossing!
+      // Use the road bounds to reject distant candidates before checking the
+      // exact distance to each lane segment.
       let hitsMotorRoad = false;
-      for (const mr of roads) {
-        if ((mr.layer ?? 0) !== 0 || mr.bridge) continue;
-        if (/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(mr.kind)) continue;
-        const mHalf = (mr.widthM && mr.widthM > 0 ? mr.widthM : mr.kind === "primary" || mr.kind === "trunk" ? 14 : mr.kind === "secondary" ? 10 : 7) * 0.5 + 2.4;
-        const mLim2 = mHalf * mHalf;
+      for (const mr of motorRoads) {
+        if (midX < mr.minX || midX > mr.maxX || midZ < mr.minZ || midZ > mr.maxZ) continue;
         for (let k = 1; k < mr.points.length; k++) {
           const a = mr.points[k - 1]!, b = mr.points[k]!;
           const sdx = b[0] - a[0], sdz = b[1] - a[1];
           const sl2 = sdx * sdx + sdz * sdz;
           const t = sl2 > 1e-4 ? Math.max(0, Math.min(1, ((midX - a[0]) * sdx + (midZ - a[1]) * sdz) / sl2)) : 0;
-          if ((midX - (a[0] + sdx * t)) ** 2 + (midZ - (a[1] + sdz * t)) ** 2 < mLim2) {
+          if ((midX - (a[0] + sdx * t)) ** 2 + (midZ - (a[1] + sdz * t)) ** 2 < mr.clearanceSq) {
             hitsMotorRoad = true;
             break;
           }
@@ -1395,129 +1442,79 @@ export function createGbaUrbanLife(
         if (hitsMotorRoad) break;
       }
       if (hitsMotorRoad) continue;
-      const y = groundAt(midX, midZ);
-      const yaw = Math.atan2(tx, tz);
 
-      // Low-poly untextured BoxGeometry sidewalk vending/locker/booth blocks intentionally removed
-      // (zero-collider pass-through boxes violated AGENTS.md clean real-world street standard)
-      void propCount;
+      const tpl = ENCOUNTER_TEMPLATES[encounterIdx % ENCOUNTER_TEMPLATES.length]!;
+      const ex = midX + tx * 4.2;
+      const ez = midZ + tz * 4.2;
+      if (encounters.some((e) => Math.hypot(e.x - ex, e.z - ez) < 48)) continue;
+      const ey = groundAt(ex, ez);
+      const enc: StreetEncounter = {
+        ...tpl,
+        id: `gba-encounter-${encounterIdx}`,
+        x: ex,
+        z: ez,
+        completed: false,
+      };
+      encounters.push(enc);
 
-      // Low-poly roadside box-stall canopies intentionally omitted so streets stay clean & unobstructed
-      void stallCount;
+      const holder = new THREE.Group();
+      holder.position.set(ex, ey, ez);
 
-      // Spawn interactive GTA6 / Sleeping Dogs street encounters along major streets
-      if (r % 7 === 2 && encounterIdx < 16) {
-        const tpl = ENCOUNTER_TEMPLATES[encounterIdx % ENCOUNTER_TEMPLATES.length]!;
-        const ex = midX + tx * 4.2;
-        const ez = midZ + tz * 4.2;
-        if (encounters.some((e) => Math.hypot(e.x - ex, e.z - ez) < 48)) continue;
-        const ey = groundAt(ex, ez);
-        const enc: StreetEncounter = {
-          ...tpl,
-          id: `gba-encounter-${encounterIdx}`,
-          x: ex,
-          z: ez,
-          completed: false,
-        };
-        encounters.push(enc);
+      const markerRing = new THREE.Mesh(
+        ringGeo,
+        tpl.category === "police_patrol"
+          ? sirenBlueMat
+          : tpl.category === "kungfu_spar" || tpl.category === "night_stall"
+            ? neonPinkMat
+            : tpl.category === "livestream" || tpl.category === "medical_aid"
+              ? neonCyanMat
+              : neonAmberMat,
+      );
+      markerRing.position.y = 0.06;
+      holder.add(markerRing);
 
-        const holder = new THREE.Group();
-        holder.position.set(ex, ey, ez);
-
-        const markerRing = new THREE.Mesh(
-          ringGeo,
-          tpl.category === "police_patrol"
-            ? sirenBlueMat
-            : tpl.category === "kungfu_spar" || tpl.category === "night_stall"
-              ? neonPinkMat
-              : tpl.category === "livestream" || tpl.category === "medical_aid"
-                ? neonCyanMat
-                : neonAmberMat,
-        );
-        markerRing.position.y = 0.06;
-        holder.add(markerRing);
-
-        // Profession-specific 3D props at the encounter site
-        if (tpl.category === "kungfu_spar") {
-          holder.add(createWingChunDummy(0.85, 0, 0.55));
-        } else if (tpl.category === "police_patrol") {
-          const cone1 = new THREE.Mesh(parasolGeo, sirenRedMat);
-          cone1.scale.set(0.24, 0.95, 0.24);
-          cone1.position.set(0.8, 0.26, 0.5);
-          holder.add(cone1);
-        } else if (tpl.category === "medical_aid") {
-          const medKit = new THREE.Mesh(boxGeo, loungerMat);
-          medKit.scale.set(0.52, 0.34, 0.36);
-          medKit.position.set(0.65, 0.17, 0.45);
-          const redCross = new THREE.Mesh(boxGeo, sirenRedMat);
-          redCross.scale.set(0.24, 0.24, 0.38);
-          redCross.position.set(0.65, 0.2, 0.45);
-          holder.add(medKit, redCross);
-        } else if (tpl.category === "livestream" || tpl.category === "film_shoot") {
-          const stand = new THREE.Mesh(cylGeo, chromeMat);
-          stand.scale.set(0.04, 1.55, 0.04);
-          stand.position.set(0.65, 0.77, 0.55);
-          holder.add(stand);
-          const ringLight = new THREE.Mesh(ringGeo, neonCyanMat);
-          ringLight.rotation.x = Math.PI / 2;
-          ringLight.scale.setScalar(0.28);
-          ringLight.position.set(0.65, 1.62, 0.55);
-          holder.add(ringLight);
-        } else if (tpl.category === "busker") {
-          const amp = new THREE.Mesh(boxGeo, metalMat);
-          amp.scale.set(0.52, 0.58, 0.38);
-          amp.position.set(-0.65, 0.29, 0.45);
-          holder.add(amp);
-        }
-
-        let actor: CharacterActor | null = null;
-        if (rigs && rigs.length > 0) {
-          // Prefer remy / athletic_man for male encounters so we don't trigger
-          // a 1024x1024 CPU getImageData/putImageData canvas recolor on Michelle's atlas!
-          const maleRig = rigs.find((candidate) => candidate.variant === "remy");
-          const femaleRig = rigs.find((candidate) => candidate.variant === "athletic_man" || candidate.variant === "michelle");
-          const isMale = encounterIdx % 2 === 0;
-          const rig = (isMale ? maleRig : femaleRig) ?? rigs[encounterIdx % rigs.length]!;
-          const shirtByCategory: Record<StreetEncounter["category"], number> = {
-            police_patrol: 0x102542, // Police navy tactical uniform
-            medical_aid: 0xf4f9fc,   // Doctor white coat
-            kungfu_spar: 0x7c1d1d,   // Wing Chun crimson tunic
-            film_shoot: 0x22262e,    // Director black vest
-            busker: 0x9d4edd,
-            livestream: 0xff4d6d,
-            car_trouble: 0x00b4d8,
-            night_stall: 0xffbe0b,
-          };
-          // Omit per-pixel canvas recoloring on encounter spawns during tile streaming
-          // so tile transitions remain 0-stutter!
-          actor = rig.createActor(
-            rig.variant === "michelle"
-              ? { faceSeed: enc.id, gender: "female" }
-              : {
-                  faceSeed: enc.id,
-                  gender: "male",
-                  shirt: shirtByCategory[tpl.category],
-                  pants: tpl.category === "medical_aid" ? 0x3b6e8c : 0x1e242b,
-                },
-          );
-          actor.setState("idle");
-          actor.group.traverse((obj) => {
-            const mesh = obj as THREE.Mesh;
-            if (mesh.isMesh) mesh.castShadow = false;
-          });
-          holder.add(actor.group);
-        }
-
-        encounterGroup.add(holder);
-        encounterVisuals.push({
-          encounter: enc,
-          holder,
-          markerRing,
-          actor,
-          phase: encounterIdx * 1.1,
-        });
-        encounterIdx++;
+      // Profession-specific 3D props at the encounter site
+      if (tpl.category === "kungfu_spar") {
+        holder.add(createWingChunDummy(0.85, 0, 0.55));
+      } else if (tpl.category === "police_patrol") {
+        const cone1 = new THREE.Mesh(parasolGeo, sirenRedMat);
+        cone1.scale.set(0.24, 0.95, 0.24);
+        cone1.position.set(0.8, 0.26, 0.5);
+        holder.add(cone1);
+      } else if (tpl.category === "medical_aid") {
+        const medKit = new THREE.Mesh(boxGeo, loungerMat);
+        medKit.scale.set(0.52, 0.34, 0.36);
+        medKit.position.set(0.65, 0.17, 0.45);
+        const redCross = new THREE.Mesh(boxGeo, sirenRedMat);
+        redCross.scale.set(0.24, 0.24, 0.38);
+        redCross.position.set(0.65, 0.2, 0.45);
+        holder.add(medKit, redCross);
+      } else if (tpl.category === "livestream" || tpl.category === "film_shoot") {
+        const stand = new THREE.Mesh(cylGeo, chromeMat);
+        stand.scale.set(0.04, 1.55, 0.04);
+        stand.position.set(0.65, 0.77, 0.55);
+        holder.add(stand);
+        const ringLight = new THREE.Mesh(ringGeo, neonCyanMat);
+        ringLight.rotation.x = Math.PI / 2;
+        ringLight.scale.setScalar(0.28);
+        ringLight.position.set(0.65, 1.62, 0.55);
+        holder.add(ringLight);
+      } else if (tpl.category === "busker") {
+        const amp = new THREE.Mesh(boxGeo, metalMat);
+        amp.scale.set(0.52, 0.58, 0.38);
+        amp.position.set(-0.65, 0.29, 0.45);
+        holder.add(amp);
       }
+
+      encounterGroup.add(holder);
+      encounterVisuals.push({
+        encounter: enc,
+        holder,
+        markerRing,
+        actor: null,
+        phase: encounterIdx * 1.1,
+      });
+      encounterIdx++;
     }
   };
 
@@ -1527,7 +1524,7 @@ export function createGbaUrbanLife(
     clearChildren(encounterGroup);
     disposeActors();
     buildBeachAndParkVenues(city.greenAreas ?? []);
-    buildStreetPropsAndNightStalls(city.roads ?? []);
+    buildStreetEncounters(city.roads ?? []);
   };
 
   rebuild(initialCity);
@@ -2008,7 +2005,9 @@ export function createGbaUrbanLife(
   // (toggling light.visible changes NUM_POINT_LIGHTS and forces a 300ms full-scene shader recompile!)
   const impactLight = new THREE.PointLight(0xffb84d, 0, 18, 1.7);
   impactLight.visible = true;
-  fxGroup.add(impactLight);
+  // Venue transitions hide root and its descendants. Keep the light in the
+  // same shader slot when that happens, with zero intensity outside street play.
+  scene.add(impactLight);
   let impactLightAge = 0;
   let impactLightDur = 0.08;
   let impactLightPeak = 0;
@@ -2254,7 +2253,11 @@ export function createGbaUrbanLife(
     },
     update(dt, focus, hour, visible) {
       root.visible = visible;
-      if (!visible) return;
+      if (!visible) {
+        impactLight.intensity = 0;
+        impactLightPeak = 0;
+        return;
+      }
       const isNightMarketHours = hour >= 17.5 || hour < 5.5;
       nightMarketGroup.visible = isNightMarketHours;
 
@@ -2391,7 +2394,9 @@ export function createGbaUrbanLife(
         pair.blue.scale.setScalar(redOn ? 0.11 : 0.22);
       }
 
-      for (const ev of encounterVisuals) {
+      let nearestPendingIndex = -1;
+      let nearestPendingDistance = Infinity;
+      for (const [index, ev] of encounterVisuals.entries()) {
         if (ev.encounter.completed) {
           ev.holder.visible = false;
           continue;
@@ -2400,6 +2405,10 @@ export function createGbaUrbanLife(
         const inView = dist <= 185;
         ev.holder.visible = inView;
         if (!inView) continue;
+        if (!ev.actor && dist < nearestPendingDistance) {
+          nearestPendingDistance = dist;
+          nearestPendingIndex = index;
+        }
 
         ev.phase += dt * 2.4;
         const pulse = 1 + Math.sin(ev.phase) * 0.14;
@@ -2408,7 +2417,22 @@ export function createGbaUrbanLife(
           const lookYaw = Math.atan2(focus.x - ev.encounter.x, focus.z - ev.encounter.z);
           ev.actor?.setFacing(lookYaw);
         }
-        ev.actor?.update(dt);
+        if (ev.actor?.group.parent === ev.holder) ev.actor.update(dt);
+      }
+      // Prepare one visible encounter per frame. A tile update can place all
+      // interaction points immediately without cloning a whole cast at once.
+      if (rigs?.length && nearestPendingIndex >= 0) {
+        const ev = encounterVisuals[nearestPendingIndex]!;
+        ev.actor = createEncounterActor(ev.encounter, nearestPendingIndex);
+        if (ev.actor) {
+          const actor = ev.actor;
+          const show = () => {
+            ev.cancelWarmup = undefined;
+            if (!ev.encounter.completed && ev.holder.parent === encounterGroup) ev.holder.add(actor.group);
+          };
+          if (warmActor) ev.cancelWarmup = warmActor(actor.group, show);
+          else show();
+        }
       }
     },
     getEquippedWeapon() {
@@ -2844,6 +2868,7 @@ export function createGbaUrbanLife(
       clearChildren(nightMarketGroup);
       clearChildren(encounterGroup);
       root.removeFromParent();
+      impactLight.removeFromParent();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       textures.forEach((t) => t.dispose());

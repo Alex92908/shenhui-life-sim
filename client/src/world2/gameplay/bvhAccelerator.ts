@@ -21,15 +21,15 @@ export function installMeshBvh(): void {
 }
 
 /** Lazily compute BVH acceleration trees on all non-skinned meshes under `root`. */
-export function ensureObjectBvh(root: THREE.Object3D): void {
+export function ensureObjectBvh(root: THREE.Object3D, preserveIndex = false): void {
   installMeshBvh();
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.SkinnedMesh) return;
-    const geo = obj.geometry as THREE.BufferGeometry & { boundsTree?: unknown; computeBoundsTree?: () => void };
+    const geo = obj.geometry as THREE.BufferGeometry & { boundsTree?: unknown; computeBoundsTree?: typeof computeBoundsTree };
     if (!geo || geo.boundsTree || !geo.attributes?.position) return;
     if (geo.attributes.position.count < 24) return;
     try {
-      geo.computeBoundsTree?.();
+      geo.computeBoundsTree?.(preserveIndex ? { indirect: true } : undefined);
     } catch {
       // Ignore non-indexed or exotic geometries safely
     }

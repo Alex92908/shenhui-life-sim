@@ -1,3 +1,4 @@
+import { browserFrameCallbacks } from "./worldFrameQueue";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { SliceCity, SliceGreenArea } from "../cityData";
@@ -16,15 +17,23 @@ export interface StreamedGroundCover {
   dispose(): void;
 }
 
+interface GroundCoverPreparation {
+  warm: (mesh: THREE.Mesh, ready: () => void) => () => void;
+  ready: () => void;
+}
+
 export function createStreamedGroundCover(
   scene: THREE.Scene,
   city: SliceCity,
   baseAreaIds: ReadonlySet<string>,
   baseWaterwayIds: ReadonlySet<string>,
   progressive = false,
+  preparation?: GroundCoverPreparation,
+  frameCallbacks = browserFrameCallbacks,
 ): StreamedGroundCover {
   const root = new THREE.Group();
   root.name = "world2-streamed-ground-cover";
+  root.visible = !preparation;
   scene.add(root);
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Map<string, THREE.MeshStandardMaterial>();
@@ -35,6 +44,11 @@ export function createStreamedGroundCover(
   const waterAreaIds = new Set<string>();
   let sceneryRaf = 0;
   let sceneryQueue: SceneryCell[] = [];
+  const pendingMaterials = new Set<{ cancel?: () => void }>();
+  let built = false;
+  const finish = () => {
+    if (built && pendingMaterials.size === 0) preparation?.ready();
+  };
   const materialFor = (kind: string, surface?: string | null) => {
     if (kind === "water" || kind === "aquaculture" || kind === "river" || kind === "bank") {
       let material = materials.get(kind);
@@ -99,7 +113,7 @@ export function createStreamedGroundCover(
       cell.mesh = mesh;
       root.add(mesh);
     }
-    if (sceneryQueue.length) sceneryRaf = requestAnimationFrame(buildLocalScenery);
+    if (sceneryQueue.length) sceneryRaf = frameCallbacks.request(buildLocalScenery);
   }
   function* buildSteps(): Generator<void, void, void> {
     // Batch all non-local greenAreas & banks by material to collapse ~330 draw calls into ~10!
@@ -129,6 +143,14 @@ export function createStreamedGroundCover(
       mesh.receiveShadow = !water;
       mesh.userData.worldWater = water;
       root.add(mesh);
+      if (preparation) {
+        const pending: { cancel?: () => void } = {};
+        pendingMaterials.add(pending);
+        pending.cancel = preparation.warm(mesh, () => {
+          pendingMaterials.delete(pending);
+          finish();
+        });
+      }
     };
     // Pre-collect ground-level motor road segments & sample points so small OSM culvert/reflecting-pool
     // water polygons and urban canals/streams (e.g. Guangzhou 赤岗涌 crossing 艺苑路) cleanly enter a
@@ -152,7 +174,9 @@ export function createStreamedGroundCover(
         for (let s = 0; s <= steps; s++) {
           const t = s / steps;
           motorPts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+          if (s > 0 && s % 128 === 0) yield;
         }
+        yield;
       }
     }
     const isOnMotorRoad = (px: number, pz: number): boolean => {
@@ -298,12 +322,18 @@ export function createStreamedGroundCover(
     let result = work.next();
     while (!result.done && performance.now() - started < 2.5) result = work.next();
     buildMaxBatchMs = Math.max(buildMaxBatchMs, performance.now() - started);
-    if (!result.done) buildRaf = requestAnimationFrame(buildNext);
+    if (!result.done) buildRaf = frameCallbacks.request(buildNext);
+    else {
+      built = true;
+      finish();
+    }
   };
-  if (progressive && typeof requestAnimationFrame === "function") buildRaf = requestAnimationFrame(buildNext);
+  if (progressive && typeof requestAnimationFrame === "function") buildRaf = frameCallbacks.request(buildNext);
   else {
     let result = work.next();
     while (!result.done) result = work.next();
+    built = true;
+    finish();
   }
   return {
     get buildMaxBatchMs() { return buildMaxBatchMs; },
@@ -327,12 +357,14 @@ export function createStreamedGroundCover(
         } else if (!cell.mesh) sceneryQueue.push(cell);
       }
       sceneryQueue.sort((a, b) => distance(a) - distance(b));
-      if (sceneryRaf) cancelAnimationFrame(sceneryRaf);
-      sceneryRaf = sceneryQueue.length ? requestAnimationFrame(buildLocalScenery) : 0;
+      if (sceneryRaf) frameCallbacks.cancel(sceneryRaf);
+      sceneryRaf = sceneryQueue.length ? frameCallbacks.request(buildLocalScenery) : 0;
     },
     dispose() {
-      if (buildRaf) cancelAnimationFrame(buildRaf);
-      if (sceneryRaf) cancelAnimationFrame(sceneryRaf);
+      if (buildRaf) frameCallbacks.cancel(buildRaf);
+      if (sceneryRaf) frameCallbacks.cancel(sceneryRaf);
+      for (const pending of pendingMaterials) pending.cancel?.();
+      pendingMaterials.clear();
       scene.remove(root);
       for (const geometry of geometries) geometry.dispose();
       for (const material of materials.values()) material.dispose();

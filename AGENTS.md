@@ -22,6 +22,8 @@ against `~/workspace/ts-spaces/<slug>/app.db`.
 
 ## 3D Asset Quality & Performance Rules (`#world2`)
 
+For realistic 3D model creation or replacement, follow [.agents/skills/world2-blender/SKILL.md](.agents/skills/world2-blender/SKILL.md). Run the asset-specific Blender recipe, integrate its output, and verify the result in the playable scene.
+
 1. **Hero-First Fidelity vs. Clean-Optimized NPCs/Traffic ("除了自己别人全是 NPC，别人的资源都可以精简，但是别 low")**:
    - Reserve ultra-high-detail hero rigs (e.g., 280k-vert Ara 3D Gen multi-channel PBR models) exclusively for the player protagonist (`World2App.tsx` hero selector), never for street NPC crowds or encounter spawns.
    - Crowd NPCs, pedestrians, and street encounters must use clean, sharp, multi-material optimized rigs (such as `remy.glb`, ~20k verts, 15 PBR materials) with GPU material tinting/scale variations (skin, hair, outfit, build, height) instead of CPU per-pixel canvas atlas recoloring.

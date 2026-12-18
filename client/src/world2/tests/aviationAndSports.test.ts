@@ -136,7 +136,7 @@ for (let i = 0; i < 400; i++) {
   swimmer = dive.update(1 / 60, { x: 50, z: 60 }, null,
     { moveX: 1, moveZ: 0, ascend: false, descend: false, camYaw: 0 }).overridePlayerPos!;
 }
-assert.ok(swimmer && swimmer.x < 49 && Math.hypot(swimmer.x - 50, swimmer.z - 60) <= 8.001 && swimmer.y < -1);
+assert.ok(swimmer && swimmer.x > 51 && Math.hypot(swimmer.x - 50, swimmer.z - 60) <= 8.001 && swimmer.y < -1);
 const oldYaw = swimmer.yaw;
 let rising;
 for (let i = 0; i < 240; i++) {
@@ -169,3 +169,79 @@ const ashore = dive.stop();
 assert.deepEqual([ashore?.returnX, ashore?.returnZ], [20, 30]);
 dive.dispose();
 console.log("PASS scuba underwater movement, dive boundary, and shore return");
+
+const reefScene = new THREE.Scene();
+const reef = createAviationAndSportsSystem(reefScene, () => 0);
+const reefOrigin = { x: 0, z: 0 };
+const stillDive = { moveX: 0, moveZ: 0, ascend: false, descend: false, camYaw: 0 };
+const reefFrame = (input = stillDive) => reef.update(1 / 60, reefOrigin, null, input);
+
+reef.start("scuba_diving", reefOrigin);
+let sharkCue = "";
+for (let i = 0; i < 360 && !sharkCue; i++) {
+  reefFrame();
+  sharkCue = reef.snapshot().spearfishing!.sharkWarning;
+}
+assert.match(sharkCue, /蓄势/, "the shark warns the diver before committing to a charge");
+const oxygenAtWarning = reef.snapshot().spearfishing!.oxygenPct;
+let biteToast = "";
+for (let i = 0; i < 240 && !biteToast; i++) {
+  const frame = reefFrame();
+  if (frame.toast?.includes("被鲨鱼咬中")) biteToast = frame.toast;
+}
+assert.match(biteToast, /损失/);
+assert.ok(reef.snapshot().spearfishing!.oxygenPct < oxygenAtWarning - 20, "a diver who stays in the charge path loses oxygen");
+const afterBite = reef.snapshot().spearfishing!.oxygenPct;
+for (let i = 0; i < 90; i++) reefFrame();
+assert.ok(reef.snapshot().spearfishing!.oxygenPct > afterBite - 4, "one charge cannot hit again during recovery");
+
+reef.stop();
+reef.start("scuba_diving", reefOrigin);
+sharkCue = "";
+for (let i = 0; i < 480 && !sharkCue; i++) {
+  reefFrame();
+  sharkCue = reef.snapshot().spearfishing!.sharkWarning;
+}
+assert.match(sharkCue, /蓄势/);
+const dodgeOxygen = reef.snapshot().spearfishing!.oxygenPct;
+assert.match(reef.triggerSecondaryAction().toast, /脚蹼冲刺/, "F dodges rather than gathering during a warning");
+for (let i = 0; i < 240 && reef.snapshot().spearfishing!.sharkDodges === 0; i++) {
+  reefFrame({ ...stillDive, moveX: 1, descend: true });
+}
+assert.equal(reef.snapshot().spearfishing!.sharkDodges, 1, "moving away from the committed path avoids the charge");
+assert.ok(reef.snapshot().spearfishing!.oxygenPct > dodgeOxygen - 8, "a successful dodge incurs only normal oxygen use");
+reef.dispose();
+console.log("PASS scuba shark warning, dodge, single-hit charge, and oxygen loss");
+
+const huntSys = createAviationAndSportsSystem(new THREE.Scene(), () => 0);
+huntSys.start("hunting", { x: 0, z: 0 });
+huntSys.update(0.05, { x: 0, z: 3.2 }, null, { moveX: 0, moveZ: 0, ascend: false, descend: false, camYaw: Math.PI });
+const initialHunt = huntSys.snapshot().hunting!;
+assert.ok(initialHunt.nearestPreyDist >= 18, `wildlife should start spread out clear of targets (got ${initialHunt.nearestPreyDist}m)`);
+assert.equal(initialHunt.chasingCount, 0, "wildlife should not be panicking before hunter approaches");
+
+// Walk right up to the first red fox (-18.5, -24.0) to spook & chase it!
+for (let i = 0; i < 45; i++) {
+  huntSys.update(0.05, { x: -18.5, z: -20.0 }, null, { moveX: 0, moveZ: 0, ascend: false, descend: false, camYaw: Math.PI });
+}
+const chasedHunt = huntSys.snapshot().hunting!;
+assert.ok(chasedHunt.chasingCount >= 1, "approaching wildlife should trigger fleeing/chasing");
+
+// Aim camera ray straight at the center Olympic target (0, 1.18, -14.5) and fire!
+huntSys.setHuntingControl?.({
+  aimOrigin: { x: 0, y: 1.6, z: 2.0 },
+  aimDir: { x: 0, y: (1.18 - 1.6) / 16.5, z: -16.5 / 16.5 },
+  aiming: true,
+  holdDraw: true,
+});
+for (let i = 0; i < 12; i++) {
+  huntSys.update(0.05, { x: 0, z: 2.0 }, null, { moveX: 0, moveZ: 0, ascend: false, descend: false, camYaw: Math.PI });
+}
+assert.equal(huntSys.snapshot().hunting!.lockedName, "奥运五环草靶", "camera crosshair ray should lock onto target");
+huntSys.setHuntingControl?.({ holdDraw: false });
+for (let i = 0; i < 30; i++) {
+  huntSys.update(0.05, { x: 0, z: 2.0 }, null, { moveX: 0, moveZ: 0, ascend: false, descend: false, camYaw: Math.PI });
+}
+assert.ok(huntSys.snapshot().hunting!.targetsHit >= 1, "camera-crosshair arrow with gravity compensation should hit the target");
+huntSys.dispose();
+console.log("PASS hunting wildlife spread, chasing flee AI, and camera-crosshair ballistic aiming");

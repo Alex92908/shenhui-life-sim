@@ -22,7 +22,7 @@ import type { GbaLandmarkSite } from "./gbaLandmarks";
 
 type GateStyle = "lingnan-paifang" | "coastal-modern" | "macau-portuguese" | "european-town";
 type EnclosureStyle = "open" | "lingnan-wall" | "iron-wall" | "stone-rail";
-type SpeciesKey = "palm" | "banyan" | "flamboyant" | "kapok" | "terminalia";
+type SpeciesKey = "palm" | "banyan" | "flamboyant" | "kapok" | "terminalia" | "jacaranda";
 
 interface ScenicParkSpec {
   siteId: string;
@@ -69,17 +69,8 @@ const SCENIC_PARK_SPECS: ScenicParkSpec[] = [
     speciesWeights: { palm: 0.55, flamboyant: 0.18, kapok: 0.15, terminalia: 0.12 },
   },
   // ── 香港 (HK) ──
-  {
-    siteId: "gba-hk-clock-tower",
-    region: "hk",
-    titleZh: "尖 沙 咀 海 滨",
-    titleEn: "TSIM SHA TSUI PROMENADE · VICTORIA HARBOUR",
-    gateStyle: "coastal-modern",
-    frontDir: [0, -1],
-    gateDistM: 26,
-    treeCount: 46,
-    speciesWeights: { palm: 0.50, banyan: 0.25, terminalia: 0.25 },
-  },
+  // The historic clock tower opens onto the public pier. Avoid the generic
+  // gate and circular planting pattern inside the Cultural Centre footprint.
   // Note: gba-hk-wheel (中环海滨摩天轮) sits directly beside 耀星街; keep the harbourfront open
   // without an artificial entrance gate/apron overlapping the street carriageway.
   {
@@ -474,7 +465,7 @@ const SCENIC_PARK_SPECS: ScenicParkSpec[] = [
     gateDistM: 38,
     treeCount: 62,
     hasFountain: true,
-    speciesWeights: { palm: 0.48, flamboyant: 0.24, kapok: 0.16, terminalia: 0.12 },
+    speciesWeights: { palm: 0.48, flamboyant: 0.24, kapok: 0.16, terminalia: 0.12 , jacaranda: 0.045 },
   },
   {
     siteId: "gba-scenic-sc-sz-dameisha",
@@ -594,6 +585,7 @@ const TREE_SPECIES: ReadonlyArray<{ key: SpeciesKey; url: string; targetH: numbe
   { key: "flamboyant", url: "./models/world/vegetation/gba-flamboyant.glb", targetH: 9.2 },
   { key: "kapok", url: "./models/world/vegetation/gba-kapok-pink.glb", targetH: 9.5 },
   { key: "terminalia", url: "./models/world/vegetation/gba-terminalia.glb", targetH: 8.8 },
+  { key: "jacaranda", url: "./models/world/vegetation/jacaranda-street.glb", targetH: 9.2 },
 ];
 
 const ACTIVE_RADIUS_M = 360;
@@ -1414,6 +1406,7 @@ export function createGbaScenicParks(
       flamboyant: [],
       kapok: [],
       terminalia: [],
+      jacaranda: [],
     };
 
     const weightedKeys: Array<{ key: SpeciesKey; acc: number }> = [];

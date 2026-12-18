@@ -1,3 +1,4 @@
+import { browserFrameCallbacks } from "../render/worldFrameQueue";
 import * as THREE from "three";
 import { createGLTFLoader } from "./modelLoader";
 import type { SliceCity } from "../cityData";
@@ -25,7 +26,7 @@ const loader = createGLTFLoader();
 // hitch the first frame that a tree comes into view. Keep one decoded source
 // template per scene lifetime and clone only its Object3D hierarchy.
 const sharedAssetLoads = new Map<number, Promise<THREE.Object3D>>();
-type WarmObject = (object: THREE.Object3D, onReady: () => void) => void;
+type WarmObject = (object: THREE.Object3D, onReady: () => void, priority?: "street") => void;
 const warmedAssetsByContext = new WeakMap<WarmObject, WeakMap<THREE.Object3D, Promise<void>>>();
 
 interface PropPlacement { x: number; z: number; yaw: number; scale: number; asset: number; bedLength?: number }
@@ -382,6 +383,7 @@ export function createWorldProps(
   physics?: PhysicsWorld,
   groundHeight?: (x: number, z: number) => number,
   placementFocus?: { x: number; z: number },
+  frameCallbacks = browserFrameCallbacks,
 ) {
   type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
   const actors: { group: THREE.Group; asset: number; x: number; z: number; shadowCaster: boolean; installed: boolean; bedLength?: number; collider?: Collider }[] = [];
@@ -511,7 +513,7 @@ export function createWorldProps(
   treePitInst.name = "street-tree-pits";
   hdBedRoot.add(treePitInst);
   const shadeDummy = new THREE.Object3D();
-  const syncTreeShades = (list: Actor[]) => {
+  const syncTreeShades = (list: Array<{ installed: boolean; asset: number; x: number; z: number; group: THREE.Group; bedLength?: number }>) => {
     let sc = 0;
     let pc = 0;
     for (let i = 0; i < list.length && sc < MAX_TREE_SHADES; i++) {
@@ -567,10 +569,10 @@ export function createWorldProps(
     placementBuildMaxBatchMs = Math.max(placementBuildMaxBatchMs, performance.now() - start);
     if (result.done) {
       for (const index of new Set(actors.map((actor) => actor.asset))) loadAsset(index);
-    } else placementRaf = requestAnimationFrame(buildPlacements);
+    } else placementRaf = frameCallbacks.request(buildPlacements);
   };
   let disposed = false;
-  if (progressive && typeof requestAnimationFrame === "function") placementRaf = requestAnimationFrame(buildPlacements);
+  if (progressive && typeof requestAnimationFrame === "function") placementRaf = frameCallbacks.request(buildPlacements);
   else {
     let result = work.next();
     while (!result.done) {
@@ -602,26 +604,71 @@ export function createWorldProps(
   let shopfrontSignGeometry: THREE.PlaneGeometry | null = null;
   let shopfrontSignMaterial: THREE.MeshBasicMaterial | null = null;
   let shopfrontSignTexture: THREE.CanvasTexture | null = null;
+  let shopfrontCameraOccluder: ReturnType<PhysicsWorld["world"]["createCollider"]> | null = null;
+  let shopfrontReady = false;
   const shopfrontGroup = shopfront ? new THREE.Group() : null;
   if (shopfront && shopfrontGroup) {
     shopfrontGroup.name = "shenzhen-candy-shopfront-module";
-    shopfrontGroup.position.set(shopfront.x - shopfront.normalX * 0.9, 0, shopfront.z - shopfront.normalZ * 0.9);
+    const doorTriggerOffset = 0.9;
+    const facadeClearance = 0.06;
+    shopfrontGroup.position.set(shopfront.x - shopfront.normalX * (doorTriggerOffset - facadeClearance), 0,
+      shopfront.z - shopfront.normalZ * (doorTriggerOffset - facadeClearance));
     shopfrontGroup.rotation.y = Math.atan2(shopfront.normalX, shopfront.normalZ);
     shopfrontGroup.visible = false;
     scene.add(shopfrontGroup);
     loaderTasks.push(loader.loadAsync("./models/world/props/shenzhen-shopfront-module.glb").then(({ scene: template }) => {
       shopfrontTemplate = template;
       template.name = "Shenzhen candy shop frontage";
+      if (disposed) { disposeModel(template); return; }
       template.traverse((object) => {
         const mesh = object as THREE.Mesh;
-        if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true; }
+        if (!mesh.isMesh) return;
+        // This module is mounted on a real building. Its standalone shell
+        // and second-storey fixtures otherwise overlap that facade.
+        mesh.visible = /^(Awning_brace|Projecting_fabric_canopy|Shop_sill|Shopfront_glass|Signboard|Timber_mullion)\d*$/.test(mesh.name);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
       });
-      if (disposed) { disposeModel(template); return; }
-      const bounds = new THREE.Box3().setFromObject(template);
+      const bounds = new THREE.Box3();
+      template.updateWorldMatrix(true, true);
+      template.traverseVisible((object) => { if (object instanceof THREE.Mesh) bounds.expandByObject(object); });
       const size = bounds.getSize(new THREE.Vector3());
       const width = Math.max(size.x, size.z);
       template.scale.multiplyScalar(6 / Math.max(width, 0.01));
+      const signboard = template.getObjectByName("Signboard");
+      const boardBounds = signboard ? new THREE.Box3().setFromObject(signboard) : null;
       shopfrontGroup.add(template);
+      if (physics) {
+        // The canopy and facade project outside the building's walking
+        // footprint. Use their actual triangles for the camera alone.
+        template.updateWorldMatrix(true, true);
+        const vertices: number[] = [];
+        const indices: number[] = [];
+        const point = new THREE.Vector3();
+        template.traverseVisible((object) => {
+          if (!(object instanceof THREE.Mesh)) return;
+          const geometry = object.geometry;
+          const position = geometry.getAttribute("position");
+          if (!position) return;
+          const first = vertices.length / 3;
+          for (let i = 0; i < position.count; i++) {
+            point.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
+            vertices.push(point.x, point.y, point.z);
+          }
+          const index = geometry.getIndex();
+          for (let i = 0; i < (index?.count ?? position.count); i++) {
+            indices.push(first + (index ? index.getX(i) : i));
+          }
+        });
+        if (indices.length >= 3) {
+          shopfrontCameraOccluder = physics.world.createCollider(
+            physics.rapier.ColliderDesc.trimesh(Float32Array.from(vertices), Uint32Array.from(indices))
+              .setSensor(true).setCollisionGroups(0),
+          );
+          physics.markCameraOccluder(shopfrontCameraOccluder);
+          shopfrontCameraOccluder.setEnabled(false);
+        }
+      }
       const signCanvas = document.createElement("canvas");
       signCanvas.width = 1024;
       signCanvas.height = 160;
@@ -640,13 +687,21 @@ export function createWorldProps(
       }
       shopfrontSignTexture = new THREE.CanvasTexture(signCanvas);
       shopfrontSignTexture.colorSpace = THREE.SRGBColorSpace;
-      shopfrontSignMaterial = new THREE.MeshBasicMaterial({ map: shopfrontSignTexture, side: THREE.DoubleSide, toneMapped: false });
-      shopfrontSignGeometry = new THREE.PlaneGeometry(5.1, 0.72);
+      shopfrontSignMaterial = new THREE.MeshBasicMaterial({ map: shopfrontSignTexture, toneMapped: false });
+      const boardSize = boardBounds?.getSize(new THREE.Vector3());
+      const boardCenter = boardBounds?.getCenter(new THREE.Vector3());
+      shopfrontSignGeometry = new THREE.PlaneGeometry(boardSize ? boardSize.x * 0.94 : 5.1, boardSize ? boardSize.y * 0.88 : 0.62);
       const sign = new THREE.Mesh(shopfrontSignGeometry, shopfrontSignMaterial);
       sign.name = "Shenzhen dessert shop sign";
-      sign.position.set(0, 3.55, 0.24);
+      sign.position.set(boardCenter?.x ?? 0, boardCenter?.y ?? 3.55, (boardBounds?.max.z ?? 0.34) + 0.012);
       shopfrontGroup.add(sign);
-      shopfrontGroup.visible = true;
+      const ready = () => {
+        if (disposed) return;
+        shopfrontReady = true;
+        nextVisibilityAt = 0;
+      };
+      if (warmObject) warmObject(shopfrontGroup, ready, "street");
+      else ready();
     }).catch((error: unknown) => console.warn("[world2] shopfront module unavailable", error)));
   }
 
@@ -755,8 +810,12 @@ export function createWorldProps(
       syncHdBeds(nearby.map(({ actor }) => actor));
       syncTreeShades(nearby.map(({ actor }) => actor));
       installQueue = nearby.flatMap(({ actor }) => actor.installed ? [] : [actor]);
-      if (shopfrontGroup && shopfrontTemplate) {
-        shopfrontGroup.visible = Math.hypot(shopfrontGroup.position.x - focus.x, shopfrontGroup.position.z - focus.z) < 96;
+      if (shopfrontGroup && shopfrontReady) {
+        const visible = Math.hypot(shopfrontGroup.position.x - focus.x, shopfrontGroup.position.z - focus.z) < 96;
+        if (shopfrontGroup.visible !== visible) {
+          shopfrontGroup.visible = visible;
+          shopfrontCameraOccluder?.setEnabled(visible);
+        }
       }
       for (const actor of actors) {
         const visible = actor.installed && nearbySet.has(actor);
@@ -791,7 +850,7 @@ export function createWorldProps(
     },
     dispose() {
       disposed = true;
-      if (placementRaf) cancelAnimationFrame(placementRaf);
+      if (placementRaf) frameCallbacks.cancel(placementRaf);
       installQueue.length = 0;
       for (const actor of actors) {
         if (actor.collider) physics?.world.removeCollider(actor.collider, true);
@@ -811,6 +870,7 @@ export function createWorldProps(
       treePitMat.dispose();
       hdBedRoot.removeFromParent();
       if (shopfrontGroup) scene.remove(shopfrontGroup);
+      if (shopfrontCameraOccluder) physics?.world.removeCollider(shopfrontCameraOccluder, true);
       // Shared vegetation templates outlive individual tile-streamer swaps.
       if (shopfrontTemplate) disposeModel(shopfrontTemplate);
       shopfrontSignGeometry?.dispose();

@@ -353,6 +353,8 @@ export function customizationToHeroLook(cfg: CharacterCustomization): HeroIdenti
     gender: cfg.gender,
     shirt: cfg.shirtColor,
     pants: cfg.pantsColor,
+    flatTint:
+      cfg.shirtColor !== DEFAULT_CHARACTER_CUSTOMIZATION.shirtColor || cfg.pantsColor !== DEFAULT_CHARACTER_CUSTOMIZATION.pantsColor,
     hairColor: cfg.hairColor,
     skinTone: cfg.skinTone,
     height: cfg.height,

@@ -29,7 +29,8 @@
  *   ramps.
  */
 
-import { ShapeUtils, Vector2 } from "three";
+import { BufferGeometry, Float32BufferAttribute, Matrix4, ShapeUtils, Vector2 } from "three";
+import { cutPodiumVehiclePassages, hasPodiumVehiclePassage } from "./render/westKowloonVehiclePassages";
 import RAPIER from "@dimforge/rapier3d-compat";
 import type { SliceBuilding, SliceStreetLine } from "./cityData";
 
@@ -68,7 +69,7 @@ const VEHICLE_DECEL = 8; // m/s^2 when easing off the throttle
 /** Steering rate (rad/s) at full lock and full speed; scaled down at low
  *  speed so the car cannot spin on the spot. */
 const VEHICLE_STEER_RATE = 1.1;
-export interface VehicleSpec { width: number; height: number; length: number; maxSpeedKmh: number; acceleration: number; steerRate: number }
+export interface VehicleSpec { width: number; height: number; length: number; maxSpeedKmh: number; acceleration: number; steerRate: number; massKg?: number }
 export const DEFAULT_VEHICLE_SPEC: VehicleSpec = { width: 1.8, height: 1.2, length: 4.2, maxSpeedKmh: VEHICLE_MAX_SPEED_KMH, acceleration: 6, steerRate: VEHICLE_STEER_RATE };
 
 export interface PhysicsWorld {
@@ -76,6 +77,8 @@ export interface PhysicsWorld {
   world: RAPIER.World;
   /** Register a static building collider for camera spring-arm queries. */
   markBuildingCollider(collider: RAPIER.Collider): void;
+  /** Register a camera-only sensor for a projecting architectural feature. */
+  markCameraOccluder(collider: RAPIER.Collider): void;
   isBuildingCollider(collider: RAPIER.Collider): boolean;
   markWalkableSlope(collider: RAPIER.Collider): void;
   markVehicleCollider(collider: RAPIER.Collider): void;
@@ -85,6 +88,13 @@ export interface PhysicsWorld {
   dispatchVehicleImpact(collider: RAPIER.Collider, direction: { x: number; z: number }, speed: number): boolean;
   /** Nearest hit distance against building colliders only, or null. */
   castBuildingRay(origin: { x: number; y: number; z: number }, direction: { x: number; y: number; z: number }, maxToi: number): number | null;
+  /** Sweep the outdoor camera's near-plane clearance against building colliders. */
+  castBuildingCamera(
+    origin: { x: number; y: number; z: number },
+    direction: { x: number; y: number; z: number },
+    maxToi: number,
+    radius: number,
+  ): number | null;
   /** Nearest solid obstacle hit (buildings, vehicles, trees, fences, walls, piers) via volumetric sphere sweep. */
   castSurfaceObstacleRay(
     origin: { x: number; y: number; z: number },
@@ -121,6 +131,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
   const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
   world.timestep = FIXED_DT;
   const buildingColliders = new WeakSet<RAPIER.Collider>();
+  const cameraOccluders = new WeakSet<RAPIER.Collider>();
   const walkableSlopes = new WeakSet<RAPIER.Collider>();
   const vehicleColliders = new WeakSet<RAPIER.Collider>();
   const vehicleImpactListeners = new WeakMap<RAPIER.Collider, (direction: { x: number; z: number }, speed: number) => void>();
@@ -165,6 +176,24 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
   }
 
   const identityRot = { x: 0, y: 0, z: 0, w: 1 };
+  const buildingFilter = (collider: RAPIER.Collider) =>
+    cameraOccluders.has(collider) || (buildingColliders.has(collider) && !collider.isSensor());
+  // This shape belongs to the camera only. Reuse it across the render loop.
+  const cameraBall = new RAPIER.Ball(0.35);
+  function castBuildingCamera(
+    origin: RAPIER.Vector,
+    direction: RAPIER.Vector,
+    maxToi: number,
+    radius: number,
+  ): number | null {
+    if (disposed || !(maxToi > 0)) return null;
+    cameraBall.radius = radius;
+    // When the player is already close to a wall, allow the camera to
+    // move away from an initial overlap instead of pinning it there.
+    const hit = world.castShape(origin, identityRot, direction, cameraBall, 0.02, maxToi, false,
+      undefined, undefined, undefined, undefined, buildingFilter);
+    return hit?.time_of_impact ?? null;
+  }
   function castSurfaceObstacleRay(
     origin: { x: number; y: number; z: number },
     direction: { x: number; y: number; z: number },
@@ -201,6 +230,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     rapier: RAPIER,
     world,
     markBuildingCollider: (collider) => buildingColliders.add(collider),
+    markCameraOccluder: (collider) => cameraOccluders.add(collider),
     isBuildingCollider: (collider) => buildingColliders.has(collider),
     markWalkableSlope: (collider) => walkableSlopes.add(collider),
     markVehicleCollider: (collider) => vehicleColliders.add(collider),
@@ -228,6 +258,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
       return hit;
     },
     castBuildingRay,
+    castBuildingCamera,
     castSurfaceObstacleRay,
     interpolationAlpha: () => Math.max(0, Math.min(1, accumulator / FIXED_DT)),
     step,
@@ -368,7 +399,20 @@ export function addBuildingColliders(w: PhysicsWorld, buildings: SliceBuilding[]
       const j = (i + 1) % n;
       indices.push(i, i + n, j, j, i + n, j + n);
     }
-    const collider = w.world.createCollider(RAPIER.ColliderDesc.trimesh(vertices, new Uint32Array(indices))
+    let collisionVertices = vertices;
+    let collisionIndices = new Uint32Array(indices);
+    if (hasPodiumVehiclePassage(building.id)) {
+      const geometry = new BufferGeometry().setAttribute("position", new Float32BufferAttribute(vertices, 3)).setIndex(indices);
+      const open = cutPodiumVehiclePassages(geometry, new Matrix4().makeTranslation(origin.x, 0, origin.y));
+      if (open !== geometry) {
+        const position = open.attributes.position!;
+        collisionVertices = Float32Array.from(position.array);
+        collisionIndices = Uint32Array.from(open.index!.array);
+        open.dispose();
+      }
+      geometry.dispose();
+    }
+    const collider = w.world.createCollider(RAPIER.ColliderDesc.trimesh(collisionVertices, collisionIndices)
       .setTranslation(origin.x, 0, origin.y).setFriction(0.5));
     w.markBuildingCollider(collider);
     colliders.push(collider);
@@ -595,6 +639,9 @@ export function createPlayerCapsule(
     setMounted(mounted) { body.setEnabled(!mounted); },
     setPosition(x: number, y: number, z: number) {
       body.setTranslation({ x, y, z }, true);
+      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      desiredX = 0;
+      desiredZ = 0;
       previousRenderPosition = currentRenderPosition = { x, y, z };
     },
     setStance(stance: PlayerStance) {
@@ -741,6 +788,10 @@ export function createVehicle(
         .setDensity(density * 0.55),
       body,
     );
+    if (s.massKg) {
+      wheelCol.setMass(s.massKg * 0.08);
+      chassisCol.setMass(s.massKg * 0.92);
+    }
     w.markVehicleCollider(wheelCol);
     w.markVehicleCollider(chassisCol);
     return { wheelCol, chassisCol };
@@ -758,12 +809,15 @@ export function createVehicle(
   let brake = false;
   let boost = false;
   let parked = false;
+  let heavyBrake = false;
   let impact = 0;
   let smoothedSlopeVy = 0;
   let steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
 
   function configure(next: VehicleSpec): void {
     spec = { ...next };
+    if (heavyBrake) body.setEnabledTranslations(true, true, true, true);
+    heavyBrake = false;
     steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
     w.world.removeCollider(collider, true);
     w.world.removeCollider(wheelCollider, true);
@@ -829,6 +883,15 @@ export function createVehicle(
               : VEHICLE_DECEL;
         speed = approach(speed, target, rate * dt);
       }
+      // Engage physical parking handbrake on ANY stopped/braked vehicle across ALL 3 axes (X, Y, Z)
+      // so walking players CANNOT push a parked car AND colliding kinematic traffic CANNOT catapult
+      // the car vertically into the sky (+Y)!
+      const holdHeavyVehicle = (brake || Math.abs(throttle) < 0.01) && Math.abs(speed) < 0.05;
+      if (holdHeavyVehicle !== heavyBrake) {
+        heavyBrake = holdHeavyVehicle;
+        body.setEnabledTranslations(!heavyBrake, !heavyBrake, !heavyBrake, true);
+        if (heavyBrake) body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      }
       if (Math.abs(speed) > 0.05 && Math.abs(steer) > 0.005) {
         const turned = currentHeading +
           steer *
@@ -878,12 +941,17 @@ export function createVehicle(
       } else {
         smoothedSlopeVy = 0;
       }
+      // Clamp upward velocity so Rapier contact solver can NEVER catapult a ground vehicle into the sky
+      if (vy > 5.5) vy = 5.5;
       body.setLinvel({ x: f.x * speed, y: vy, z: f.z * speed }, true);
       body.setRotation(headingToQuaternion(currentHeading), true);
     },
     postStep(): void {
       const f = forward();
       const v = body.linvel();
+      if (v.y > 5.5) {
+        body.setLinvel({ x: v.x, y: 5.5, z: v.z }, true);
+      }
       const actual = v.x * f.x + v.z * f.z;
       // The solver killed our forward motion: we are pressed against
       // something (usually a building). Drop the scripted speed to the

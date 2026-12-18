@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { createVehicleController } from "../gameplay/vehicle";
+import { createVehicleWheelRig } from "../gameplay/vehicleRig";
 
 const originalLoad = GLTFLoader.prototype.loadAsync;
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -86,6 +87,61 @@ try {
     }
   }
   console.log("PASS first coastal driving frame cannot roll back to city origin");
+
+  // The traffic model already has detached wheel meshes under its axle
+  // pivots. After handoff the cloned pivots must remain the animation targets.
+  const trafficVisual = new THREE.Group();
+  const truckModel = new THREE.Group();
+  trafficVisual.add(truckModel);
+  const rubber = new THREE.MeshStandardMaterial();
+  const metal = new THREE.MeshStandardMaterial();
+  for (const [side, x] of [["left", -0.9], ["right", 0.9]] as const) {
+    for (const [wheel, z] of [[`front-${side}`, 2.45], [`rear-${side}`, -1.3], [`tag-${Math.sign(x)}`, -2.55]] as const) {
+      for (const [part, radius, material] of [["rubber", 0.47, rubber], ["metal", 0.25, metal]] as const) {
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.3), material);
+        mesh.name = `wheel-${wheel}/${part}`;
+        mesh.position.set(x, 0.47, z);
+        mesh.rotation.z = Math.PI / 2;
+        truckModel.add(mesh);
+      }
+    }
+  }
+  createVehicleWheelRig(trafficVisual, truckModel);
+  const wheelNodes = (root: THREE.Object3D) => {
+    const nodes: THREE.Object3D[] = [];
+    root.traverse(node => { if (node.name === "vehicle-wheel-roll") nodes.push(node); });
+    return nodes;
+  };
+  assert.equal(wheelNodes(trafficVisual).length, 6, "tires and hubs share one pivot per wheel, including the tag axle");
+  let truckPosition = { x: 0, y: 0, z: 0 };
+  const truck = createVehicleController({
+    scene, spawn: { x: 0, z: 0, heading: Math.PI / 2 },
+    getPlayerPos: () => ({ x: 0, y: 0, z: 0 }),
+    stick: { current: { x: 1, y: 1 } },
+    createVehicle: () => ({
+      position: () => truckPosition, heading: () => Math.PI / 2, speedKmh: () => 18,
+      drive() {}, configure() {},
+      place(x, z) { truckPosition = { x, y: 1.6, z }; },
+    }),
+  });
+  await settle();
+  try {
+    assert.ok(truck.boardAtPose(42, -25, Math.PI / 2, "大型货车", { visual: trafficVisual }));
+    assert.equal(truck.meshKind, "glb");
+    const wheels = wheelNodes(truck.carGroup);
+    assert.equal(wheels.length, 6);
+    truckPosition.z += 0.31;
+    truck.update(1 / 60);
+    assert.ok(wheels.every(wheel => wheel.rotation.x > 0.1), "each wheel rolls with the player's actual forward displacement");
+    assert.equal(wheels.filter(wheel => Math.abs(wheel.parent!.rotation.y) > 0.01).length, 2, "only the front axle steers");
+    truckPosition.z -= 0.62;
+    truck.update(1 / 60);
+    assert.ok(wheels.every(wheel => wheel.rotation.x < -0.1), "reverse movement reverses every wheel");
+    assert.ok(wheelNodes(trafficVisual).every(wheel => wheel.rotation.x === 0), "the retired source rig does not receive player inputs");
+  } finally {
+    truck.dispose();
+  }
+  console.log("PASS vehicle handoff preserves all wheel pivots and tracks forward, reverse and steering");
 } finally {
   GLTFLoader.prototype.loadAsync = originalLoad;
   if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);

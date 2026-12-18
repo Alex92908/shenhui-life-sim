@@ -8,14 +8,16 @@ import * as THREE from "three";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { createGLTFLoader } from "./modelLoader";
+import { batchVehicleBody, createVehicleWheelRig } from "./vehicleRig";
+import { fitSedanSteering, fitSedanWipers } from "./sedanFinish";
 import { applyCyclingLimbIK, mixamoBone } from "./character";
 import { YukaPoliceSteeringWorld, createPoliceBehaviorTree, type PoliceBtContext, type PoliceDecision } from "./yukaCityBrain";
 
 const POLICE_CAR_GLB_URL = "./models/vehicles/graphite-sedan-street.glb";
-const AMBULANCE_GLB_URL = "./models/vehicles/van-street.glb";
-const FIRETRUCK_GLB_URL = "./models/vehicles/truck-street.glb";
-let policeCarTemplatePromise: Promise<THREE.Group | null> | null = null;
-let policeCarTemplateSync: THREE.Group | null = null;
+const AMBULANCE_GLB_URL = "./models/vehicles/ambulance-street.glb";
+const FIRETRUCK_GLB_URL = "./models/vehicles/fire-engine-street.glb";
+const policeCarTemplatePromises = new Map<boolean, Promise<THREE.Group | null>>();
+const policeCarTemplates = new Map<boolean, THREE.Group>();
 const emergencyVehicleTemplates = new Map<string, Promise<THREE.Group | null>>();
 
 /**
@@ -64,9 +66,9 @@ function batchStaticVehicleGroup(pivot: THREE.Group, receiveShadow: boolean): TH
   return batched.children.length > 0 ? batched : pivot;
 }
 
-function loadEmergencyVehicleTemplate(url: string, targetLength: number, paintHex: number): Promise<THREE.Group | null> {
+function loadEmergencyVehicleTemplate(url: string, targetLength: number): Promise<THREE.Group | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
-  const key = `${url}:${paintHex}`;
+  const key = url;
   const cached = emergencyVehicleTemplates.get(key);
   if (cached) return cached;
   const loader = createGLTFLoader();
@@ -87,34 +89,7 @@ function loadEmergencyVehicleTemplate(url: string, targetLength: number, paintHe
       scene.scale.setScalar(scale);
       pivot.add(scene);
       if (size.x > size.z * 1.12) pivot.rotation.y = Math.PI / 2;
-      const sharedGlassMat = new THREE.MeshStandardMaterial({ color: 0x1a2c3e, roughness: 0.14, metalness: 0.48, transparent: true, opacity: 0.56 });
-      const sharedPaintMat = new THREE.MeshStandardMaterial({ color: paintHex, roughness: 0.28, metalness: 0.22 });
-      const sharedMatMap = new Map<string, THREE.Material>();
-      scene.traverse((child) => {
-        if (!(child instanceof THREE.Mesh)) return;
-        child.castShadow = false;
-        child.receiveShadow = false;
-        const mats = Array.isArray(child.material) ? child.material : [child.material];
-        const nextMats = mats.map((m) => {
-          const orig = m as THREE.MeshStandardMaterial;
-          const name = (orig.name || child.name || "").toLowerCase();
-          if (name.includes("glass") || name.includes("window")) return sharedGlassMat;
-          if (!name.includes("tire") && !name.includes("wheel") && !name.includes("rubber") && !name.includes("chrome") && !name.includes("light") &&
-              orig.color && (orig.color.r * 0.3 + orig.color.g * 0.59 + orig.color.b * 0.11) > 0.14) {
-            return sharedPaintMat;
-          }
-          let shared = sharedMatMap.get(orig.uuid);
-          if (!shared) {
-            const c = orig.clone();
-            if ("clearcoat" in c) (c as THREE.MeshPhysicalMaterial).clearcoat = 0;
-            shared = c;
-            sharedMatMap.set(orig.uuid, c);
-          }
-          return shared;
-        });
-        child.material = Array.isArray(child.material) ? nextMats : nextMats[0]!;
-      });
-      root.add(batchStaticVehicleGroup(pivot, false));
+      root.add(pivot);
       return root;
     })
     .catch(() => null);
@@ -122,11 +97,12 @@ function loadEmergencyVehicleTemplate(url: string, targetLength: number, paintHe
   return promise;
 }
 
-function loadPoliceCarTemplate(): Promise<THREE.Group | null> {
+function loadPoliceCarTemplate(rightHandDrive: boolean): Promise<THREE.Group | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
-  if (policeCarTemplatePromise) return policeCarTemplatePromise;
+  const cached = policeCarTemplatePromises.get(rightHandDrive);
+  if (cached) return cached;
   const loader = createGLTFLoader();
-  policeCarTemplatePromise = loader
+  const pending = loader
     .loadAsync(POLICE_CAR_GLB_URL)
     .then((gltf) => {
       const scene = gltf.scene;
@@ -188,15 +164,21 @@ function loadPoliceCarTemplate(): Promise<THREE.Group | null> {
         });
         child.material = Array.isArray(child.material) ? nextMats : nextMats[0]!;
       });
-      root.add(batchStaticVehicleGroup(pivot, false));
-      policeCarTemplateSync = root;
+      scene.name = "police-cabin-model";
+      root.add(pivot);
+      fitSedanSteering(scene, rightHandDrive);
+      fitSedanWipers(scene);
+      createVehicleWheelRig(root, scene);
+      batchVehicleBody(scene);
+      policeCarTemplates.set(rightHandDrive, root);
       return root;
     })
     .catch(() => null);
-  return policeCarTemplatePromise;
+  policeCarTemplatePromises.set(rightHandDrive, pending);
+  return pending;
 }
 
-import type { WorldPhysics } from "../physics";
+import type { PhysicsWorld as WorldPhysics } from "../physics";
 
 export interface CityLawSnapshot {
   wantedStars: number;
@@ -215,12 +197,24 @@ export interface CityLawSnapshot {
   cuffsLocked: boolean;
 }
 
+export interface PoliceStationTarget {
+  name: string;
+  x: number;
+  z: number;
+}
+
 export interface CityLawCallbacks {
-  onArrest: (fine: number, stars: number) => void;
+  rightHandDrive?: boolean;
+  warmOfficerTextures?: (model: THREE.Object3D) => void;
+  onArrest: (fine: number, stars: number, station?: PoliceStationTarget) => void;
   onCuffingStart?: (stars: number, officerX: number, officerZ: number) => void;
   onCuffsLocked?: () => void;
-  onEscortStart?: (fine: number, stars: number) => void;
+  stoppedDriverExit?: () => { x: number; y: number; z: number } | null;
+  onDriverAskedToExit?: () => void;
+  onEscortStart?: (fine: number, stars: number, station: PoliceStationTarget | undefined, cruiser: THREE.Group) => void;
   onEscortTick?: (x: number, y: number, z: number, yaw: number) => void;
+  /** Resolve the nearest FIXED city Police Station / Public Security Bureau (never spawn jail at arrest spot). */
+  getPoliceStationPos?: (from: { x: number; z: number }) => PoliceStationTarget;
   onFine: (amount: number, reason: string) => void;
   onPoliceShoot?: (damage: number, fromPos: { x: number; y: number; z: number }, isMilitary: boolean) => void;
   onFireExtinguished: () => void;
@@ -241,12 +235,17 @@ export interface CityLawSystem {
   /** Distance to nearest hijackable police cruiser / 110 patrol car (Infinity if none). */
   nearestPoliceUnitDistance?(pos: { x: number; z: number }): number;
   /** Steal the nearest police cruiser or 110 patrol car within `maxDist` meters so the player can drive it! */
-  hijackNearestPoliceUnit?(pos: { x: number; z: number }, maxDist?: number): {
+  nearbyPoliceVehicles(pos: { x: number; z: number }, maxDist?: number): Array<{ id: string; label: string; dist: number; x: number; z: number }>;
+  hijackNearestPoliceUnit?(pos: { x: number; z: number }, maxDist?: number, targetId?: string): {
     x: number;
     z: number;
     heading: number;
     label: string;
     rideTypeName: string;
+    visual: THREE.Group;
+    floorY: number;
+    length: number;
+    armored: boolean;
   } | null;
   reportOffense(starsToAdd: number, reason: string, origin: { x: number; z: number }): void;
   clearWanted(): void;
@@ -284,7 +283,7 @@ interface PoliceUnit {
   group: THREE.Group;
   redLight: THREE.Mesh;
   blueLight: THREE.Mesh;
-  turret?: THREE.Group;
+  turret?: THREE.Object3D;
   kind: "police" | "military";
   x: number;
   z: number;
@@ -305,6 +304,8 @@ interface PoliceUnit {
   hp?: number;
   collisionBody?: ReturnType<WorldPhysics["world"]["createRigidBody"]>;
   colliderHalfY?: number;
+  modelReady: boolean;
+  wheels?: ReturnType<typeof createVehicleWheelRig>;
 }
 
 let sharedPoliceDecalMat: THREE.MeshBasicMaterial | null = null;
@@ -341,20 +342,17 @@ function getPoliceDecalMat(): THREE.MeshBasicMaterial {
 }
 
 let sharedPoliceCruiserTrim: THREE.Group | null = null;
+let sharedPoliceCrew: THREE.Group | null = null;
 function getPoliceCruiserStaticTrim(): THREE.Group {
   if (sharedPoliceCruiserTrim) return sharedPoliceCruiserTrim;
   const trimRaw = new THREE.Group();
   const barMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.78 });
   const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.06, 0.24), barMat);
   barBase.position.set(0, 1.46, -0.08);
-  const hlMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
-  const hlL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.08), hlMat);
-  hlL.position.set(0.66, 0.68, 2.28);
-  const hlR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.08), hlMat);
-  hlR.position.set(-0.66, 0.68, 2.28);
-  trimRaw.add(barBase, hlL, hlR);
+  trimRaw.add(barBase);
 
   // Seated front police crew (driver + partner) batched with shared materials (0 extra draw calls per car!)
+  const crew = new THREE.Group();
   const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.55 });
   const skin = new THREE.MeshStandardMaterial({ color: 0xefc6a2, roughness: 0.65 });
   for (const [x, z] of [[0.42, 0.12], [-0.42, 0.12]] as const) {
@@ -367,8 +365,10 @@ function getPoliceCruiserStaticTrim(): THREE.Group {
     cap.position.set(0, 1.28, 0);
     o.add(torso, head, cap);
     o.position.set(x, 0, z);
-    trimRaw.add(o);
+    crew.add(o);
   }
+  sharedPoliceCrew = batchStaticVehicleGroup(crew, false);
+  sharedPoliceCrew.name = "police-cabin-crew";
   const batchedTrim = batchStaticVehicleGroup(trimRaw, false);
 
   // Merge the 3 UV-mapped "公安 POLICE · 110" livery planes into 1 single draw call
@@ -399,23 +399,12 @@ function getPoliceCruiserStaticTrim(): THREE.Group {
   return batchedTrim;
 }
 
-function buildPoliceCruiser(): PoliceUnit {
+function buildPoliceCruiser(rightHandDrive: boolean): PoliceUnit {
   const g = new THREE.Group();
   g.name = "city-law-police-cruiser";
   const bodyHolder = new THREE.Group();
   bodyHolder.name = "police-glb-holder";
   g.add(bodyHolder);
-
-  const attachGlb = (tpl: THREE.Group | null) => {
-    if (!tpl) return;
-    bodyHolder.clear();
-    bodyHolder.add(tpl.clone(true));
-  };
-  if (policeCarTemplateSync) {
-    attachGlb(policeCarTemplateSync);
-  } else {
-    void loadPoliceCarTemplate().then(attachGlb);
-  }
 
   // Flashing red/blue LED siren blocks (2 tiny dynamic meshes; everything else is in the cached batched trim!)
   const redLight = new THREE.Mesh(
@@ -430,7 +419,20 @@ function buildPoliceCruiser(): PoliceUnit {
   blueLight.position.set(0.28, 1.52, -0.08);
 
   g.add(getPoliceCruiserStaticTrim().clone(true), redLight, blueLight);
-  return { group: g, redLight, blueLight, kind: "police", x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0 };
+  if (sharedPoliceCrew) g.add(sharedPoliceCrew.clone(true));
+  const unit: PoliceUnit = { group: g, redLight, blueLight, kind: "police",
+    x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0, modelReady: false };
+  const attachGlb = (tpl: THREE.Group | null) => {
+    if (!tpl) return;
+    const model = tpl.clone(true);
+    unit.wheels = createVehicleWheelRig(model, model);
+    bodyHolder.add(model);
+    unit.modelReady = true;
+  };
+  const cached = policeCarTemplates.get(rightHandDrive);
+  if (cached) attachGlb(cached);
+  else void loadPoliceCarTemplate(rightHandDrive).then(attachGlb);
+  return unit;
 }
 
 const POLICE_OFFICER_GLB_URL = "./models/characters/remy.glb";
@@ -512,7 +514,7 @@ interface BuiltPoliceOfficer {
   group: THREE.Group;
   arms: THREE.Group;
   cuffs: THREE.Group;
-  updateAnim: (dt: number, walking: boolean) => void;
+  updateAnim: (dt: number, walking: boolean, reaching?: boolean) => void;
 }
 
 let sharedOfficerCapTpl: THREE.Group | null = null;
@@ -628,6 +630,11 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
   let officerRoot: THREE.Group | null = null;
   let cuffsAttachedToHand = false;
   let cuffAnimElapsed = 0;
+  let baseRootY = 0;
+  let leftFoot: THREE.Object3D | null = null;
+  let rightFoot: THREE.Object3D | null = null;
+  const leftAnkle = new THREE.Vector3();
+  const rightAnkle = new THREE.Vector3();
 
   const accessoryTpls = getOfficerAccessoryTemplates();
   const fallbackCap = accessoryTpls.cap.clone(true);
@@ -669,6 +676,9 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
     }
     mixer = new THREE.AnimationMixer(cloned);
     officerRoot = cloned;
+    baseRootY = bundle.offsetY;
+    leftFoot = mixamoBone(cloned, "LeftFoot") ?? null;
+    rightFoot = mixamoBone(cloned, "RightFoot") ?? null;
     // Mount cached batched 3D silver handcuffs directly onto the officer's RightHand bone
     const rHand = mixamoBone(cloned, "RightHand");
     if (rHand) {
@@ -704,7 +714,7 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
     group: g,
     arms,
     cuffs,
-    updateAnim(dt: number, walking: boolean) {
+    updateAnim(dt: number, walking: boolean, reaching = false) {
       if (!mixer) return;
       if (walking !== isWalkingNow) {
         isWalkingNow = walking;
@@ -717,28 +727,19 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
         }
       }
       mixer.update(dt);
-      // Dynamically ground officer's LeftFoot/RightFoot ankles to g.position.y + 0.09m
-      // so Mixamo Walk/Idle Hips tracks NEVER sink the officer's legs into the pavement!
-      if (officerRoot) {
-        officerRoot.updateMatrixWorld(true);
-        const lFoot = mixamoBone(officerRoot, "LeftFoot");
-        const rFoot = mixamoBone(officerRoot, "RightFoot");
-        if (lFoot && rFoot) {
-          const vL = new THREE.Vector3();
-          const vR = new THREE.Vector3();
-          lFoot.getWorldPosition(vL);
-          rFoot.getWorldPosition(vR);
-          const lowestAnkleY = Math.min(vL.y, vR.y);
-          const desiredAnkleY = g.position.y + 0.09;
-          const deltaY = desiredAnkleY - lowestAnkleY;
-          if (Math.abs(deltaY) > 0.005 && Math.abs(deltaY) < 1.5) {
-            officerRoot.position.y += deltaY;
-          }
+      if (officerRoot && leftFoot && rightFoot) {
+        leftFoot.getWorldPosition(leftAnkle);
+        rightFoot.getWorldPosition(rightAnkle);
+        const error = g.position.y + 0.09 - Math.min(leftAnkle.y, rightAnkle.y);
+        // Correct the idle stance without lifting the whole rig on each footfall.
+        if (Math.abs(error) < 0.65) {
+          const targetY = walking ? baseRootY : officerRoot.position.y + error;
+          officerRoot.position.y = THREE.MathUtils.damp(officerRoot.position.y, targetY, 8, dt);
         }
       }
       // Real 2-bone analytical IK: smoothly reach BOTH of the officer's hands directly forward
       // at chest/waist height to lock the 3D silver handcuffs onto the player's wrists!
-      if (officerRoot && !walking) {
+      if (officerRoot && reaching) {
         officerRoot.updateMatrixWorld(true);
         const reach = THREE.MathUtils.clamp((cuffAnimElapsed += dt) / 0.55, 0, 1);
         const ease = reach * reach * (3 - 2 * reach);
@@ -772,75 +773,63 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
   };
 }
 
-function buildMilitaryApc(): PoliceUnit {
-  const g = new THREE.Group();
-  g.name = "city-law-military-apc";
-  const oliveMat = new THREE.MeshStandardMaterial({ color: 0x3b4733, roughness: 0.62, metalness: 0.25 });
-  const darkArmorMat = new THREE.MeshStandardMaterial({ color: 0x242c20, roughness: 0.55, metalness: 0.45 });
-  const visorMat = new THREE.MeshStandardMaterial({ color: 0x162228, roughness: 0.15, metalness: 0.75 });
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x14171a, roughness: 0.9 });
+const APC_LENGTH = 7.4;
+let armoredCarrierTemplate: THREE.Group | null = null;
+let armoredCarrierLoading: Promise<void> | null = null;
 
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(2.48, 1.18, 5.65), oliveMat);
-  hull.position.set(0, 1.06, 0);
-  const upperHull = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.56, 4.15), oliveMat);
-  upperHull.position.set(0, 1.82, -0.2);
-  const ramBumper = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.42, 0.44), darkArmorMat);
-  ramBumper.position.set(0, 0.68, 2.94);
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.26, 0.12), visorMat);
-  visor.position.set(0, 1.84, 1.88);
+function preloadArmoredCarrier() {
+  armoredCarrierLoading ??= createGLTFLoader().loadAsync("./models/vehicles/armored-carrier-street.glb")
+    .then(({ scene }) => {
+      const hull = scene.getObjectByName("Hull");
+      if (!hull) throw new Error("Missing armored carrier hull");
+      // The turret is wider when it rotates. Fit the chassis by itself.
+      const turret = scene.getObjectByName("Turret");
+      const turretParent = turret?.parent;
+      turret?.removeFromParent();
+      const bounds = new THREE.Box3().setFromObject(hull, true);
+      const floorY = new THREE.Box3().setFromObject(scene, true).min.y;
+      if (turret) turretParent?.add(turret);
+      const center = bounds.getCenter(new THREE.Vector3());
+      const scale = APC_LENGTH / (bounds.max.z - bounds.min.z);
+      scene.scale.setScalar(scale);
+      scene.position.set(-center.x * scale, -floorY * scale, -center.z * scale);
+      armoredCarrierTemplate = scene;
+    })
+    .catch((error: unknown) => { console.warn("[world2] Armored carrier unavailable", error); });
+  return armoredCarrierLoading;
+}
 
-  const turret = new THREE.Group();
-  turret.position.set(0, 2.24, -0.15);
-  const turretBody = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.82, 0.46, 8), darkArmorMat);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 2.55, 10), darkArmorMat);
-  barrel.rotation.x = Math.PI / 2;
-  barrel.position.set(0, 0.04, 1.48);
+function buildMilitaryApc(template: THREE.Group): PoliceUnit {
+  const group = new THREE.Group();
+  group.name = "city-law-military-apc";
+  const model = template.clone(true);
+  group.add(model);
+  const turret = model.getObjectByName("Turret");
   const redLight = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.14, 0.22),
+    new THREE.BoxGeometry(0.12, 0.045, 0.07),
     new THREE.MeshBasicMaterial({ color: 0xff3b2f, toneMapped: false }),
   );
-  redLight.position.set(-0.28, 0.3, -0.15);
+  redLight.name = "armored-siren-left";
+  redLight.position.set(-0.78, 1.77, 2.62);
   const blueLight = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.14, 0.22),
+    new THREE.BoxGeometry(0.12, 0.045, 0.07),
     new THREE.MeshBasicMaterial({ color: 0xffb822, toneMapped: false }),
   );
-  blueLight.position.set(0.28, 0.3, -0.15);
-  turret.add(turretBody, barrel, redLight, blueLight);
-
-  const staticHull = new THREE.Group();
-  const wheelGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.38, 12);
-  wheelGeo.rotateZ(Math.PI / 2);
-  for (const [wx, wz] of [
-    [-1.22, 1.9], [1.22, 1.9],
-    [-1.22, 0.0], [1.22, 0.0],
-    [-1.22, -1.9], [1.22, -1.9],
-  ] as const) {
-    const w = new THREE.Mesh(wheelGeo, wheelMat);
-    w.position.set(wx, 0.52, wz);
-    staticHull.add(w);
-  }
-  staticHull.add(hull, upperHull, ramBumper, visor);
-  g.add(batchStaticVehicleGroup(staticHull, false), turret);
-  return { group: g, redLight, blueLight, turret, kind: "military", x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0 };
+  blueLight.name = "armored-siren-right";
+  blueLight.position.set(0.78, 1.77, 2.62);
+  group.add(redLight, blueLight);
+  const wheels = createVehicleWheelRig(group, model);
+  return { group, redLight, blueLight, turret, kind: "military", x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0, modelReady: true, wheels };
 }
 
 function buildAmbulance(): { group: THREE.Group; redLight: THREE.Mesh; blueLight: THREE.Mesh; healRing: THREE.Mesh } {
   const g = new THREE.Group();
   g.name = "city-law-ambulance-120";
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xe02424, roughness: 0.35, metalness: 0.2 });
-
-  // Load HD street-optimized van-street.glb with pearl-white emergency ambulance livery
   const hullHolder = new THREE.Group();
   g.add(hullHolder);
-  void loadEmergencyVehicleTemplate(AMBULANCE_GLB_URL, 5.05, 0xf7f9fc).then((tpl) => {
+  void loadEmergencyVehicleTemplate(AMBULANCE_GLB_URL, 5.8).then((tpl) => {
     if (tpl) hullHolder.add(tpl.clone(true));
   });
-
-  // Roof red cross emblem + flashing red/blue emergency lightbar
-  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.9), redMat);
-  crossV.position.set(0, 2.08, -0.35);
-  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.05, 0.24), redMat);
-  crossH.position.set(0, 2.08, -0.35);
 
   const redLight = new THREE.Mesh(
     new THREE.BoxGeometry(0.46, 0.14, 0.24),
@@ -861,24 +850,19 @@ function buildAmbulance(): { group: THREE.Group; redLight: THREE.Mesh; blueLight
   healRing.position.y = 0.08;
   healRing.visible = false;
 
-  g.add(crossV, crossH, redLight, blueLight, healRing);
+  g.add(redLight, blueLight, healRing);
   return { group: g, redLight, blueLight, healRing };
 }
 
 function buildFiretruck(): { group: THREE.Group; waterJet: THREE.Mesh; beacon: THREE.Mesh } {
   const g = new THREE.Group();
   g.name = "city-law-firetruck-119";
-  const silverMat = new THREE.MeshStandardMaterial({ color: 0xd9e2ec, roughness: 0.28, metalness: 0.8 });
-
-  // Load HD street-optimized truck-street.glb with fire-engine red livery
   const hullHolder = new THREE.Group();
   g.add(hullHolder);
-  void loadEmergencyVehicleTemplate(FIRETRUCK_GLB_URL, 6.4, 0xc81d25).then((tpl) => {
+  void loadEmergencyVehicleTemplate(FIRETRUCK_GLB_URL, 7.6).then((tpl) => {
     if (tpl) hullHolder.add(tpl.clone(true));
   });
 
-  const ladder = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.22, 4.4), silverMat);
-  ladder.position.set(0, 2.68, -0.5);
   const beacon = new THREE.Mesh(
     new THREE.BoxGeometry(1.1, 0.16, 0.26),
     new THREE.MeshBasicMaterial({ color: 0xff2b2b, toneMapped: false }),
@@ -893,7 +877,7 @@ function buildFiretruck(): { group: THREE.Group; waterJet: THREE.Mesh; beacon: T
   waterJet.position.set(0, 1.85, 7.6);
   waterJet.visible = false;
 
-  g.add(ladder, beacon, waterJet);
+  g.add(beacon, waterJet);
   return { group: g, waterJet, beacon };
 }
 
@@ -902,8 +886,11 @@ export function createCityLawSystem(
   groundAt: (x: number, z: number) => number,
   callbacks: CityLawCallbacks,
 ): CityLawSystem {
-  void loadPoliceCarTemplate();
-  void loadPoliceOfficerTemplate();
+  const rightHandDrive = callbacks.rightHandDrive ?? false;
+  void loadPoliceCarTemplate(rightHandDrive);
+  void loadPoliceOfficerTemplate().then((bundle) => {
+    if (bundle) callbacks.warmOfficerTextures?.(bundle.rawScene);
+  });
   getPoliceCruiserStaticTrim();
   getOfficerAccessoryTemplates();
   const root = new THREE.Group();
@@ -930,6 +917,8 @@ export function createCityLawSystem(
     officerHp: number;
     cuffsSnapped: boolean;
     cuffTouchTimer: number;
+    doorWaitSec: number;
+    detourSide: -1 | 1 | null;
     remainingSec: number;
     fine: number;
     stars: number;
@@ -943,6 +932,7 @@ export function createCityLawSystem(
     remainingSec: number;
     fine: number;
     stars: number;
+    station?: PoliceStationTarget;
   } | null = null;
 
   const policeUnits: PoliceUnit[] = [];
@@ -1015,18 +1005,19 @@ export function createCityLawSystem(
 
   const attachPoliceCollider = (u: PoliceUnit) => {
     const phys = callbacks.physics;
-    if (!phys || u.collisionBody) return;
+    if (!phys || u.collisionBody || !u.modelReady || !u.group.visible || u.group.parent !== root) return;
     const isMil = u.kind === "military";
-    const hx = isMil ? 1.25 : 0.98;
-    const hy = isMil ? 1.15 : 0.78;
-    const hz = isMil ? 2.85 : 2.32;
+    const hx = isMil ? 1.36 : 0.98;
+    const hy = isMil ? 1.36 : 0.78;
+    const hz = isMil ? APC_LENGTH / 2 : 2.32;
     const gy = groundAt(u.x, u.z);
     const rb = phys.world.createRigidBody(
       phys.rapier.RigidBodyDesc.kinematicPositionBased()
         .setTranslation(u.x, gy + hy, u.z)
         .setRotation({ x: 0, y: Math.sin(u.yaw / 2), z: 0, w: Math.cos(u.yaw / 2) }),
     );
-    phys.world.createCollider(phys.rapier.ColliderDesc.cuboid(hx, hy, hz), rb);
+    const col = phys.world.createCollider(phys.rapier.ColliderDesc.cuboid(hx, hy, hz), rb);
+    phys.markVehicleCollider(col);
     u.collisionBody = rb;
     u.colliderHalfY = hy;
   };
@@ -1037,6 +1028,11 @@ export function createCityLawSystem(
     }
   };
   const syncPoliceCollider = (u: PoliceUnit, y: number) => {
+    if (!u.group.visible || u.group.parent !== root) {
+      detachPoliceCollider(u);
+      return;
+    }
+    if (!u.collisionBody) attachPoliceCollider(u);
     if (!u.collisionBody) return;
     const hy = u.colliderHalfY ?? 0.78;
     u.collisionBody.setNextKinematicTranslation({ x: u.x, y: y + hy, z: u.z });
@@ -1052,8 +1048,16 @@ export function createCityLawSystem(
     policeUnits.length = 0;
   };
 
-  /** 5-point oriented bounding-box clearance check (front-L/R/C, center, rear-C) so a 4.8m police cruiser NEVER clips its bumper into buildings or fences. */
-  const isCruiserHullClear = (x: number, z: number, yaw: number): boolean => {
+  const cruiserProbeShape = callbacks.physics ? new callbacks.physics.rapier.Cuboid(1.12, 0.85, 2.48) : null;
+  const officerProbeShape = callbacks.physics ? new callbacks.physics.rapier.Capsule(0.45, 0.42) : null;
+
+  /** 5-point oriented bounding-box clearance check + Rapier vehicle-collider overlap check so police cruisers NEVER clip through buildings, fences, city buses, or street cars. */
+  const isCruiserHullClear = (
+    x: number,
+    z: number,
+    yaw: number,
+    ignoreBody?: ReturnType<WorldPhysics["world"]["createRigidBody"]>,
+  ): boolean => {
     const inWater = callbacks.isWater;
     const blocked = callbacks.isBlocked;
     const sinY = Math.sin(yaw);
@@ -1073,7 +1077,41 @@ export function createCityLawSystem(
       if (inWater && inWater(px, pz)) return false;
       if (blocked && blocked(px, pz, 0.58)) return false;
     }
+    const phys = callbacks.physics;
+    if (phys && cruiserProbeShape) {
+      const gy = groundAt(x, z);
+      const hit = phys.world.intersectionWithShape(
+        { x, y: gy + 0.95, z },
+        { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) },
+        cruiserProbeShape,
+        undefined,
+        undefined,
+        undefined,
+        ignoreBody,
+        (col) => phys.isVehicleCollider(col),
+      );
+      if (hit) return false;
+    }
     return true;
+  };
+
+  /** Check if an on-foot officer position overlaps a solid city bus / traffic vehicle collider. */
+  const isOfficerVehicleBlocked = (x: number, z: number): boolean => {
+    const phys = callbacks.physics;
+    if (!phys || !officerProbeShape) return false;
+    const gy = groundAt(x, z);
+    return Boolean(
+      phys.world.intersectionWithShape(
+        { x, y: gy + 0.9, z },
+        { x: 0, y: 0, z: 0, w: 1 },
+        officerProbeShape,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (col) => phys.isVehicleCollider(col),
+      ),
+    );
   };
 
   const findDrySpawn = (origin: { x: number; z: number }, dist: number, baseAngle: number): { x: number; z: number } => {
@@ -1109,15 +1147,17 @@ export function createCityLawSystem(
     return { x: origin.x + Math.cos(baseAngle) * 22, z: origin.z + Math.sin(baseAngle) * 22 };
   };
 
+  let deferredApcSpawn: { x: number; z: number } | null = null;
   const syncPoliceCount = (origin: { x: number; z: number }) => {
     // 1 clean pursuit cruiser at 1-3★ (never double-stacks!), 2 separated cruisers at 4-5★, plus APC at 5★
     const desiredPolice = wantedStars <= 0 ? 0 : wantedStars <= 3 ? 1 : 2;
     const desiredMilitary = wantedStars >= 5 ? 1 : 0;
+    deferredApcSpawn = desiredMilitary && !armoredCarrierTemplate ? { ...origin } : null;
 
     const countOf = (kind: "police" | "military") => policeUnits.filter((u) => u.kind === kind).length;
 
     while (countOf("police") < desiredPolice) {
-      const unit = buildPoliceCruiser();
+      const unit = buildPoliceCruiser(rightHandDrive);
       const idx = policeUnits.length;
       const angle = (idx / Math.max(1, desiredPolice + desiredMilitary)) * Math.PI * 2 + Math.random() * 0.6;
       const dist = 28 + idx * 14;
@@ -1131,8 +1171,8 @@ export function createCityLawSystem(
       attachPoliceCollider(unit);
       policeUnits.push(unit);
     }
-    while (countOf("military") < desiredMilitary) {
-      const unit = buildMilitaryApc();
+    while (armoredCarrierTemplate && countOf("military") < desiredMilitary) {
+      const unit = buildMilitaryApc(armoredCarrierTemplate);
       const idx = policeUnits.length;
       const angle = (idx / Math.max(1, desiredPolice + desiredMilitary)) * Math.PI * 2 + 0.55;
       const dist = 58 + idx * 12;
@@ -1183,68 +1223,62 @@ export function createCityLawSystem(
     }
   };
 
+  void preloadArmoredCarrier().then(() => {
+    if (armoredCarrierTemplate && deferredApcSpawn) syncPoliceCount(deferredApcSpawn);
+  });
+
+  const availablePolice = (pos: { x: number; z: number }, maxDist: number) => {
+    const candidates = new Set(policeUnits);
+    if (patrol110) candidates.add(patrol110.unit);
+    if (cuffing && !cuffing.cuffsSnapped) candidates.add(cuffing.unit);
+    return [...candidates].flatMap((unit) => {
+      if (!unit.modelReady || !unit.group.visible || !unit.group.parent) return [];
+      const { x, z } = unit.group.position;
+      const dist = Math.hypot(x - pos.x, z - pos.z);
+      if (dist >= maxDist) return [];
+      const label = unit.kind === "military" ? "装甲巡逻车" : "治安铁骑警车";
+      return [{ unit, id: unit.group.uuid, label, x, z, dist }];
+    }).sort((a, b) => a.dist - b.dist);
+  };
+
   return {
     nearestPoliceUnitDistance(pos) {
-      let best = Infinity;
-      for (const u of policeUnits) {
-        const d = Math.hypot(u.x - pos.x, u.z - pos.z);
-        if (d < best) best = d;
-      }
-      if (patrol110) {
-        const d = Math.hypot(patrol110.unit.x - pos.x, patrol110.unit.z - pos.z);
-        if (d < best) best = d;
-      }
-      return best;
+      return availablePolice(pos, Infinity)[0]?.dist ?? Infinity;
     },
-    hijackNearestPoliceUnit(pos, maxDist = 6.8) {
-      let bestIdx = -1;
-      let bestDist = maxDist;
-      for (let i = 0; i < policeUnits.length; i++) {
-        const u = policeUnits[i]!;
-        const d = Math.hypot(u.x - pos.x, u.z - pos.z);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
-        }
+    nearbyPoliceVehicles(pos, maxDist = 6.8) {
+      return availablePolice(pos, maxDist).map(({ id, label, x, z, dist }) => ({ id, label, x, z, dist }));
+    },
+    hijackNearestPoliceUnit(pos, maxDist = 6.8, targetId?: string) {
+      const unit = availablePolice(pos, maxDist).find(({ id }) => !targetId || id === targetId)?.unit;
+      if (!unit) return null;
+      const { x, y: floorY, z } = unit.group.position;
+      const yaw = unit.group.rotation.y;
+      const index = policeUnits.indexOf(unit);
+      if (index >= 0) policeUnits.splice(index, 1);
+      const stolenPatrol = patrol110?.unit === unit;
+      if (stolenPatrol) patrol110 = null;
+      if (cuffing?.unit === unit) {
+        root.remove(cuffing.officer.group);
+        cuffing = null;
       }
-      if (bestIdx >= 0) {
-        const u = policeUnits.splice(bestIdx, 1)[0]!;
-        if (u.yukaId) yukaWorld.unregisterAgent(u.yukaId);
-        detachPoliceCollider(u);
-        root.remove(u.group);
-        arrestHoldSec = 0;
-        arrestCooldownUntil = performance.now() + 8000;
-        const isMil = u.kind === "military";
-        wantedStars = Math.max(2, Math.min(5, wantedStars + 1));
-        wantedReason = isMil ? "强行夺取特警装甲巡逻车" : "强行抢夺警用巡逻车";
-        evadeRemainingSec = 32 + wantedStars * 4;
-        return {
-          x: u.x,
-          z: u.z,
-          heading: u.yaw,
-          label: isMil ? "湾警特勤冲锋车" : "治安铁骑警车",
-          rideTypeName: isMil ? "湾警特勤冲锋车" : "治安铁骑警车",
-        };
-      }
-      if (patrol110) {
-        const u = patrol110.unit;
-        if (Math.hypot(u.x - pos.x, u.z - pos.z) < maxDist) {
-          detachPoliceCollider(u);
-          root.remove(u.group);
-          patrol110 = null;
-          wantedStars = Math.max(2, wantedStars);
-          wantedReason = "强行抢夺110巡逻警车";
-          evadeRemainingSec = 36;
-          return {
-            x: u.x,
-            z: u.z,
-            heading: u.yaw,
-            label: "治安铁骑警车",
-            rideTypeName: "治安铁骑警车",
-          };
-        }
-      }
-      return null;
+      if (unit.yukaId) yukaWorld.unregisterAgent(unit.yukaId);
+      detachPoliceCollider(unit);
+      root.remove(unit.group);
+      arrestHoldSec = 0;
+      arrestCooldownUntil = performance.now() + 8000;
+      const military = unit.kind === "military";
+      wantedStars = Math.max(2, Math.min(5, wantedStars + (stolenPatrol ? 0 : 1)));
+      wantedReason = military ? "强行夺取特警装甲巡逻车" : stolenPatrol ? "强行抢夺110巡逻警车" : "强行抢夺警用巡逻车";
+      evadeRemainingSec = 32 + wantedStars * 4;
+      const name = military ? "装甲巡逻车" : "治安铁骑警车";
+      return {
+        x, z, floorY,
+        heading: Math.atan2(Math.cos(yaw), Math.sin(yaw)),
+        length: military ? APC_LENGTH : 4.65,
+        armored: military,
+        label: name, rideTypeName: name,
+        visual: unit.group,
+      };
     },
     reportOffense(starsToAdd, reason, origin) {
       const prevStars = wantedStars;
@@ -1329,7 +1363,7 @@ export function createCityLawSystem(
         patrol110.staySec = 18;
         return;
       }
-      const unit = buildPoliceCruiser();
+      const unit = buildPoliceCruiser(rightHandDrive);
       const angle = Math.random() * Math.PI * 2;
       const pt = findDrySpawn(pos, 38, angle);
       unit.x = pt.x;
@@ -1389,7 +1423,7 @@ export function createCityLawSystem(
             const fallenGroup = cuffing.officer.group;
             fallenGroup.rotation.z = Math.PI / 2;
             fallenGroup.position.y = groundAt(cuffing.ox, cuffing.oz) + 0.16;
-            downedOfficers.push({ group: fallenGroup, despawnAt: performance.now() + 20_000 });
+            downedOfficers.push({ group: fallenGroup, despawnAt: performance.now() + 45_000 });
             const parkedCruiser = cuffing.unit;
             const downX = cuffing.ox;
             const downZ = cuffing.oz;
@@ -1445,8 +1479,27 @@ export function createCityLawSystem(
             const bz = u.z;
             if (u.yukaId) yukaWorld.unregisterAgent(u.yukaId);
             detachPoliceCollider(u);
-            root.remove(u.group);
             policeUnits.splice(i, 1);
+            // Keep the destroyed police cruiser physically on the street as a charred burning wreck
+            // instead of popping out of existence!
+            u.group.traverse((obj) => {
+              if (obj instanceof THREE.Mesh) {
+                const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                const charred = mats.map((m) => {
+                  const c = m.clone();
+                  if ("color" in c && c.color instanceof THREE.Color) {
+                    c.color.multiplyScalar(0.18);
+                  }
+                  if ("emissive" in c && c.emissive instanceof THREE.Color) {
+                    c.emissive.setHex(0x000000);
+                  }
+                  return c;
+                });
+                obj.material = Array.isArray(obj.material) ? charred : charred[0]!;
+              }
+            });
+            u.group.rotation.z += 0.08;
+            downedOfficers.push({ group: u.group, despawnAt: performance.now() + 45_000 });
             this.igniteFire({ x: bx, z: bz });
             this.dispatchFiretruck({ x: bx, z: bz });
             arrestCooldownUntil = performance.now() + 10_000;
@@ -1526,18 +1579,47 @@ export function createCityLawSystem(
         }
       }
 
+      // If player is dead/wasted, immediately stand down active police chases, cuffing & sirens
+      // so officers never freeze-stare at the body without logic!
+      if (wasted) {
+        if (cuffing) {
+          root.remove(cuffing.officer.group);
+          detachPoliceCollider(cuffing.unit);
+          root.remove(cuffing.unit.group);
+          cuffing = null;
+        }
+        if (wantedStars > 0 || policeUnits.length > 0) {
+          pendingDispatch = null;
+          wantedStars = 0;
+          wantedReason = "";
+          evadeRemainingSec = 0;
+          clearPolice();
+        }
+        return;
+      }
+
       // 0a. Active officer handcuffing stage (HD animated officer steps out of cruiser & snaps 3D handcuffs onto player)
       if (cuffing) {
         const stepDt = Math.min(0.05, dt);
         const flashRed = Math.sin(sirenPhase * 1.4) >= 0;
         cuffing.unit.redLight.scale.setScalar(flashRed ? 1.25 : 0.65);
         cuffing.unit.blueLight.scale.setScalar(flashRed ? 0.65 : 1.25);
-        const dx = playerPos.x - cuffing.ox;
-        const dz = playerPos.z - cuffing.oz;
-        const dist = Math.hypot(dx, dz);
-        // Real active foot chase: if the suspect sprints away (> 16m) or drives off BEFORE cuffs snap shut,
-        // the officer CANNOT magically arrest them from afar — chase cancels and cruiser resumes pursuit!
-        if (!cuffing.cuffsSnapped && (dist > 16 || (driving && playerSpeedKmh > 14))) {
+        const playerDistance = Math.hypot(playerPos.x - cuffing.ox, playerPos.z - cuffing.oz);
+        // Real active foot chase: if suspect runs far away (>18m) or drives off BEFORE cuffs snap shut,
+        // the officer visibly sprints BACK to their cruiser door before re-entering and resuming pursuit!
+        if (!cuffing.cuffsSnapped && (playerDistance > 18 || (driving && Math.abs(playerSpeedKmh) > 14))) {
+          const backX = cuffing.unit.x - cuffing.ox;
+          const backZ = cuffing.unit.z - cuffing.oz;
+          const backDist = Math.hypot(backX, backZ);
+          if (backDist > 2.2) {
+            const retStep = Math.min(backDist - 1.8, 5.4 * stepDt);
+            cuffing.ox += (backX / backDist) * retStep;
+            cuffing.oz += (backZ / backDist) * retStep;
+            cuffing.officer.group.position.set(cuffing.ox, groundAt(cuffing.ox, cuffing.oz), cuffing.oz);
+            cuffing.officer.group.rotation.y = Math.atan2(backX, backZ);
+            cuffing.officer.updateAnim(stepDt, true);
+            return;
+          }
           const { unit, officer, stars } = cuffing;
           root.remove(officer.group);
           cuffing = null;
@@ -1548,35 +1630,101 @@ export function createCityLawSystem(
           callbacks.onChaseEscaped?.();
           return;
         }
-        const walkingToPlayer = !cuffing.cuffsSnapped && dist > 1.15;
-        if (walkingToPlayer) {
-          // Officer sprints energetically at 5.2 m/s (catches walking/standing suspects; sprinting player can still evade!)
-          const chaseSpeed = dist > 3.2 ? 5.2 : 3.6;
-          const step = Math.min(dist - 0.85, chaseSpeed * stepDt);
-          const nextOx = cuffing.ox + (dx / dist) * step;
-          const nextOz = cuffing.oz + (dz / dist) * step;
-          if (!callbacks.isBlocked?.(nextOx, nextOz, 0.45)) {
-            cuffing.ox = nextOx;
-            cuffing.oz = nextOz;
-          }
-          cuffing.cuffTouchTimer = Math.max(0, cuffing.cuffTouchTimer - stepDt * 2);
-        } else if (!cuffing.cuffsSnapped) {
-          cuffing.cuffTouchTimer += stepDt;
-          if (cuffing.cuffTouchTimer >= 0.85) {
-            cuffing.cuffsSnapped = true;
-            cuffing.remainingSec = 1.8;
-            // Handcuffs physically transfer from officer's hand onto player's locked wrists!
-            cuffing.officer.cuffs.visible = false;
-            callbacks.onCuffsLocked?.();
+        // A seated suspect is inside a solid collider. Reach the safe door
+        // landing first, then let the regular exit put their feet on the ground.
+        const exit = driving && Math.abs(playerSpeedKmh) < 2 ? callbacks.stoppedDriverExit?.() : null;
+        const target = exit ?? playerPos;
+        const dx = target.x - cuffing.ox;
+        const dz = target.z - cuffing.oz;
+        const dist = Math.hypot(dx, dz);
+        const withinReach = dist <= 1.15 && Math.abs(groundAt(cuffing.ox, cuffing.oz) - (target.y ?? groundAt(target.x, target.z))) < 1.6;
+        let moved = false;
+        let faceX = dx;
+        let faceZ = dz;
+        if (!cuffing.cuffsSnapped && dist > 1.15 && (!driving || exit)) {
+          const step = Math.min(dist - 0.85, (dist > 3.2 ? 5.2 : 3.6) * stepDt);
+          const tryStep = (mx: number, mz: number) => {
+            const x = cuffing!.ox + mx * step;
+            const z = cuffing!.oz + mz * step;
+            if (callbacks.isBlocked?.(x, z, 0.45) || isOfficerVehicleBlocked(x, z)) return false;
+            cuffing!.ox = x;
+            cuffing!.oz = z;
+            faceX = mx;
+            faceZ = mz;
+            return true;
+          };
+          const ux = dx / dist, uz = dz / dist;
+          moved = tryStep(ux, uz);
+          if (moved) cuffing.detourSide = null;
+          else {
+            const side = cuffing.detourSide ?? 1;
+            for (const direction of [side, -side] as const) {
+              if (!tryStep(-uz * direction, ux * direction) &&
+                  !tryStep((-uz * direction - ux) * Math.SQRT1_2, (ux * direction - uz) * Math.SQRT1_2)) continue;
+              cuffing.detourSide = direction === 1 ? 1 : -1;
+              moved = true;
+              break;
+            }
           }
         }
+        if (!cuffing.cuffsSnapped) {
+          if (driving) {
+            cuffing.cuffTouchTimer = 0;
+            cuffing.doorWaitSec = exit && withinReach ? cuffing.doorWaitSec + stepDt : 0;
+            if (cuffing.doorWaitSec >= 0.4) {
+              cuffing.doorWaitSec = 0;
+              callbacks.onDriverAskedToExit?.();
+            }
+          } else if (withinReach) {
+            cuffing.cuffTouchTimer += stepDt;
+            if (cuffing.cuffTouchTimer >= 0.85) {
+              cuffing.cuffsSnapped = true;
+              cuffing.remainingSec = 1.8;
+              cuffing.officer.cuffs.visible = false;
+              callbacks.onCuffsLocked?.();
+            }
+          } else {
+            cuffing.cuffTouchTimer = 0;
+          }
+        }
+        // Keep on-foot police officer cleanly outside ALL police cruisers' OBBs using `u.yaw` (NOT undefined `u.heading`!)
+        const pushOutOfCruiser = (u: { x: number; z: number; yaw: number }) => {
+          const rx = cuffing!.ox - u.x;
+          const rz = cuffing!.oz - u.z;
+          const sinH = Math.sin(u.yaw);
+          const cosH = Math.cos(u.yaw);
+          const localZ = rx * sinH + rz * cosH;
+          const localX = rx * cosH - rz * sinH;
+          const halfW = 1.55;
+          const halfL = 2.85;
+          if (Math.abs(localX) < halfW && Math.abs(localZ) < halfL) {
+            const penX = halfW - Math.abs(localX);
+            const penZ = halfL - Math.abs(localZ);
+            let nx = localX;
+            let nz = localZ;
+            if (penX < penZ) {
+              nx = (localX >= 0 ? 1 : -1) * halfW;
+            } else {
+              nz = (localZ >= 0 ? 1 : -1) * halfL;
+            }
+            cuffing!.ox = u.x + nz * sinH + nx * cosH;
+            cuffing!.oz = u.z + nz * cosH - nx * sinH;
+          }
+        };
+        pushOutOfCruiser(cuffing.unit);
+        for (const pu of policeUnits) pushOutOfCruiser(pu);
         const oy = groundAt(cuffing.ox, cuffing.oz);
         cuffing.officer.group.position.set(cuffing.ox, oy, cuffing.oz);
-        cuffing.officer.group.rotation.y = Math.atan2(dx, dz);
-        cuffing.officer.updateAnim(stepDt, walkingToPlayer);
-        // Raise gleaming 3D silver handcuffs cleanly toward player's wrists once beside them
-        cuffing.officer.arms.position.y = walkingToPlayer ? 1.08 : 1.22;
-        cuffing.officer.arms.rotation.x = walkingToPlayer ? 0.12 : -0.18 + Math.sin(sirenPhase * 0.8) * 0.08;
+        const officerGroup = cuffing.officer.group;
+        const faceLength = Math.hypot(faceX, faceZ);
+        if (faceLength > 0.24) {
+          const turn = Math.atan2(faceX, faceZ) - officerGroup.rotation.y;
+          officerGroup.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-10 * stepDt));
+        }
+        const reaching = !driving && withinReach;
+        cuffing.officer.updateAnim(stepDt, moved, reaching);
+        cuffing.officer.arms.position.y = reaching ? 1.22 : 1.08;
+        cuffing.officer.arms.rotation.x = reaching ? -0.18 : 0.12;
         // ONLY count down to police-car escort AFTER handcuffs physically snap shut!
         if (cuffing.cuffsSnapped) {
           cuffing.remainingSec -= stepDt;
@@ -1584,22 +1732,27 @@ export function createCityLawSystem(
             const { unit, officer, fine, stars } = cuffing;
             root.remove(officer.group);
             cuffing = null;
+            const station = callbacks.getPoliceStationPos?.({ x: unit.x, z: unit.z });
+            const toStationYaw = station
+              ? Math.atan2(station.x - unit.x, station.z - unit.z)
+              : unit.yaw;
             escort = {
               unit,
-              targetYaw: unit.yaw,
+              targetYaw: toStationYaw,
               probeCooldown: 0,
               speed: 0,
               remainingSec: 3.6,
               fine,
               stars,
+              station,
             };
-            callbacks.onEscortStart?.(fine, stars);
+            callbacks.onEscortStart?.(fine, stars, station, unit.group);
           }
         }
         return;
       }
 
-      // 0b. Active police cruiser escort transport to police station (player loaded in back seat)
+      // 0b. Active police cruiser escort transport toward the city's FIXED police station
       if (escort) {
         const stepDt = Math.min(0.05, dt);
         const flashRed = Math.sin(sirenPhase * 1.4) >= 0;
@@ -1609,14 +1762,19 @@ export function createCityLawSystem(
         const clearAt = (heading: number, distance: number) => {
           const x = unit.x + Math.sin(heading) * distance;
           const z = unit.z + Math.cos(heading) * distance;
-          return !callbacks.isWater?.(x, z) && !callbacks.isBlocked?.(x, z, 1.45);
+          return isCruiserHullClear(x, z, heading, unit.collisionBody);
         };
         escort.probeCooldown -= stepDt;
         if (escort.probeCooldown <= 0) {
           escort.probeCooldown = 0.35;
-          if (!clearAt(escort.targetYaw, 3.5)) {
+          const desiredYaw = escort.station
+            ? Math.atan2(escort.station.x - unit.x, escort.station.z - unit.z)
+            : escort.targetYaw;
+          if (clearAt(desiredYaw, 3.5)) {
+            escort.targetYaw = desiredYaw;
+          } else {
             for (const offset of [1, -1, 2, -2, 3, -3]) {
-              const heading = unit.yaw + offset * Math.PI / 6;
+              const heading = desiredYaw + offset * Math.PI / 6;
               if (clearAt(heading, 3.2)) {
                 escort.targetYaw = heading;
                 break;
@@ -1639,14 +1797,20 @@ export function createCityLawSystem(
         escort.unit.visualY = escort.unit.visualY === undefined ? gy : THREE.MathUtils.damp(escort.unit.visualY, gy, 12, stepDt);
         escort.unit.group.position.set(escort.unit.x, escort.unit.visualY, escort.unit.z);
         escort.unit.group.rotation.y = escort.unit.yaw;
+        syncPoliceCollider(unit, escort.unit.visualY);
         callbacks.onEscortTick?.(escort.unit.x, escort.unit.visualY, escort.unit.z, escort.unit.yaw);
         escort.remainingSec -= stepDt;
-        if (escort.remainingSec <= 0) {
-          const { fine, stars, unit } = escort;
+        const arrivedAtStation = escort.station
+          ? Math.hypot(escort.station.x - unit.x, escort.station.z - unit.z) < 18
+          : false;
+        if (escort.remainingSec <= 0 || arrivedAtStation) {
+          const { fine, stars, unit, station } = escort;
+          if (unit.yukaId) yukaWorld.unregisterAgent(unit.yukaId);
+          detachPoliceCollider(unit);
           root.remove(unit.group);
           escort = null;
           arrestCooldownUntil = now + 8000;
-          callbacks.onArrest(fine, stars);
+          callbacks.onArrest(fine, stars, station);
         }
         return;
       }
@@ -1671,6 +1835,7 @@ export function createCityLawSystem(
         const stepDtAll = Math.min(0.05, dt);
 
         for (const u of policeUnits) {
+          if (!u.modelReady) continue;
           u.redLight.scale.setScalar(flashRed ? 1.15 : 0.65);
           u.blueLight.scale.setScalar(flashRed ? 0.65 : 1.15);
           const dx = playerPos.x - u.x;
@@ -1714,7 +1879,7 @@ export function createCityLawSystem(
           const fwdX = Math.sin(u.yaw);
           const fwdZ = Math.cos(u.yaw);
           const lookStep = 2.6;
-          let aheadBlocked = !isCruiserHullClear(u.x + fwdX * lookStep, u.z + fwdZ * lookStep, u.yaw);
+          let aheadBlocked = !isCruiserHullClear(u.x + fwdX * lookStep, u.z + fwdZ * lookStep, u.yaw, u.collisionBody);
           // Also check hard personal-space buffer around the player so cruiser brakes cleanly instead of ramming/clipping through them
           const minPlayerGap = driving ? 5.2 : 3.6;
           if (!aheadBlocked && dist < minPlayerGap + 1.4) {
@@ -1725,7 +1890,7 @@ export function createCityLawSystem(
             // Try steering smoothly around a building corner or fence end (±35°, ±65°)
             for (const steerTry of [0.6, -0.6, 1.15, -1.15]) {
               const tryYaw = u.yaw + steerTry;
-              if (isCruiserHullClear(u.x + Math.sin(tryYaw) * lookStep, u.z + Math.cos(tryYaw) * lookStep, tryYaw)) {
+              if (isCruiserHullClear(u.x + Math.sin(tryYaw) * lookStep, u.z + Math.cos(tryYaw) * lookStep, tryYaw, u.collisionBody)) {
                 u.yaw += THREE.MathUtils.clamp(steerTry, -2.4 * stepDt, 2.4 * stepDt);
                 aheadBlocked = false;
                 break;
@@ -1748,7 +1913,7 @@ export function createCityLawSystem(
               (other) => other !== u && Math.hypot(other.x - nextX, other.z - nextZ) < 4.6,
             );
             const hitNow =
-              !isCruiserHullClear(nextX, nextZ, u.yaw) ||
+              !isCruiserHullClear(nextX, nextZ, u.yaw, u.collisionBody) ||
               hitsOtherCruiser ||
               (nextPlayerDist < minPlayerGap && nextPlayerDist < dist);
             if (!hitNow) {
@@ -1769,6 +1934,7 @@ export function createCityLawSystem(
           u.visualZ = u.z;
           u.group.position.set(u.visualX, u.visualY, u.visualZ);
           u.group.rotation.y = u.yaw;
+          u.wheels?.update(u.speed * stepDt, 0, stepDt);
           syncPoliceCollider(u, targetY);
           if (u.turret) {
             u.turret.rotation.y = Math.atan2(dx, dz) - u.yaw;
@@ -1796,7 +1962,7 @@ export function createCityLawSystem(
           // Officer exits patrol car for an active foot chase when cruiser pulls within 11m (or stopped at park fence)
           // and suspect is on foot or nearly stopped (< 9 km/h) — never yank a player out of a fast-moving car!
           const fenceExitReady = dist < 20 && (u.blockedSec ?? 0) >= 0.85;
-          if ((decision === "arrest" || (decision === "fire" && (dist < 10.5 || fenceExitReady))) && now > arrestCooldownUntil && (!driving || playerSpeedKmh < 9)) {
+          if ((decision === "arrest" || (decision === "fire" && (dist < 10.5 || fenceExitReady))) && now > arrestCooldownUntil && (!driving || Math.abs(playerSpeedKmh) < 9)) {
             arrestHoldSec += fenceExitReady ? 0.45 : stepDt;
             if (arrestHoldSec >= 0.55) {
               const fine = wantedStars * 150;
@@ -1825,6 +1991,8 @@ export function createCityLawSystem(
                 officerHp: 100,
                 cuffsSnapped: false,
                 cuffTouchTimer: 0,
+                doorWaitSec: 0,
+                detourSide: null,
                 remainingSec: 4.5,
                 fine,
                 stars,
@@ -1888,9 +2056,13 @@ export function createCityLawSystem(
           firetruck.group.rotation.y = firetruck.yaw;
           if (dist > 9.5) {
             const spd = 12.5;
-            firetruck.x += (dx / dist) * spd * dt;
-            firetruck.z += (dz / dist) * spd * dt;
-            firetruck.group.position.set(firetruck.x, groundAt(firetruck.x, firetruck.z), firetruck.z);
+            const nx = firetruck.x + (dx / dist) * spd * dt;
+            const nz = firetruck.z + (dz / dist) * spd * dt;
+            if (isCruiserHullClear(nx, nz, firetruck.yaw)) {
+              firetruck.x = nx;
+              firetruck.z = nz;
+              firetruck.group.position.set(firetruck.x, groundAt(firetruck.x, firetruck.z), firetruck.z);
+            }
             firetruck.waterJet.visible = false;
           } else {
             // Spraying water jet extinguishes fire fast!
@@ -1917,9 +2089,13 @@ export function createCityLawSystem(
         ambulance.group.rotation.y = ambulance.yaw;
         if (dist > 6.5) {
           const spd = 13.5;
-          ambulance.x += (dx / dist) * spd * dt;
-          ambulance.z += (dz / dist) * spd * dt;
-          ambulance.group.position.set(ambulance.x, groundAt(ambulance.x, ambulance.z), ambulance.z);
+          const nx = ambulance.x + (dx / dist) * spd * dt;
+          const nz = ambulance.z + (dz / dist) * spd * dt;
+          if (isCruiserHullClear(nx, nz, ambulance.yaw)) {
+            ambulance.x = nx;
+            ambulance.z = nz;
+            ambulance.group.position.set(ambulance.x, groundAt(ambulance.x, ambulance.z), ambulance.z);
+          }
           ambulance.healRing.visible = false;
         } else {
           ambulance.healRing.visible = true;
@@ -1945,7 +2121,8 @@ export function createCityLawSystem(
       }
 
       // 4. 110 Friendly patrol response (smooth velocity braking — zero stutter)
-      if (patrol110) {
+      if (patrol110?.unit.modelReady) {
+        if (!patrol110.unit.collisionBody) attachPoliceCollider(patrol110.unit);
         const stepDt = Math.min(0.05, dt);
         const flashRed = Math.sin(sirenPhase) >= 0;
         patrol110.unit.redLight.scale.setScalar(flashRed ? 1.15 : 0.65);
@@ -1961,8 +2138,15 @@ export function createCityLawSystem(
           const a = 1 - Math.exp(-5.5 * stepDt);
           patrol110.unit.vx += (dvx - patrol110.unit.vx) * a;
           patrol110.unit.vz += (dvz - patrol110.unit.vz) * a;
-          patrol110.unit.x += patrol110.unit.vx * stepDt;
-          patrol110.unit.z += patrol110.unit.vz * stepDt;
+          const nextPx = patrol110.unit.x + patrol110.unit.vx * stepDt;
+          const nextPz = patrol110.unit.z + patrol110.unit.vz * stepDt;
+          if (isCruiserHullClear(nextPx, nextPz, patrol110.unit.yaw, patrol110.unit.collisionBody)) {
+            patrol110.unit.x = nextPx;
+            patrol110.unit.z = nextPz;
+          } else {
+            patrol110.unit.vx *= 0.25;
+            patrol110.unit.vz *= 0.25;
+          }
           const moveYaw = Math.atan2(patrol110.unit.vx, patrol110.unit.vz);
           let yawDiff = moveYaw - patrol110.unit.yaw;
           while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
@@ -1972,6 +2156,7 @@ export function createCityLawSystem(
           patrol110.unit.visualY = patrol110.unit.visualY === undefined ? py : THREE.MathUtils.damp(patrol110.unit.visualY, py, 12, stepDt);
           patrol110.unit.group.position.set(patrol110.unit.x, patrol110.unit.visualY, patrol110.unit.z);
           patrol110.unit.group.rotation.y = patrol110.unit.yaw;
+          patrol110.unit.wheels?.update(Math.hypot(patrol110.unit.vx, patrol110.unit.vz) * stepDt, 0, stepDt);
           syncPoliceCollider(patrol110.unit, py);
         } else {
           patrol110.staySec -= stepDt;
@@ -1980,6 +2165,11 @@ export function createCityLawSystem(
       }
     },
     dispose() {
+      deferredApcSpawn = null;
+      if (cuffing) detachPoliceCollider(cuffing.unit);
+      if (escort) detachPoliceCollider(escort.unit);
+      cuffing = null;
+      escort = null;
       clearPolice();
       yukaWorld.dispose();
       clearFire();

@@ -72,7 +72,7 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
     ctx.fillText(sign.name, canvas.width / 2, canvas.height / 2, canvas.width - 64);
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 8;
+    texture.anisotropy = 16;
     const board = new THREE.Mesh(new THREE.PlaneGeometry(width, height),
       new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
     const group = new THREE.Group();

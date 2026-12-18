@@ -4,6 +4,8 @@
 import * as THREE from "three";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { createGLTFLoader } from "./modelLoader";
+import { simplifyVehicleGlass } from "./vehicleRig";
+import { DETAILED_SEDAN_URL } from "./sedanFinish";
 import type { PhysicsWorld } from "../physics";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
 import { alignRideSeat } from "./rideContacts";
@@ -11,7 +13,26 @@ import { buildAirportServices, nearestAirportService, type AirportBoardingStatus
 import { elementsCirculation, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
 import type { MetroGrade, RailService } from "../data/metroAccess";
 import { buildMetroStationInterior, type METRO_STAFF, type MetroLiftFloor, type MetroStationZone } from "./metroStationInterior";
-import { getEffectiveFloorData, HOME_FURNITURE_CATALOG, HOME_STYLE_PRESETS, type HomeBlueprint } from "../data/homeDesignerBlueprint";
+import {
+  computeHomeFurnitureScale,
+  getEffectiveFloorData,
+  getHomeArchitectureSpec,
+  HOME_FURNITURE_CATALOG,
+  HOME_STYLE_PRESETS,
+  loadHomeBlueprint,
+  type HomeBlueprint,
+  type HomeFloorLevel,
+} from "../data/homeDesignerBlueprint";
+import {
+  getShowcaseSpawnPoint,
+  getZhuyahomeShowcase,
+  ZHUYAHOME_FLOOR_H,
+} from "../data/zhuyahomeShowcases";
+import {
+  buildZhuyahomeShowcaseScene,
+  type ShowcaseAnimatedDoor,
+  type ShowcaseFixturePoint,
+} from "../render/zhuyahomeBuilder";
 import type { MetroBoardingStatus } from "./metroBoarding";
 
 const ROOM_MODELS = {
@@ -62,7 +83,15 @@ const MAX_ROOM_FURNITURE_TRIANGLES = 850_000;
 
 export type InteriorRole = "office" | "shop" | "lobby" | "home";
 
-export type HomeFixtureId = "kitchen" | "sofa" | "bed" | "window";
+export type HomeFixtureId = "kitchen" | "sofa" | "bed" | "window" | "chair" | "desk" | "bath" | "tv";
+
+export interface HomeFixtureMatch {
+  id: HomeFixtureId;
+  label: string;
+  emoji: string;
+  actionLabel: string;
+  seat?: { x: number; z: number; floorY: number; seatY: number; yaw: number; exitX: number; exitZ: number };
+}
 
 export interface EnterableDef {
   id: string;
@@ -123,6 +152,8 @@ export interface Interiors {
   nearDoor(playerPos: Vec3Like): EnterableDef | null;
   /** True when the player is near the interior exit door. */
   nearExit(playerPos: Vec3Like): boolean;
+  /** True when the player walked out past the exterior doorway threshold of a pocket showcase and should seamlessly return to the street. */
+  shouldAutoExit(playerPos: Vec3Like): boolean;
   /** Enter a building: returns the interior spawn for the player body. */
   enter(buildingId: string): Vec3Like | null;
   /** Street return point that can be stored while the player is inside. */
@@ -130,7 +161,9 @@ export interface Interiors {
   /** Exit: returns the street door position for the player body. */
   exit(): { x: number; z: number } | null;
   /** Home fixture the player is standing at, while inside that flat. */
-  nearFixture(playerPos: Vec3Like): { id: HomeFixtureId } | null;
+  nearFixture(playerPos: Vec3Like): HomeFixtureMatch | null;
+  /** Villa staircase floor transition when standing on/near the NE stairwell. */
+  nearStairs(playerPos: Vec3Like): { targetFloor: HomeFloorLevel; label: string; autoTrigger: boolean } | null;
   /** Toggle the interactive push-open casement window in a custom home (returns new open state). */
   toggleWindow(): boolean | null;
   readonly windowOpen: boolean;
@@ -490,6 +523,13 @@ interface ActiveRoom {
     restYaw: number;
     openYaw: number;
   }>;
+  zhuyahomeFixtures?: ShowcaseFixturePoint[];
+  zhuyahomeDoors?: ShowcaseAnimatedDoor[];
+  zhuyahomeFloorFurniture?: THREE.Group[];
+  zhuyahomeSpawn?: { x: number; y: number; z: number };
+  zhuyahomeExit?: { x: number; z: number };
+  zhuyahomeAutoExitBox?: { minX: number; maxX: number; minZ: number; maxZ: number };
+  zhuyahomeDispose?: () => void;
 }
 
 function modelCost(model: THREE.Object3D) {
@@ -581,9 +621,149 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro");
       opts.scene.add(group);
       return { def, group, colliders, metro, furnitureColliders: [], scheduled: new Set(), models: new Map(),
-        estimatedBytes: 0, triangles: 0, airport: null, people: [], roleActors: [] };
+        estimatedBytes: 0, triangles: 0, airport: null, people: [], roleActors: [], swingDoors: [] };
     }
-    const wallColor = def.transit ? 0xdae4e9 : def.role === "shop" ? 0xf3e2c8 : def.role === "office" ? 0xdfe6ee : 0xe8e0d0;
+
+    // ── 1:1 Zhuyahome Showcase walkable 3D interior (wired to ALL 18 high-res 1:1 PBR interiors!) ──
+    const LAYOUT_TO_ZHUYAHOME: Record<string, string> = {
+      cafe: "set_cafe",
+      techOffice: "set_office",
+      restaurant: "set_restaurant",
+      villaResort: "villa_pbr",
+      villaGlass: "villa_glass",
+      apartment: "set_apartment",
+      hotel: "set_hotel",
+      policeStation: "set_police",
+      courthouse: "set_courtroom",
+      barLounge: "set_bar",
+      gym: "set_gym",
+      market: "set_market",
+      convenienceStore: "set_market",
+      ktv: "set_ktv",
+      clinic: "set_clinic",
+      classroom: "set_classroom",
+      library: "set_library",
+      officeLobby: "set_office_lobby",
+      undergroundParking: "set_parking",
+    };
+    const resolvedShowcaseId =
+      def.customHomeBlueprint?.floorplanId
+      ?? (def.layout ? LAYOUT_TO_ZHUYAHOME[def.layout] : undefined)
+      ?? (def.role === "home" ? loadHomeBlueprint().floorplanId : undefined);
+    const zhShowcaseRaw = getZhuyahomeShowcase(resolvedShowcaseId);
+    if (zhShowcaseRaw) {
+      const bp = def.customHomeBlueprint ?? (def.role === "home" ? loadHomeBlueprint() : undefined);
+      const zhShowcase =
+        bp && (bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && bp.facadeStyle
+          ? {
+              ...zhShowcaseRaw,
+              exterior: {
+                ...zhShowcaseRaw.exterior,
+                facadeSystem: bp.facadeStyle === "glass" ? ("curtain-wall" as const) : ("punched-window" as const),
+              },
+            }
+          : zhShowcaseRaw;
+      const built = buildZhuyahomeShowcaseScene({
+        showcase: zhShowcase,
+        includeRoof: true,
+        includeGround: true,
+        collectPhysics: true,
+      });
+      group.add(built.group);
+
+      // Lightweight indoor fill light (main scene.ts already runs sun + hemi; keeping 1 light prevents fragment shader FPS drop!)
+      const fillHemi = new THREE.HemisphereLight(0xf8fafc, 0xcbd5e1, 0.72);
+      group.add(fillHemi);
+
+      const colliders: ActiveRoom["colliders"] = [];
+      // Solid 1F + exterior courtyard ground slab
+      colliders.push(
+        opts.physics.world.createCollider(
+          opts.physics.rapier.ColliderDesc.cuboid(34, 0.25, 34).setTranslation(origin.x, origin.y - 0.25, origin.z),
+        ),
+      );
+      // Wall, upper-floor slab, stair landing, and furniture colliders
+      for (const c of built.colliders) {
+        const col = opts.physics.world.createCollider(
+          opts.physics.rapier.ColliderDesc.cuboid(Math.max(0.03, c.hx), Math.max(0.03, c.hy), Math.max(0.03, c.hz))
+            .setTranslation(origin.x + c.cx, origin.y + c.cy, origin.z + c.cz),
+        );
+        if (c.label === "stair_landing") {
+          opts.physics.markWalkableSlope(col);
+        } else if (
+          c.label?.startsWith("wall_") ||
+          c.label?.startsWith("floor_") ||
+          c.label === "rooftop_slab" ||
+          c.label === "rooftop_rail"
+        ) {
+          // Register walls & floor slabs with camera spring-arm raycast so camera NEVER clips through walls!
+          opts.physics.markBuildingCollider(col);
+        }
+        colliders.push(col);
+      }
+      // Walkable U-shaped staircase ramps (1F -> 2F -> 3F rooftop)
+      for (const r of built.ramps) {
+        const rampCol = opts.physics.world.createCollider(
+          opts.physics.rapier.ColliderDesc.trimesh(
+            r.vertices,
+            r.indices,
+            opts.physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED,
+          )
+            .setTranslation(origin.x, origin.y, origin.z)
+            .setFriction(0.85),
+        );
+        opts.physics.markWalkableSlope(rampCol);
+        colliders.push(rampCol);
+      }
+
+      const sp = getShowcaseSpawnPoint(zhShowcase);
+      const spawnFloorY =
+        bp && (bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && bp.floor === "2F"
+          ? ZHUYAHOME_FLOOR_H
+          : bp && (bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && bp.floor === "rooftop"
+            ? ZHUYAHOME_FLOOR_H * 2
+            : 0;
+      const zhuyahomeSpawn =
+        spawnFloorY > 0
+          ? { x: origin.x + 0.0, y: origin.y + spawnFloorY, z: origin.z - 0.1 }
+          : { x: origin.x + sp.x, y: origin.y, z: origin.z + sp.z };
+
+      const minXM = (built.bounds.minXCm - built.bounds.centerXCm) / 100;
+      const maxXM = (built.bounds.maxXCm - built.bounds.centerXCm) / 100;
+      const minZM = (built.bounds.minYCm - built.bounds.centerYCm) / 100;
+      const maxZM = (built.bounds.maxYCm - built.bounds.centerYCm) / 100;
+
+      opts.scene.add(group);
+      return {
+        def,
+        group,
+        colliders,
+        furnitureColliders: [],
+        scheduled: new Set(),
+        models: new Map(),
+        estimatedBytes: 0,
+        triangles: 0,
+        airport: null,
+        metro: null,
+        people: [],
+        roleActors: [],
+        swingDoors: [],
+        zhuyahomeFixtures: built.fixtures,
+        zhuyahomeDoors: built.doors,
+        zhuyahomeFloorFurniture: built.floorFurnitureGroups,
+        zhuyahomeSpawn,
+        zhuyahomeExit: { x: sp.x, z: maxZM },
+        zhuyahomeAutoExitBox: {
+          minX: minXM - 1.2,
+          maxX: maxXM + 1.2,
+          minZ: minZM - 1.2,
+          maxZ: maxZM + 0.9,
+        },
+        zhuyahomeDispose: built.dispose,
+      };
+    }
+    const customWallHex = def.customHomeBlueprint ? new THREE.Color(HOME_STYLE_PRESETS[def.customHomeBlueprint.styleId].wallHex).getHex() : null;
+    const wallColor = customWallHex ?? (def.transit ? 0xdae4e9 : def.role === "shop" ? 0xf3e2c8 : def.role === "office" ? 0xdfe6ee : 0xe8e0d0);
     const floorColor = def.transit ? 0x9fadb5 : def.role === "shop" ? 0x9a7b52 : 0xa9a499;
     const shell = buildRoomShell(w, d, h, wallColor, floorColor);
     if (def.transit === "airport") {
@@ -596,24 +776,59 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       }
       shell.add(box(w, h - 2.5, 0.2, wallColor, 0, (h + 2.5) / 2, -d / 2));
     } else if (def.customHomeBlueprint) {
-      // Cut a REAL open window aperture in the North wall (cleanly centered inside the unobstructed room bay!)
-      const back = shell.children[2] as THREE.Mesh;
-      back.removeFromParent();
-      back.geometry.dispose();
-      (back.material as THREE.Material).dispose();
-      const isVilla1F = def.customHomeBlueprint.floorplanId === "villa_pbr" && (def.customHomeBlueprint.floor ?? "1F") === "1F";
-      const winCenterX = isVilla1F ? 2.25 : 0;
-      const winW = isVilla1F ? 3.2 : Math.min(3.8, w * 0.30);
+      const bpFloor = def.customHomeBlueprint.floor ?? "1F";
+      const isVillaBp = def.customHomeBlueprint.floorplanId === "villa_pbr" || def.customHomeBlueprint.floorplanId === "villa_glass";
+      const isDualStoryVilla = isVillaBp && bpFloor !== "rooftop";
+      const h2 = 3.6;
+      const totalH = isDualStoryVilla ? h + h2 : h;
+      const t = 0.2;
+      // Remove legacy north wall, south door box, and (for dual-story) east/west/ceiling so we build exact 2-story architecture!
+      const toRemove = isDualStoryVilla
+        ? [shell.children[1], shell.children[2], shell.children[3], shell.children[4], shell.children[5], shell.children[6], shell.children[7], shell.children[8]].filter(Boolean) as THREE.Mesh[]
+        : [shell.children[2], shell.children[5], shell.children[6], shell.children[7], shell.children[8]].filter(Boolean) as THREE.Mesh[];
+      for (const m of toRemove) {
+        m.removeFromParent();
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+      // Clean solid south wall (and full 2-story west/east outer walls + 2F floor slab + 2F roof for villa_pbr!)
+      shell.add(box(w, totalH, t, wallColor, 0, totalH / 2, d / 2));
+      if (isDualStoryVilla) {
+        shell.add(box(t, totalH, d, wallColor, -w / 2, totalH / 2, 0));
+        shell.add(box(t, totalH, d, wallColor, w / 2, totalH / 2, 0));
+        // 2F Walkable Floor Slab (top surface at EXACT y = h = 3.80m), leaving NE stairwell (x: 4.9..9.0, z: -6.5..-1.95) wide open!
+        shell.add(box(13.9, t, d, 0xf5f1e8, -2.05, h - t / 2, 0));
+        shell.add(box(4.1, t, 8.45, 0xf5f1e8, 6.95, h - t / 2, 2.275));
+        // Full 2F roof ceiling at y = totalH = 7.40m
+        shell.add(box(w, t, d, 0xf5f1e8, 0, totalH + t / 2, 0));
+      }
+      const homeArch = getHomeArchitectureSpec(def.customHomeBlueprint);
+      const winCenterX = homeArch.windowCenterX;
+      const winW = homeArch.windowW;
       const sillY = 0.72;
       const winTopY = Math.min(h - 0.26, 2.88);
       const leftEdge = winCenterX - winW / 2;
       const rightEdge = winCenterX + winW / 2;
       const leftW = Math.max(0.4, leftEdge - (-w / 2));
       const rightW = Math.max(0.4, (w / 2) - rightEdge);
-      shell.add(box(leftW, h, 0.2, wallColor, -w / 2 + leftW / 2, h / 2, -d / 2));
-      shell.add(box(rightW, h, 0.2, wallColor, rightEdge + rightW / 2, h / 2, -d / 2));
-      shell.add(box(winW, sillY, 0.2, wallColor, winCenterX, sillY / 2, -d / 2));
-      shell.add(box(winW, Math.max(0.2, h - winTopY), 0.2, wallColor, winCenterX, (winTopY + h) / 2, -d / 2));
+      // 1F North wall with casement window aperture
+      shell.add(box(leftW, h, t, wallColor, -w / 2 + leftW / 2, h / 2, -d / 2));
+      shell.add(box(rightW, h, t, wallColor, rightEdge + rightW / 2, h / 2, -d / 2));
+      shell.add(box(winW, sillY, t, wallColor, winCenterX, sillY / 2, -d / 2));
+      shell.add(box(winW, Math.max(0.2, h - winTopY), t, wallColor, winCenterX, (winTopY + h) / 2, -d / 2));
+      // 2F North wall with panoramic 2F bay window aperture (x: -0.2 .. +3.8, y: h+0.72 .. h+2.88)
+      if (isDualStoryVilla) {
+        const w2Left = -0.2;
+        const w2Right = 3.8;
+        const w2W = w2Right - w2Left;
+        const w2CX = (w2Left + w2Right) / 2;
+        const w2LeftW = w2Left - (-w / 2);
+        const w2RightW = (w / 2) - w2Right;
+        shell.add(box(w2LeftW, h2, t, wallColor, -w / 2 + w2LeftW / 2, h + h2 / 2, -d / 2));
+        shell.add(box(w2RightW, h2, t, wallColor, w2Right + w2RightW / 2, h + h2 / 2, -d / 2));
+        shell.add(box(w2W, 0.72, t, wallColor, w2CX, h + 0.36, -d / 2));
+        shell.add(box(w2W, h2 - 2.88, t, wallColor, w2CX, h + 2.88 + (h2 - 2.88) / 2, -d / 2));
+      }
     }
     if (def.role === "home" || def.layout === "cafe" || def.layout === "library" || def.layout === "classroom" || def.layout === "dojo" || def.layout === "teahouse" || def.layout === "apartment" || def.layout === "villaResort" || def.layout === "styleNordic" || def.layout === "styleJapanese" || def.layout === "styleChinese") {
       const floor = shell.children[0] as THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
@@ -836,9 +1051,9 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       accentWall.position.set(-w / 2 + 0.14, h / 2, 0);
       group.add(accentWall);
 
-      const isVilla1FWin = bp.floorplanId === "villa_pbr" && (bp.floor ?? "1F") === "1F";
-      const winCenterX = isVilla1FWin ? 2.25 : 0;
-      const winW = isVilla1FWin ? 3.2 : Math.min(3.8, w * 0.30);
+      const homeArch = getHomeArchitectureSpec(bp);
+      const winCenterX = homeArch.windowCenterX;
+      const winW = homeArch.windowW;
       const sillY = 0.72;
       const winTopY = Math.min(h - 0.26, 2.88);
       const winH = winTopY - sillY;
@@ -993,28 +1208,23 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         cove.position.set(0, h - 0.08, lz);
         group.add(cove);
       }
-      // Full-Height Architectural Partition Walls (subtle plaster texture + baseboard + ceiling crown molding, zero gaps!)
-      const floorData = getEffectiveFloorData(bp);
-      let plasterTex: THREE.CanvasTexture | null = null;
-      if (typeof document !== "undefined") {
-        const pc = document.createElement("canvas");
-        pc.width = 128; pc.height = 128;
-        const pctx = pc.getContext("2d");
-        if (pctx) {
-          pctx.fillStyle = st.wallHex;
-          pctx.fillRect(0, 0, 128, 128);
-          for (let i = 0; i < 600; i++) {
-            pctx.fillStyle = i % 2 === 0 ? "rgba(0,0,0,0.022)" : "rgba(255,255,255,0.028)";
-            pctx.fillRect((i * 47) % 128, (i * 83) % 128, 3, 2);
-          }
-          plasterTex = new THREE.CanvasTexture(pc);
-          plasterTex.colorSpace = THREE.SRGBColorSpace;
-          plasterTex.wrapS = plasterTex.wrapT = THREE.RepeatWrapping;
-          plasterTex.repeat.set(3, 2);
-        }
-      }
-      const partMat = new THREE.MeshStandardMaterial({ color: plasterTex ? 0xffffff : wallCol, map: plasterTex, roughness: 0.62, metalness: 0.02 });
-      const baseTrimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.34, metalness: 0.22 });
+      // Full-Height Architectural Partition Walls (for dual-story villa 1F/2F, always render 1F partitions at y=0!)
+      const isVillaBp = bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass";
+      const floorData = isVillaBp && (bp.floor ?? "1F") !== "rooftop"
+        ? getEffectiveFloorData({ ...bp, floor: "1F" })
+        : getEffectiveFloorData(bp);
+      const partMat = new THREE.MeshStandardMaterial({ color: wallCol, roughness: 0.68, metalness: 0.02 });
+      const baseTrimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.34, metalness: 0.18 });
+      // Matching perimeter baseboards along all 4 outer walls so trim is 100% consistent
+      const northBase = new THREE.Mesh(new THREE.BoxGeometry(w - 0.2, 0.11, 0.04), baseTrimMat);
+      northBase.position.set(0, 0.055, -d / 2 + 0.11);
+      const southBase = new THREE.Mesh(new THREE.BoxGeometry(w - 0.2, 0.11, 0.04), baseTrimMat);
+      southBase.position.set(0, 0.055, d / 2 - 0.11);
+      const westBase = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, d - 0.2), baseTrimMat);
+      westBase.position.set(-w / 2 + 0.18, 0.055, 0);
+      const eastBase = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, d - 0.2), baseTrimMat);
+      eastBase.position.set(w / 2 - 0.11, 0.055, 0);
+      group.add(northBase, southBase, westBase, eastBase);
       for (const part of floorData.partitions) {
         if (!part.enabled) continue;
         const pm = new THREE.Mesh(new THREE.BoxGeometry(part.w, h, part.d), partMat);
@@ -1035,8 +1245,8 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         colliders.push(col);
       }
 
-      // 1:1 Villa Rich Architectural Details (Corridor Wood Floor, Living Room Area Rug, L-Staircase 1F→2F, Interior Doors, Robot Vacuum, Wall Art, Yard & Detached Garage!)
-      if (bp.floorplanId === "villa_pbr") {
+      // 1:1 Villa Rich Architectural Details (Corridor Wood Floor, Living Room Area Rug, U-Staircase 1F→2F, Full 2F, Interior Doors, Yard & Detached Garage!)
+      if (isVillaBp) {
         const yard = bp.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true };
         if (floorData.floor === "1F") {
           // Warm honey-oak central corridor runner (走廊) & bright porcelain living/kitchen zones
@@ -1075,38 +1285,97 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
             }
           }
           const livingRug = new THREE.Mesh(
-            new THREE.BoxGeometry(3.4, 0.018, 4.2),
-            new THREE.MeshStandardMaterial({ color: rugTex ? 0xffffff : 0xe8d6b9, map: rugTex, roughness: 0.92 }),
+            new THREE.BoxGeometry(homeArch.livingRug?.w ?? 3.4, 0.018, homeArch.livingRug?.d ?? 4.2),
+            new THREE.MeshStandardMaterial({ color: rugTex ? new THREE.Color(st.rugHex).lerp(new THREE.Color(0xffffff), 0.55) : new THREE.Color(st.rugHex), map: rugTex, roughness: 0.92 }),
           );
-          livingRug.position.set(-4.0, 0.024, 2.8);
+          livingRug.position.set(homeArch.livingRug?.x ?? -4.0, 0.024, homeArch.livingRug?.z ?? 2.8);
           livingRug.receiveShadow = true;
           group.add(livingRug);
 
-          // Architectural L-Shaped 1F→2F Staircase (楼梯间 1F→2F, North-East corner)
-          const stairMat = new THREE.MeshStandardMaterial({ color: 0xded3c1, roughness: 0.48 });
+          // Architectural Walkable U-Shaped 1F→2F Staircase (y = 0.00m → Mid-Landing 1.90m → 2F Flat Floor 3.80m!)
+          const stairMat = new THREE.MeshStandardMaterial({ color: 0xded3c1, roughness: 0.44 });
           const railSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.78 });
-          for (let st = 0; st < 11; st++) {
-            const tread = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.24, 0.30), stairMat);
-            tread.position.set(7.45, 0.12 + st * 0.24, -2.55 - st * 0.28);
+          // Flight 1 (East side, x=7.92, z=-2.05..-5.05, y=0.00..1.90m)
+          for (let st = 0; st < 10; st++) {
+            const tread = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.19, 0.31), stairMat);
+            tread.position.set(7.92, 0.095 + st * 0.19, -2.20 - st * 0.30);
             tread.receiveShadow = true;
             group.add(tread);
-            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.95, 8), railSteelMat);
-            post.position.set(6.72, 0.58 + st * 0.24, -2.55 - st * 0.28);
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.92, 8), railSteelMat);
+            post.position.set(7.05, 0.56 + st * 0.19, -2.20 - st * 0.30);
             group.add(post);
           }
-          // Upper landing + angled handrail + warm stairwell sconce
-          const landing = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 1.4), stairMat);
-          landing.position.set(6.9, 2.72, -5.65);
-          group.add(landing);
-          const handRail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 3.8), railSteelMat);
-          handRail.position.set(6.72, 2.35, -3.95);
-          handRail.rotation.x = 0.72;
-          group.add(handRail);
+          // Mid-Landing (x=5.00..8.85, z=-6.35..-5.05, flat at y=1.90m)
+          const midLanding = new THREE.Mesh(new THREE.BoxGeometry(3.85, 0.16, 1.32), stairMat);
+          midLanding.position.set(6.92, 1.82, -5.70);
+          midLanding.receiveShadow = true;
+          group.add(midLanding);
+          // Flight 2 (West side, x=5.90, z=-5.05..-2.05, y=1.90..3.80m — lands FLUSH on 2F floor!)
+          for (let st = 0; st < 10; st++) {
+            const tread = new THREE.Mesh(new THREE.BoxGeometry(1.70, 0.19, 0.31), stairMat);
+            tread.position.set(5.90, 1.995 + st * 0.19, -4.90 + st * 0.30);
+            tread.receiveShadow = true;
+            group.add(tread);
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.92, 8), railSteelMat);
+            post.position.set(6.75, 2.46 + st * 0.19, -4.90 + st * 0.30);
+            group.add(post);
+          }
+          // Angled Steel Handrails for both flights
+          const flightLen = Math.hypot(1.90, 3.00);
+          const flightSlope = Math.atan2(1.90, 3.00);
+          const rail1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, flightLen), railSteelMat);
+          rail1.position.set(7.05, 1.92, -3.55);
+          rail1.rotation.x = flightSlope;
+          const rail2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, flightLen), railSteelMat);
+          rail2.position.set(6.75, 3.82, -3.55);
+          rail2.rotation.x = -flightSlope;
+          group.add(rail1, rail2);
+
+          // Exact Walkable Rapier Colliders for Flight 1, Mid-Landing, and Flight 2 (ZERO teleport needed!)
+          const f1Ramp = physics.world.createCollider(
+            physics.rapier.ColliderDesc.trimesh(
+              Float32Array.from([
+                7.04, 0.00, -2.05,
+                8.82, 0.00, -2.05,
+                7.04, 1.90, -5.05,
+                8.82, 1.90, -5.05,
+              ]),
+              Uint32Array.of(0, 1, 2, 1, 3, 2),
+              physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED,
+            ).setTranslation(origin.x, origin.y, origin.z).setFriction(0.85),
+          );
+          physics.markWalkableSlope(f1Ramp);
+          colliders.push(f1Ramp);
+          const midCol = physics.world.createCollider(
+            physics.rapier.ColliderDesc.cuboid(1.94, 0.08, 0.68)
+              .setTranslation(origin.x + 6.92, origin.y + 1.82, origin.z - 5.70),
+          );
+          physics.markWalkableSlope(midCol);
+          colliders.push(midCol);
+          const f2Ramp = physics.world.createCollider(
+            physics.rapier.ColliderDesc.trimesh(
+              Float32Array.from([
+                5.02, 1.90, -5.05,
+                6.78, 1.90, -5.05,
+                5.02, h, -2.05,
+                6.78, h, -2.05,
+              ]),
+              Uint32Array.of(0, 1, 2, 1, 3, 2),
+              physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED,
+            ).setTranslation(origin.x, origin.y, origin.z).setFriction(0.85),
+          );
+          physics.markWalkableSlope(f2Ramp);
+          colliders.push(f2Ramp);
+
+          // Warm stairwell lighting + sconce
+          const upperLight = new THREE.PointLight(0xfff4d6, 12, 14, 1.8);
+          upperLight.position.set(6.9, h + 2.8, -4.0);
+          group.add(upperLight);
           const sconce = new THREE.Mesh(
             new THREE.SphereGeometry(0.11, 12, 10),
             new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 1.6 }),
           );
-          sconce.position.set(5.12, 2.15, -4.4);
+          sconce.position.set(5.12, 2.35, -4.4);
           group.add(sconce);
 
           // 5 Architectural Molded Panel Doors with 3D Jambs, Ceiling-Height Lintels & Proximity Auto-Swing!
@@ -1114,23 +1383,19 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           const doorInsetMat = new THREE.MeshStandardMaterial({ color: 0xe9eef4, roughness: 0.42, metalness: 0.04 });
           const doorCasingMat = new THREE.MeshStandardMaterial({ color: 0xded6c8, roughness: 0.40, metalness: 0.08 });
           const doorHandleMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.22, metalness: 0.88 });
-          // Exact 1.05m doorway openings: [hingeX, z, restYaw, openYaw]
-          const doorSpecs: [number, number, number, number][] = [
-            [-8.10, -2.2, -0.32, -1.32], // Kitchen door (-8.10..-7.05)
-            [-3.45, -2.2, -0.32, -1.32], // Bathroom door (-3.45..-2.40)
-            [0.15, -2.2, -0.32, -1.32],  // Dining door (0.15..1.20)
-            [0.35, 0.15, 0.32, 1.32],    // Study door (0.35..1.40)
-            [5.35, 0.15, 0.32, 1.32],    // Walk-in closet door (5.35..6.40)
-          ];
+          // Exact 1.05m doorway openings from shared architecture spec
+          const doorSpecs = homeArch.interiorDoors;
           const doorW = 1.05;
           const doorH = 2.18;
           for (const [hx, dz, restYaw, openYaw] of doorSpecs) {
             const cx = hx + doorW / 2;
-            // Ceiling-height wall header lintel above doorway so walls look 100% solid & continuous!
+            // Ceiling-height wall header lintel + continuous crown molding above doorway so walls & trim look 100% seamless!
             const lintelH = Math.max(0.2, h - doorH);
             const lintel = new THREE.Mesh(new THREE.BoxGeometry(doorW, lintelH, 0.16), partMat);
             lintel.position.set(cx, doorH + lintelH / 2, dz);
-            group.add(lintel);
+            const lintelCrown = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.04, 0.08, 0.19), baseTrimMat);
+            lintelCrown.position.set(cx, h - 0.04, dz);
+            group.add(lintel, lintelCrown);
             // 3D Door Jambs & Top Casing Trim
             const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.06, doorH, 0.21), doorCasingMat);
             jambL.position.set(hx + 0.03, doorH / 2, dz);
@@ -1175,6 +1440,148 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           const vacLidar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.04, 12), railSteelMat);
           vacLidar.position.set(-1.35, 0.095, -0.35);
           group.add(vacBody, vacLidar);
+
+          // =====================================================================
+          // FULL LUXURY 2F FLAT FLOOR AT y = h (3.80m) — DIRECTLY REACHED BY STAIRS!
+          // =====================================================================
+          const h2 = 3.6;
+          const f2Data = getEffectiveFloorData({ ...bp, floor: "2F" });
+          // 2F Styled Floor Overlay (West slab + SE slab, leaving NE stairwell open!)
+          const f2FloorMat = new THREE.MeshStandardMaterial({
+            color: floorTex ? 0xffffff : new THREE.Color(st.floorHex),
+            map: floorTex,
+            roughness: st.floorPattern === "marble" ? 0.22 : 0.44,
+          });
+          const f2FloorW = new THREE.Mesh(new THREE.PlaneGeometry(13.86, d - 0.12), f2FloorMat);
+          f2FloorW.rotation.x = -Math.PI / 2;
+          f2FloorW.position.set(-2.05, h + 0.012, 0);
+          f2FloorW.receiveShadow = true;
+          const f2FloorSE = new THREE.Mesh(new THREE.PlaneGeometry(4.06, 8.40), f2FloorMat);
+          f2FloorSE.rotation.x = -Math.PI / 2;
+          f2FloorSE.position.set(6.95, h + 0.012, 2.27);
+          f2FloorSE.receiveShadow = true;
+          group.add(f2FloorW, f2FloorSE);
+
+          // 2F Master Bath Porcelain Marble Floor Zone (NW corner)
+          const bathTile = new THREE.Mesh(
+            new THREE.PlaneGeometry(7.2, 4.4),
+            new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.20, metalness: 0.08 }),
+          );
+          bathTile.rotation.x = -Math.PI / 2;
+          bathTile.position.set(-5.2, h + 0.02, -4.1);
+          bathTile.receiveShadow = true;
+          group.add(bathTile);
+
+          // 2F Luxury Rugs (Master Suite, Guest Suite, 2F Lounge)
+          const f2RugMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(st.rugHex), roughness: 0.92 });
+          for (const [rx, rz, rw, rd] of [[-5.4, 3.1, 4.2, 3.6], [2.8, 3.2, 3.6, 3.2], [1.8, -4.1, 3.2, 2.6]] as const) {
+            const rm = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.018, rd), f2RugMat);
+            rm.position.set(rx, h + 0.022, rz);
+            rm.receiveShadow = true;
+            group.add(rm);
+          }
+
+          // 2F West Accent Wall + Perimeter Baseboards + Ceiling LED Coves + Warm Lights
+          const f2Accent = new THREE.Mesh(new THREE.BoxGeometry(0.06, h2 - 0.16, d - 0.36), new THREE.MeshStandardMaterial({ color: accentCol, roughness: 0.55 }));
+          f2Accent.position.set(-w / 2 + 0.14, h + h2 / 2, 0);
+          group.add(f2Accent);
+          for (const [bx, bz, bw, bd] of [
+            [0, -d / 2 + 0.11, w - 0.2, 0.04],
+            [0, d / 2 - 0.11, w - 0.2, 0.04],
+            [-w / 2 + 0.18, 0, 0.04, d - 0.2],
+            [w / 2 - 0.11, 2.25, 0.04, 8.4],
+          ] as const) {
+            const bb = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.11, bd), baseTrimMat);
+            bb.position.set(bx, h + 0.055, bz);
+            group.add(bb);
+          }
+          for (const lz of [-d * 0.26, d * 0.26]) {
+            // Stop north 2F ceiling cove before the open NE stairwell (x < 4.4) so no light bar floats across the shaft!
+            const coveW = lz < 0 ? w - 5.4 : w - 1.4;
+            const coveX = lz < 0 ? -2.0 : 0;
+            const cove2 = new THREE.Mesh(new THREE.BoxGeometry(coveW, 0.04, 0.14), ledMat);
+            cove2.position.set(coveX, h + h2 - 0.08, lz);
+            group.add(cove2);
+            const lt2 = new THREE.PointLight(0xfff2e0, 12, Math.max(12, d + w), 2);
+            lt2.position.set(coveX, h + h2 - 0.25, lz);
+            group.add(lt2);
+          }
+
+          // 2F Panoramic North Window Glass + Pleated Floor-to-Ceiling Curtains
+          const w2Glass = new THREE.Mesh(new THREE.PlaneGeometry(3.9, 2.12), clearGlassMat);
+          w2Glass.position.set(1.8, h + 1.80, -d / 2);
+          const w2Sill = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.07, 0.32), sillMat);
+          w2Sill.position.set(1.8, h + 0.74, -d / 2 + 0.06);
+          const w2Rod = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 4.8, 12), rodMat);
+          w2Rod.rotation.z = Math.PI / 2;
+          w2Rod.position.set(1.8, h + h2 - 0.22, -d / 2 + 0.24);
+          group.add(w2Glass, w2Sill, w2Rod);
+          for (const side of [-1, 1] as const) {
+            const c2 = new THREE.Mesh(
+              new THREE.PlaneGeometry(0.9, h2 - 0.28),
+              new THREE.MeshStandardMaterial({ color: bp.styleId === "luxury" ? 0xd6cfc4 : 0xf4efe6, roughness: 0.85, side: THREE.DoubleSide }),
+            );
+            c2.position.set(1.8 + side * 2.15, h + (h2 - 0.28) / 2 + 0.04, -d / 2 + 0.24);
+            group.add(c2);
+          }
+
+          // 2F Full-Height Partition Walls + Baseboards + Crown Molding + Rapier Colliders
+          for (const p2 of f2Data.partitions) {
+            if (!p2.enabled) continue;
+            const pm2 = new THREE.Mesh(new THREE.BoxGeometry(p2.w, h2, p2.d), partMat);
+            pm2.position.set(p2.x, h + h2 / 2, p2.z);
+            pm2.receiveShadow = true;
+            const tr2 = new THREE.Mesh(new THREE.BoxGeometry(p2.w + 0.03, 0.11, p2.d + 0.03), baseTrimMat);
+            tr2.position.set(p2.x, h + 0.055, p2.z);
+            const cr2 = new THREE.Mesh(new THREE.BoxGeometry(p2.w + 0.03, 0.08, p2.d + 0.03), baseTrimMat);
+            cr2.position.set(p2.x, h + h2 - 0.04, p2.z);
+            group.add(pm2, tr2, cr2);
+            const col2 = physics.world.createCollider(
+              physics.rapier.ColliderDesc.cuboid(p2.w / 2, h2 / 2, p2.d / 2)
+                .setTranslation(origin.x + p2.x, origin.y + h + h2 / 2, origin.z + p2.z),
+            );
+            physics.markBuildingCollider(col2);
+            colliders.push(col2);
+          }
+
+          // 2F Molded Panel Doors: Master Bath (-3.20..-2.15) & Guest Bedroom (-0.85..+0.20) at z = -1.6!
+          for (const [hx2, dz2] of [[-3.20, -1.6], [-0.85, -1.6]] as const) {
+            const cx2 = hx2 + doorW / 2;
+            const lintel2H = Math.max(0.2, h2 - doorH);
+            const lintel2 = new THREE.Mesh(new THREE.BoxGeometry(doorW, lintel2H, 0.16), partMat);
+            lintel2.position.set(cx2, h + doorH + lintel2H / 2, dz2);
+            const cr2 = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.04, 0.08, 0.19), baseTrimMat);
+            cr2.position.set(cx2, h + h2 - 0.04, dz2);
+            const jL2 = new THREE.Mesh(new THREE.BoxGeometry(0.06, doorH, 0.21), doorCasingMat);
+            jL2.position.set(hx2 + 0.03, h + doorH / 2, dz2);
+            const jR2 = new THREE.Mesh(new THREE.BoxGeometry(0.06, doorH, 0.21), doorCasingMat);
+            jR2.position.set(hx2 + doorW - 0.03, h + doorH / 2, dz2);
+            const jT2 = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.06, 0.07, 0.21), doorCasingMat);
+            jT2.position.set(cx2, h + doorH + 0.01, dz2);
+            const dp2 = new THREE.Group();
+            dp2.position.set(hx2 + 0.05, h, dz2);
+            dp2.rotation.y = -0.32;
+            const lw2 = doorW - 0.10;
+            const lf2 = new THREE.Mesh(new THREE.BoxGeometry(lw2, doorH - 0.04, 0.048), doorPanelMat);
+            lf2.position.set(lw2 / 2, (doorH - 0.04) / 2, 0);
+            const kn2 = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.028, 0.11), doorHandleMat);
+            kn2.position.set(lw2 - 0.11, 1.02, 0);
+            dp2.add(lf2, kn2);
+            group.add(lintel2, cr2, jL2, jR2, jT2, dp2);
+            swingDoors.push({ pivot: dp2, x: cx2, z: dz2, restYaw: -0.32, openYaw: -1.32 });
+          }
+
+          // 2F Frameless Glass Stairwell Safety Balustrade (South-East edge x: 6.85..8.90, z = -1.98 — leaves Flight 2 exit x: 5.05..6.75 WIDE OPEN!)
+          const balGlass = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.05, 0.05), clearGlassMat);
+          balGlass.position.set(7.88, h + 0.54, -1.98);
+          const balTop = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.05, 0.07), railSteelMat);
+          balTop.position.set(7.88, h + 1.08, -1.98);
+          group.add(balGlass, balTop);
+          const balCol = physics.world.createCollider(
+            physics.rapier.ColliderDesc.cuboid(1.04, 0.55, 0.06)
+              .setTranslation(origin.x + 7.88, origin.y + h + 0.55, origin.z - 1.98),
+          );
+          colliders.push(balCol);
         } else if (floorData.floor === "rooftop") {
           // Open-Air Rooftop Terrace: hide ceiling, add frameless glass balustrade + walnut pergola!
           const ceilingMesh = shell.children[1] as THREE.Mesh | undefined;
@@ -1208,55 +1615,63 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         );
         patio.position.set(0, -0.03, 0);
         yardGroup.add(patio);
-        // Infinity Swimming Pool (恒温无边泳池) on North-East / North garden visible right through the casement window!
+        // Infinity Swimming Pool (恒温无边泳池 — synced with HomeStudio3DViewer!)
         if (yard.pool) {
+          const pool = homeArch.yard.pool;
           const poolDeck = new THREE.Mesh(
-            new THREE.BoxGeometry(9.6, 0.12, 5.2),
+            new THREE.BoxGeometry(pool.deckW, 0.12, pool.deckD),
             new THREE.MeshStandardMaterial({ color: 0xa47551, roughness: 0.58 }),
           );
-          poolDeck.position.set(2.5, -0.02, -d / 2 - 4.8);
+          poolDeck.position.set(pool.x, -0.02, pool.z);
           const poolWater = new THREE.Mesh(
-            new THREE.PlaneGeometry(8.4, 4.0),
+            new THREE.PlaneGeometry(pool.waterW, pool.waterD),
             new THREE.MeshPhysicalMaterial({ color: 0x06b6d4, roughness: 0.08, metalness: 0.1, clearcoat: 1.0, transparent: true, opacity: 0.88 }),
           );
           poolWater.rotation.x = -Math.PI / 2;
-          poolWater.position.set(2.5, 0.055, -d / 2 - 4.8);
+          poolWater.position.set(pool.x, 0.055, pool.z);
           yardGroup.add(poolDeck, poolWater);
         }
-        // Detached Double Garage (独立车库) on the West courtyard (matching Image 2!)
-        if (yard.garage) {
-          const garStucco = new THREE.MeshStandardMaterial({ color: 0xf1ece4, roughness: 0.62 });
-          const garDoorMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.36, metalness: 0.45 });
-          const gx = -w / 2 - 6.8;
-          const gz = -2.2;
-          const gFloor = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.12, 6.2), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.72 }));
-          gFloor.position.set(gx, 0.0, gz);
-          const gBack = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.1, 0.22), garStucco);
-          gBack.position.set(gx, 1.55, gz - 3.0);
-          const gLeft = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.1, 6.2), garStucco);
-          gLeft.position.set(gx - 3.5, 1.55, gz);
-          const gRight = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.1, 6.2), garStucco);
-          gRight.position.set(gx + 3.5, 1.55, gz);
-          const gRoof = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.18, 6.5), garStucco);
-          gRoof.position.set(gx, 3.15, gz);
-          const gShutter = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.65, 0.14), garDoorMat);
-          gShutter.position.set(gx, 2.72, gz + 3.05);
-          yardGroup.add(gFloor, gBack, gLeft, gRight, gRoof, gShutter);
-        }
-        // Sculpted Garden Trees (院子景观树)
-        if (yard.gardenTrees) {
-          const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d2e, roughness: 0.85 });
-          const foliageMat = new THREE.MeshStandardMaterial({ color: 0x2f6f3e, roughness: 0.78 });
-          for (const [tx, tz, sc] of [[-5.5, -d / 2 - 4.2, 1.15], [9.5, -d / 2 - 3.5, 1.0], [-10.5, -d / 2 - 6.8, 1.25], [11.5, 2.5, 1.1]] as const) {
-            const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.14 * sc, 0.20 * sc, 1.9 * sc, 8), trunkMat);
-            tr.position.set(tx, 0.95 * sc, tz);
-            const crown1 = new THREE.Mesh(new THREE.SphereGeometry(1.15 * sc, 12, 10), foliageMat);
-            crown1.position.set(tx, 2.35 * sc, tz);
-            const crown2 = new THREE.Mesh(new THREE.SphereGeometry(0.85 * sc, 10, 8), foliageMat);
-            crown2.position.set(tx + 0.5 * sc, 2.85 * sc, tz - 0.3 * sc);
-            yardGroup.add(tr, crown1, crown2);
+        // Garden Pergola Pavilion (庭院胡桃木凉亭 — synced with HomeStudio3DViewer!)
+        if (yard.pergola) {
+          const pg = homeArch.yard.pergola;
+          const half = pg.size / 2 - 0.3;
+          const pergMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.45 });
+          const deck = new THREE.Mesh(new THREE.BoxGeometry(pg.size, 0.12, pg.size), pergMat);
+          deck.position.set(pg.x, 0.0, pg.z);
+          yardGroup.add(deck);
+          for (const [cx, cz] of [[-half, -half], [half, -half], [-half, half], [half, half]] as const) {
+            const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.8, 0.16), pergMat);
+            post.position.set(pg.x + cx, 1.4, pg.z + cz);
+            yardGroup.add(post);
+          }
+          for (let s = -half; s <= half; s += 0.6) {
+            const slat = new THREE.Mesh(new THREE.BoxGeometry(pg.size, 0.09, 0.12), pergMat);
+            slat.position.set(pg.x, 2.85, pg.z + s);
+            yardGroup.add(slat);
           }
         }
+        // Detached Double Garage (独立车库 — synced with HomeStudio3DViewer!)
+        if (yard.garage) {
+          const gar = homeArch.yard.garage;
+          const garStucco = new THREE.MeshStandardMaterial({ color: 0xf1ece4, roughness: 0.62 });
+          const garDoorMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.36, metalness: 0.45 });
+          const gx = gar.x;
+          const gz = gar.z;
+          const gFloor = new THREE.Mesh(new THREE.BoxGeometry(gar.w, 0.12, gar.d), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.72 }));
+          gFloor.position.set(gx, 0.0, gz);
+          const gBack = new THREE.Mesh(new THREE.BoxGeometry(gar.w, 3.1, 0.22), garStucco);
+          gBack.position.set(gx, 1.55, gz - gar.d / 2 + 0.1);
+          const gLeft = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.1, gar.d), garStucco);
+          gLeft.position.set(gx - gar.w / 2 + 0.1, 1.55, gz);
+          const gRight = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.1, gar.d), garStucco);
+          gRight.position.set(gx + gar.w / 2 - 0.1, 1.55, gz);
+          const gRoof = new THREE.Mesh(new THREE.BoxGeometry(gar.w + 0.3, 0.18, gar.d + 0.3), garStucco);
+          gRoof.position.set(gx, 3.15, gz);
+          const gShutter = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.65, 0.14), garDoorMat);
+          gShutter.position.set(gx, 2.72, gz + gar.d / 2 - 0.05);
+          yardGroup.add(gFloor, gBack, gLeft, gRight, gRoof, gShutter);
+        }
+        // Garden trees are loaded as real PBR GLB trees (old_olive_tree.glb / gba-banyan.glb) in loadFurniture — zero low-poly spheres!
         group.add(yardGroup);
       }
 
@@ -1289,31 +1704,18 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       whGroup.add(whTank, whPanel, whLed);
       group.add(whGroup);
 
-      // Colliders for every placed furniture item on the active floor
-      const catMap = new Map(HOME_FURNITURE_CATALOG.map((c) => [c.id, c]));
-      for (const it of floorData.items) {
-        const meta = catMap.get(it.itemId);
-        if (!meta) continue;
-        const rot90 = it.yawDeg === 90 || it.yawDeg === 270;
-        const cw = (rot90 ? meta.d : meta.w) * 0.82;
-        const cd = (rot90 ? meta.w : meta.d) * 0.82;
-        if ((meta.y ?? 0) < 0.35) {
-          colliders.push(
-            physics.world.createCollider(
-              physics.rapier.ColliderDesc.cuboid(cw / 2, meta.h / 2, cd / 2)
-                .setTranslation(origin.x + it.x, origin.y + meta.h / 2, origin.z + it.z),
-            ),
-          );
-        }
+      // Initial rough furniture colliders are replaced with exact loaded-GLB Box3 colliders in loadRoomModel
+      // so the player capsule NEVER clips into modular sofas, coffee tables, beds, or cabinets!
+      // Living Area Rug — only add fallback rug when floorplan doesn't already have its dedicated livingRug!
+      if (!homeArch.livingRug) {
+        const rugAnchor = floorData.items.find((it) => it.itemId === "coffeeTable") ?? floorData.items.find((it) => it.itemId === "sofa");
+        const rug = new THREE.Mesh(
+          new THREE.BoxGeometry(4.0, 0.02, 2.8),
+          new THREE.MeshStandardMaterial({ color: new THREE.Color(st.rugHex), roughness: 0.92 }),
+        );
+        rug.position.set(rugAnchor ? rugAnchor.x : -w * 0.18, 0.02, rugAnchor ? rugAnchor.z + 0.25 : d * 0.14);
+        group.add(rug);
       }
-      // Living Area Rug — automatically centered under the user's placed coffeeTable / sofa!
-      const rugAnchor = bp.items.find((it) => it.itemId === "coffeeTable") ?? bp.items.find((it) => it.itemId === "sofa");
-      const rug = new THREE.Mesh(
-        new THREE.BoxGeometry(4.2, 0.025, 3.0),
-        new THREE.MeshStandardMaterial({ color: new THREE.Color(st.rugHex), roughness: 0.92 }),
-      );
-      rug.position.set(rugAnchor ? rugAnchor.x : -w * 0.18, 0.024, rugAnchor ? rugAnchor.z + 0.35 : d * 0.14);
-      group.add(rug);
       // Mood Lighting
       const moodColor = bp.lightingMood === "daylight" ? 0xf0f9ff : bp.lightingMood === "warm" ? 0xffedd5 : 0x93c5fd;
       const moodIntensity = bp.lightingMood === "cinema" ? 1.45 : 2.55;
@@ -1333,7 +1735,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         : def.role === "home" ? homeFurniture(w, d, h)
         : lobbyFurniture(w, d));
     }
-    if (def.role === "home") {
+    if (def.role === "home" && !def.customHomeBlueprint) {
       const divider = (x: number, z: number, width: number, depth: number, height: number, base = 0) => {
         group.add(box(width, height, depth, 0xe5e1d3, x, base + height / 2, z));
         const collider = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(width / 2, height / 2, depth / 2)
@@ -1368,11 +1770,16 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       }
       group.add(seams);
     }
-    const sign = textSign(def.name);
-    sign.scale.set(2.2, 0.72, 1);
-    sign.position.set(0, 2.65, d / 2 - 0.13);
-    sign.rotation.y = Math.PI;
-    group.add(sign, box(1.8, 0.03, 0.9, 0x646f68, 0, 0.015, d / 2 - 0.7));
+    if (def.customHomeBlueprint) {
+      const matX = getHomeArchitectureSpec(def.customHomeBlueprint).entryDoorX;
+      group.add(box(1.5, 0.02, 0.72, 0x646f68, matX, 0.015, d / 2 - 0.55));
+    } else {
+      const sign = textSign(def.name);
+      sign.scale.set(2.2, 0.72, 1);
+      sign.position.set(0, 2.65, d / 2 - 0.13);
+      sign.rotation.y = Math.PI;
+      group.add(sign, box(1.8, 0.03, 0.9, 0x646f68, 0, 0.015, d / 2 - 0.7));
+    }
     for (const z of [-d / 4, d / 4]) {
       const panel = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.8, w / 3), 0.065, 0.62), new THREE.MeshBasicMaterial({ color: 0xe6e2d8 }));
       panel.position.set(0, h - 0.06, z);
@@ -1386,7 +1793,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
 
   function releaseRoom() {
     if (!active) return;
-    const { group, colliders, furnitureColliders, metro, airport, models, people } = active;
+    const { group, colliders, furnitureColliders, metro, airport, models, people, zhuyahomeDispose } = active;
     active = null;
     for (const collider of colliders) opts.physics.world.removeCollider(collider, true);
     for (const collider of furnitureColliders) opts.physics.world.removeCollider(collider, true);
@@ -1394,7 +1801,11 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     metro?.dispose();
     airport?.dispose();
     opts.scene.remove(group);
-    disposeObject(group);
+    if (zhuyahomeDispose) {
+      zhuyahomeDispose();
+    } else {
+      disposeObject(group);
+    }
     group.clear();
     models.clear();
   }
@@ -1447,12 +1858,13 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       if (!asset) {
         const gltf = await roomModelLoader.loadAsync(url);
         const { scene } = gltf;
+        if (url === DETAILED_SEDAN_URL) simplifyVehicleGlass(scene);
         scene.name = fallbackName;
         limitFurnitureMipSize(scene, 512);
         let cost = modelCost(scene);
         const isRoleActor = Boolean(placement.role);
-        const maxRoomBytes = room.def.customHomeBlueprint ? 256 * 1024 * 1024 : MAX_ROOM_FURNITURE_BYTES;
-        const maxRoomTris = room.def.customHomeBlueprint ? 2_400_000 : MAX_ROOM_FURNITURE_TRIANGLES;
+        const maxRoomBytes = room.def.customHomeBlueprint ? 512 * 1024 * 1024 : MAX_ROOM_FURNITURE_BYTES;
+        const maxRoomTris = room.def.customHomeBlueprint ? 12_000_000 : MAX_ROOM_FURNITURE_TRIANGLES;
         if (!isRoleActor) {
           if (room.estimatedBytes + cost.bytes > maxRoomBytes) {
             limitFurnitureMipSize(scene, 256);
@@ -1483,7 +1895,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         if (!isRoleActor) room.estimatedBytes += cost.bytes;
       }
 
-      const maxRoomTrisCheck = room.def.customHomeBlueprint ? 2_400_000 : MAX_ROOM_FURNITURE_TRIANGLES;
+      const maxRoomTrisCheck = room.def.customHomeBlueprint ? 12_000_000 : MAX_ROOM_FURNITURE_TRIANGLES;
       if (!placement.role && room.triangles + asset.triangles > maxRoomTrisCheck) return;
       const model = asset.skinned ? cloneSkinned(asset.scene) : asset.scene.clone(true);
       model.traverse((object) => {
@@ -1494,16 +1906,9 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       model.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(model);
       const size = bounds.getSize(new THREE.Vector3());
-      // Orientation-invariant scaling: match vertical height clamped only by largest horizontal dimension
-      // so sofas, coffee tables, curved TVs, and cabinets with swapped X/Z axes NEVER shrink to miniature!
-      const maxHorizTarget = Math.max(placement.width, placement.depth);
-      const maxHorizRaw = Math.max(size.x, size.z, 0.01);
       const factor = placement.role
         ? placement.height / Math.max(size.y, 0.05)
-        : Math.min(
-            placement.height / Math.max(size.y, 0.01),
-            maxHorizTarget / maxHorizRaw,
-          );
+        : computeHomeFurnitureScale(size, placement.width, placement.depth, placement.height);
       const center = bounds.getCenter(new THREE.Vector3());
       const normalized = new THREE.Group();
       normalized.add(model);
@@ -1550,6 +1955,32 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       model.name = "furniture-model";
       room.group.add(wrapper);
       room.triangles += asset.triangles;
+      // Create exact Rapier collider matching the ACTUAL loaded GLB bounds for all custom-home floor furniture (1F & 2F)!
+      const floorBaseY = fallbackName.startsWith("custom-home:2f:") ? room.def.size.h : 0;
+      const localMountY = (placement.y ?? 0) - floorBaseY;
+      if (
+        room.def.customHomeBlueprint &&
+        fallbackName.startsWith("custom-home:") &&
+        !fallbackName.includes("arch-door") &&
+        !fallbackName.includes("yard-tree") &&
+        !fallbackName.includes("garage-") &&
+        localMountY < 0.45
+      ) {
+        wrapper.updateMatrixWorld(true);
+        const exactBox = new THREE.Box3().setFromObject(wrapper);
+        const exactSize = exactBox.getSize(new THREE.Vector3());
+        const exactCenter = exactBox.getCenter(new THREE.Vector3());
+        if (exactSize.x > 0.15 && exactSize.z > 0.15 && exactSize.y > 0.12) {
+          const col = opts.physics.world.createCollider(
+            opts.physics.rapier.ColliderDesc.cuboid(
+              Math.max(0.18, exactSize.x * 0.48),
+              Math.max(0.22, exactSize.y * 0.5),
+              Math.max(0.18, exactSize.z * 0.48),
+            ).setTranslation(exactCenter.x, exactCenter.y, exactCenter.z),
+          );
+          room.colliders.push(col);
+        }
+      }
       updateFurnitureCollisions(room);
     }).catch((error: unknown) => console.warn(`[world2] interior asset unavailable: ${url}`, error));
   };
@@ -1558,51 +1989,25 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     if (room.def.transit) return;
     if (room.def.customHomeBlueprint) {
       const catMap = new Map(HOME_FURNITURE_CATALOG.map((c) => [c.id, c]));
-      const { w, d, h } = room.def.size;
+      const { h } = room.def.size;
       const floorData = getEffectiveFloorData(room.def.customHomeBlueprint);
-      // For the Showcase Glass Villa (`villa_pbr`), mount the real designer-home `villa_pbr.glb` exterior showcase
-      // AND park real sports sedan + cruiser motorcycle inside the West Detached Garage (独立车库)!
-      if (room.def.customHomeBlueprint.floorplanId === "villa_pbr") {
-        loadRoomModel(room, "./models/world/interiors/home-designer/villa_pbr.glb", "custom-home:villa-pbr-showcase", {
-          x: 0,
-          y: 0,
-          z: -d / 2 - 14.5,
-          width: w * 1.15,
-          depth: d * 0.75,
-          height: h * 1.7,
-        });
-        const yard = room.def.customHomeBlueprint.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true };
-        if (yard.garage) {
-          loadRoomModel(room, "./models/vehicles/graphite-sedan-street.glb", "custom-home:garage-car", {
-            x: -w / 2 - 5.2,
-            y: 0.06,
-            z: -2.2,
-            width: 2.1,
-            depth: 4.5,
-            height: 1.48,
-            yaw: 0,
-          });
-          loadRoomModel(room, "./models/vehicles/sport-touring-motorcycle-street.glb", "custom-home:garage-moto", {
-            x: -w / 2 - 8.2,
-            y: 0.06,
-            z: -2.2,
-            width: 0.95,
-            depth: 2.35,
-            height: 1.25,
-            yaw: 0,
-          });
-        }
-      }
-      // Load real designer-home architectural entry door (interactive casement window & full-height pleated curtains are built live above!)
+      const homeArch = getHomeArchitectureSpec(room.def.customHomeBlueprint);
+      // Load real designer-home architectural entry door & ALL 1F + 2F indoor furniture FIRST (before yard trees/garage)
+      // so every indoor room on both 1F and 2F is 100% furnished immediately!
       loadRoomModel(room, "./models/world/interiors/home-designer/arch-door.glb", "custom-home:arch-door", {
-        x: room.def.customHomeBlueprint.floorplanId === "villa_pbr" ? -4.5 : 0,
-        z: d / 2 - 0.14,
+        x: homeArch.entryDoorX,
+        z: homeArch.entryDoorZ - 0.14,
         width: 1.45,
         depth: 0.42,
         height: Math.min(2.45, h - 0.35),
         yaw: Math.PI,
       });
-      for (const it of floorData.items) {
+      const isVillaBp = room.def.customHomeBlueprint.floorplanId === "villa_pbr" || room.def.customHomeBlueprint.floorplanId === "villa_glass";
+      const isDualStoryVilla = isVillaBp && (room.def.customHomeBlueprint.floor ?? "1F") !== "rooftop";
+      const baseFloorItems = isDualStoryVilla
+        ? getEffectiveFloorData({ ...room.def.customHomeBlueprint, floor: "1F" }).items
+        : floorData.items;
+      for (const it of baseFloorItems) {
         const meta = catMap.get(it.itemId);
         if (!meta) continue;
         loadRoomModel(room, meta.glbUrl, `custom-home:${it.uid}`, {
@@ -1614,6 +2019,45 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           height: meta.h,
           yaw: (it.yawDeg * Math.PI) / 180,
         });
+      }
+      if (isDualStoryVilla) {
+        const f2Items = getEffectiveFloorData({ ...room.def.customHomeBlueprint, floor: "2F" }).items;
+        for (const it of f2Items) {
+          const meta = catMap.get(it.itemId);
+          if (!meta) continue;
+          loadRoomModel(room, meta.glbUrl, `custom-home:2f:${it.uid}`, {
+            x: it.x,
+            y: h + (meta.y ?? 0),
+            z: it.z,
+            width: meta.w,
+            depth: meta.d,
+            height: meta.h,
+            yaw: (it.yawDeg * Math.PI) / 180,
+          });
+        }
+      }
+      // Outdoor garage vehicles & yard trees load after indoor rooms are populated
+      if (isVillaBp) {
+        const yard = room.def.customHomeBlueprint.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true };
+        if (yard.garage) {
+          const gar = homeArch.yard.garage;
+          loadRoomModel(room, "./models/vehicles/graphite-sedan-street.glb", "custom-home:garage-car", {
+            x: gar.carX, y: 0.06, z: gar.z, width: 2.0, depth: 4.4, height: 1.45, yaw: 0,
+          });
+          loadRoomModel(room, "./models/vehicles/sport-touring-motorcycle-street.glb", "custom-home:garage-moto", {
+            x: gar.motoX, y: 0.06, z: gar.z, width: 0.95, depth: 2.3, height: 1.22, yaw: 0,
+          });
+        }
+        if (yard.gardenTrees) {
+          homeArch.yard.trees.forEach(([tx, tz, sc], idx) => {
+            loadRoomModel(
+              room,
+              idx % 2 === 0 ? "./models/world/vegetation/old_olive_tree.glb" : "./models/world/vegetation/gba-banyan.glb",
+              `custom-home:yard-tree:${idx}`,
+              { x: tx, y: -0.04, z: tz, width: 3.4 * sc, depth: 3.4 * sc, height: 4.2 * sc, yaw: idx * 1.1 },
+            );
+          });
+        }
       }
       return;
     }
@@ -2009,6 +2453,36 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           sd.pivot.rotation.y += (targetYaw - sd.pivot.rotation.y) * Math.min(1, dt * 7.5);
         }
       }
+      if (active?.zhuyahomeFloorFurniture?.length) {
+        const py = player ? player.y - active.group.position.y : 0;
+        const curFloor = py >= ZHUYAHOME_FLOOR_H * 1.65 ? 2 : py >= ZHUYAHOME_FLOOR_H * 0.65 ? 1 : 0;
+        for (let fi = 0; fi < active.zhuyahomeFloorFurniture.length; fi++) {
+          const fg = active.zhuyahomeFloorFurniture[fi];
+          if (fg) fg.visible = fi === curFloor;
+        }
+      }
+      if (active?.zhuyahomeDoors?.length) {
+        const px = player ? player.x - active.group.position.x : 999;
+        const py = player ? player.y - active.group.position.y : 0;
+        const pz = player ? player.z - active.group.position.z : 999;
+        for (const zd of active.zhuyahomeDoors) {
+          const sameFloor = Math.abs(py - zd.y) < 1.6;
+          const dist = Math.hypot(px - zd.x, pz - zd.z);
+          const target = sameFloor && dist < 2.3 ? 1 : 0;
+          zd.progress += (target - zd.progress) * Math.min(1, dt * 6.5);
+          if (zd.kind === "swing_single") {
+            zd.leafA.rotation.y = zd.progress * (Math.PI * 0.48);
+          } else if (zd.kind === "swing_double") {
+            zd.leafA.rotation.y = zd.progress * (Math.PI * 0.48);
+            if (zd.leafB) zd.leafB.rotation.y = -zd.progress * (Math.PI * 0.48);
+          } else if (zd.kind === "slide_x") {
+            zd.leafA.position.x = zd.progress * (zd.doorW * 0.92);
+          } else if (zd.kind === "roll_y") {
+            zd.leafA.position.y = zd.progress * (zd.doorH * 0.88);
+            zd.leafA.scale.y = Math.max(0.08, 1 - zd.progress * 0.88);
+          }
+        }
+      }
       if (active?.roleActors.length) {
         const t = performance.now() * 0.001;
         for (const ra of active.roleActors) {
@@ -2133,8 +2607,25 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     },
     nearExit(playerPos) {
       if (active?.metro) return playerPos.z - origin.z > 15.3 && Math.abs(playerPos.x - origin.x) < 2.9;
-      return active !== null &&
-        Math.hypot(playerPos.x - origin.x, playerPos.z - origin.z - active.def.size.d / 2) <= DOOR_TRIGGER_RADIUS;
+      if (!active) return false;
+      if (active.zhuyahomeExit) {
+        return (
+          Math.abs(playerPos.y - origin.y) < 1.5 &&
+          Math.hypot(playerPos.x - (origin.x + active.zhuyahomeExit.x), playerPos.z - (origin.z + active.zhuyahomeExit.z)) <= DOOR_TRIGGER_RADIUS
+        );
+      }
+      const exitX = active.def.customHomeBlueprint
+        ? getHomeArchitectureSpec(active.def.customHomeBlueprint).entryDoorX
+        : 0;
+      return Math.hypot(playerPos.x - (origin.x + exitX), playerPos.z - (origin.z + active.def.size.d / 2)) <= DOOR_TRIGGER_RADIUS;
+    },
+    shouldAutoExit(playerPos) {
+      if (!active?.zhuyahomeAutoExitBox) return false;
+      if (Math.abs(playerPos.y - origin.y) > 1.8) return false; // Only auto-exit on ground floor
+      const lx = playerPos.x - origin.x;
+      const lz = playerPos.z - origin.z;
+      const b = active.zhuyahomeAutoExitBox;
+      return lx < b.minX || lx > b.maxX || lz < b.minZ || lz > b.maxZ;
     },
     enter(buildingId) {
       const def = definitions.get(buildingId);
@@ -2142,10 +2633,18 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       const room = createRoom(def);
       active = room;
       if (room.metro) return room.metro.entry;
+      if (room.zhuyahomeSpawn) return room.zhuyahomeSpawn;
       updateFurniture(room);
       loadFurniture(room);
-      if (def.customHomeBlueprint?.floorplanId === "villa_pbr") {
-        return { x: origin.x - 3.5, y: origin.y, z: origin.z + 0.8 };
+      if (def.customHomeBlueprint?.floorplanId === "villa_pbr" || def.customHomeBlueprint?.floorplanId === "villa_glass") {
+        if ((def.customHomeBlueprint.floor ?? "1F") === "2F") {
+          // Spawn directly on the real 2F flat floor (y = origin.y + h = 3.80m)!
+          return { x: origin.x + 1.8, y: origin.y + def.size.h, z: origin.z - 1.2 };
+        }
+        return { x: origin.x - 3.5, y: origin.y, z: origin.z - 0.9 };
+      }
+      if (def.customHomeBlueprint) {
+        return { x: origin.x + 0.0, y: origin.y, z: origin.z + 1.2 };
       }
       if (def.layout === "apartment" && def.id.startsWith("filmset:")) {
         return { x: origin.x, y: origin.y, z: origin.z + def.size.d / 2 - 3.3 };
@@ -2162,23 +2661,177 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     get windowOpen() {
       return active?.casementWindow?.open ?? false;
     },
-    nearFixture(playerPos) {
-      const activeFloor = active.def.customHomeBlueprint?.floor ?? "1F";
-      if (active.def.role !== "home" && !active.def.customHomeBlueprint) return null;
-      if (active.casementWindow && activeFloor !== "rooftop") {
-        const lx = playerPos.x - origin.x;
-        const lz = playerPos.z - origin.z;
-        if (Math.abs(lx - active.casementWindow.winCenterX) <= 3.6 && Math.abs(lz - active.casementWindow.winCenterZ) <= 3.8) {
-          return { id: "window" };
-        }
+    nearStairs(playerPos) {
+      const bp = active?.def.customHomeBlueprint;
+      if (!active || !bp || (bp.floorplanId !== "villa_pbr" && bp.floorplanId !== "villa_glass")) return null;
+      const floor = bp.floor ?? "1F";
+      const lx = playerPos.x - origin.x;
+      const ly = playerPos.y - origin.y;
+      const lz = playerPos.z - origin.z;
+      const inStairwell = lx >= 4.6 && lx <= 8.9 && lz >= -6.4 && lz <= -1.2;
+      if (!inStairwell) return null;
+      // 1F ↔ 2F is 100% physically walkable via the U-shaped staircase (ZERO teleport needed)!
+      // Only offer rooftop access when on 2F landing, or return to 2F when on rooftop.
+      if (floor === "rooftop") {
+        return { targetFloor: "2F", label: "下二楼 (2F)", autoTrigger: false };
       }
+      if (ly >= active.def.size.h - 0.4) {
+        return { targetFloor: "rooftop", label: "上天台露台", autoTrigger: false };
+      }
+      return null;
+    },
+    nearFixture(playerPos) {
+      if (!active) return null;
+      const bp = active.def.customHomeBlueprint;
+      if (active.def.role !== "home" && !bp) return null;
+      const lx = playerPos.x - origin.x;
+      const ly = playerPos.y - origin.y;
+      const lz = playerPos.z - origin.z;
+      const isVillaBp = bp?.floorplanId === "villa_pbr" || bp?.floorplanId === "villa_glass";
+      const onSecondFloor = isVillaBp && (bp?.floor ?? "1F") !== "rooftop" && ly >= active.def.size.h - 0.5;
+      const floorY = onSecondFloor ? origin.y + active.def.size.h : origin.y;
+
+      // 1:1 Zhuyahome showcase interactive furniture scan (all floors 1F / 2F / 3F)
+      if (active.zhuyahomeFixtures?.length) {
+        let bestDist = Infinity;
+        let bestFx: ShowcaseFixturePoint | null = null;
+        for (const fx of active.zhuyahomeFixtures) {
+          if (Math.abs(ly - fx.y) > 1.6) continue;
+          const dist = Math.hypot(lx - fx.x, lz - fx.z);
+          if (dist <= fx.radius + 0.85 && dist < bestDist) {
+            bestDist = dist;
+            bestFx = fx;
+          }
+        }
+        if (bestFx) {
+          const wx = origin.x + bestFx.x;
+          const wz = origin.z + bestFx.z;
+          const fy = origin.y + bestFx.y;
+          const exitX = wx + Math.sin(bestFx.seatYaw) * 1.15;
+          const exitZ = wz + Math.cos(bestFx.seatYaw) * 1.15;
+          if (bestFx.id === "sofa") {
+            return {
+              id: "sofa", label: bestFx.label, emoji: "🛋️", actionLabel: "坐下休息",
+              seat: { x: wx + Math.sin(bestFx.seatYaw) * 0.35, z: wz + Math.cos(bestFx.seatYaw) * 0.35, floorY: fy, seatY: fy + 0.52, yaw: bestFx.seatYaw, exitX, exitZ },
+            };
+          }
+          if (bestFx.id === "bed") {
+            return {
+              id: "bed", label: bestFx.label, emoji: "🛏️", actionLabel: "躺下休息睡觉",
+              seat: { x: wx, z: wz, floorY: fy + 0.52, seatY: fy + 0.56, yaw: bestFx.seatYaw, exitX: wx + 1.6, exitZ: wz },
+            };
+          }
+          if (bestFx.id === "chair") {
+            return {
+              id: "chair", label: bestFx.label, emoji: "🪑", actionLabel: "落座",
+              seat: { x: wx, z: wz, floorY: fy, seatY: fy + 0.48, yaw: bestFx.seatYaw, exitX, exitZ },
+            };
+          }
+          if (bestFx.id === "desk") {
+            return {
+              id: "desk", label: bestFx.label, emoji: "💻", actionLabel: "使用桌台",
+              seat: { x: wx + Math.sin(bestFx.seatYaw) * 0.65, z: wz + Math.cos(bestFx.seatYaw) * 0.65, floorY: fy, seatY: fy + 0.46, yaw: bestFx.seatYaw + Math.PI, exitX, exitZ },
+            };
+          }
+          if (bestFx.id === "kitchen") {
+            return { id: "kitchen", label: bestFx.label, emoji: "🍳", actionLabel: "制作餐饮" };
+          }
+          if (bestFx.id === "bath") {
+            return { id: "bath", label: bestFx.label, emoji: "🛁", actionLabel: "使用卫浴" };
+          }
+          if (bestFx.id === "tv") {
+            return { id: "tv", label: bestFx.label, emoji: "📺", actionLabel: "观看影音" };
+          }
+        }
+        return null;
+      }
+
+      // Scan ALL real placed furniture on the player's current floor (1F / 2F / rooftop) so every piece supports interactive 3D actions!
+      if (bp) {
+        const curFloorData = onSecondFloor
+          ? getEffectiveFloorData({ ...bp, floor: "2F" })
+          : isVillaBp && (bp.floor ?? "1F") !== "rooftop"
+            ? getEffectiveFloorData({ ...bp, floor: "1F" })
+            : getEffectiveFloorData(bp);
+        let bestDist = Infinity;
+        let bestMatch: HomeFixtureMatch | null = null;
+        for (const it of curFloorData.items) {
+          const d = Math.hypot(lx - it.x, lz - it.z);
+          if (d > 2.25 || d >= bestDist) continue;
+          const yawRad = (it.yawDeg * Math.PI) / 180;
+          const wx = origin.x + it.x;
+          const wz = origin.z + it.z;
+          const exitX = wx + Math.sin(yawRad) * 1.15;
+          const exitZ = wz + Math.cos(yawRad) * 1.15;
+          if (it.itemId === "sofa") {
+            bestDist = d;
+            // Seat on the front edge of the sofa cushion (+0.38m forward) at true cushion height (+0.56m) so legs rest in front!
+            bestMatch = {
+              id: "sofa", label: "意式沙发", emoji: "🛋️", actionLabel: "坐下休息",
+              seat: {
+                x: wx + Math.sin(yawRad) * 0.38,
+                z: wz + Math.cos(yawRad) * 0.38,
+                floorY,
+                seatY: floorY + 0.56,
+                yaw: yawRad,
+                exitX: wx + Math.sin(yawRad) * 1.25,
+                exitZ: wz + Math.cos(yawRad) * 1.25,
+              },
+            };
+          } else if (it.itemId === "diningChair" || it.itemId === "officeChair") {
+            bestDist = d;
+            bestMatch = {
+              id: "chair", label: it.itemId === "officeChair" ? "人体工学椅" : "餐椅", emoji: "🪑", actionLabel: "落座",
+              seat: { x: wx, z: wz, floorY, seatY: floorY + 0.50, yaw: yawRad, exitX, exitZ },
+            };
+          } else if (it.itemId === "bed") {
+            bestDist = d;
+            bestMatch = {
+              id: "bed", label: "卧室大床", emoji: "🛏️", actionLabel: "躺下休息睡觉",
+              seat: { x: wx, z: wz, floorY: floorY + 0.54, seatY: floorY + 0.58, yaw: yawRad, exitX: wx + 1.85, exitZ: wz },
+            };
+          } else if (it.itemId === "desk" || it.itemId === "monitor" || it.itemId === "pcFuturistic") {
+            bestDist = d;
+            bestMatch = {
+              id: "desk", label: "书房工作站", emoji: "💻", actionLabel: "坐下办公/电竞",
+              seat: { x: wx + Math.sin(yawRad) * 0.72, z: wz + Math.cos(yawRad) * 0.72, floorY, seatY: floorY + 0.46, yaw: yawRad + Math.PI, exitX: wx + Math.sin(yawRad) * 1.45, exitZ: wz + Math.cos(yawRad) * 1.45 },
+            };
+          } else if (it.itemId === "kitchenCabinet" || it.itemId === "kitchenSink" || it.itemId === "fridge" || it.itemId === "microwave" || it.itemId === "riceCooker" || it.itemId === "kettle") {
+            bestDist = d;
+            bestMatch = { id: "kitchen", label: "现代厨房", emoji: "🍳", actionLabel: "下厨做饭" };
+          } else if (it.itemId === "bathtub" || it.itemId === "shower" || it.itemId === "toilet" || it.itemId === "vanity") {
+            bestDist = d;
+            const isSeat = it.itemId === "bathtub" || it.itemId === "toilet";
+            bestMatch = {
+              id: "bath",
+              label: it.itemId === "bathtub" ? "独立浴缸" : it.itemId === "shower" ? "玻璃淋浴房" : it.itemId === "toilet" ? "智能马桶" : "洗手台",
+              emoji: it.itemId === "bathtub" ? "🛁" : it.itemId === "shower" ? "🚿" : it.itemId === "toilet" ? "🚽" : "🪥",
+              actionLabel: it.itemId === "bathtub" ? "泡澡放松" : it.itemId === "shower" ? "冲凉提神" : it.itemId === "toilet" ? "使用卫浴" : "洗漱整理",
+              ...(isSeat ? { seat: { x: wx, z: wz, floorY, seatY: floorY + 0.42, yaw: yawRad, exitX, exitZ } } : {}),
+            };
+          } else if (it.itemId === "tvConsole" || it.itemId === "tvCurved" || it.itemId === "speaker") {
+            bestDist = d;
+            bestMatch = { id: "tv", label: "家庭影音", emoji: "📺", actionLabel: "看大片 / 放音乐" };
+          }
+        }
+        if (bestMatch) return bestMatch;
+        if (active.casementWindow && !onSecondFloor && (bp.floor ?? "1F") !== "rooftop") {
+          if (Math.abs(lx - active.casementWindow.winCenterX) <= 3.0 && Math.abs(lz - active.casementWindow.winCenterZ) <= 2.6) {
+            return { id: "window", label: "观景推开窗", emoji: "🪟", actionLabel: active.casementWindow.open ? "合上观景窗" : "推开观景窗透气" };
+          }
+        }
+        return null;
+      }
+
       const fixtures = [
-        { id: "kitchen", x: 4.7, z: -active.def.size.d / 2 + 1.85 },
-        { id: "sofa", x: -4.4, z: -0.4 },
-        { id: "bed", x: -4.2, z: 2.6 },
+        { id: "kitchen", label: "厨房", emoji: "🍳", actionLabel: "做饭", x: 4.7, z: -active.def.size.d / 2 + 1.85 },
+        { id: "sofa", label: "客厅", emoji: "🛋", actionLabel: "在沙发上休息", x: -4.4, z: -0.4 },
+        { id: "bed", label: "卧室", emoji: "🛏️", actionLabel: "上床睡觉", x: -4.2, z: 2.6 },
       ] as const;
       for (const fixture of fixtures) {
-        if (Math.hypot(playerPos.x - origin.x - fixture.x, playerPos.z - origin.z - fixture.z) <= 1.8) return { id: fixture.id };
+        if (Math.hypot(lx - fixture.x, lz - fixture.z) <= 1.8) {
+          return { id: fixture.id, label: fixture.label, emoji: fixture.emoji, actionLabel: fixture.actionLabel };
+        }
       }
       return null;
     },

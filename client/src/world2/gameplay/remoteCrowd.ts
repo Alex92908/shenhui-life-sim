@@ -44,6 +44,8 @@ export interface RemoteCrowdManager {
   syncPeers(peers: RemotePeerInput[]): void;
   setSimulatedCount(count: number, center: { x: number; z: number }, allDriving?: boolean): void;
   getSimulatedCount(): number;
+  /** Toggle rainy-day multi-style umbrellas for all walking street crowd pedestrians. */
+  setRainy?(active: boolean): void;
   update(
     dt: number,
     playerPos: { x: number; z: number },
@@ -281,8 +283,13 @@ export function createRemoteCrowdManager(
   };
 
   const crowdMesh = new THREE.InstancedMesh(crowdGeo, crowdMat, MAX_GPU_CROWD);
+  const setDrawCount = (mesh: THREE.InstancedMesh, count: number) => {
+    mesh.count = count;
+    // Three.js still visits and submits visible meshes with zero instances.
+    mesh.visible = count > 0;
+  };
   crowdMesh.name = "world2-gpu-instanced-crowd";
-  crowdMesh.count = 0;
+  setDrawCount(crowdMesh, 0);
   crowdMesh.castShadow = false;
   crowdMesh.receiveShadow = false;
   crowdMesh.frustumCulled = false;
@@ -298,7 +305,7 @@ export function createRemoteCrowdManager(
   const vehMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.52 });
   const vehMesh = new THREE.InstancedMesh(vehGeo, vehMat, MAX_GPU_VEHICLES);
   vehMesh.name = "world2-gpu-instanced-vehicles-fallback";
-  vehMesh.count = 0;
+  setDrawCount(vehMesh, 0);
   vehMesh.castShadow = false;
   vehMesh.receiveShadow = false;
   vehMesh.frustumCulled = false;
@@ -366,7 +373,7 @@ export function createRemoteCrowdManager(
   });
   const impostorMesh = new THREE.InstancedMesh(impostorGeo, impostorMat, MAX_GPU_VEHICLES);
   impostorMesh.name = "world2-real-glb-car-impostor-atlas";
-  impostorMesh.count = 0;
+  setDrawCount(impostorMesh, 0);
   impostorMesh.castShadow = false;
   impostorMesh.receiveShadow = false;
   impostorMesh.frustumCulled = false;
@@ -513,7 +520,7 @@ export function createRemoteCrowdManager(
         const tintable = nameLower.includes("body") || nameLower.includes("paint") || nameLower.includes("car") || (!nameLower.includes("glass") && !nameLower.includes("wheel") && !nameLower.includes("tire") && !nameLower.includes("light") && !nameLower.includes("window"));
         const im = new THREE.InstancedMesh(baked, fastMat, MAX_NEAR_REAL_CARS);
         im.name = `world2-real-glb-car-${m.name || realGlbCarParts.length}`;
-        im.count = 0;
+        setDrawCount(im, 0);
         im.castShadow = false;
         im.receiveShadow = false;
         im.frustumCulled = false;
@@ -682,6 +689,9 @@ export function createRemoteCrowdManager(
       return simPeers.length;
     },
 
+    setRainy(_active: boolean) {
+      // Rain gear (umbrellas/raincoats) is automatically managed globally by character.ts via isWorldRaining()
+    },
     update(dt, playerPos, camera, groundAt, playerDriving = false) {
       const clampedDt = Math.min(0.08, Math.max(0.001, dt));
       crowdTimeUniform.value += clampedDt;
@@ -714,10 +724,10 @@ export function createRemoteCrowdManager(
       }
 
       if (peers.size === 0) {
-        crowdMesh.count = 0;
-        vehMesh.count = 0;
-        impostorMesh.count = 0;
-        for (let p = 0; p < realGlbCarParts.length; p++) realGlbCarParts[p]!.mesh.count = 0;
+        setDrawCount(crowdMesh, 0);
+        setDrawCount(vehMesh, 0);
+        setDrawCount(impostorMesh, 0);
+        for (const part of realGlbCarParts) setDrawCount(part.mesh, 0);
         nearRiggedCount = 0;
         gpuInstancedCount = 0;
         gpuVehicleCount = 0;
@@ -936,7 +946,7 @@ export function createRemoteCrowdManager(
               peer.state = nextState;
               slot.actor.setState(nextState);
             }
-            // Frustum + distance-throttled animation update
+            // Frustum + distance-throttled animation update (rain umbrella/raincoat auto-managed by character.ts)
             testPoint.set(peer.x, gy + 1.0, peer.z);
             if (frustum.containsPoint(testPoint)) {
               const stepInterval = distSq < 18 * 18 ? 0 : 0.05; // 60Hz <18m, 20Hz 18-30m
@@ -998,7 +1008,7 @@ export function createRemoteCrowdManager(
         }
       }
 
-      crowdMesh.count = gpuIdx;
+      setDrawCount(crowdMesh, gpuIdx);
       if (gpuIdx > 0) {
         crowdMesh.instanceMatrix.needsUpdate = true;
         if (crowdMesh.instanceColor) crowdMesh.instanceColor.needsUpdate = true;
@@ -1007,21 +1017,21 @@ export function createRemoteCrowdManager(
 
       for (let p = 0; p < realGlbCarParts.length; p++) {
         const part = realGlbCarParts[p]!;
-        part.mesh.count = realCarIdx;
+        setDrawCount(part.mesh, realCarIdx);
         if (realCarIdx > 0) {
           part.mesh.instanceMatrix.needsUpdate = true;
           if (part.tintable && part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
         }
       }
 
-      impostorMesh.count = impostorIdx;
+      setDrawCount(impostorMesh, impostorIdx);
       if (impostorIdx > 0) {
         impostorMesh.instanceMatrix.needsUpdate = true;
         if (impostorMesh.instanceColor) impostorMesh.instanceColor.needsUpdate = true;
         impostorYawAttr.needsUpdate = true;
       }
 
-      vehMesh.count = vehIdx;
+      setDrawCount(vehMesh, vehIdx);
       if (vehIdx > 0) {
         vehMesh.instanceMatrix.needsUpdate = true;
         if (vehMesh.instanceColor) vehMesh.instanceColor.needsUpdate = true;

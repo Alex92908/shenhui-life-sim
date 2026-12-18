@@ -871,7 +871,7 @@ export function createCampsite(physics?: PhysicsWorld) {
   tableFoodGroup.position.set(3.27, 0.61, 0.22);
   group.add(tableFoodGroup);
   const plateMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28 });
-  const beerGlassMat = new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.14, transmission: 0.35, clearcoat: 0.9 });
+  const beerGlassMat = new THREE.MeshPhysicalMaterial({ color: 0xd97706, roughness: 0.14, transparent: true, opacity: 0.78, depthWrite: false, clearcoat: 0.9 });
   const tableSlots: Array<[number, number]> = [
     [-0.28, -0.13], [0.0, -0.13], [0.28, -0.13],
     [-0.28, 0.13], [0.0, 0.13], [0.28, 0.13],

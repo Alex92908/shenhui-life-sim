@@ -23,6 +23,26 @@ assert.equal(emitted, afterLoad, "stable per-frame focus updates must not rebuil
 streamer.dispose();
 console.log("fullCityTiles: cached city emits only when its desired tile set changes");
 
+const transitions: Array<[string, number]> = [];
+let resolveNextCenter!: (city: SliceCity) => void;
+const nextCenter = new Promise<SliceCity>((resolve) => { resolveNextCenter = resolve; });
+const transitionStreamer = new FullCityTileStreamer(
+  { version: 1, cellSizeM: 2_000, origin: { lat: 0, lon: 0 }, cells: ["0,0", "1,0", "2,0"], source: "test" },
+  (key) => key === "1,0" ? nextCenter : Promise.resolve({ ...city }),
+  (center, tiles) => { transitions.push([center, tiles.length]); },
+);
+transitionStreamer.update({ x: 1000, z: 1000 });
+await Promise.resolve();
+assert.deepEqual(transitions.at(-1), ["0,0", 1]);
+const transitionCount = transitions.length;
+transitionStreamer.update({ x: 3950, z: 1000 });
+await Promise.resolve();
+assert.equal(transitions.length, transitionCount, "a prefetched neighbor must not replace the active city");
+resolveNextCenter({ ...city });
+await Promise.resolve();
+assert.deepEqual(transitions.at(-1), ["1,0", 2]);
+transitionStreamer.dispose();
+
 const roads: SliceCity["roads"] = [
   { id: "a", osmId: 1, name: null, kind: "residential", oneway: 1, points: [[1800, 0], [2000, 0]] },
   { id: "b", osmId: 2, name: null, kind: "residential", oneway: 1, points: [[2000, 0], [2180, 0]] },

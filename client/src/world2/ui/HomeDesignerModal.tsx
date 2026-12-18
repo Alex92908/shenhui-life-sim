@@ -2,9 +2,11 @@ import React, { useMemo, useState } from "react";
 import {
   createDefaultHomeBlueprint,
   getEffectiveFloorData,
+  getHomeArchitectureSpec,
   HOME_FLOORPLANS,
   HOME_FURNITURE_CATALOG,
   HOME_STYLE_PRESETS,
+  updateActiveFloorData,
   type HomeBlueprint,
   type HomeFacadeStyle,
   type HomeFloorLevel,
@@ -13,6 +15,11 @@ import {
   type HomeStyleId,
 } from "../data/homeDesignerBlueprint";
 import { HomeStudio3DViewer } from "./HomeStudio3DViewer";
+import {
+  getShowcaseBounds,
+  getZhuyahomeShowcase,
+  ZHUYAHOME_CATALOG,
+} from "../data/zhuyahomeShowcases";
 
 export interface HomeDesignerModalProps {
   initialBlueprint: HomeBlueprint;
@@ -43,8 +50,17 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
   const tpl = HOME_FLOORPLANS[bp.floorplanId] ?? HOME_FLOORPLANS.villa_pbr;
   const stylePreset = HOME_STYLE_PRESETS[bp.styleId] ?? HOME_STYLE_PRESETS.nordic;
   const effectiveFloor = getEffectiveFloorData(bp);
+  const arch = getHomeArchitectureSpec(bp);
   const step = tab === "layout" ? 1 : tab === "decor" ? 2 : 3;
-  const setFloor = (floor: HomeFloorLevel) => setBp((prev) => ({ ...prev, floor }));
+  const setFloor = (floor: HomeFloorLevel) => {
+    setBp((prev) => {
+      const next = { ...prev, floor };
+      const eff = getEffectiveFloorData(next);
+      setSelectedUid(eff.items[0]?.uid ?? null);
+      return next;
+    });
+    setPlacingItemId(null);
+  };
   const setFacadeStyle = (facadeStyle: HomeFacadeStyle) => setBp((prev) => ({ ...prev, facadeStyle }));
   const toggleYard = (key: "pool" | "garage" | "pergola" | "gardenTrees") =>
     setBp((prev) => {
@@ -65,10 +81,12 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
   };
 
   const togglePartition = (id: string) => {
-    setBp((prev) => ({
-      ...prev,
-      partitions: prev.partitions.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p)),
-    }));
+    setBp((prev) =>
+      updateActiveFloorData(prev, (cur) => ({
+        ...cur,
+        partitions: cur.partitions.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p)),
+      })),
+    );
   };
 
   const handlePlanClick = (ev: React.MouseEvent<SVGSVGElement>) => {
@@ -87,34 +105,42 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
 
     if (placingItemId) {
       const uid = `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      setBp((prev) => ({
-        ...prev,
-        items: [...prev.items, { uid, itemId: placingItemId, x: wx, z: wz, yawDeg: 0 }],
-      }));
+      setBp((prev) =>
+        updateActiveFloorData(prev, (cur) => ({
+          ...cur,
+          items: [...cur.items, { uid, itemId: placingItemId, x: wx, z: wz, yawDeg: 0 }],
+        })),
+      );
       setSelectedUid(uid);
       setPlacingItemId(null);
     } else if (selectedUid) {
-      setBp((prev) => ({
-        ...prev,
-        items: prev.items.map((it) => (it.uid === selectedUid ? { ...it, x: wx, z: wz } : it)),
-      }));
+      setBp((prev) =>
+        updateActiveFloorData(prev, (cur) => ({
+          ...cur,
+          items: cur.items.map((it) => (it.uid === selectedUid ? { ...it, x: wx, z: wz } : it)),
+        })),
+      );
     }
   };
 
   const rotateSelected = () => {
     if (!selectedUid) return;
-    setBp((prev) => ({
-      ...prev,
-      items: prev.items.map((it) => (it.uid === selectedUid ? { ...it, yawDeg: (it.yawDeg + 90) % 360 } : it)),
-    }));
+    setBp((prev) =>
+      updateActiveFloorData(prev, (cur) => ({
+        ...cur,
+        items: cur.items.map((it) => (it.uid === selectedUid ? { ...it, yawDeg: (it.yawDeg + 90) % 360 } : it)),
+      })),
+    );
   };
 
   const deleteSelected = () => {
     if (!selectedUid) return;
-    setBp((prev) => ({
-      ...prev,
-      items: prev.items.filter((it) => it.uid !== selectedUid),
-    }));
+    setBp((prev) =>
+      updateActiveFloorData(prev, (cur) => ({
+        ...cur,
+        items: cur.items.filter((it) => it.uid !== selectedUid),
+      })),
+    );
     setSelectedUid(null);
   };
 
@@ -134,7 +160,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
   const toPlanX = (wx: number) => svgW / 2 + wx * planScale;
   const toPlanY = (wz: number) => svgH / 2 + wz * planScale;
 
-  const selectedItem = bp.items.find((it) => it.uid === selectedUid) ?? null;
+  const selectedItem = effectiveFloor.items.find((it) => it.uid === selectedUid) ?? null;
   const selectedMeta = selectedItem ? catalogById.get(selectedItem.itemId) : null;
 
   return (
@@ -199,7 +225,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
             ))}
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            {bp.floorplanId === "villa_pbr" && (
+            {(bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && (
               <div style={{ display: "flex", gap: 4, padding: "3px 5px", borderRadius: 999, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(148,163,184,0.2)" }}>
                 {([
                   ["1F", "1F"],
@@ -277,14 +303,113 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                 <div style={{ borderRadius: 14, background: "#091322", border: "1px solid rgba(56,189,248,0.28)", padding: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#94a3b8", marginBottom: 4, padding: "0 4px" }}>
                     <span>
-                      {placingItemId
-                        ? `🟢 点击蓝图任意位置放置【${catalogById.get(placingItemId)?.name}】`
-                        : selectedMeta
-                          ? `✏️ 已选中【${selectedMeta.name}】· 点击蓝图移动位置，或右侧旋转/删除`
-                          : "点击右侧家具放置，或点选蓝图已有家具调整位置"}
+                      {getZhuyahomeShowcase(bp.floorplanId)
+                        ? `1:1 复刻 zhuyahome.com 官方样板户型 · ${(getZhuyahomeShowcase(bp.floorplanId)!.floors[bp.floor === "2F" ? 1 : bp.floor === "rooftop" ? 2 : 0] ?? []).reduce((s, r) => s + r.items.length, 0)} 件实景家具`
+                        : placingItemId
+                          ? `🟢 点击蓝图任意位置放置【${catalogById.get(placingItemId)?.name}】`
+                          : selectedMeta
+                            ? `✏️ 已选中【${selectedMeta.name}】· 点击蓝图移动位置，或右侧旋转/删除`
+                            : "点击右侧家具放置，或点选蓝图已有家具调整位置"}
                     </span>
-                    <span>{tpl.w}m × {tpl.d}m（层高 {tpl.h}m）</span>
+                    <span>
+                      {(() => {
+                        const sc = getZhuyahomeShowcase(bp.floorplanId);
+                        if (sc) {
+                          const b = getShowcaseBounds(sc);
+                          return `${b.widthM.toFixed(1)}m × ${b.depthM.toFixed(1)}m（层高 2.8m）`;
+                        }
+                        return `${tpl.w}m × ${tpl.d}m（层高 ${tpl.h}m）`;
+                      })()}
+                    </span>
                   </div>
+                  {(() => {
+                    const zhSc = getZhuyahomeShowcase(bp.floorplanId);
+                    if (!zhSc) return null;
+                    const fi = bp.floor === "2F" ? 1 : bp.floor === "rooftop" ? 2 : 0;
+                    const rooms = zhSc.floors[Math.min(fi, zhSc.floors.length - 1)] ?? [];
+                    const b = getShowcaseBounds(zhSc);
+                    const padCm = 120;
+                    const minX = b.minXCm - padCm;
+                    const minY = b.minYCm - padCm;
+                    const spanX = Math.max(400, b.maxXCm - b.minXCm + padCm * 2);
+                    const spanY = Math.max(400, b.maxYCm - b.minYCm + padCm * 2);
+                    return (
+                      <svg
+                        viewBox={`${minX} ${minY} ${spanX} ${spanY}`}
+                        style={{ width: "100%", height: "auto", maxHeight: 390, display: "block", borderRadius: 10, background: "#0c192c" }}
+                      >
+                        {rooms.map((rm) => {
+                          const isGlass =
+                            rm.exteriorStyle === "glass" ||
+                            (zhSc.exterior.facadeSystem === "curtain-wall" &&
+                              rm.id !== "garage" &&
+                              rm.id !== "stair" &&
+                              rm.id !== "pergola" &&
+                              rm.exteriorStyle !== "concrete" &&
+                              rm.exteriorStyle !== "open");
+                          const pts = rm.poly
+                            ? rm.poly.map(([px, py]) => `${rm.x + px},${rm.y + py}`).join(" ")
+                            : `${rm.x},${rm.y} ${rm.x + rm.w},${rm.y} ${rm.x + rm.w},${rm.y + rm.d} ${rm.x},${rm.y + rm.d}`;
+                          return (
+                            <g key={rm.id}>
+                              <polygon
+                                points={pts}
+                                fill={rm.exteriorStyle === "open" ? "rgba(148,163,184,0.14)" : "rgba(226,232,240,0.12)"}
+                                stroke={isGlass ? "#34d6c8" : "#cbd5e1"}
+                                strokeWidth={isGlass ? 18 : 14}
+                                strokeDasharray={rm.exteriorStyle === "open" ? "30 20" : undefined}
+                              />
+                              {rm.items.map((it, idx) => {
+                                const cat = ZHUYAHOME_CATALOG[it.furnitureId];
+                                if (!cat || it.mountCeiling || cat.category === "artwork") return null;
+                                const iw = cat.w * 100 * (it.scaleW ?? 1);
+                                const id = cat.d * 100 * (it.scaleD ?? 1);
+                                const cx = rm.x + it.x;
+                                const cy = rm.y + it.z;
+                                return (
+                                  <rect
+                                    key={`${rm.id}_${idx}`}
+                                    x={cx - iw / 2}
+                                    y={cy - id / 2}
+                                    width={Math.max(18, iw)}
+                                    height={Math.max(18, id)}
+                                    rx={6}
+                                    fill={cat.color || "#94a3b8"}
+                                    fillOpacity={cat.category === "rug" ? 0.25 : 0.72}
+                                    stroke="rgba(15,23,42,0.7)"
+                                    strokeWidth={5}
+                                    transform={`rotate(${it.rotation || 0} ${cx} ${cy})`}
+                                  />
+                                );
+                              })}
+                              <text
+                                x={rm.x + rm.w / 2}
+                                y={rm.y + rm.d / 2}
+                                textAnchor="middle"
+                                fill="#f8fafc"
+                                fontSize={Math.max(38, Math.min(64, spanX * 0.022))}
+                                fontWeight={700}
+                                style={{ pointerEvents: "none" }}
+                              >
+                                {rm.name}
+                              </text>
+                              <text
+                                x={rm.x + rm.w / 2}
+                                y={rm.y + rm.d / 2 + Math.max(46, Math.min(72, spanX * 0.025))}
+                                textAnchor="middle"
+                                fill="#94a3b8"
+                                fontSize={Math.max(28, Math.min(46, spanX * 0.016))}
+                                style={{ pointerEvents: "none" }}
+                              >
+                                {(rm.w / 100).toFixed(1)}×{(rm.d / 100).toFixed(1)}m
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    );
+                  })()}
+                  {!getZhuyahomeShowcase(bp.floorplanId) && (
                   <svg
                     viewBox={`0 0 ${svgW} ${svgH}`}
                     onClick={handlePlanClick}
@@ -299,8 +424,8 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                       const gy = toPlanY(-tpl.d / 2 + i);
                       return <line key={`gy_${i}`} x1={toPlanX(-tpl.w / 2)} y1={gy} x2={toPlanX(tpl.w / 2)} y2={gy} stroke="rgba(148,163,184,0.12)" strokeWidth={1} />;
                     })}
-                    {/* Room Zones */}
-                    {tpl.zones.map((z) => (
+                    {/* Room Zones (synced to active floor: 1F / 2F / rooftop) */}
+                    {effectiveFloor.zones.map((z) => (
                       <g key={z.label}>
                         <rect
                           x={toPlanX(z.x - z.w / 2)}
@@ -315,7 +440,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                         </text>
                       </g>
                     ))}
-                    {/* Outer Walls + Panoramic North Window + South Entry Door */}
+                    {/* Outer Walls + Exact North Casement Window + Exact South Entry Door */}
                     <rect
                       x={toPlanX(-tpl.w / 2)}
                       y={toPlanY(-tpl.d / 2)}
@@ -325,29 +450,29 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                       stroke="#cbd5e1"
                       strokeWidth={4}
                     />
-                    {/* Panoramic Window (North / Top) */}
+                    {/* Casement Window (North / Top — exact match to 3D interior cutout) */}
                     <line
-                      x1={toPlanX(-tpl.w * 0.35)}
+                      x1={toPlanX(arch.windowCenterX - arch.windowW / 2)}
                       y1={toPlanY(-tpl.d / 2)}
-                      x2={toPlanX(tpl.w * 0.35)}
+                      x2={toPlanX(arch.windowCenterX + arch.windowW / 2)}
                       y2={toPlanY(-tpl.d / 2)}
                       stroke="#38bdf8"
                       strokeWidth={5}
                     />
-                    {/* Entry Door (South / Bottom) */}
+                    {/* Entry Door (South / Bottom — exact match to 3D arch-door & exit trigger) */}
                     <line
-                      x1={toPlanX(-0.9)}
-                      y1={toPlanY(tpl.d / 2)}
-                      x2={toPlanX(0.9)}
-                      y2={toPlanY(tpl.d / 2)}
+                      x1={toPlanX(arch.entryDoorX - 0.8)}
+                      y1={toPlanY(arch.entryDoorZ)}
+                      x2={toPlanX(arch.entryDoorX + 0.8)}
+                      y2={toPlanY(arch.entryDoorZ)}
                       stroke="#f59e0b"
                       strokeWidth={6}
                     />
-                    <text x={toPlanX(0)} y={toPlanY(tpl.d / 2) + 14} textAnchor="middle" fill="#fbbf24" fontSize={10} fontWeight={700}>
+                    <text x={toPlanX(arch.entryDoorX)} y={toPlanY(arch.entryDoorZ) + 14} textAnchor="middle" fill="#fbbf24" fontSize={10} fontWeight={700}>
                       入户门 ENTRANCE
                     </text>
                     {/* Interior Partition Walls */}
-                    {bp.partitions.filter((p) => p.enabled).map((p) => (
+                    {effectiveFloor.partitions.filter((p) => p.enabled).map((p) => (
                       <rect
                         key={p.id}
                         x={toPlanX(p.x - p.w / 2)}
@@ -358,7 +483,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                       />
                     ))}
                     {/* Placed Furniture Items */}
-                    {bp.items.map((it) => {
+                    {effectiveFloor.items.map((it) => {
                       const meta = catalogById.get(it.itemId);
                       if (!meta) return null;
                       const rot90 = it.yawDeg === 90 || it.yawDeg === 270;
@@ -393,12 +518,13 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                       );
                     })}
                   </svg>
+                  )}
                 </div>
 
                 {/* Partition Toggles & Selected Item Controls */}
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {bp.partitions.map((p) => (
+                    {effectiveFloor.partitions.map((p) => (
                       <button
                         key={p.id}
                         type="button"
@@ -442,7 +568,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
               {/* Right: PBR Furniture Catalog */}
               <div style={{ display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,255,255,0.03)", borderRadius: 14, border: "1px solid rgba(148,163,184,0.16)", padding: 10 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 800, color: "#e0f2fe" }}>
-                  🛋️ 实景 PBR 家具库（已摆 {bp.items.length} 件 · 点击后在蓝图落位）
+                  🛋️ 实景 PBR 家具库（{effectiveFloor.floor} 已摆 {effectiveFloor.items.length} 件 · 点击后在蓝图落位）
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, maxHeight: 315, overflowY: "auto" }}>
                   {HOME_FURNITURE_CATALOG.map((item) => {
@@ -506,10 +632,10 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                   />
                   <polygon
                     points={poly([
-                      iso(-tpl.w * 0.34, 0.55, -tpl.d / 2 + 0.05),
-                      iso(tpl.w * 0.34, 0.55, -tpl.d / 2 + 0.05),
-                      iso(tpl.w * 0.34, tpl.h - 0.35, -tpl.d / 2 + 0.05),
-                      iso(-tpl.w * 0.34, tpl.h - 0.35, -tpl.d / 2 + 0.05),
+                      iso(arch.windowCenterX - arch.windowW / 2, 0.72, -tpl.d / 2 + 0.05),
+                      iso(arch.windowCenterX + arch.windowW / 2, 0.72, -tpl.d / 2 + 0.05),
+                      iso(arch.windowCenterX + arch.windowW / 2, Math.min(tpl.h - 0.26, 2.88), -tpl.d / 2 + 0.05),
+                      iso(arch.windowCenterX - arch.windowW / 2, Math.min(tpl.h - 0.26, 2.88), -tpl.d / 2 + 0.05),
                     ])}
                     fill={bp.lightingMood === "cinema" ? "#1e3a5f" : "#7dd3fc"}
                     fillOpacity={0.55}
@@ -530,7 +656,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                     strokeWidth={1}
                   />
                   {/* Interior Partition Walls */}
-                  {bp.partitions.filter((p) => p.enabled).map((p) => (
+                  {effectiveFloor.partitions.filter((p) => p.enabled).map((p) => (
                     <polygon
                       key={p.id}
                       points={poly([
@@ -546,7 +672,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                     />
                   ))}
                   {/* 2.5D Isometric Furniture Blocks (depth sorted by x+z) */}
-                  {[...bp.items].sort((a, b) => (a.x + a.z) - (b.x + b.z)).map((it) => {
+                  {[...effectiveFloor.items].sort((a, b) => (a.x + a.z) - (b.x + b.z)).map((it) => {
                     const meta = catalogById.get(it.itemId);
                     if (!meta) return null;
                     const rot90 = it.yawDeg === 90 || it.yawDeg === 270;
@@ -641,8 +767,8 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
               <HomeStudio3DViewer blueprint={bp} mode={tab} />
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ borderRadius: 12, padding: 12, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(148,163,184,0.2)" }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🏡 户型与楼层</div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🏡 zhuyahome 样板间 & 户型（{FLOORPLAN_LIST.length} 套）</div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 175, overflowY: "auto" }}>
                     {FLOORPLAN_LIST.map((fp) => {
                       const active = fp.id === bp.floorplanId;
                       return (

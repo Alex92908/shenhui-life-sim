@@ -60,8 +60,8 @@ export function createPlaceSigns(scene: THREE.Scene, places: RealPlace[]): Place
   geometries.push(unitBoxGeo, bulbGeo, rimGeo, drumGeo);
 
   const signedPlaces = places.filter((place) => SIGNED.has(place.marker));
-  const cellW = 256;
-  const cellH = 64;
+  const cellW = 512;
+  const cellH = 128;
   const columns = 8;
   const atlasHeight = THREE.MathUtils.ceilPowerOfTwo(Math.max(cellH, Math.ceil(signedPlaces.length / columns) * cellH));
   const canvas = document.createElement("canvas");
@@ -79,10 +79,10 @@ export function createPlaceSigns(scene: THREE.Scene, places: RealPlace[]): Place
       ctx.fillStyle = avenue ? "#1a4f8b" : "#1b2422";
       ctx.fillRect(x, y, cellW, cellH);
       ctx.strokeStyle = avenue ? "#f4f7fb" : "#e4d3b4";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(x + 3, y + 3, cellW - 6, cellH - 6);
+      ctx.lineWidth = 6;
+      ctx.strokeRect(x + 6, y + 6, cellW - 12, cellH - 12);
       ctx.fillStyle = avenue ? "#f7fbff" : "#f6efe2";
-      ctx.font = "bold 26px system-ui, sans-serif";
+      ctx.font = "bold 52px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(place.name, x + cellW / 2, y + cellH / 2, cellW - 18);
@@ -96,6 +96,7 @@ export function createPlaceSigns(scene: THREE.Scene, places: RealPlace[]): Place
   }
   const atlas = new THREE.CanvasTexture(canvas);
   atlas.colorSpace = THREE.SRGBColorSpace;
+  atlas.anisotropy = 16;
   atlas.magFilter = THREE.LinearFilter;
   atlas.minFilter = THREE.LinearMipmapLinearFilter;
   const boardMaterial = new THREE.MeshBasicMaterial({ map: atlas, side: THREE.DoubleSide });

@@ -14,7 +14,7 @@ const detail = {
   buildings: [{ id: "detail-building" }],
   roads: [{ id: "shared-road" }, { id: "detail-road" }],
   fixtures: [{ id: "fixture" }], greenAreas: [{ id: "park" }],
-  waterways: [{ id: "river" }], streetLines: [{ id: "wall" }],
+  waterways: [{ id: "river" }], streetLines: [{ id: "wall", kind: "wall", points: [[10, 0], [10, 15]] }],
 } as unknown as SliceCity;
 
 const snapshot = createCitySceneSnapshot(base, [detail], 7, "2,3");

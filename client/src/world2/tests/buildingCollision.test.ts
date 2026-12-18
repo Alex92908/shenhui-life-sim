@@ -3,7 +3,44 @@ import { readFileSync } from "node:fs";
 import RAPIER from "@dimforge/rapier3d-compat";
 import { addBuildingColliders, addGroundPlane, addScenicTreeCollider, addScenicWallCollider, addStreetLineColliders, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
 import { createEmptySliceCity, mergeFullCityTiles, type SliceCity, type SliceBuilding } from "../cityData";
+import { matchesPunchedGroundComponent } from "../render/gbaProBlocks";
+
+const removedPair = {
+  minX: 0, maxX: 10, minZ: 0, maxZ: 22,
+  walls: [[0, 0, 10, 0], [0, 0, 0, 22], [10, 0, 10, 22], [0, 22, 10, 22]] as [number, number, number, number][],
+};
+assert.ok(matchesPunchedGroundComponent(
+  { minX: 0, maxX: 10, minZ: 0, maxZ: 12 }, [[0, 0], [10, 0], [10, 12], [0, 12]], removedPair,
+), "a culled mesh containing adjacent buildings removes their matching individual colliders");
+assert.equal(matchesPunchedGroundComponent(
+  { minX: 2, maxX: 7, minZ: 3, maxZ: 16 }, [[2, 3], [7, 3], [7, 16], [2, 16]], removedPair,
+), false, "a separate building inside the removed component's bounds keeps its collider");
+
 const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
+{
+  const physics = await createPhysicsWorld();
+  try {
+    const origin = { x: 0, y: 2, z: 0 };
+    const forward = { x: 0, y: 0, z: 1 };
+    const corner = physics.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(0.1, 0.5, 0.1).setTranslation(0.3, 2, 2)
+        .setSensor(true).setCollisionGroups(0),
+    );
+    physics.markCameraOccluder(corner);
+    physics.step(1 / 60);
+    const hit = physics.castBuildingCamera(origin, forward, 5, 0.4);
+    assert.ok(hit !== null && hit > 0 && hit < 2, "the near-plane sweep catches a projecting corner");
+    assert.equal(physics.castBuildingRay({ ...origin, x: 0.3 }, forward, 5), null);
+    assert.equal(physics.castSurfaceObstacleRay(origin, forward, 5, 0.4), null);
+    assert.equal(physics.castBuildingCamera(origin, { x: 0, y: 0, z: -1 }, 5, 0.4), null);
+    corner.setEnabled(false);
+    physics.step(1 / 60);
+    assert.equal(physics.castBuildingCamera(origin, forward, 5, 0.4), null);
+  } finally {
+    physics.dispose();
+  }
+}
+console.log("PASS the third-person camera catches a facade corner without adding a movement obstacle");
 const base = city.buildings[0]!;
 const lShape: SliceBuilding = { ...base, height: 10, footprint: [[0,0],[8,0],[8,2],[2,2],[2,8],[0,8],[0,0]] };
 const diamond: SliceBuilding = { ...base, height: 10, footprint: [[20,0],[24,4],[20,8],[16,4],[20,0]] };
@@ -46,6 +83,26 @@ for (const reversed of [false, true]) {
   } finally { world.dispose(); }
 }
 console.log("PASS concave and rotated building collision, both footprint windings");
+
+{
+  const world = await createPhysicsWorld();
+  try {
+    const podium: SliceBuilding = {
+      ...base, id: "b1415166820", height: 22,
+      footprint: [[21650, 26967], [21652, 26967], [21652, 26986], [21650, 26986]],
+    };
+    addBuildingColliders(world, [podium]);
+    world.step(1 / 60);
+    const direction = { x: 0.9458, y: 0, z: -0.3248 };
+    const through = { x: 21648.5, y: 7.4, z: 26977.5 };
+    assert.equal(world.castBuildingRay(through, direction, 6), null, "the mapped elevated access lane clears the podium wall");
+    assert.ok(world.castBuildingRay({ ...through, y: 1 }, direction, 6) !== null, "the ground floor keeps its wall");
+    assert.ok(world.castBuildingRay({ ...through, z: 26969 }, direction, 6) !== null, "the side of the vehicle passage stays solid");
+  } finally {
+    world.dispose();
+  }
+}
+console.log("PASS podium passage opens the elevated road and keeps its surrounding walls");
 
 {
   const world = await createPhysicsWorld();

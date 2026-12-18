@@ -33,5 +33,13 @@
     "author": "Rico Cilliers",
     "license": "CC0-1.0",
     "source": "https://polyhaven.com/a/shrub_02"
+  },
+  {
+    "file": "jacaranda-street.glb",
+    "title": "Jacaranda Tree",
+    "author": "Rico Cilliers and Rob Tuytel",
+    "license": "CC0-1.0",
+    "source": "https://polyhaven.com/a/jacaranda_tree",
+    "changes": "Optimized mesh and embedded textures for gameplay."
   }
 ]

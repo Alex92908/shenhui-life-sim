@@ -1,13 +1,19 @@
 import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { createGLTFLoader } from "../gameplay/modelLoader";
+import { configureGLTFRenderer, createGLTFLoader } from "../gameplay/modelLoader";
+import { simplifyVehicleGlass } from "../gameplay/vehicleRig";
+import { DETAILED_SEDAN_URL } from "../gameplay/sedanFinish";
 import {
+  computeHomeFurnitureScale,
   getEffectiveFloorData,
+  getHomeArchitectureSpec,
   HOME_FLOORPLANS,
   HOME_FURNITURE_CATALOG,
   HOME_STYLE_PRESETS,
   type HomeBlueprint,
 } from "../data/homeDesignerBlueprint";
+import { getZhuyahomeShowcase, ZHUYAHOME_FLOOR_H } from "../data/zhuyahomeShowcases";
+import { buildZhuyahomeShowcaseScene } from "../render/zhuyahomeBuilder";
 
 export type Studio3DViewMode = "full3d" | "yard" | "exterior";
 
@@ -18,6 +24,7 @@ export interface HomeStudio3DViewerProps {
 
 export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprint, mode }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const orbitRef = useRef({
     yaw: mode === "yard" ? -0.58 : mode === "exterior" ? 0.55 : 0.0,
     pitch: mode === "full3d" ? 0.88 : mode === "yard" ? 0.56 : 0.34,
@@ -26,6 +33,17 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     lastX: 0,
     lastY: 0,
   });
+
+  // Dispose the single WebGL context cleanly ONLY when the viewer unmounts (prevents Chrome 16-context loss!)
+  useEffect(() => {
+    return () => {
+      if (rendererRef.current) {
+        rendererRef.current.dispose();
+        rendererRef.current.forceContextLoss();
+        rendererRef.current = null;
+      }
+    };
+  }, []);
 
   // Reset ideal camera preset when switching between 全屋3D / 院子景观 / 整体外观
   useEffect(() => {
@@ -41,15 +59,22 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     const width = Math.max(320, el.clientWidth || 720);
     const height = Math.max(280, el.clientHeight || 420);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    let renderer = rendererRef.current;
+    if (!renderer) {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+      configureGLTFRenderer(renderer);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      rendererRef.current = renderer;
+    }
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    el.innerHTML = "";
-    el.appendChild(renderer.domElement);
+    if (renderer.domElement.parentElement !== el) {
+      el.innerHTML = "";
+      el.appendChild(renderer.domElement);
+    }
 
     const scene = new THREE.Scene();
     const isCinema = blueprint.lightingMood === "cinema";
@@ -79,18 +104,109 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     const root = new THREE.Group();
     scene.add(root);
 
-    const tpl = HOME_FLOORPLANS[blueprint.floorplanId] ?? HOME_FLOORPLANS.villa_pbr;
+    // ── 1:1 Zhuyahome Showcase fast-path (shared with walkable in-game interior) ──
+    const zhShowcaseRaw = getZhuyahomeShowcase(blueprint.floorplanId);
+    if (zhShowcaseRaw) {
+      const zhShowcase =
+        (blueprint.floorplanId === "villa_pbr" || blueprint.floorplanId === "villa_glass") && blueprint.facadeStyle
+          ? {
+              ...zhShowcaseRaw,
+              exterior: {
+                ...zhShowcaseRaw.exterior,
+                facadeSystem: blueprint.facadeStyle === "glass" ? ("curtain-wall" as const) : ("punched-window" as const),
+              },
+            }
+          : zhShowcaseRaw;
+      const floorIdx = blueprint.floor === "2F" ? 1 : blueprint.floor === "rooftop" ? 2 : 0;
+      const clampedFloor = Math.min(floorIdx, zhShowcase.floors.length - 1);
+      const built = buildZhuyahomeShowcaseScene({
+        showcase: zhShowcase,
+        onlyFloor: mode === "full3d" ? clampedFloor : undefined,
+        includeRoof: mode !== "full3d",
+        includeGround: mode !== "full3d",
+        collectPhysics: false,
+      });
+      root.add(built.group);
+
+      const span = Math.max(built.bounds.widthM, built.bounds.depthM);
+      // Frame South front facade cleanly so garages, storefronts, arcades, and signboards are immediately visible
+      orbitRef.current.yaw = mode === "full3d" ? 0.08 : 0.28;
+      orbitRef.current.pitch = mode === "full3d" ? 0.88 : 0.30;
+      orbitRef.current.dist = Math.max(18, span * (mode === "full3d" ? 1.28 : 1.56));
+      const targetY = mode === "full3d" ? clampedFloor * ZHUYAHOME_FLOOR_H + 0.9 : Math.min(2.6, zhShowcase.floors.length * 1.15);
+      const target = new THREE.Vector3(0, targetY, 0);
+
+      let disposed = false;
+      const dom = renderer.domElement;
+      const onDown = (e: PointerEvent) => {
+        orbitRef.current.dragging = true;
+        orbitRef.current.lastX = e.clientX;
+        orbitRef.current.lastY = e.clientY;
+        dom.setPointerCapture(e.pointerId);
+      };
+      const onMove = (e: PointerEvent) => {
+        if (!orbitRef.current.dragging) return;
+        const dx = e.clientX - orbitRef.current.lastX;
+        const dy = e.clientY - orbitRef.current.lastY;
+        orbitRef.current.lastX = e.clientX;
+        orbitRef.current.lastY = e.clientY;
+        orbitRef.current.yaw -= dx * 0.007;
+        orbitRef.current.pitch = Math.max(0.14, Math.min(1.42, orbitRef.current.pitch + dy * 0.006));
+      };
+      const onUp = (e: PointerEvent) => {
+        orbitRef.current.dragging = false;
+        try { dom.releasePointerCapture(e.pointerId); } catch {}
+      };
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        orbitRef.current.dist = Math.max(8, Math.min(68, orbitRef.current.dist + e.deltaY * 0.028));
+      };
+      dom.addEventListener("pointerdown", onDown);
+      dom.addEventListener("pointermove", onMove);
+      dom.addEventListener("pointerup", onUp);
+      dom.addEventListener("wheel", onWheel, { passive: false });
+
+      let raf = 0;
+      const animate = () => {
+        if (disposed) return;
+        raf = requestAnimationFrame(animate);
+        const { yaw, pitch, dist } = orbitRef.current;
+        camera.position.set(
+          target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+          target.y + Math.sin(pitch) * dist,
+          target.z + Math.cos(yaw) * Math.cos(pitch) * dist,
+        );
+        camera.lookAt(target);
+        renderer.render(scene, camera);
+      };
+      animate();
+
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(raf);
+        built.dispose();
+        dom.removeEventListener("pointerdown", onDown);
+        dom.removeEventListener("pointermove", onMove);
+        dom.removeEventListener("pointerup", onUp);
+        dom.removeEventListener("wheel", onWheel);
+      };
+    }
+
     const style = HOME_STYLE_PRESETS[blueprint.styleId] ?? HOME_STYLE_PRESETS.nordic;
     const floorData = getEffectiveFloorData(blueprint);
+    const arch = getHomeArchitectureSpec(blueprint);
     const yard = blueprint.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true };
-    const isGlassFacade = blueprint.facadeStyle === "glass";
-    const isVilla = blueprint.floorplanId === "villa_pbr";
+    const isGlassFacade = blueprint.facadeStyle === "glass" || blueprint.floorplanId === "villa_glass" || blueprint.floorplanId === "set_cafe";
+    const isVilla = blueprint.floorplanId === "villa_pbr" || blueprint.floorplanId === "villa_glass";
+    const isRestaurant = blueprint.floorplanId === "set_restaurant";
+    const isOffice = blueprint.floorplanId === "set_office";
 
-    const w = tpl.w;
-    const d = tpl.d;
+    const w = arch.w;
+    const d = arch.d;
     const wallH = mode === "full3d" ? 2.15 : 3.4;
 
     const wallMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(style.wallHex), roughness: 0.58 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(style.accentHex), roughness: 0.55 });
     const trimMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(style.trimHex), roughness: 0.36, metalness: 0.2 });
     const walnutMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.44, metalness: 0.06 });
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.78 });
@@ -109,6 +225,33 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       m.receiveShadow = true;
       root.add(m);
       return m;
+    };
+
+    const loader = createGLTFLoader();
+    let disposed = false;
+    const loadPreviewGlb = (url: string, x: number, y: number, z: number, tw: number, td: number, th: number, yawDeg = 0) => {
+      loader.load(
+        url,
+        (gltf) => {
+          if (disposed) return;
+          const obj = gltf.scene;
+          if (url === DETAILED_SEDAN_URL) simplifyVehicleGlass(obj);
+          obj.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(obj);
+          const sz = box.getSize(new THREE.Vector3());
+          const ctr = box.getCenter(new THREE.Vector3());
+          const factor = computeHomeFurnitureScale(sz, tw, td, th);
+          const wrap = new THREE.Group();
+          obj.scale.setScalar(factor);
+          obj.position.set(-ctr.x * factor, -box.min.y * factor, -ctr.z * factor);
+          wrap.add(obj);
+          wrap.position.set(x, y, z);
+          wrap.rotation.y = (yawDeg * Math.PI) / 180;
+          root.add(wrap);
+        },
+        undefined,
+        () => {},
+      );
     };
 
     // 1. Ground & Courtyard Landscape (院子景观 — always shown in Yard & Exterior, plus subtle studio base in Full3D)
@@ -134,51 +277,50 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
         addMesh(new THREE.BoxGeometry(0.55, 1.65, 0.55), fenceMat, lx, 0.82, -d / 2 - 11.5);
         addMesh(new THREE.BoxGeometry(0.32, 0.28, 0.32), glowMat, lx, 1.78, -d / 2 - 11.5, false);
       }
-      // Infinity Swimming Pool (恒温无边泳池) + Teak Sun Deck + Loungers
+      // Infinity Swimming Pool (恒温无边泳池 — synced with in-game north garden coordinates!)
       if (yard.pool) {
-        const px = 4.2;
-        const pz = d / 2 + 6.4;
-        addMesh(new THREE.BoxGeometry(11.6, 0.14, 6.2), new THREE.MeshStandardMaterial({ color: 0xa47551, roughness: 0.55 }), px, 0.0, pz, false);
+        const pool = arch.yard.pool;
+        addMesh(new THREE.BoxGeometry(pool.deckW, 0.14, pool.deckD), new THREE.MeshStandardMaterial({ color: 0xa47551, roughness: 0.55 }), pool.x, 0.0, pool.z, false);
         const water = addMesh(
-          new THREE.PlaneGeometry(9.8, 4.4),
+          new THREE.PlaneGeometry(pool.waterW, pool.waterD),
           new THREE.MeshPhysicalMaterial({ color: 0x06b6d4, roughness: 0.08, clearcoat: 1.0, transparent: true, opacity: 0.88 }),
-          px,
+          pool.x,
           0.08,
-          pz,
+          pool.z,
           false,
         );
         water.rotation.x = -Math.PI / 2;
         // 2 Poolside Sun Loungers
-        for (const lx of [px - 2.4, px + 0.2]) {
-          addMesh(new THREE.BoxGeometry(0.75, 0.28, 1.85), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }), lx, 0.22, pz + 3.9);
+        for (const lx of [pool.x - 2.2, pool.x + 0.4]) {
+          addMesh(new THREE.BoxGeometry(0.75, 0.28, 1.85), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }), lx, 0.22, pool.z - pool.deckD / 2 - 1.15);
         }
       }
-      // Garden Pergola Pavilion (庭院胡桃木凉亭)
+      // Garden Pergola Pavilion (庭院胡桃木凉亭 — synced with in-game east garden coordinates!)
       if (yard.pergola) {
-        const gx = 13.8;
-        const gz = -2.2;
-        addMesh(new THREE.BoxGeometry(4.8, 0.14, 4.8), walnutMat, gx, 0.02, gz, false);
-        for (const [cx, cz] of [[-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1], [2.1, 2.1]] as const) {
-          addMesh(new THREE.BoxGeometry(0.16, 2.8, 0.16), walnutMat, gx + cx, 1.4, gz + cz);
+        const pg = arch.yard.pergola;
+        const half = pg.size / 2 - 0.3;
+        addMesh(new THREE.BoxGeometry(pg.size, 0.14, pg.size), walnutMat, pg.x, 0.02, pg.z, false);
+        for (const [cx, cz] of [[-half, -half], [half, -half], [-half, half], [half, half]] as const) {
+          addMesh(new THREE.BoxGeometry(0.16, 2.8, 0.16), walnutMat, pg.x + cx, 1.4, pg.z + cz);
         }
-        for (let s = -2.1; s <= 2.1; s += 0.6) {
-          addMesh(new THREE.BoxGeometry(4.8, 0.09, 0.12), walnutMat, gx, 2.85, gz + s);
+        for (let s = -half; s <= half; s += 0.6) {
+          addMesh(new THREE.BoxGeometry(pg.size, 0.09, 0.12), walnutMat, pg.x, 2.85, pg.z + s);
         }
       }
-      // Sculpted Garden Trees & Shrubs (景观树)
+      // Sculpted PBR GLB Garden Trees (real old_olive_tree.glb & gba-banyan.glb — zero low-poly lollipop spheres!)
       if (yard.gardenTrees) {
-        const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d2e, roughness: 0.85 });
-        const leaf1 = new THREE.MeshStandardMaterial({ color: 0x2f6f3e, roughness: 0.78 });
-        const leaf2 = new THREE.MeshStandardMaterial({ color: 0x3f8f4e, roughness: 0.76 });
-        const treeCoords: [number, number, number][] = [
-          [-14, -12, 1.25], [-5, -13, 1.1], [5, -12.5, 1.2], [15, -11, 1.3],
-          [15.5, 5.5, 1.15], [-19.5, 4.5, 1.2], [-11, 10.5, 1.05], [14.5, 11, 1.1],
-        ];
-        for (const [tx, tz, sc] of treeCoords) {
-          addMesh(new THREE.CylinderGeometry(0.16 * sc, 0.24 * sc, 2.1 * sc, 8), trunkMat, tx, 1.05 * sc, tz);
-          addMesh(new THREE.SphereGeometry(1.25 * sc, 12, 10), leaf1, tx, 2.55 * sc, tz);
-          addMesh(new THREE.SphereGeometry(0.9 * sc, 10, 8), leaf2, tx + 0.55 * sc, 3.1 * sc, tz - 0.3 * sc);
-        }
+        arch.yard.trees.forEach(([tx, tz, sc], idx) => {
+          loadPreviewGlb(
+            idx % 2 === 0 ? "./models/world/vegetation/old_olive_tree.glb" : "./models/world/vegetation/gba-banyan.glb",
+            tx,
+            -0.04,
+            tz,
+            3.4 * sc,
+            3.4 * sc,
+            4.2 * sc,
+            idx * 65,
+          );
+        });
       }
     } else {
       // Clean studio floor grid for 全屋3D
@@ -187,67 +329,100 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       root.add(grid);
     }
 
-    // 2. Detached Double Garage (独立车库 — visible in 全屋3D, 院子景观 & 整体外观 just like Image 2!)
-    const loader = createGLTFLoader();
-    let disposed = false;
-    const loadPreviewGlb = (url: string, x: number, y: number, z: number, tw: number, td: number, th: number, yawDeg = 0) => {
-      loader.load(
-        url,
-        (gltf) => {
-          if (disposed) return;
-          const obj = gltf.scene;
-          obj.updateMatrixWorld(true);
-          const box = new THREE.Box3().setFromObject(obj);
-          const sz = box.getSize(new THREE.Vector3());
-          const ctr = box.getCenter(new THREE.Vector3());
-          const factor = Math.min(tw / Math.max(sz.x, 0.01), td / Math.max(sz.z, 0.01), th / Math.max(sz.y, 0.01));
-          const wrap = new THREE.Group();
-          obj.scale.setScalar(factor);
-          obj.position.set(-ctr.x * factor, -box.min.y * factor, -ctr.z * factor);
-          wrap.add(obj);
-          wrap.position.set(x, y, z);
-          wrap.rotation.y = (yawDeg * Math.PI) / 180;
-          root.add(wrap);
-        },
-        undefined,
-        () => {},
-      );
-    };
-
+    // 2. Detached Double Garage (独立车库 — visible in 全屋3D, 院子景观 & 整体外观)
     if (isVilla && yard.garage) {
-      const gx = -w / 2 - 6.8;
-      const gz = -2.2;
+      const gar = arch.yard.garage;
+      const gx = gar.x;
+      const gz = gar.z;
       const gH = mode === "full3d" ? 2.1 : 3.2;
-      addMesh(new THREE.BoxGeometry(7.2, 0.10, 6.2), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.72 }), gx, 0.05, gz, false);
-      addMesh(new THREE.BoxGeometry(7.2, gH, 0.20), wallMat, gx, gH / 2, gz - 3.0);
-      addMesh(new THREE.BoxGeometry(0.20, gH, 6.2), wallMat, gx - 3.5, gH / 2, gz);
-      addMesh(new THREE.BoxGeometry(0.20, gH, 6.2), wallMat, gx + 3.5, gH / 2, gz);
-      addMesh(new THREE.BoxGeometry(5.6, mode === "full3d" ? 0.55 : 2.35, 0.12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.36, metalness: 0.45 }), gx, mode === "full3d" ? gH - 0.3 : 1.25, gz + 3.02);
+      addMesh(new THREE.BoxGeometry(gar.w, 0.10, gar.d), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.72 }), gx, 0.05, gz, false);
+      addMesh(new THREE.BoxGeometry(gar.w, gH, 0.20), wallMat, gx, gH / 2, gz - gar.d / 2 + 0.1);
+      addMesh(new THREE.BoxGeometry(0.20, gH, gar.d), wallMat, gx - gar.w / 2 + 0.1, gH / 2, gz);
+      addMesh(new THREE.BoxGeometry(0.20, gH, gar.d), wallMat, gx + gar.w / 2 - 0.1, gH / 2, gz);
+      addMesh(new THREE.BoxGeometry(5.6, mode === "full3d" ? 0.55 : 2.35, 0.12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.36, metalness: 0.45 }), gx, mode === "full3d" ? gH - 0.3 : 1.25, gz + gar.d / 2 - 0.08);
       if (mode !== "full3d") {
-        addMesh(new THREE.BoxGeometry(7.5, 0.18, 6.5), wallMat, gx, gH + 0.09, gz);
+        addMesh(new THREE.BoxGeometry(gar.w + 0.3, 0.18, gar.d + 0.3), wallMat, gx, gH + 0.09, gz);
       }
-      // Park real Blue Sedan + Red Cruiser Motorcycle inside Garage!
-      loadPreviewGlb("./models/vehicles/graphite-sedan-street.glb", gx + 1.45, 0.10, gz, 2.0, 4.4, 1.45, 0);
-      loadPreviewGlb("./models/vehicles/sport-touring-motorcycle-street.glb", gx - 1.55, 0.10, gz, 0.95, 2.3, 1.22, 0);
+      // Park real Blue Sedan + Red Cruiser Motorcycle inside Garage (exact shared coordinates!)
+      loadPreviewGlb("./models/vehicles/graphite-sedan-street.glb", gar.carX, 0.10, gz, 2.0, 4.4, 1.45, 0);
+      loadPreviewGlb("./models/vehicles/sport-touring-motorcycle-street.glb", gar.motoX, 0.10, gz, 0.95, 2.3, 1.22, 0);
     }
 
     // 3. Villa Building Core: Cutaway (全屋3D) vs Full Multi-Story Architectural Exterior (院子景观 / 整体外观)
     if (mode === "full3d") {
-      // Main Floor Slab + Distinct 1F Zone Floors (matching Image 1!)
-      addMesh(new THREE.BoxGeometry(w, 0.12, d), new THREE.MeshStandardMaterial({ color: 0xeaf4fa, roughness: 0.42 }), 0, 0.06, 0, false);
-      if (isVilla && floorData.floor === "1F") {
-        // Warm wood corridor + dining + walk-in closet floor tones
-        addMesh(new THREE.BoxGeometry(w - 0.2, 0.02, 2.3), new THREE.MeshStandardMaterial({ color: 0xdec49e, roughness: 0.45 }), 0, 0.13, -1.05, false);
-        addMesh(new THREE.BoxGeometry(5.1, 0.02, 4.1), new THREE.MeshStandardMaterial({ color: 0xe8d7bc, roughness: 0.48 }), 2.3, 0.13, -4.35, false);
-        addMesh(new THREE.BoxGeometry(4.0, 0.02, 6.2), new THREE.MeshStandardMaterial({ color: 0xe5d1b0, roughness: 0.48 }), 6.9, 0.13, 3.25, false);
-        // Living Room Rug
-        addMesh(new THREE.BoxGeometry(3.4, 0.025, 4.2), new THREE.MeshStandardMaterial({ color: 0xe3cba8, roughness: 0.92 }), -4.0, 0.135, 2.8, false);
+      // Procedural PBR Styled Floor matching interiors.ts 1:1 (oak / marble / tatami / walnut / cement)
+      let floorTex: THREE.CanvasTexture | null = null;
+      const fc = document.createElement("canvas");
+      fc.width = 256;
+      fc.height = 256;
+      const fctx = fc.getContext("2d");
+      if (fctx) {
+        fctx.fillStyle = style.floorHex;
+        fctx.fillRect(0, 0, 256, 256);
+        fctx.strokeStyle = style.floorGrainHex;
+        fctx.lineWidth = style.floorPattern === "marble" ? 2 : 1.5;
+        if (style.floorPattern === "marble") {
+          for (let i = 0; i < 256; i += 64) {
+            fctx.beginPath(); fctx.moveTo(i, 0); fctx.lineTo(i, 256); fctx.stroke();
+            fctx.beginPath(); fctx.moveTo(0, i); fctx.lineTo(256, i); fctx.stroke();
+          }
+        } else {
+          for (let y = 0; y < 256; y += 32) {
+            fctx.beginPath(); fctx.moveTo(0, y); fctx.lineTo(256, y); fctx.stroke();
+            const xOff = (y / 32) % 2 === 0 ? 128 : 64;
+            fctx.beginPath(); fctx.moveTo(xOff, y); fctx.lineTo(xOff, y + 32); fctx.stroke();
+          }
+        }
+        floorTex = new THREE.CanvasTexture(fc);
+        floorTex.colorSpace = THREE.SRGBColorSpace;
+        floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+        floorTex.repeat.set(Math.max(2, Math.round(w / 2.2)), Math.max(2, Math.round(d / 2.2)));
       }
-      // Outer Cutaway Walls
-      addMesh(new THREE.BoxGeometry(w, wallH, 0.18), wallMat, 0, wallH / 2 + 0.12, -d / 2);
-      addMesh(new THREE.BoxGeometry(w, wallH, 0.18), wallMat, 0, wallH / 2 + 0.12, d / 2);
-      addMesh(new THREE.BoxGeometry(0.18, wallH, d), wallMat, -w / 2, wallH / 2 + 0.12, 0);
-      addMesh(new THREE.BoxGeometry(0.18, wallH, d), wallMat, w / 2, wallH / 2 + 0.12, 0);
+      addMesh(
+        new THREE.BoxGeometry(w, 0.12, d),
+        new THREE.MeshStandardMaterial({
+          color: floorTex ? 0xffffff : new THREE.Color(style.floorHex),
+          map: floorTex,
+          roughness: style.floorPattern === "marble" ? 0.22 : style.floorPattern === "cement" ? 0.72 : 0.44,
+        }),
+        0,
+        0.06,
+        0,
+        false,
+      );
+      if (isVilla && floorData.floor === "1F") {
+        // Warm wood corridor runner + Living Room Rug (matching interiors.ts!)
+        addMesh(new THREE.BoxGeometry(w - 0.24, 0.02, 2.35), new THREE.MeshStandardMaterial({ color: 0xdec49e, roughness: 0.45 }), 0, 0.13, -1.05, false);
+        if (arch.livingRug) {
+          addMesh(new THREE.BoxGeometry(arch.livingRug.w, 0.025, arch.livingRug.d), new THREE.MeshStandardMaterial({ color: new THREE.Color(style.rugHex), roughness: 0.92 }), arch.livingRug.x, 0.135, arch.livingRug.z, false);
+        }
+      }
+      // Outer Cutaway Walls + West Accent Wall + North Window Highlight + South Entry Door Frame
+      const isRooftop = isVilla && floorData.floor === "rooftop";
+      const outerH = isRooftop ? 1.15 : wallH;
+      addMesh(new THREE.BoxGeometry(w, outerH, 0.18), isRooftop ? glassMat : wallMat, 0, outerH / 2 + 0.12, -d / 2, !isRooftop);
+      addMesh(new THREE.BoxGeometry(w, outerH, 0.18), isRooftop ? glassMat : wallMat, 0, outerH / 2 + 0.12, d / 2, !isRooftop);
+      addMesh(new THREE.BoxGeometry(0.18, outerH, d), isRooftop ? glassMat : wallMat, -w / 2, outerH / 2 + 0.12, 0, !isRooftop);
+      addMesh(new THREE.BoxGeometry(0.18, outerH, d), isRooftop ? glassMat : wallMat, w / 2, outerH / 2 + 0.12, 0, !isRooftop);
+      if (!isRooftop) {
+        // West styled accent wall (matches interiors.ts!)
+        addMesh(new THREE.BoxGeometry(0.06, wallH - 0.08, d - 0.36), accentMat, -w / 2 + 0.14, wallH / 2 + 0.12, 0, false);
+        // North casement window frame indicator (matches exact 3D cutout!)
+        addMesh(new THREE.BoxGeometry(arch.windowW, 1.35, 0.24), glassMat, arch.windowCenterX, 1.35, -d / 2, false);
+        addMesh(new THREE.BoxGeometry(arch.windowW + 0.12, 0.08, 0.26), trimMat, arch.windowCenterX, 0.68, -d / 2, false);
+        // South entry door marker (1F only — matches arch-door.glb & exit trigger!)
+        if (floorData.floor === "1F") {
+          loadPreviewGlb("./models/world/interiors/home-designer/arch-door.glb", arch.entryDoorX, 0.12, arch.entryDoorZ - 0.08, 1.45, 0.42, Math.min(2.05, wallH), 180);
+        }
+      } else {
+        // Rooftop walnut pergola (matches interiors.ts rooftop!)
+        for (const [px, pz] of [[2.8, -2.0], [8.0, -2.0], [2.8, 5.2], [8.0, 5.2]] as const) {
+          addMesh(new THREE.BoxGeometry(0.18, 2.5, 0.18), walnutMat, px, 1.37, pz);
+        }
+        for (let bz = -2.0; bz <= 5.2; bz += 0.65) {
+          addMesh(new THREE.BoxGeometry(5.5, 0.10, 0.12), walnutMat, 5.4, 2.64, bz);
+        }
+      }
 
       // Partition Walls
       for (const p of floorData.partitions) {
@@ -255,7 +430,7 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
         addMesh(new THREE.BoxGeometry(p.w, wallH - 0.08, p.d), wallMat, p.x, (wallH - 0.08) / 2 + 0.12, p.z);
       }
 
-      // L-Shaped Staircase & Interior Hinged Doors for 1F Villa
+      // L-Shaped Staircase & Interior Hinged Doors for 1F Villa (exact shared coordinates!)
       if (isVilla && floorData.floor === "1F") {
         const stairMat = new THREE.MeshStandardMaterial({ color: 0xd9cbb8, roughness: 0.5 });
         for (let st = 0; st < 11; st++) {
@@ -263,14 +438,14 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           addMesh(new THREE.CylinderGeometry(0.018, 0.018, 0.85, 6), steelMat, 6.72, 0.62 + st * 0.22, -2.55 - st * 0.28);
         }
         addMesh(new THREE.BoxGeometry(3.4, 0.16, 1.4), stairMat, 6.9, 2.55, -5.65);
-        // White hinged interior doors
+        // White hinged interior doors matching interiors.ts doorSpecs
         const doorMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
-        for (const [dx, dz, ry] of [[-7.65, -2.2, -0.6], [-3.05, -2.2, -0.6], [0.65, -2.2, -0.6], [0.65, 0.15, 0.55], [5.55, 0.15, 0.55]] as const) {
+        for (const [hx, dz, restYaw] of arch.interiorDoors) {
           const piv = new THREE.Group();
-          piv.position.set(dx, 0.12, dz);
-          piv.rotation.y = ry;
-          const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.85, 0.05), doorMat);
-          leaf.position.set(0.46, 0.925, 0);
+          piv.position.set(hx + 0.05, 0.12, dz);
+          piv.rotation.y = restYaw;
+          const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.85, 0.05), doorMat);
+          leaf.position.set(0.475, 0.925, 0);
           piv.add(leaf);
           root.add(piv);
         }
@@ -304,8 +479,15 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
             addMesh(new THREE.BoxGeometry(0.12, floorH, 0.09), steelMat, -w / 2, fy + floorH / 2, mz);
             addMesh(new THREE.BoxGeometry(0.12, floorH, 0.09), steelMat, w / 2, fy + floorH / 2, mz);
           }
-          // Cantilevered Walnut Eaves
-          addMesh(new THREE.BoxGeometry(w + 1.6, 0.22, d + 1.6), walnutMat, 0, fy + floorH, 0);
+          // Deep cantilevered roof overhang for 咖啡馆片场 / 餐厅片场 (骑楼露天) & ribbon parapet for 办公室片场
+          const eavePad = isRestaurant ? 3.2 : blueprint.floorplanId === "set_cafe" ? 2.2 : 1.6;
+          addMesh(new THREE.BoxGeometry(w + eavePad, 0.22, d + eavePad), isOffice ? steelMat : walnutMat, 0, fy + floorH, 0);
+          if (isRestaurant && f === 0) {
+            // Slender perimeter arcade columns forming covered 骑楼露天 patio
+            for (const cx of [-w / 2 - 1.1, -w / 4, 0, w / 4, w / 2 + 1.1]) {
+              addMesh(new THREE.BoxGeometry(0.14, floorH, 0.14), steelMat, cx, floorH / 2, d / 2 + 1.1);
+            }
+          }
         } else {
           // Classic Stucco Resort Villa (实墙开窗立面)
           addMesh(new THREE.BoxGeometry(w, floorH - 0.24, d), wallMat, 0, fy + floorH / 2, 0);
@@ -318,6 +500,10 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           }
           // Walnut horizontal belt course between 1F and 2F
           addMesh(new THREE.BoxGeometry(w + 0.7, 0.18, d + 0.7), walnutMat, 0, fy + floorH, 0);
+          // Real 3D front entry door on 1F south facade (aligned with stepping stones!)
+          if (f === 0) {
+            loadPreviewGlb("./models/world/interiors/home-designer/arch-door.glb", arch.entryDoorX, 0.12, arch.entryDoorZ + 0.04, 1.55, 0.44, 2.45, 0);
+          }
         }
       }
       // Rooftop Terrace Parapet + Walnut Pergola + Glass Railing
@@ -387,7 +573,6 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       dom.removeEventListener("pointermove", onMove);
       dom.removeEventListener("pointerup", onUp);
       dom.removeEventListener("wheel", onWheel);
-      renderer.dispose();
     };
   }, [blueprint, mode]);
 

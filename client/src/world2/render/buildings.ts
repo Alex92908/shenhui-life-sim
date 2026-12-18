@@ -39,6 +39,7 @@
 import * as THREE from "three";
 import huaqiaoFacadePilot from "../data/huaqiaoFacadePilot.json";
 import { clipGeometry } from "./clipGeometry";
+import { cutPodiumVehiclePassageSteps, overlapsPodiumVehiclePassages } from "./westKowloonVehiclePassages";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { buildingDisplayName, type SliceBuilding, type SliceCity } from "../cityData";
@@ -302,11 +303,11 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
   const spec = facadeSpec(kind);
   if (variant > 0) {
     const palettes: Record<SliceBuilding["kind"], string[]> = {
-      residential: ["#ede3d3", "#ddb8a7", "#c5d2bf", "#ccdce7", "#e6d7bc"],
-      office: ["#d9e4e9", "#c0d1dc", "#e7e2d8", "#d1dde6", "#d8d4c9"],
-      commercial: ["#ead8c3", "#d8c4a8", "#dce7d6", "#d0e0e8", "#e2c5b3"],
-      public: ["#dadbd2", "#c6c9c3", "#d1c4b2", "#c2d0ce", "#d6d0c4"],
-      other: ["#d4cdc0", "#c1c8c3", "#d0c3b3", "#c4d0d5", "#cecbbd"],
+      residential: ["#ebe8e1", "#e4ded4", "#dfe5e8", "#e6e3dc", "#eae5da"],
+      office: ["#dce5ec", "#cfdbe6", "#e6e4de", "#d4e0e9", "#dfe3e8"],
+      commercial: ["#ebe2d5", "#e2d7c6", "#dfe6e8", "#d8e3ea", "#e8dfd2"],
+      public: ["#e2e3de", "#d6dad8", "#dfd9ce", "#d4dfdf", "#e0dcd4"],
+      other: ["#dfdbd2", "#d4dad8", "#ddd6ca", "#d6e0e5", "#dedcd2"],
     };
     spec.wall = palettes[kind][(variant - 1) % 5]!;
     // Six distinct window languages: paired apartments, ribbon glazing,
@@ -362,26 +363,18 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
     g.fillStyle = emissive ? (w.lit ? "#f5ebd9" : "#0b1118") : spec.glass;
     g.fillRect(w.x, w.y, w.w, w.h);
     if (!emissive) {
-      // GTA 6 pseudo-interior room depth: ceiling glow gradient, venetian blinds,
-      // interior partition wall & desk silhouette so windows read as 3D rooms!
+      // Clean architectural daytime low-E glass depth (NEVER paint loud yellow/beige squares in daylight!)
       const roomGrad = g.createLinearGradient(w.x, w.y, w.x, w.y + w.h);
-      if (w.lit) {
-        roomGrad.addColorStop(0, "#fff8eb");
-        roomGrad.addColorStop(0.28, "#f3dfb9");
-        roomGrad.addColorStop(0.75, "#c59b6d");
-        roomGrad.addColorStop(1, "#4e3c2a");
-      } else {
-        roomGrad.addColorStop(0, spec.glint);
-        roomGrad.addColorStop(0.32, "#3f5873");
-        roomGrad.addColorStop(0.78, "#223142");
-        roomGrad.addColorStop(1, "#131c26");
-      }
+      roomGrad.addColorStop(0, spec.glint);
+      roomGrad.addColorStop(0.28, "#4c6c88");
+      roomGrad.addColorStop(0.74, "#293d52");
+      roomGrad.addColorStop(1, "#182534");
       g.fillStyle = roomGrad;
       g.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
-      // Ceiling LED light strip / venetian blind slats
-      g.fillStyle = w.lit ? "rgba(255,252,240,0.9)" : "rgba(180,212,238,0.28)";
-      g.fillRect(w.x + 5, w.y + 4, w.w - 10, 4);
-      g.fillRect(w.x + 5, w.y + 11, w.w - 10, 2);
+      // Subtle recessed top venetian blind louver shadow
+      g.fillStyle = "rgba(185,214,238,0.24)";
+      g.fillRect(w.x + 4, w.y + 4, w.w - 8, 3);
+      g.fillRect(w.x + 4, w.y + 10, w.w - 8, 2);
       // Lower desk / furniture silhouette inside the room
       g.fillStyle = "rgba(18,24,32,0.52)";
       g.fillRect(w.x + 4, w.y + w.h - 14, (w.w - 8) * 0.62, 11);
@@ -469,11 +462,16 @@ export interface BuildingMaterials {
   variantCount: number;
   /** Authored entrances keyed by building id. Chunk builds batch them with other opaque trim. */
   storefronts?: ReadonlyMap<string, THREE.BufferGeometry>;
+  /** Ground-floor frontages mounted separately on the mapped building. */
+  mountedStorefronts?: ReadonlySet<string>;
 }
 
-/** Same street in Nanshan: masonry, canvas awning, and a glass lobby. These are design samples, not surveyed facades. */
+/** The dessert shop uses its own modeled ground-floor frontage. */
+export const DESSERT_STOREFRONT_BUILDING_ID = "b489928265";
+
+/** Nanshan pilot entrances. */
 export const NANSHAN_STOREFRONTS: Record<string, string> = {
-  b489928265: "nanshan-storefront.glb",
+  [DESSERT_STOREFRONT_BUILDING_ID]: "nanshan-storefront.glb",
   b489345499: "nanshan-awning.glb",
   b489345498: "nanshan-lobby.glb",
 };
@@ -484,11 +482,11 @@ export const GBA_STOREFRONT_CATALOG: Record<string, string> = {
   "style:masonry": "nanshan-storefront.glb",
   "style:awning": "nanshan-awning.glb",
   "style:lobby": "nanshan-lobby.glb",
-  "style:qilou": "gba-qilou.glb",
-  "style:hk_shop": "gba-hk-shop.glb",
-  "style:residential": "gba-residential.glb",
-  "style:civic": "gba-civic.glb",
-  "style:convenience": "gba-convenience.glb",
+  "style:qilou": "gba-qilou.glb?v=2",
+  "style:hk_shop": "gba-hk-shop.glb?v=2",
+  "style:residential": "gba-residential.glb?v=2",
+  "style:civic": "gba-civic.glb?v=2",
+  "style:convenience": "gba-convenience.glb?v=2",
 };
 
 /** Select a region- and building-kind-appropriate Blender entrance key for any building across the 11 GBA cities. */
@@ -682,8 +680,8 @@ export function createBuildingMaterials(
   const variantCount = Math.max(0, Math.min(5, Math.floor(options.variantCount ?? 5)));
   const textures: THREE.Texture[] = [];
   const officeDayCanvas = paintFacadeCanvas("office", false);
-  const officeDay = loadBlenderFacadeTexture("/textures/gba-pbr/office-day.jpg", textures) ?? canvasTexture(officeDayCanvas);
-  const officeNight = loadBlenderFacadeTexture("/textures/gba-pbr/office-night.jpg", textures) ?? canvasTexture(paintFacadeCanvas("office", true));
+  const officeDay = loadBlenderFacadeTexture("/textures/gba-pbr/office-day.jpg?v=3", textures) ?? canvasTexture(officeDayCanvas);
+  const officeNight = loadBlenderFacadeTexture("/textures/gba-pbr/office-night.jpg?v=3", textures) ?? canvasTexture(paintFacadeCanvas("office", true));
   textures.push(officeDay, officeNight);
   const glassy = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
@@ -1282,6 +1280,8 @@ export interface BuildBuildingsOpts {
    * architectural kit (e.g. Blender modular GBA buildings). Defaults to undefined.
    */
   excludeBuilding?: (b: SliceBuilding) => boolean;
+  /** Shared facade ownership when this chunk is generated in several batches. */
+  coveredWalls?: ReadonlyMap<string, Map<number, number>>;
 }
 
 /** Build one prism tier (walls + roof) for a footprint at [y0, y1]. */
@@ -1405,7 +1405,7 @@ function sealStreamedFootprint(bucket: Bucket, ring: [number, number][], height:
 }
 
 /** OSM podiums and towers can share outward-facing edges under distinct IDs. */
-function facadeOwnership(buildings: readonly SliceBuilding[]) {
+export function facadeOwnership(buildings: readonly SliceBuilding[]) {
   const edges = new Map<string, { building: SliceBuilding; index: number; height: number }[]>();
   const covered = new Map<string, Map<number, number>>();
   const pointKey = ([x, z]: [number, number]) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
@@ -1455,15 +1455,29 @@ export function buildBuildings(
   materials: BuildingMaterials,
   opts: BuildBuildingsOpts = {},
 ): THREE.Group {
+  const build = buildBuildingSteps(city, materials, opts);
+  let next = build.next();
+  while (!next.done) next = build.next();
+  return next.value;
+}
+
+export function* buildBuildingSteps(
+  city: SliceCity,
+  materials: BuildingMaterials,
+  opts: BuildBuildingsOpts = {},
+): Generator<void, THREE.Group> {
   const buckets = newBuckets();
   const variantBuckets: Record<string, Bucket> = {};
   const group = new THREE.Group();
   let built = 0;
   let skipped = 0;
-  const coveredWalls = facadeOwnership(city.buildings);
+  const coveredWalls = opts.coveredWalls ?? facadeOwnership(city.buildings);
 
   for (const b of city.buildings) {
+    yield;
     if (opts.excludeBuilding?.(b)) {
+      // Never spawn orphan ground-floor doorway frames for excluded buildings
+      // (road-punched, landmark-excluded, or Pro-Block-replaced footprints).
       skipped++;
       continue;
     }
@@ -1602,6 +1616,7 @@ export function buildBuildings(
     const authoredDoor = doorGap && door
       ? (materials.storefronts?.get(b.id) ?? materials.storefronts?.get(selectGbaStorefrontKey(b, door)))
       : undefined;
+    const customShopfront = materials.mountedStorefronts?.has(b.id);
 
     if (isAncestralHall) {
       // Grey-brick walls, a dark tile roof with a ridge, and a red lintel
@@ -1758,7 +1773,8 @@ export function buildBuildings(
               }
             }
           }
-          if ((b.kind === "commercial" || b.enterable?.role === "shop") && j % 2 === 0) {
+          const overlapsCustomShop = customShopfront && door && Math.hypot(x - door.x, z - door.z) < 3 + bay / 2;
+          if (!overlapsCustomShop && (b.kind === "commercial" || b.enterable?.role === "shop") && j % 2 === 0) {
             const shopColor = SIGN_COLORS[(hashStr(b.id) + j) % SIGN_COLORS.length]!;
             // A layered fascia, projecting fabric awning and narrow supports
             // turn the ground floor into a street frontage instead of a
@@ -1806,7 +1822,7 @@ export function buildBuildings(
       }
 
       // Commercial ground floor: glass shopfront + sign band on the longest edge.
-      if (!authoredDoor && (b.kind === "commercial" || b.enterable?.role === "shop")) {
+      if (!customShopfront && !authoredDoor && (b.kind === "commercial" || b.enterable?.role === "shop")) {
         const d = door ?? doorPositionFor({ ...b, footprint });
         const len = Math.min(18, Math.hypot(bb.maxX - bb.minX, bb.maxZ - bb.minZ));
         const signColor = SIGN_COLORS[hashStr(b.id) % SIGN_COLORS.length]!;
@@ -1830,12 +1846,12 @@ export function buildBuildings(
 
       // A real recessed doorway with masonry jambs. Ordinary buildings have
       // a closed double glazed door at the back of the reveal.
-      if (door && authoredDoor) {
+      if (door && authoredDoor && !customShopfront) {
         const storefront = authoredDoor.clone();
         storefront.rotateY(Math.atan2(door.nx, door.nz));
         storefront.translate(door.x, 0, door.z);
         buckets.matte.push(storefront);
-      } else if (door && doorGap) {
+      } else if (door && doorGap && !customShopfront) {
         const { x, z, nx, nz } = door;
         const office = b.kind === "office" || b.enterable?.role === "office";
         const retail = b.kind === "commercial" || b.enterable?.role === "shop";
@@ -1932,11 +1948,16 @@ export function buildBuildings(
   for (const [key, bucket] of Object.entries(variantBuckets)) matFor.push([bucket, materials.variants[key]!]);
   for (const [bucket, mat] of matFor) {
     if (bucket.length === 0) continue;
+    yield;
     const merged = mergeGeometries(bucket, false);
     for (const geometry of bucket) geometry.dispose();
     if (!merged) continue;
-    const geometry = opts.clipRect ? clipGeometry(merged, opts.clipRect) : merged;
-    if (geometry !== merged) merged.dispose();
+    const clipped = opts.clipRect ? clipGeometry(merged, opts.clipRect) : merged;
+    if (clipped !== merged) merged.dispose();
+    const geometry = !opts.clipRect || overlapsPodiumVehiclePassages(opts.clipRect)
+      ? yield* cutPodiumVehiclePassageSteps(clipped)
+      : clipped;
+    if (geometry !== clipped) clipped.dispose();
     if (!geometry.attributes.position?.count) { geometry.dispose(); continue; }
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = true;

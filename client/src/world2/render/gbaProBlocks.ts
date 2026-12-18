@@ -1,8 +1,12 @@
+import { cutPodiumVehiclePassageSteps, overlapsPodiumVehiclePassages } from "./westKowloonVehiclePassages";
+import { browserFrameCallbacks } from "./worldFrameQueue";
 import * as THREE from "three";
+import { ensureObjectBvh, installMeshBvh } from "../gameplay/bvhAccelerator";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { SliceRoad, WorldRegionId } from "../cityData";
 import { roadWidth } from "./roads";
 import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
+import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
 
 export interface ProBlockMeta {
   id: string;
@@ -41,6 +45,48 @@ export interface ExcludedBuildingBox {
   maxZ: number;
 }
 
+type GroundWall = [number, number, number, number];
+
+interface PunchedGroundComponent extends ExcludedBuildingBox {
+  walls: GroundWall[];
+}
+
+export function matchesPunchedGroundComponent(
+  bounds: ExcludedBuildingBox,
+  footprint: ReadonlyArray<[number, number]>,
+  component: PunchedGroundComponent,
+): boolean {
+  const tolerance = 0.75;
+  if (bounds.minX < component.minX - tolerance || bounds.maxX > component.maxX + tolerance ||
+      bounds.minZ < component.minZ - tolerance || bounds.maxZ > component.maxZ + tolerance) return false;
+  if (bounds.minX <= component.minX + tolerance && bounds.maxX >= component.maxX - tolerance &&
+      bounds.minZ <= component.minZ + tolerance && bounds.maxZ >= component.maxZ - tolerance) return true;
+
+  // A connected render component may contain several adjacent OSM buildings.
+  // Test its removed walls against this footprint, since its overall bounds
+  // may also contain intact buildings in a courtyard.
+  let perimeter = 0, removed = 0;
+  for (let i = 0; i < footprint.length; i++) {
+    const [ax, az] = footprint[i]!;
+    const [bx, bz] = footprint[(i + 1) % footprint.length]!;
+    const dx = bx - ax, dz = bz - az, length = Math.hypot(dx, dz);
+    if (length < 0.05) continue;
+    perimeter += length;
+    const segments = component.walls.filter(([x0, z0, x1, z1]) =>
+      Math.abs((x0 - ax) * dz - (z0 - az) * dx) <= tolerance * length &&
+      Math.abs((x1 - ax) * dz - (z1 - az) * dx) <= tolerance * length);
+    const samples = Math.ceil(length / 3);
+    for (let j = 0; j < samples; j++) {
+      const t = (j + 0.5) / samples;
+      const x = ax + t * dx, z = az + t * dz;
+      if (segments.some(([x0, z0, x1, z1]) => x >= Math.min(x0, x1) - tolerance &&
+          x <= Math.max(x0, x1) + tolerance && z >= Math.min(z0, z1) - tolerance &&
+          z <= Math.max(z0, z1) + tolerance)) removed += length / samples;
+    }
+  }
+  return perimeter > 0 && removed >= perimeter * 0.6;
+}
+
 export interface GbaProBlocksLayer {
   update(
     focus: { x: number; z: number },
@@ -50,10 +96,13 @@ export interface GbaProBlocksLayer {
   setRoadCorridors?(roads: readonly SliceRoad[], revision: number): void;
   setExcludedBuildings?(boxes: readonly ExcludedBuildingBox[], revision: number): void;
   hasActiveBlockNear(x: number, z: number): boolean;
+  /** True only if an actual visible Pro-Block building mesh exists at (x, z) (prevents invisible walls on empty parcels). */
+  hasVisibleMeshAt?(x: number, z: number): boolean;
+  roofHeightAt(x: number, z: number): number | undefined;
   /** Bumped whenever a loaded block visually punches out more ground-level buildings. */
   readonly punchRevision?: number;
   /** Tight XZ bounds of ground-level building components that were visually removed (road-corridor punch). */
-  punchedGroundBoxesNear?(x: number, z: number, radius: number): ExcludedBuildingBox[];
+  punchedGroundBoxesNear?(x: number, z: number, radius: number): PunchedGroundComponent[];
   setNightFactor(night: number): void;
   dispose(): void;
 }
@@ -79,17 +128,56 @@ export function getProBlocksManifestSync(): ProBlocksManifest | null {
   return cachedManifestSync;
 }
 
-// Same parcel as BESPOKE_EXCLUSIONS / isBespokeLandmarkOccupied. The baked tiles
-// predate that box, so the shells are cut out when a tile loads.
-const WOW_PARK = { minX: 1880.9 - 330, maxX: 1880.9 + 330, minZ: 1349 - 335, maxZ: 1349 + 335 };
-
-function tileOverlapsWowPark(originX: number, originZ: number, cell: number): boolean {
-  const half = cell / 2;
-  return originX + half > WOW_PARK.minX && originX - half < WOW_PARK.maxX && originZ + half > WOW_PARK.minZ && originZ - half < WOW_PARK.maxZ;
+// Same parcels as BESPOKE_EXCLUSIONS / isBespokeLandmarkOccupied + Layer 3 S-tier
+// walkable landmarks. The baked tiles predate these boxes, so overlapping generic
+// OSM shells are punched out cleanly when a tile loads.
+interface ProBlockExclusionBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
 }
 
-function punchWowPark(root: THREE.Object3D): void {
-  const { minX, maxX, minZ, maxZ } = WOW_PARK;
+const MANUAL_PRO_BLOCK_EXCLUSIONS: readonly ProBlockExclusionBox[] = [
+  { minX: 1880.9 - 330, maxX: 1880.9 + 330, minZ: 1349 - 335, maxZ: 1349 + 335 },       // Window of the World
+  { minX: 22320.0 - 72, maxX: 22320.0 + 72, minZ: 28160.0, maxZ: 28405.0 },             // HK Harbour City + Ocean Terminal
+  { minX: -85846.3 - 68, maxX: -85846.3 + 68, minZ: -53283.3 - 56, maxZ: -53283.3 + 56 }, // FS Lingnan Tiandi
+];
+
+// Automatically protect every bespoke 1:1 pack100 landmark across all 11 GBA cities
+// so generic OSM Pro-Block shells never clip through any upgraded PBR landmark.
+const PRO_BLOCK_EXCLUSIONS: readonly ProBlockExclusionBox[] = [
+  ...MANUAL_PRO_BLOCK_EXCLUSIONS,
+  ...GBA_ICONIC_PACK70_SITES
+    .filter((s) => !s.id.startsWith("gba-pack-sz-wow-"))
+    .map((s) => {
+      const half = Math.max(24, Math.min(96, ((s.span ?? 56) * 0.55) + 6));
+      return {
+        minX: s.x - half,
+        maxX: s.x + half,
+        minZ: s.z - half,
+        maxZ: s.z + half,
+      };
+    }),
+];
+
+function overlappingExclusions(originX: number, originZ: number, cell: number): ProBlockExclusionBox[] {
+  const half = cell / 2;
+  const tMinX = originX - half;
+  const tMaxX = originX + half;
+  const tMinZ = originZ - half;
+  const tMaxZ = originZ + half;
+  const hits: ProBlockExclusionBox[] = [];
+  for (const box of PRO_BLOCK_EXCLUSIONS) {
+    if (tMaxX > box.minX && tMinX < box.maxX && tMaxZ > box.minZ && tMinZ < box.maxZ) {
+      hits.push(box);
+    }
+  }
+  return hits;
+}
+
+function punchExcludedParcels(root: THREE.Object3D, boxes: readonly ProBlockExclusionBox[]): void {
+  if (boxes.length === 0) return;
   root.updateWorldMatrix(true, true);
   root.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) return;
@@ -97,13 +185,21 @@ function punchWowPark(root: THREE.Object3D): void {
     const pos = geom.getAttribute("position");
     if (!pos) return;
     const e = node.matrixWorld.elements;
-    const inside = (vi: number) => {
+    const worldXZ = (vi: number): [number, number] => {
       const x = pos.getX(vi);
       const y = pos.getY(vi);
       const z = pos.getZ(vi);
-      const wx = e[0] * x + e[4] * y + e[8] * z + e[12];
-      const wz = e[2] * x + e[6] * y + e[10] * z + e[14];
-      return wx > minX && wx < maxX && wz > minZ && wz < maxZ;
+      return [
+        e[0] * x + e[4] * y + e[8] * z + e[12],
+        e[2] * x + e[6] * y + e[10] * z + e[14],
+      ];
+    };
+    const pointExcluded = (wx: number, wz: number): boolean => {
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i]!;
+        if (wx > b.minX && wx < b.maxX && wz > b.minZ && wz < b.maxZ) return true;
+      }
+      return false;
     };
     const index = geom.getIndex();
     const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
@@ -118,7 +214,15 @@ function punchWowPark(root: THREE.Object3D): void {
         const a = triAt(startTri + t, 0);
         const b = triAt(startTri + t, 1);
         const c = triAt(startTri + t, 2);
-        if (inside(a) && inside(b) && inside(c)) continue;
+        const [ax, az] = worldXZ(a);
+        const [bx, bz] = worldXZ(b);
+        const [cx, cz] = worldXZ(c);
+        if (
+          pointExcluded((ax + bx + cx) / 3, (az + bz + cz) / 3) ||
+          pointExcluded(ax, az) ||
+          pointExcluded(bx, bz) ||
+          pointExcluded(cx, cz)
+        ) continue;
         kept.push(a, b, c);
       }
       const count = kept.length - groupStart;
@@ -126,9 +230,12 @@ function punchWowPark(root: THREE.Object3D): void {
     }
     if (kept.length === (index ? index.count : pos.count)) return;
     if (kept.length === 0) {
+      root.userData.meshPresenceCache = undefined;
       node.visible = false;
       return;
     }
+    root.userData.meshPresenceCache = undefined;
+    geom.disposeBoundsTree?.();
     geom.setIndex(kept);
     geom.clearGroups();
     for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
@@ -246,7 +353,7 @@ function edgeCrossesRoadCorridor(
  * diagonal wall triangles and floating roof slabs across streets!
  * Runs once per loaded block (~2ms, zero per-frame cost).
  */
-function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void {
+function* punchRoadCorridorSteps(root: THREE.Object3D, grid: RoadCorridorGrid): Generator<void> {
   if (!grid.cells.size) return;
   root.updateWorldMatrix(true, true);
 
@@ -318,6 +425,7 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
       const startTri = Math.floor(group.start / 3);
       const triCount = Math.floor(group.count / 3);
       for (let t = 0; t < triCount; t++, globalTri++) {
+        if (t % 256 === 0) yield;
         const a = triAt(startTri + t, 0);
         const b = triAt(startTri + t, 1);
         const c = triAt(startTri + t, 2);
@@ -389,6 +497,7 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
   compMaxZ.fill(-Infinity);
   const rootsSet = new Set<number>();
   for (let i = 0; i < totalTris; i++) {
+    if (i % 1024 === 0) yield;
     const r = find(i);
     rootsSet.add(r);
     if (triMinY[i]! < compMinY[r]!) compMinY[r] = triMinY[i]!;
@@ -441,16 +550,21 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
 
   // Record tight XZ bounds of every removed GROUND component so physics can drop the matching
   // building colliders (otherwise the punched building becomes an invisible wall).
-  const punched = ((root.userData.punchedGroundBoxes as ExcludedBuildingBox[] | undefined) ??= []);
+  const punched: PunchedGroundComponent[] = [];
+  const removedGround = new Map<number, PunchedGroundComponent>();
+  const wallKeys = new Set<string>();
   for (const r of rootsSet) {
     if (!compRemove[r] || compMinY[r]! >= 5.5) continue;
-    punched.push({ minX: compMinX[r]!, maxX: compMaxX[r]!, minZ: compMinZ[r]!, maxZ: compMaxZ[r]! });
+    const component = { minX: compMinX[r]!, maxX: compMaxX[r]!, minZ: compMinZ[r]!, maxZ: compMaxZ[r]!, walls: [] as GroundWall[] };
+    removedGround.set(r, component);
+    punched.push(component);
   }
-  punchCounter++;
+  const aWorld = new THREE.Vector3(), bWorld = new THREE.Vector3(), cWorld = new THREE.Vector3();
+  const updates: Array<() => void> = [];
 
   // Pass 3: Rebuild each mesh's index buffer keeping only intact non-colliding building components
   for (const entry of entries) {
-    const { node, geom, index, groups } = entry;
+    const { node, geom, pos, index, groups } = entry;
     const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
     const kept: number[] = [];
     const nextGroups: { start: number; count: number; materialIndex?: number }[] = [];
@@ -461,9 +575,25 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
       const triCount = Math.floor(group.count / 3);
       const groupStart = kept.length;
       for (let t = 0; t < triCount; t++, globalTri++) {
+        if (t % 256 === 0) yield;
         const r = find(globalTri);
         if (compRemove[r]) {
           removedAny = true;
+          const component = removedGround.get(r);
+          if (component && triMinY[globalTri]! < 4 && triMaxY[globalTri]! - triMinY[globalTri]! > 0.3) {
+            aWorld.fromBufferAttribute(pos, triAt(startTri + t, 0)).applyMatrix4(node.matrixWorld);
+            bWorld.fromBufferAttribute(pos, triAt(startTri + t, 1)).applyMatrix4(node.matrixWorld);
+            cWorld.fromBufferAttribute(pos, triAt(startTri + t, 2)).applyMatrix4(node.matrixWorld);
+            for (const [a, b] of [[aWorld, bWorld], [bWorld, cWorld], [cWorld, aWorld]] as const) {
+              if (Math.min(a.y, b.y) >= 4 || Math.hypot(a.x - b.x, a.z - b.z) < 0.5) continue;
+              const wall: GroundWall = a.x < b.x || (a.x === b.x && a.z < b.z)
+                ? [a.x, a.z, b.x, b.z] : [b.x, b.z, a.x, a.z];
+              const key = [r, ...wall.map((coordinate) => Math.round(coordinate * 10))].join(",");
+              if (wallKeys.has(key)) continue;
+              wallKeys.add(key);
+              component.walls.push(wall);
+            }
+          }
           continue;
         }
         kept.push(
@@ -477,233 +607,27 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
     }
     if (!removedAny) continue;
     if (kept.length === 0) {
-      node.visible = false;
+      updates.push(() => { node.visible = false; });
       continue;
     }
-    geom.setIndex(kept);
-    geom.clearGroups();
-    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
-    geom.computeBoundingBox();
-    geom.computeBoundingSphere();
+    updates.push(() => {
+      geom.disposeBoundsTree?.();
+      geom.setIndex(kept);
+      geom.clearGroups();
+      for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
+    });
   }
+  if (!updates.length) return;
+  // Publish the deck clearance and its collision metadata together.
+  for (const apply of updates) apply();
+  const existing = root.userData.punchedGroundBoxes as PunchedGroundComponent[] | undefined;
+  root.userData.punchedGroundBoxes = existing ? existing.concat(punched) : punched;
+  root.userData.meshPresenceCache = undefined;
+  punchCounter++;
 }
 
-/**
- * One-time load-time pass that eliminates coplanar wall & roof Z-fighting inside a baked
- * Pro Block GLB (e.g. OSM outer `building` + inner `building:part` footprints sharing the
- * exact same facade plane, or adjacent `doubleSided` party walls).
- * Only touches panels that actually overlap on the same plane; non-overlapping walls stay untouched.
- */
-function deZFightProBlockWalls(root: THREE.Object3D): void {
-  root.traverse((node) => {
-    if (!(node instanceof THREE.Mesh) || !node.visible) return;
-    const geom = node.geometry as THREE.BufferGeometry | undefined;
-    if (!geom) return;
-    const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
-    if (!pos || pos.count < 3) return;
-    const index = geom.getIndex();
-    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-    if (triCount < 2) return;
-    const idxAt = (i: number) => (index ? index.getX(i) : i);
-
-    type WallPanel = {
-      verts: Set<number>;
-      cnx: number;
-      cnz: number;
-      minT: number;
-      maxT: number;
-      minY: number;
-      maxY: number;
-    };
-    type RoofPanel = {
-      verts: Set<number>;
-      minX: number;
-      maxX: number;
-      minZ: number;
-      maxZ: number;
-    };
-
-    const wallBuckets = new Map<string, WallPanel[]>();
-    const roofBuckets = new Map<number, RoofPanel[]>();
-
-    for (let t = 0; t < triCount; t++) {
-      const ia = idxAt(t * 3);
-      const ib = idxAt(t * 3 + 1);
-      const ic = idxAt(t * 3 + 2);
-      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
-      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
-      const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
-
-      const abx = bx - ax, aby = by - ay, abz = bz - az;
-      const acx = cx - ax, acy = cy - ay, acz = cz - az;
-      const nx = aby * acz - abz * acy;
-      const ny = abz * acx - abx * acz;
-      const nz = abx * acy - aby * acx;
-      const nLen = Math.hypot(nx, ny, nz);
-      if (nLen < 1e-4) continue;
-      const unx = nx / nLen;
-      const uny = ny / nLen;
-      const unz = nz / nLen;
-
-      if (Math.abs(uny) < 0.25) {
-        // Vertical wall triangle — canonicalize normal so opposite-facing doubleSided walls share a bucket
-        const hLen = Math.hypot(unx, unz);
-        if (hLen < 1e-4) continue;
-        let cnx = unx / hLen;
-        let cnz = unz / hLen;
-        if (cnx < -1e-4 || (Math.abs(cnx) <= 1e-4 && cnz < 0)) {
-          cnx = -cnx;
-          cnz = -cnz;
-        }
-        const d = cnx * ax + cnz * az;
-        const key = `${Math.round(cnx * 32)},${Math.round(cnz * 32)},${Math.round(d * 10)}`;
-        const ta = -cnz * ax + cnx * az;
-        const tb = -cnz * bx + cnx * bz;
-        const tc = -cnz * cx + cnx * cz;
-        const minT = Math.min(ta, tb, tc);
-        const maxT = Math.max(ta, tb, tc);
-        const minY = Math.min(ay, by, cy);
-        const maxY = Math.max(ay, by, cy);
-
-        let list = wallBuckets.get(key);
-        if (!list) {
-          list = [];
-          wallBuckets.set(key, list);
-        }
-        // Merge triangles that share a vertex index into the same wall panel (e.g. 2 tris of a quad)
-        let merged: WallPanel | null = null;
-        for (let i = list.length - 1; i >= 0; i--) {
-          const p = list[i]!;
-          if (p.verts.has(ia) || p.verts.has(ib) || p.verts.has(ic)) {
-            merged = p;
-            break;
-          }
-        }
-        if (merged) {
-          merged.verts.add(ia);
-          merged.verts.add(ib);
-          merged.verts.add(ic);
-          if (minT < merged.minT) merged.minT = minT;
-          if (maxT > merged.maxT) merged.maxT = maxT;
-          if (minY < merged.minY) merged.minY = minY;
-          if (maxY > merged.maxY) merged.maxY = maxY;
-        } else {
-          list.push({ verts: new Set([ia, ib, ic]), cnx, cnz, minT, maxT, minY, maxY });
-        }
-      } else if (Math.abs(uny) > 0.85 && ay > 1.0) {
-        // Horizontal roof triangle
-        const yKey = Math.round(((ay + by + cy) / 3) * 10);
-        const minX = Math.min(ax, bx, cx);
-        const maxX = Math.max(ax, bx, cx);
-        const minZ = Math.min(az, bz, cz);
-        const maxZ = Math.max(az, bz, cz);
-        let list = roofBuckets.get(yKey);
-        if (!list) {
-          list = [];
-          roofBuckets.set(yKey, list);
-        }
-        let merged: RoofPanel | null = null;
-        for (let i = list.length - 1; i >= 0; i--) {
-          const p = list[i]!;
-          if (p.verts.has(ia) || p.verts.has(ib) || p.verts.has(ic)) {
-            merged = p;
-            break;
-          }
-        }
-        if (merged) {
-          merged.verts.add(ia);
-          merged.verts.add(ib);
-          merged.verts.add(ic);
-          if (minX < merged.minX) merged.minX = minX;
-          if (maxX > merged.maxX) merged.maxX = maxX;
-          if (minZ < merged.minZ) merged.minZ = minZ;
-          if (maxZ > merged.maxZ) merged.maxZ = maxZ;
-        } else {
-          list.push({ verts: new Set([ia, ib, ic]), minX, maxX, minZ, maxZ });
-        }
-      }
-    }
-
-    let modified = false;
-    const movedVerts = new Uint8Array(pos.count);
-    const WALL_STEP_M = 0.036;
-
-    for (const panels of wallBuckets.values()) {
-      if (panels.length < 2) continue;
-      // Taller / wider panels take priority at slot 0; overlapping coplanar peers step cleanly off the plane
-      panels.sort((a, b) => (b.maxY - a.maxY) || ((b.maxT - b.minT) - (a.maxT - a.minT)));
-      const slot = new Int16Array(panels.length);
-      for (let i = 1; i < panels.length; i++) {
-        const pi = panels[i]!;
-        let usedMask = 0;
-        let hasOverlap = false;
-        for (let j = 0; j < i; j++) {
-          const pj = panels[j]!;
-          const overlapT = Math.min(pi.maxT, pj.maxT) - Math.max(pi.minT, pj.minT);
-          const overlapY = Math.min(pi.maxY, pj.maxY) - Math.max(pi.minY, pj.minY);
-          if (overlapT > 0.12 && overlapY > 0.12) {
-            hasOverlap = true;
-            usedMask |= 1 << (slot[j]! + 8);
-          }
-        }
-        if (!hasOverlap) continue;
-        // Pick smallest unused non-zero signed rank: +1, -1, +2, -2, +3, -3...
-        let chosen = 1;
-        for (let step = 1; step <= 6; step++) {
-          if ((usedMask & (1 << (step + 8))) === 0) { chosen = step; break; }
-          if ((usedMask & (1 << (-step + 8))) === 0) { chosen = -step; break; }
-        }
-        slot[i] = chosen;
-        const delta = chosen * WALL_STEP_M;
-        const dx = pi.cnx * delta;
-        const dz = pi.cnz * delta;
-        for (const vi of pi.verts) {
-          if (movedVerts[vi]) continue;
-          movedVerts[vi] = 1;
-          pos.setXYZ(vi, pos.getX(vi) + dx, pos.getY(vi), pos.getZ(vi) + dz);
-          modified = true;
-        }
-      }
-    }
-
-    const ROOF_STEP_M = 0.025;
-    for (const panels of roofBuckets.values()) {
-      if (panels.length < 2) continue;
-      const slot = new Int16Array(panels.length);
-      for (let i = 1; i < panels.length; i++) {
-        const pi = panels[i]!;
-        let usedMask = 0;
-        let hasOverlap = false;
-        for (let j = 0; j < i; j++) {
-          const pj = panels[j]!;
-          const overlapX = Math.min(pi.maxX, pj.maxX) - Math.max(pi.minX, pj.minX);
-          const overlapZ = Math.min(pi.maxZ, pj.maxZ) - Math.max(pi.minZ, pj.minZ);
-          if (overlapX > 0.15 && overlapZ > 0.15) {
-            hasOverlap = true;
-            usedMask |= 1 << (slot[j]! + 8);
-          }
-        }
-        if (!hasOverlap) continue;
-        let chosen = 1;
-        for (let step = 1; step <= 4; step++) {
-          if ((usedMask & (1 << (step + 8))) === 0) { chosen = step; break; }
-          if ((usedMask & (1 << (-step + 8))) === 0) { chosen = -step; break; }
-        }
-        slot[i] = chosen;
-        const dy = chosen * ROOF_STEP_M;
-        for (const vi of pi.verts) {
-          if (movedVerts[vi]) continue;
-          movedVerts[vi] = 1;
-          pos.setY(vi, pos.getY(vi) + dy);
-          modified = true;
-        }
-      }
-    }
-
-    if (modified) {
-      pos.needsUpdate = true;
-    }
-  });
+function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void {
+  for (const _ of punchRoadCorridorSteps(root, grid)) { /* complete initial block preparation */ }
 }
 
 /**
@@ -851,9 +775,12 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
     }
     if (!removedAny) continue;
     if (kept.length === 0) {
+      root.userData.meshPresenceCache = undefined;
       node.visible = false;
       continue;
     }
+    root.userData.meshPresenceCache = undefined;
+    geom.disposeBoundsTree?.();
     geom.setIndex(kept);
     geom.clearGroups();
     for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
@@ -863,11 +790,125 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
 }
 
 /**
+ * Eliminate Z-fighting on coplanar overlapping OSM building walls & roofs
+ * (e.g. `building=yes` podiums sharing exact wall planes with `building:part=yes`
+ * towers or duplicate footprints inside a 2 km × 2 km Pro-Block tile).
+ *
+ * Groups each wall mesh into watertight per-height building shells (keyed by
+ * corner XZ + shell top height) and applies a tiny, deterministic outward radial
+ * micro-nudge (0.4–8.8 cm, taller shells nudged slightly proud of shorter ones)
+ * so no two overlapping prisms ever share the exact same depth plane.
+ */
+function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    const geom = node.geometry as THREE.BufferGeometry | undefined;
+    if (!geom) return;
+    const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!pos || pos.count < 3) return;
+    const index = geom.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    if (triCount <= 0) return;
+
+    const mat = Array.isArray(node.material) ? node.material[0] : node.material;
+    const matName = ((mat as THREE.Material | undefined)?.name || "").toLowerCase();
+    const isRoof = matName.includes("roof") || matName.includes("cap") || matName.includes("slab");
+
+    const vCount = pos.count;
+    const parent = new Int32Array(vCount);
+    for (let i = 0; i < vCount; i++) parent[i] = i;
+    const find = (x: number): number => {
+      let r = x;
+      while (parent[r] !== r) r = parent[r]!;
+      while (parent[x] !== r) {
+        const next = parent[x]!;
+        parent[x] = r;
+        x = next;
+      }
+      return r;
+    };
+    const union = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[ra] = rb;
+    };
+
+    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+    const cornerOwner = new Map<string, number>();
+
+    for (let t = 0; t < triCount; t++) {
+      const ia = triAt(t, 0);
+      const ib = triAt(t, 1);
+      const ic = triAt(t, 2);
+      union(ia, ib);
+      union(ib, ic);
+      const maxY = Math.max(pos.getY(ia), pos.getY(ib), pos.getY(ic));
+      const hBucket = Math.round(maxY * 2);
+      for (const vi of [ia, ib, ic]) {
+        const key = `${Math.round(pos.getX(vi) * 10)},${Math.round(pos.getZ(vi) * 10)},${hBucket}`;
+        const prev = cornerOwner.get(key);
+        if (prev !== undefined) union(vi, prev);
+        else cornerOwner.set(key, vi);
+      }
+    }
+
+    // Accumulate XZ centroid & maxY per connected building shell
+    const sumX = new Map<number, number>();
+    const sumZ = new Map<number, number>();
+    const cnt = new Map<number, number>();
+    const compMaxY = new Map<number, number>();
+    for (let vi = 0; vi < vCount; vi++) {
+      const r = find(vi);
+      sumX.set(r, (sumX.get(r) ?? 0) + pos.getX(vi));
+      sumZ.set(r, (sumZ.get(r) ?? 0) + pos.getZ(vi));
+      cnt.set(r, (cnt.get(r) ?? 0) + 1);
+      const y = pos.getY(vi);
+      const prevY = compMaxY.get(r);
+      if (prevY === undefined || y > prevY) compMaxY.set(r, y);
+    }
+
+    // Precompute deterministic nudge per component
+    const compNudge = new Map<number, { cx: number; cz: number; radial: number; dy: number }>();
+    for (const [r, c] of cnt) {
+      const cx = (sumX.get(r) ?? 0) / c;
+      const cz = (sumZ.get(r) ?? 0) / c;
+      const maxY = compMaxY.get(r) ?? 12;
+      const h = Math.abs(Math.imul(Math.round(cx * 3) ^ Math.imul(Math.round(cz * 3), 2654435761) ^ Math.imul(Math.round(maxY * 4), 2246822519), 1597334677));
+      const heightRank = Math.max(0, Math.min(1, maxY / 85));
+      const radial = isRoof ? 0 : 0.004 + heightRank * 0.036 + (h % 9) * 0.006;
+      const dy = isRoof ? ((h % 7) - 3) * 0.012 : 0;
+      compNudge.set(r, { cx, cz, radial, dy });
+    }
+
+    for (let vi = 0; vi < vCount; vi++) {
+      const info = compNudge.get(find(vi));
+      if (!info) continue;
+      if (isRoof) {
+        const y = pos.getY(vi);
+        if (y > 0.5) pos.setY(vi, y + info.dy);
+      } else if (info.radial > 0) {
+        const x = pos.getX(vi);
+        const z = pos.getZ(vi);
+        const dx = x - info.cx;
+        const dz = z - info.cz;
+        const len = Math.hypot(dx, dz);
+        if (len > 0.25) {
+          const inv = info.radial / len;
+          pos.setX(vi, x + dx * inv);
+          pos.setZ(vi, z + dz * inv);
+        }
+      }
+    }
+    pos.needsUpdate = true;
+  });
+}
+
+/**
  * Remove any orphaned/floating elevated rooftop slabs or mechanical penthouses
  * (`minY >= 3.0m`) that have NO grounded supporting building beneath them in the
  * same Pro Block tile (e.g. after road punching, WOW Park punching, or excluded-building punching).
  */
-function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
+function* pruneFloatingRooftopSteps(root: THREE.Object3D): Generator<void> {
   root.updateMatrixWorld(true);
   const vA = new THREE.Vector3();
   const vB = new THREE.Vector3();
@@ -942,6 +983,7 @@ function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
       const startTri = Math.floor(group.start / 3);
       const triCount = Math.floor(group.count / 3);
       for (let t = 0; t < triCount; t++, globalTri++) {
+        if (t % 384 === 0) yield;
         const ia = triAt(startTri + t, 0);
         const ib = triAt(startTri + t, 1);
         const ic = triAt(startTri + t, 2);
@@ -985,6 +1027,7 @@ function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
   const rootsSet = new Set<number>();
 
   for (let i = 0; i < totalTris; i++) {
+    if (i % 1024 === 0) yield;
     const r = find(i);
     rootsSet.add(r);
     if (triMinY[i]! < compMinY[r]!) compMinY[r] = triMinY[i]!;
@@ -1030,6 +1073,7 @@ function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
     }
   }
   if (!anyRemoved) return;
+  const updates: Array<() => void> = [];
 
   for (const entry of entries) {
     const { node, geom, index, groups } = entry;
@@ -1043,6 +1087,7 @@ function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
       const triCount = Math.floor(group.count / 3);
       const groupStart = kept.length;
       for (let t = 0; t < triCount; t++, globalTri++) {
+        if (t % 384 === 0) yield;
         if (compRemove[find(globalTri)]) {
           removedAny = true;
           continue;
@@ -1057,16 +1102,26 @@ function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
       if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
     }
     if (!removedAny) continue;
-    if (kept.length === 0) {
-      node.visible = false;
-      continue;
-    }
-    geom.setIndex(kept);
-    geom.clearGroups();
-    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
-    geom.computeBoundingBox();
-    geom.computeBoundingSphere();
+    updates.push(() => {
+      if (kept.length === 0) {
+        node.visible = false;
+        return;
+      }
+      geom.disposeBoundsTree?.();
+      geom.setIndex(kept);
+      geom.clearGroups();
+      for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
+    });
   }
+  for (const apply of updates) apply();
+  if (updates.length) {
+    root.userData.meshPresenceCache = undefined;
+    punchCounter++;
+  }
+}
+
+function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
+  for (const _ of pruneFloatingRooftopSteps(root)) { /* complete initial block preparation */ }
 }
 
 function disposeObject3D(obj: THREE.Object3D, sharedTextures?: ReadonlySet<THREE.Texture>): void {
@@ -1093,7 +1148,11 @@ function disposeObject3D(obj: THREE.Object3D, sharedTextures?: ReadonlySet<THREE
  * Blender-baked GBA Pro Blocks (scales seamlessly to all 5,321 tiles / 353,198 buildings
  * with constant VRAM via LRU eviction and only ~5 draw calls per block!).
  */
-export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
+export function createGbaProBlocksLayer(
+  scene: THREE.Scene,
+  warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void,
+  frameCallbacks = browserFrameCallbacks,
+): GbaProBlocksLayer {
   const root = new THREE.Group();
   root.name = "world2-gba-pro-blocks";
   root.visible = false;
@@ -1132,7 +1191,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
   const loadAcgPack = (style: "office" | "commercial" | "residential", repU: number, repV: number) => {
     if (!texLoader) return null;
     const loadMap = (channel: "color" | "rough" | "normal") => {
-      const texture = texLoader.load(`./textures/ambientcg/${style}_${channel}.jpg`);
+      const texture = texLoader.load(`./textures/ambientcg/${style}_${channel}.jpg?v=3`);
       texture.colorSpace = channel === "color" ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       texture.wrapS = THREE.RepeatWrapping;
       texture.wrapT = THREE.RepeatWrapping;
@@ -1142,14 +1201,12 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
     };
     return { map: loadMap("color"), roughnessMap: loadMap("rough"), normalMap: loadMap("normal") };
   };
-  // Exact 1:1 real-world UV scaling for Pro Blocks (where 1.0 UV = 16m wide x 20m tall!):
-  //   Facade002 (16x10 windows ≈ 32m x 34m) -> repeat (0.50, 0.58)
-  //   Facade005 (32x24 windows ≈ 64m x 76m) -> repeat (0.28, 0.30)
-  //   Facade006 (14x8  windows ≈ 28m x 26m) -> repeat (0.60, 0.76)
+  // Exact 1:1 real-world UV scaling for 1024x1024 Skyworth-grade GBA Pro-Block PBR maps
+  // (where 1.0 UV = 16m wide x 20m tall -> ~3.1m-3.4m crisp real-world floor height):
   const acgPacks = {
-    office: loadAcgPack("office", 0.50, 0.58),
-    commercial: loadAcgPack("commercial", 0.28, 0.30),
-    residential: loadAcgPack("residential", 0.60, 0.76),
+    office: loadAcgPack("office", 0.72, 0.78),
+    commercial: loadAcgPack("commercial", 0.80, 0.92),
+    residential: loadAcgPack("residential", 0.88, 0.78),
   };
   const sharedAcgTextures = new Set<THREE.Texture>();
   for (const pack of Object.values(acgPacks)) {
@@ -1185,8 +1242,11 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         const isEmerald = !isRoof && (name.includes("emerald") || isCommercial);
         const isGlass = !isRoof && !isEmerald && (name.includes("glass") || name.includes("curtain") || name.includes("window") || name.includes("office"));
         const isCoolStone = !isRoof && !isEmerald && !isGlass && name.includes("cool");
-        // Distinct depth-bias tiers per material class eliminate Z-fighting where adjacent
-        // OSM building/podium footprints share coplanar walls (e.g. Elements mall + Sorrento).
+        // Force FrontSide culling so adjacent party walls & interior backfaces never Z-fight
+        // (Blender exports doubleSided by default) and fragment fillrate stays lean.
+        std.side = THREE.FrontSide;
+        // Apply depth bias to the material. Offsetting individual triangles in
+        // the mesh can split a continuous wall at a UV or normal seam.
         std.polygonOffset = true;
         if (isRoof) {
           std.polygonOffsetFactor = -0.4;
@@ -1205,9 +1265,10 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
           std.polygonOffsetUnits = -1;
         }
         if (isRoof) {
-          std.color.setHex(0x6c7785);
-          std.roughness = 0.62;
-          std.metalness = 0.18;
+          std.color.setHex(0x5c6470);
+          std.roughness = 0.88;
+          std.metalness = 0.04;
+          std.envMapIntensity = 0.45;
           std.needsUpdate = true;
           continue;
         }
@@ -1215,16 +1276,18 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         if (pack) {
           if (std.map && std.map !== pack.map) std.map.dispose();
           if (std.roughnessMap && std.roughnessMap !== pack.roughnessMap) std.roughnessMap.dispose();
-          std.color.setHex(isGlass ? 0xeaf4ff : isEmerald ? 0xfbf4e8 : resTint);
+          std.color.setHex(isGlass ? 0xe6f2ff : isEmerald ? 0xfaf2e4 : resTint);
           std.map = pack.map;
           if (std.normalMap && !sharedAcgTextures.has(std.normalMap)) std.normalMap.dispose();
           std.normalMap = pack.normalMap;
-          std.normalScale.setScalar(isGlass ? 0.28 : isEmerald ? 0.40 : 0.55);
+          // Crisp architectural window-recess & masonry normal depth across all 352,987 GBA Pro-Block buildings
+          std.normalScale.set(isGlass ? 0.54 : isEmerald ? 0.72 : 0.96, isGlass ? 0.54 : isEmerald ? 0.72 : 0.96);
           std.roughnessMap = pack.roughnessMap;
           std.metalnessMap = null;
           std.roughness = 1.0; // driven per-pixel by roughnessMap (glossy glass vs matte concrete mullions)
-          std.metalness = isGlass ? 0.62 : isEmerald ? 0.48 : 0.16;
-          std.envMapIntensity = isGlass ? 2.15 : isEmerald ? 1.75 : 1.05;
+          // Keep residential masonry authentically matte (0.04) while glass curtain walls catch sky reflections
+          std.metalness = isGlass ? 0.44 : isEmerald ? 0.30 : 0.04;
+          std.envMapIntensity = isGlass ? 1.72 : isEmerald ? 1.32 : 0.72;
           std.needsUpdate = true;
         }
         attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry");
@@ -1248,7 +1311,7 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
   };
 
   const evictIfNeeded = () => {
-    const MAX_CACHED_BLOCKS = 16;
+    const MAX_CACHED_BLOCKS = 25;
     if (loadedEntries.size <= MAX_CACHED_BLOCKS) return;
     const candidates = [...loadedEntries.entries()]
       .filter(([, e]) => !e.holder.visible && !e.loading)
@@ -1280,8 +1343,8 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
         next.meta.url,
         (gltf) => {
           activeLoads = Math.max(0, activeLoads - 1);
-          targetEntry.loading = false;
           if (disposed || !loadedEntries.has(key)) {
+            targetEntry.loading = false;
             disposeObject3D(gltf.scene);
             pumpQueue();
             return;
@@ -1296,8 +1359,14 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
             node.matrixAutoUpdate = false;
           });
           applyNightToGroup(gltf.scene, next.meta.region);
+          // A 2 km tile carries many PBR maps. Prepare its textures and
+          // material programs during idle time before the first visible draw.
+          // Keep the tile hidden while warmup is queued so its first frame
+          // cannot synchronously upload the entire asset bundle.
+          gltf.scene.visible = false;
           targetEntry.holder.add(gltf.scene);
-          if (tileOverlapsWowPark(next.meta.originX, next.meta.originZ, cellSizeM)) punchWowPark(targetEntry.holder);
+          const excl = overlappingExclusions(next.meta.originX, next.meta.originZ, cellSizeM);
+          if (excl.length > 0) punchExcludedParcels(targetEntry.holder, excl);
           if (roadGrid) {
             punchRoadCorridors(targetEntry.holder, roadGrid);
             targetEntry.punchedRoadRev = roadGrid.revision;
@@ -1306,12 +1375,53 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
             punchExcludedBuildings(targetEntry.holder, excludedBoxes);
             targetEntry.punchedExclRev = excludedRev;
           }
+          separateCoplanarBuildingComponents(targetEntry.holder);
           pruneFloatingRooftopComponents(targetEntry.holder);
-          deZFightProBlockWalls(gltf.scene);
-          targetEntry.loaded = true;
-          if (targetEntry.holder.visible) punchCounter++;
-          evictIfNeeded();
-          pumpQueue();
+          const finishLoad = () => {
+            targetEntry.loading = false;
+            if (disposed || !loadedEntries.has(key)) {
+              gltf.scene.removeFromParent();
+              disposeObject3D(gltf.scene);
+              pumpQueue();
+              return;
+            }
+            gltf.scene.visible = true;
+            targetEntry.loaded = true;
+            if (targetEntry.holder.visible) punchCounter++;
+            evictIfNeeded();
+            pumpQueue();
+          };
+          const preparePassages = function* () {
+            const half = cellSizeM / 2;
+            const { originX, originZ } = next.meta;
+            if (!overlapsPodiumVehiclePassages({
+              minX: originX - half, maxX: originX + half, minZ: originZ - half, maxZ: originZ + half,
+            })) return;
+            targetEntry.holder.updateMatrixWorld(true);
+            const meshes: THREE.Mesh[] = [];
+            targetEntry.holder.traverse((node) => { if (node instanceof THREE.Mesh) meshes.push(node); });
+            for (const mesh of meshes) {
+              const original = mesh.geometry;
+              const open = yield* cutPodiumVehiclePassageSteps(original, mesh.matrixWorld);
+              if (open === original) continue;
+              mesh.geometry = open;
+              original.dispose();
+            }
+          };
+          const work = preparePassages();
+          const prepareNext = () => {
+            if (disposed || loadedEntries.get(key) !== targetEntry) return;
+            const start = performance.now();
+            let step = work.next();
+            while (!step.done && performance.now() - start < 2) step = work.next();
+            if (!step.done) {
+              frameCallbacks.request(prepareNext);
+              return;
+            }
+            if (warmObject) warmObject(gltf.scene, finishLoad, true);
+            else finishLoad();
+          };
+          prepareNext();
         },
         undefined,
         (err) => {
@@ -1338,6 +1448,11 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
     if (entry.loaded && !entry.holder.visible) punchCounter++;
     entry.holder.visible = true;
     entry.lastUsed = tickSeq;
+    if (entry.loaded && excludedBoxes.length && entry.punchedExclRev !== excludedRev) {
+      punchExcludedBuildings(entry.holder, excludedBoxes);
+      pruneFloatingRooftopComponents(entry.holder);
+      entry.punchedExclRev = excludedRev;
+    }
     if (entry.loaded || entry.loading || disposed) return;
     const existing = pendingQueue.find((q) => q.key === key);
     if (existing) {
@@ -1417,21 +1532,41 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       }
       if (!pendingBlocks.length) return;
       const gridSnapshot = roadGrid;
+      let active: { entry: (typeof pendingBlocks)[number]; steps: Generator<void>; exclusionRevision: number } | null = null;
       const runOne = () => {
         if (disposed || roadGrid !== gridSnapshot) return;
-        const next = pendingBlocks.shift();
-        if (!next) return;
-        if (next.holder.visible && next.punchedRoadRev !== revision) {
-          punchRoadCorridors(next.holder, gridSnapshot);
-          pruneFloatingRooftopComponents(next.holder);
-          next.punchedRoadRev = revision;
+        if (active && (active.entry.holder.parent !== root || !active.entry.holder.visible || active.exclusionRevision !== excludedRev)) {
+          if (active.entry.holder.parent === root && active.entry.holder.visible) pendingBlocks.unshift(active.entry);
+          active = null;
         }
-        if (pendingBlocks.length && typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(runOne);
+        if (!active) {
+          const entry = pendingBlocks.shift();
+          if (entry?.holder.parent === root && entry.holder.visible) {
+            const work = function* () {
+              yield* punchRoadCorridorSteps(entry.holder, gridSnapshot);
+              yield;
+              yield* pruneFloatingRooftopSteps(entry.holder);
+            };
+            active = { entry, steps: work(), exclusionRevision: excludedRev };
+          }
         }
+        if (active) {
+          const deadline = performance.now() + 2.2;
+          let step = active.steps.next();
+          while (!step.done && performance.now() < deadline) step = active.steps.next();
+          if (step.done) {
+            active.entry.punchedRoadRev = revision;
+            active = null;
+          }
+        }
+        if (active || pendingBlocks.length) frameCallbacks.request(runOne);
       };
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(runOne);
-      else while (pendingBlocks.length) runOne();
+      if (typeof requestAnimationFrame === "function") frameCallbacks.request(runOne);
+      else for (const entry of pendingBlocks) {
+        punchRoadCorridors(entry.holder, gridSnapshot);
+        pruneFloatingRooftopComponents(entry.holder);
+        entry.punchedRoadRev = revision;
+      }
     },
     setExcludedBuildings(boxes: readonly ExcludedBuildingBox[], revision: number) {
       if (excludedRev === revision) return;
@@ -1449,11 +1584,11 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       return punchCounter;
     },
     punchedGroundBoxesNear(x: number, z: number, radius: number) {
-      const out: ExcludedBuildingBox[] = [];
+      const out: PunchedGroundComponent[] = [];
       if (!root.visible) return out;
       for (const entry of loadedEntries.values()) {
         if (!entry.loaded || !entry.holder.visible) continue;
-        const boxes = entry.holder.userData.punchedGroundBoxes as ExcludedBuildingBox[] | undefined;
+        const boxes = entry.holder.userData.punchedGroundBoxes as PunchedGroundComponent[] | undefined;
         if (!boxes) continue;
         for (const b of boxes) {
           if (b.maxX < x - radius || b.minX > x + radius || b.maxZ < z - radius || b.minZ > z + radius) continue;
@@ -1468,6 +1603,35 @@ export function createGbaProBlocksLayer(scene: THREE.Scene): GbaProBlocksLayer {
       const cz = Math.floor(z / cellSizeM);
       const entry = loadedEntries.get(`${cx}_${cz}`);
       return Boolean(entry && entry.holder.visible && entry.loaded);
+    },
+    hasVisibleMeshAt(x: number, z: number): boolean {
+      return this.roofHeightAt(x, z) !== undefined;
+    },
+    roofHeightAt(x: number, z: number): number | undefined {
+      if (!root.visible || !manifestLoaded) return undefined;
+      const cx = Math.floor(x / cellSizeM);
+      const cz = Math.floor(z / cellSizeM);
+      const entry = loadedEntries.get(`${cx}_${cz}`);
+      if (!entry || !entry.holder.visible || !entry.loaded) return undefined;
+      const cacheKey = `${x},${z}`;
+      const cached = (entry.holder.userData.meshPresenceCache as Map<string, number | undefined> | undefined);
+      if (cached?.has(cacheKey)) return cached.get(cacheKey);
+      installMeshBvh();
+      const ray = new THREE.Raycaster(new THREE.Vector3(x, 1000, z), new THREE.Vector3(0, -1, 0), 0.1, 1015);
+      ray.firstHitOnly = true;
+      const hits: THREE.Intersection[] = [];
+      entry.holder.traverseVisible((node) => {
+        if (!(node instanceof THREE.Mesh)) return;
+        const geometry = node.geometry;
+        if (!geometry.boundsTree) ensureObjectBvh(node, true);
+        ray.intersectObject(node, false, hits);
+      });
+      const found = hits[0]?.point.y;
+      const map = cached ?? new Map<string, number | undefined>();
+      if (map.size > 4000) map.clear();
+      map.set(cacheKey, found);
+      entry.holder.userData.meshPresenceCache = map;
+      return found;
     },
     setNightFactor(night: number) {
       const clamped = Math.max(0, Math.min(1, night));

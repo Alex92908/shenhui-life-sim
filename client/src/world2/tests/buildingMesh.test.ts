@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import { buildBuildings, disposeBuildings, GBA_STOREFRONT_CATALOG, selectGbaStorefrontKey, type BuildingMaterials } from "../render/buildings";
+import { buildBuildings, disposeBuildings, facadeOwnership, GBA_STOREFRONT_CATALOG, selectGbaStorefrontKey, type BuildingMaterials } from "../render/buildings";
 import { buildingDisplayName, type SliceBuilding, type SliceCity } from "../cityData";
 import { applyBuildingNames } from "../data/buildingNames";
 
@@ -63,12 +63,20 @@ assert.ok(cutFace !== undefined && Math.abs(cutFace - 8.007) < 0.01, "a single s
 const podium = { ...building, id: "podium", height: 12, footprint: [[0, 0], [64, 0], [64, 12], [0, 12], [0, 0]] } as SliceBuilding;
 const sharedFacade = buildBuildings({ buildings: [building, podium] } as SliceCity, materials, { detail: "overview" });
 sharedFacade.updateMatrixWorld(true);
+const coveredWalls = facadeOwnership([building, podium]);
+const batchedFacade = [building, podium].map((part) => {
+  const group = buildBuildings({ buildings: [part] } as SliceCity, materials, { detail: "overview", coveredWalls });
+  group.updateMatrixWorld(true);
+  return group;
+});
 for (const y of [5, 17]) {
-  const hits = new THREE.Raycaster(new THREE.Vector3(13, y, -10), new THREE.Vector3(0, 0, 1), 0, 10.01)
-    .intersectObject(sharedFacade, true);
+  const ray = new THREE.Raycaster(new THREE.Vector3(13, y, -10), new THREE.Vector3(0, 0, 1), 0, 10.01);
+  const hits = ray.intersectObject(sharedFacade, true);
   assert.equal(hits.length, 1, "the tower and podium must render one exterior facade at a shared wall");
+  assert.equal(ray.intersectObjects(batchedFacade, true).length, 1, "separate mesh batches must agree on shared facade ownership");
 }
 disposeBuildings(sharedFacade);
+batchedFacade.forEach(disposeBuildings);
 // Sample both sides of the streaming seam from above. A mirrored roof
 // can pass all facade rays while leaving the building open to the sky.
 for (const x of [12, 44]) {

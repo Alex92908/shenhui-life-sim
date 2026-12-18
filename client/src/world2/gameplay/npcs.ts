@@ -15,6 +15,7 @@
 // a makeFigure body with a faceSpecFor(name) face.
 
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { PhysicsWorld } from "../physics";
 import { NPCS } from "../../data";
 import type { Npc } from "../../data";
@@ -22,11 +23,14 @@ import { chatReply, greetLine, memOf, scheduleOf } from "../../npc";
 import type { ChatAction, ChatOutcome, DayContext, MemMap, NpcMem } from "../../npc";
 import { addAccessory } from "../../figure";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
+import { applyCyclingLimbIK } from "./character";
 import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideContacts";
 import { createGLTFLoader } from "./modelLoader";
+import { simplifyVehicleGlass } from "./vehicleRig";
 import type { SliceFixture, SliceRoad } from "../cityData";
 import { isElevatedRoad, roadWidth, sidewalkWidth } from "../render/roads";
 import { isInsideTicketedScenicPark } from "../render/gbaScenicParks";
+import { generateProceduralGbaCitizens } from "./npcIdentityGenerator";
 
 export type NpcRole = "commuter" | "guard" | "shopkeeper" | "wanderer" | "courier";
 
@@ -44,7 +48,9 @@ export interface CrowdLike {
   addAgent(x: number, z: number): number;
   goto(id: number, x: number, z: number): void;
   position(id: number): [number, number];
-  update(dt: number, focus?: Vec3Like): void;
+  update(dt: number, focus?: Vec3Like, visible?: boolean): void;
+  /** Notify street NPCs of rainy weather so pedestrians briskly hurry / seek shelter. */
+  setRainy?(active: boolean): void;
 }
 
 export interface NpcCastEntry {
@@ -116,10 +122,41 @@ export function buildSliceCast(anchors: SliceAnchors, cityId: "sz" | "hk" | "hz"
     "肥妈": { gender: "female", build: "heavy", height: 0.92, skinTone: 0xd9a06f, hairColor: 0x1a1a22, faceStyle: "none", hairStyle: "long" },
   };
   const identity = (npc: Npc): Npc => ({ ...npc, ...visual[npc.name] });
+  // Additional authored GBA street crowd citizens (commuters, shoppers, tourists,
+  // engineers, joggers, students, aunties & couriers) so city sidewalks feel truly
+  // lively ("人山人海") while keeping distinct, stable physical identities.
+  const buildCrowdExtras = (city: "sz" | "hk" | "hz", spots: Vec3Like[]): NpcCastEntry[] => {
+    const pick = (i: number) => spots[i % Math.max(1, spots.length)] ?? anchors.plaza;
+    const extras: Array<{ npc: Npc; role: NpcRole }> = [
+      { role: "commuter", npc: { name: "林浩", job: "算法工程师", emoji: "💻", color: 0x2563eb, line: "刚开完需求评审，下楼买杯冰美式续命。", outfit: "深蓝Polo + 休闲裤", shirt: 0x1e3a5f, pants: 0x1f2937, accessory: "glasses", gender: "male", build: "average", height: 1.02, skinTone: 0xe2b48b, hairColor: 0x1d1917, faceStyle: "glasses", hairStyle: "cropped", behavior: "commute", preferTypes: ["office", "food"], cities: [city] } },
+      { role: "commuter", npc: { name: "周怡", job: "产品经理", emoji: "📱", color: 0xe11d48, line: "今天天气真好，顺路去万象天地逛一圈。", outfit: "米白针织衫 + 阔腿裤", shirt: 0xf3e8d8, pants: 0x334155, accessory: "none", gender: "female", build: "slim", height: 0.99, skinTone: 0xf1c79d, hairColor: 0x2b1e18, faceStyle: "none", hairStyle: "long", behavior: "commute", preferTypes: ["shop", "office"], cities: [city] } },
+      { role: "wanderer", npc: { name: "吴叔", job: "退休教师", emoji: "🍵", color: 0x475569, line: "饭后走一走，湾区这几年变化真是日新月异。", outfit: "浅灰衬衫 + 卡其裤", shirt: 0x94a3b8, pants: 0x6b5b4b, accessory: "cap", gender: "male", build: "average", height: 0.96, skinTone: 0xd2996d, hairColor: 0x5c5854, faceStyle: "glasses", hairStyle: "cropped", behavior: "wander", preferTypes: ["plaza", "park"], cities: [city] } },
+      { role: "wanderer", npc: { name: "郑琪", job: "摄影博主", emoji: "📷", color: 0xf59e0b, line: "这边街景光线绝了，拍几张城市街拍发小红书。", outfit: "焦糖外套 + 牛仔裤", shirt: 0xb45309, pants: 0x2b4560, accessory: "cap", gender: "female", build: "slim", height: 1.01, skinTone: 0xebbc91, hairColor: 0x3f271b, faceStyle: "freckles", hairStyle: "ponytail", behavior: "wander", preferTypes: ["plaza", "shop"], cities: [city] } },
+      { role: "commuter", npc: { name: "许明", job: "金融分析师", emoji: "💼", color: 0x0f172a, line: "刚从高新区出来，准备坐地铁回福田。", outfit: "深灰西装 + 领带", shirt: 0x334155, pants: 0x111827, accessory: "glasses", gender: "male", build: "broad", height: 1.05, skinTone: 0xdca77a, hairColor: 0x171514, faceStyle: "glasses", hairStyle: "cropped", behavior: "commute", preferTypes: ["office", "transit"], cities: [city] } },
+      { role: "wanderer", npc: { name: "唐欣", job: "大学生", emoji: "🎒", color: 0xec4899, line: "周末和同学约在附近喝手打柠檬茶！", outfit: "樱花粉卫衣 + 运动裤", shirt: 0xf472b6, pants: 0x374151, accessory: "none", gender: "female", build: "slim", height: 0.97, skinTone: 0xf5cfb0, hairColor: 0x221b18, faceStyle: "none", hairStyle: "ponytail", behavior: "wander", preferTypes: ["shop", "food"], cities: [city] } },
+      { role: "commuter", npc: { name: "阿杰", job: "同城物流专员", emoji: "📦", color: 0x0284c7, line: "午高峰单子爆了，一路绿灯最爽！", outfit: "蓝色冲锋衣 + 休闲裤", shirt: 0x0284c7, pants: 0x1e293b, accessory: "cap", gender: "male", build: "slim", height: 1.01, skinTone: 0xd09262, hairColor: 0x1c1715, faceStyle: "none", hairStyle: "cropped", behavior: "commute", preferTypes: ["food", "office"], cities: [city] } },
+      { role: "wanderer", npc: { name: "方姨", job: "街坊邻居", emoji: "🛍️", color: 0x16a34a, line: "刚去菜市场买了新鲜烧鹅，顺路逛逛。", outfit: "薄荷绿上衣 + 黑裤", shirt: 0x2e7d62, pants: 0x1f2937, accessory: "none", gender: "female", build: "heavy", height: 0.94, skinTone: 0xd8a074, hairColor: 0x2a2320, faceStyle: "glasses", hairStyle: "bun", behavior: "wander", preferTypes: ["shop", "residential"], cities: [city] } },
+      { role: "commuter", npc: { name: "梁宇", job: "硬件架构师", emoji: "🔧", color: 0x0ea5e9, line: "下午去华强北拿样片，先在街口走两步。", outfit: "藏青夹克 + 深蓝牛仔", shirt: 0x1d4ed8, pants: 0x1e3a5f, accessory: "none", gender: "male", build: "broad", height: 1.04, skinTone: 0xd59a6b, hairColor: 0x1a1715, faceStyle: "beard", hairStyle: "cropped", behavior: "commute", preferTypes: ["office", "transit"], cities: [city] } },
+      { role: "wanderer", npc: { name: "沈悦", job: "设计师", emoji: "🎨", color: 0x8b5cf6, line: "路边的花树和玻璃幕墙配起来很有质感。", outfit: "薰衣草衬衫 + 白裤", shirt: 0x7c3aed, pants: 0xe2e8f0, accessory: "none", gender: "female", build: "average", height: 1.00, skinTone: 0xefc296, hairColor: 0x312119, faceStyle: "none", hairStyle: "curls", behavior: "wander", preferTypes: ["plaza", "shop"], cities: [city] } },
+      { role: "commuter", npc: { name: "高翔", job: "健身教练", emoji: "🏃", color: 0xef4444, line: "每天街区慢跑五公里，状态拉满！", outfit: "暗红运动衫 + 黑色运动裤", shirt: 0xb91c1c, pants: 0x111827, accessory: "cap", gender: "male", build: "broad", height: 1.06, skinTone: 0xc98b5b, hairColor: 0x181513, faceStyle: "none", hairStyle: "cropped", behavior: "commute", preferTypes: ["park", "plaza"], cities: [city] } },
+      { role: "wanderer", npc: { name: "罗薇", job: "湾区游客", emoji: "🗺️", color: 0x14b8a6, line: "从广州坐高铁过来玩，这边街道好干净啊。", outfit: "海蓝连衣裙 + 帆布鞋", shirt: 0x0d9488, pants: 0x1e293b, accessory: "cap", gender: "female", build: "slim", height: 0.98, skinTone: 0xf2c8a0, hairColor: 0x261d19, faceStyle: "none", hairStyle: "long", behavior: "wander", preferTypes: ["plaza", "park"], cities: [city] } },
+      { role: "commuter", npc: { name: "蔡老板", job: "跨境贸易商", emoji: "🤝", color: 0x64748b, line: "刚谈完一笔深港物流单，今晚请客喝早茶。", outfit: "浅卡其西装 + 深裤", shirt: 0xa8967c, pants: 0x27272a, accessory: "none", gender: "male", build: "heavy", height: 1.00, skinTone: 0xd39869, hairColor: 0x2b2623, faceStyle: "beard", hairStyle: "cropped", behavior: "commute", preferTypes: ["office", "food"], cities: [city] } },
+      { role: "wanderer", npc: { name: "叶彤", job: "咖啡师", emoji: "☕", color: 0xd97706, line: "今天的手冲耶加雪菲香气特别足，欢迎来尝！", outfit: "燕麦围裙装 + 深棕裤", shirt: 0xd6bfa2, pants: 0x3f2e22, accessory: "none", gender: "female", build: "average", height: 0.99, skinTone: 0xebc095, hairColor: 0x38251a, faceStyle: "freckles", hairStyle: "bun", behavior: "wander", preferTypes: ["food", "shop"], cities: [city] } },
+      { role: "commuter", npc: { name: "赵磊", job: "前端开发", emoji: "🎧", color: 0x059669, line: "戴着耳机通勤，感觉整条街都是BGM。", outfit: "墨绿卫衣 + 黑裤", shirt: 0x15803d, pants: 0x18181b, accessory: "cap", gender: "male", build: "slim", height: 1.03, skinTone: 0xe3b58c, hairColor: 0x1f1a17, faceStyle: "none", hairStyle: "curls", behavior: "commute", preferTypes: ["office", "transit"], cities: [city] } },
+      { role: "wanderer", npc: { name: "韩雪", job: "律师", emoji: "⚖️", color: 0x4f46e5, line: "趁午休出来晒晒太阳，透透气。", outfit: "靛蓝衬衫 + 西裤", shirt: 0x3730a3, pants: 0x1e293b, accessory: "glasses", gender: "female", build: "slim", height: 1.03, skinTone: 0xf4cca6, hairColor: 0x1c1715, faceStyle: "glasses", hairStyle: "long", behavior: "wander", preferTypes: ["office", "plaza"], cities: [city] } },
+    ];
+    return extras.map((item, idx) => ({
+      npc: item.npc,
+      role: item.role,
+      home: pick(idx),
+      waypoints: [pick(idx), pick(idx + 2), pick(idx + 4)],
+    }));
+  };
   if (cityId === "hk") {
     const s0 = anchors.street[0] ?? anchors.plaza;
     const s1 = anchors.street[1] ?? anchors.plaza;
     const s2 = anchors.street[2] ?? anchors.plaza;
+    const spots = [s0, s1, s2, anchors.plaza, anchors.office, anchors.residential, anchors.shop];
     return [
       { npc: identity(byName("阿May")), role: "commuter", home: anchors.residential, waypoints: [anchors.residential, anchors.office] },
       { npc: identity(byName("华哥")), role: "shopkeeper", home: anchors.shop, post: anchors.shop },
@@ -127,12 +164,15 @@ export function buildSliceCast(anchors: SliceAnchors, cityId: "sz" | "hk" | "hz"
       { npc: identity(byName("婆婆珍")), role: "shopkeeper", home: anchors.plaza, post: anchors.plaza },
       { npc: identity(byName("船长辉")), role: "wanderer", home: anchors.plaza, waypoints: [anchors.plaza, s2] },
       { npc: identity(byName("肥妈")), role: "wanderer", home: anchors.residential, waypoints: [anchors.residential, anchors.plaza] },
+      ...buildCrowdExtras("hk", spots),
+      ...generateProceduralGbaCitizens("hk", spots, 6),
     ];
   }
   if (cityId === "hz") {
     const s0 = anchors.street[0] ?? anchors.plaza;
     const s1 = anchors.street[1] ?? anchors.plaza;
     const s2 = anchors.street[2] ?? anchors.plaza;
+    const spots = [s0, s1, s2, anchors.plaza, anchors.office, anchors.residential, anchors.shop];
     return [
       { npc: identity(byName("林婶")), role: "commuter", home: anchors.residential, waypoints: [anchors.residential, anchors.shop] },
       { npc: identity(byName("郭叔")), role: "shopkeeper", home: anchors.shop, post: anchors.shop },
@@ -140,6 +180,8 @@ export function buildSliceCast(anchors: SliceAnchors, cityId: "sz" | "hk" | "hz"
       { npc: identity(byName("秀姐")), role: "shopkeeper", home: anchors.residential, post: anchors.residential },
       { npc: identity(byName("小黄")), role: "commuter", home: anchors.residential, waypoints: [anchors.residential, anchors.office, s1] },
       { npc: identity(byName("何伯")), role: "wanderer", home: anchors.plaza, waypoints: [anchors.plaza, s2] },
+      ...buildCrowdExtras("hz", spots),
+      ...generateProceduralGbaCitizens("hz", spots, 6),
     ];
   }
   const street = anchors.street;
@@ -147,6 +189,7 @@ export function buildSliceCast(anchors: SliceAnchors, cityId: "sz" | "hk" | "hz"
   const s1 = street[1] ?? anchors.plaza;
   const s2 = street[2] ?? anchors.plaza;
   const s3 = street[3] ?? anchors.plaza;
+  const spots = [...street, anchors.plaza, anchors.office, anchors.residential, anchors.shop];
   return [
     { npc: identity(byName("小美")), role: "commuter", home: anchors.residential, waypoints: [anchors.residential, anchors.office] },
     { npc: identity(byName("阿琳")), role: "commuter", home: anchors.residential, waypoints: [anchors.residential, anchors.office] },
@@ -156,6 +199,8 @@ export function buildSliceCast(anchors: SliceAnchors, cityId: "sz" | "hk" | "hz"
     { npc: identity(byName("Lisa")), role: "wanderer", home: anchors.office },
     { npc: identity(byName("阿强")), role: "courier", home: anchors.shop, waypoints: [anchors.shop, anchors.office] },
     { npc: xiaoHui, role: "courier", home: anchors.shop, waypoints: [anchors.shop, s2, anchors.office, s3] },
+    ...buildCrowdExtras("sz", spots),
+    ...generateProceduralGbaCitizens("sz", spots, 8),
   ];
 }
 
@@ -187,6 +232,8 @@ export interface NpcGroupOpts {
   physics?: PhysicsWorld;
   groundHeight?: (x: number, z: number) => number;
   rig: CharacterRig;
+  /** Prepare pedestrian and vehicle assets ahead of their first visible draw. */
+  warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean | "street", prepareMorphs?: boolean) => (() => void) | void;
   /** Optional extra rigs. NPCs select Michelle/Remy from their authored
    *  gender profile; unknown profiles use a stable fallback. */
   rigs?: CharacterRig[];
@@ -199,6 +246,7 @@ export interface NpcGroupOpts {
   /** Reuses the live traffic signal phase when an NPC approaches a crossing. */
   isPedestrianCrossingOpen?: (point: { x: number; z: number }, heading: number) => boolean;
   cast: NpcCastEntry[];
+  deliveryStops?: { shop: Vec3Like; customer: Vec3Like };
   playerName?: string;
   memories?: MemMap;
   onTalk?: (name: string, action: ChatAction, outcome: ChatOutcome) => void;
@@ -232,17 +280,23 @@ export interface NpcGroup {
     loot?: { cash: number; weaponId?: string; weaponName?: string };
   } | null;
   /** GTA-style hijack of a nearby courier NPC's e-bike (<= maxDist m). */
-  hijackCourierScooter(playerPos: { x: number; z: number }, maxDist?: number): {
+  nearbyCourierScooters(pos: { x: number; z: number }, maxDist?: number): Array<{ id: string; label: string; dist: number; x: number; z: number }>;
+  hijackCourierScooter(playerPos: { x: number; z: number }, maxDist?: number, targetId?: string): {
     x: number;
     z: number;
     heading: number;
     riderName: string;
+    floorY: number;
+    visual: THREE.Group;
+    seat: THREE.Vector3 | null;
   } | null;
   /** Pair two nearby NPCs into a live armed street duel (fist / knife / staff / pistol). */
   startStreetBrawl(origin: Vec3Like, weapon?: NpcBrawlWeapon): { fighterA: string; fighterB: string; weapon: NpcBrawlWeapon } | null;
   /** Cause nearby pedestrians to panic, dodge, and sprint away from gunfire/explosions/carjacking. */
   triggerCombatPanic(origin: { x: number; z: number }, radius: number, isExplosion?: boolean): number;
-  update(dt: number, focus?: Vec3Like): void;
+  update(dt: number, focus?: Vec3Like, visible?: boolean): void;
+  /** Notify street NPCs of rainy weather so pedestrians briskly hurry / seek shelter. */
+  setRainy?(active: boolean): void;
   nearest(pos: Vec3Like, radius: number): NpcActorState | null;
   talk(id: string, action: ChatAction): { reply: string; relDelta: number } | null;
   greet(id: string): string | null;
@@ -255,6 +309,7 @@ export interface NpcGroup {
   setPlayerName(name: string): void;
   /** Rebase ambient pedestrians onto the currently streamed city's local roads. */
   setLocalRoads(roads: readonly SliceRoad[], focus: Vec3Like, crossings?: readonly SliceFixture[]): boolean;
+  setPerfMode?(enabled: boolean): void;
   /** Called when 120 ambulance finishes on-site treatment & transports an injured NPC to hospital. */
   resolveInjuredNear(x: number, z: number, radius?: number): string | null;
   dispose(): void;
@@ -265,6 +320,7 @@ interface LiveNpc {
   actor: CharacterActor;
   mem: NpcMem;
   agentId: number | null;
+  injuredUntil?: number;
   /** Kinematic fallback position when there is no Crowd. */
   pos: Vec3Like;
   target: Vec3Like | null;
@@ -288,11 +344,32 @@ interface LiveNpc {
   lastRelocateMs?: number;
   courierScooter: THREE.Group | null;
   courierBindings: ReturnType<typeof buildRideContacts> | null;
+  delivery: DeliveryState | null;
   playerDetourSide: -1 | 0 | 1;
   playerDetourUntil: number;
+  shadowMeshes: THREE.Mesh[];
+  castsShadow: boolean;
 }
 
-const WALK_SPEED = 2.35;
+interface DeliveryState {
+  lid: THREE.Group;
+  parcel: THREE.Mesh;
+  start: number;
+  loaded: boolean;
+  stop: Vec3Like | null;
+  partner: CharacterActor | null;
+  shopkeeper?: CharacterActor;
+  customer?: CharacterActor;
+  partnerPosition: THREE.Vector3;
+}
+
+const DELIVERY_DURATION = 4.8;
+const DELIVERY_RIDER = new THREE.Vector3(-0.72, -0.16, -0.61);
+const DELIVERY_STOCK = new THREE.Vector3(0, 0.85, -0.58);
+const DELIVERY_CARRY = new THREE.Vector3(-0.89, 1.00, -0.43);
+const DELIVERY_EXCHANGE = new THREE.Vector3(-1.20, 1.03, -0.64);
+
+const WALK_SPEED = 1.42;
 const COURIER_RIDE_SPEED = 4.6;
 const FLEE_SPEED = 4.6;
 const TALK_RADIUS = 2.5;
@@ -306,6 +383,7 @@ function loadCourierScooterTemplate(): Promise<THREE.Group | null> {
     const loader = createGLTFLoader();
     courierScooterPromise = loader.loadAsync(COURIER_SCOOTER_URL).then((gltf) => {
       const model = gltf.scene;
+      simplifyVehicleGlass(model);
       const sourceSize = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
       if (sourceSize.x > sourceSize.z * 1.12) model.rotation.y -= Math.PI / 2;
       const box = new THREE.Box3().setFromObject(model);
@@ -323,6 +401,7 @@ function loadCourierScooterTemplate(): Promise<THREE.Group | null> {
         }
       });
       const root = new THREE.Group();
+      root.name = "courier-scooter-template";
       root.add(model);
       return root;
     }).catch(() => null);
@@ -331,22 +410,34 @@ function loadCourierScooterTemplate(): Promise<THREE.Group | null> {
 }
 
 /** Crisp PBR insulated food delivery box mounted on the rear rack of a courier e-bike. */
-function createCourierDeliveryBox(brandColor: number): THREE.Group {
+function createCourierDeliveryBox(brandColor: number) {
   const g = new THREE.Group();
   const boxMat = new THREE.MeshStandardMaterial({ color: brandColor, roughness: 0.42, metalness: 0.08 });
   const trimMat = new THREE.MeshStandardMaterial({ color: 0x181f29, roughness: 0.65, metalness: 0.25 });
   const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-  const mainBox = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.44), boxMat);
-  mainBox.position.set(0, 0.23, 0);
-  mainBox.castShadow = false;
-  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.055, 0.46), trimMat);
-  lid.position.set(0, 0.445, 0);
+  const walls: THREE.BufferGeometry[] = [];
+  for (const x of [-0.215, 0.215]) walls.push(new THREE.BoxGeometry(0.03, 0.4, 0.44).translate(x, 0.23, 0));
+  for (const z of [-0.205, 0.205]) walls.push(new THREE.BoxGeometry(0.40, 0.4, 0.03).translate(0, 0.23, z));
+  const mainBox = new THREE.Mesh(mergeGeometries(walls)!, boxMat);
+  for (const wall of walls) wall.dispose();
+  const lid = new THREE.Group();
+  lid.position.set(0, 0.435, -0.22);
+  const lidPanel = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.055, 0.46), trimMat);
+  lidPanel.position.z = 0.22;
+  lid.add(lidPanel);
   const rack = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.04, 0.42), trimMat);
   rack.position.set(0, 0.02, 0);
-  const reflectiveStripe = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.05, 0.45), stripeMat);
-  reflectiveStripe.position.set(0, 0.25, 0);
+  const strips: THREE.BufferGeometry[] = [];
+  for (const x of [-0.232, 0.232]) strips.push(new THREE.BoxGeometry(0.004, 0.045, 0.44).translate(x, 0.25, 0));
+  for (const z of [-0.222, 0.222]) strips.push(new THREE.BoxGeometry(0.46, 0.045, 0.004).translate(0, 0.25, z));
+  const reflectiveStripe = new THREE.Mesh(mergeGeometries(strips)!, stripeMat);
+  for (const strip of strips) strip.dispose();
+  const parcel = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.19, 0.23),
+    new THREE.MeshStandardMaterial({ color: 0xb38a59, roughness: 0.88 }));
+  parcel.position.set(0, 0.84, -0.58);
+  parcel.visible = false;
   g.add(rack, mainBox, reflectiveStripe, lid);
-  return g;
+  return { box: g, lid, parcel, start: 0, loaded: false, stop: null, partner: null, partnerPosition: new THREE.Vector3() } satisfies DeliveryState & { box: THREE.Group };
 }
 
 /** Attach a courier safety helmet with visor onto the NPC's head bone. */
@@ -538,39 +629,6 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
     brim.rotation.x = 0.08;
     cap.add(crown, brim);
     head.add(cap);
-  } else if (head && archetype === 3) {
-    // Security / patrol peaked cap with gold emblem
-    const navyMat = new THREE.MeshStandardMaterial({ color: 0x0f223d, roughness: 0.55 });
-    const badgeMat = new THREE.MeshStandardMaterial({ color: 0xf4c430, metalness: 0.85, roughness: 0.25 });
-    const cap = new THREE.Group();
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.10, 0.065, 14), navyMat);
-    top.position.set(0, 0.155, 0);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.012, 0.095), new THREE.MeshStandardMaterial({ color: 0x0a0d12, roughness: 0.2 }));
-    brim.position.set(0, 0.125, 0.095);
-    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.028, 0.012), badgeMat);
-    badge.position.set(0, 0.158, 0.104);
-    cap.add(top, brim, badge);
-    head.add(cap);
-  } else if (head && archetype === 4) {
-    // Construction / utility engineer yellow safety hard hat
-    const hatMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.28, metalness: 0.12 });
-    const hat = new THREE.Group();
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.122, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hatMat);
-    dome.position.set(0, 0.115, 0);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.014, 16), hatMat);
-    brim.position.set(0, 0.118, 0.015);
-    hat.add(dome, brim);
-    head.add(hat);
-  } else if (head && archetype === 5) {
-    // Cantonese sun / bucket hat
-    const bucketMat = new THREE.MeshStandardMaterial({ color: 0xd6c7ae, roughness: 0.8 });
-    const hat = new THREE.Group();
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.112, 0.08, 14), bucketMat);
-    crown.position.set(0, 0.145, 0);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.172, 0.012, 16), bucketMat);
-    brim.position.set(0, 0.115, 0);
-    hat.add(crown, brim);
-    head.add(hat);
   } else if (head && archetype === 7) {
     // Over-ear wireless headphones
     const hpMat = new THREE.MeshStandardMaterial({ color: 0x181c24, roughness: 0.35, metalness: 0.6 });
@@ -585,52 +643,98 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
     }
   }
 
-  // Torso vests & bags
-  if (spine && archetype === 4) {
-    // Hi-vis fluorescent neon safety vest
-    const vestMat = new THREE.MeshStandardMaterial({ color: 0xbef264, emissive: new THREE.Color(0x4d7c0f), emissiveIntensity: 0.25, roughness: 0.55 });
-    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.42, 0.23), vestMat);
-    vest.position.set(0, 0.02, 0);
-    spine.add(vest);
-  } else if (spine && (archetype === 0 || archetype === 6)) {
-    // Sleek commuter backpack (varied neutral/accent colors, only on ~25% of pedestrians)
-    const packPalette = [0x1e2530, 0x334155, 0x0f766e, 0x4b5563, 0x78350f, 0x1e3a5f];
-    const packMat = new THREE.MeshStandardMaterial({
-      color: packPalette[(seed >> 2) % packPalette.length]!,
-      roughness: 0.72,
-      metalness: 0.08,
-    });
-    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.30, 0.11), packMat);
-    pack.position.set(0, 0.04, -0.145);
-    spine.add(pack);
-  } else if (spine && archetype === 1 && gender === "male") {
-    // Executive crossbody tote bag
-    const toteMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.48, metalness: 0.15 });
-    const tote = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.24), toteMat);
-    tote.position.set(0.21, -0.14, 0.02);
-    spine.add(tote);
-  }
+  // Clean zero-clipping PBR pedestrian rule: avoid primitive BoxGeometry vests/packs/totes that clip through remy.glb torsos.
+  // Keep only sleek over-ear wireless headphones on archetype 7; outfit variety comes cleanly from GPU PBR material tinting.
+  void spine;
+  void gender;
+  void seed;
 }
 
 export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   const dayCtx: DayContext = { day: 1, cityKey: "sz", playerName: opts.playerName ?? "小文" };
   const live: LiveNpc[] = [];
+  const deliveryHand = new THREE.Vector3();
+  const deliveryPole = new THREE.Vector3(-0.42, 0.85, -0.15);
+  const deliveryWorld = new THREE.Vector3();
+  const deliveryPartnerHand = new THREE.Vector3();
+  const finishDelivery = (delivery: DeliveryState, completed: boolean) => {
+    if (completed) delivery.loaded = !delivery.loaded;
+    delivery.start = 0;
+    delivery.stop = null;
+    delivery.lid.rotation.x = 0;
+    delivery.parcel.visible = delivery.loaded;
+    delivery.parcel.position.copy(DELIVERY_STOCK);
+    if (delivery.partner) delivery.partner.group.visible = false;
+    delivery.partner = null;
+  };
+  const finishWaypoint = (n: LiveNpc, nowMs: number, dwell: number) => {
+    n.target = null;
+    n.dwellUntil = nowMs + dwell;
+    const { delivery, courierScooter } = n;
+    if (!delivery?.stop || !courierScooter || !n.courierBindings || delivery.start ||
+        Math.hypot(delivery.stop.x - n.pos.x, delivery.stop.z - n.pos.z) > 0.85) return;
+    const yaw = Math.abs(n.actor.group.rotation.y) > 1e-4 ? n.actor.group.rotation.y : courierScooter.rotation.y;
+    courierScooter.rotation.y = yaw;
+    n.actor.group.rotation.y = 0;
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    for (const side of [1, -1]) {
+      const blocked = [-0.72, -1.62].some((x) => {
+        const z = -0.61;
+        return opts.isObstaclePoint?.(n.pos.x + cos * x * side + sin * z, n.pos.z - sin * x * side + cos * z, 0.42);
+      });
+      if (blocked) continue;
+      delivery.partnerPosition.set(-1.62 * side, -0.16, -0.61);
+      delivery.start = nowMs;
+      n.dwellUntil = nowMs + (DELIVERY_DURATION + 0.2) * 1000;
+      return;
+    }
+    delivery.stop = null;
+  };
+  let warmedCourierTemplate: Promise<THREE.Group | null> | undefined;
+  const prepareCourierScooter = () => warmedCourierTemplate ??= loadCourierScooterTemplate().then((template) => {
+    if (!template || !opts.warmObject) return template;
+    return new Promise<THREE.Group>((resolve) => opts.warmObject!(template, () => resolve(template), true));
+  });
   const pedestrianClearance = opts.physics ? new opts.physics.rapier.Capsule(0.57, 0.44) : null;
   let localNetworkMode = false;
+  let npcRainy = false;
+  const setRainy = (active: boolean) => { npcRainy = active; };
   let localNodes = new Map<string, { point: Vec3Like; neighbors: Set<string> }>();
+  const sidewalkCellSize = 24;
+  const sidewalkCellKey = (x: number, z: number) => `${x},${z}`;
+  let sidewalkCells = new Map<string, Vec3Like[]>();
+  let nextPedestrianPlacementAt = 0;
+  let nextPedestrianIndex = 0;
   let localCrossings: [number, number][] = [];
 
   const npcVisScratch: Array<{ n: LiveNpc; d2: number }> = [];
   const npcVisibleSet = new Set<LiveNpc>();
+  const npcShadowSet = new Set<LiveNpc>();
   const npcAnimAcc = new WeakMap<LiveNpc, number>();
-  const MAX_VISIBLE_NPCS = 12;
-  const NPC_VIEW_RADIUS = 68;
+  const readyPedestrians = new WeakSet<LiveNpc>();
+  let warmingPedestrian: LiveNpc | undefined;
+  let cancelPedestrianWarmup: (() => void) | undefined;
+  const pedestrianWarmRadius2 = 105 ** 2;
+  const preparePedestrian = (person: LiveNpc) => {
+    if (!opts.warmObject) return;
+    warmingPedestrian = person;
+    const cancel = opts.warmObject(person.actor.group, () => {
+      readyPedestrians.add(person);
+      warmingPedestrian = undefined;
+      cancelPedestrianWarmup = undefined;
+    }, "street", true);
+    // A warmup can finish inline when every variant is already resident.
+    if (warmingPedestrian === person) cancelPedestrianWarmup = cancel || undefined;
+  };
+  const MAX_VISIBLE_NPCS = 8;
+  const NPC_VIEW_RADIUS = 58;
+  let perfMode = false;
 
   const rigs = opts.rigs && opts.rigs.length > 0 ? opts.rigs : [opts.rig];
   const femaleRig = rigs.find((r) => r.variant === "athletic_man" || r.variant === "michelle");
   const bossRig = rigs.find((r) => r.variant === "npc_boss");
   const maleRig = rigs.find((r) => r.variant === "remy") ?? rigs.find((r) => r.variant !== "athletic_man" && r.variant !== "michelle" && r.variant !== "hero_exec") ?? rigs[0]!;
-  let femaleModelCount = 0;
+  let femaleHeavyCount = 0;
   let bossModelCount = 0;
   for (let i = 0; i < opts.cast.length; i++) {
     const entry = opts.cast[i]!;
@@ -638,19 +742,17 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     const gender = npc.gender ?? "male";
     const seed = hashName(npc.name + ":" + i);
     const isCourier = entry.role === "courier" || /外卖|骑手|跑腿/.test(npc.job);
-    // Distribute 3 distinct multi-material GLB rigs (remy + athletic_man + npc_boss) across the crowd
-    // while keeping heavy skinned rigs capped for 60–100+ FPS hygiene!
-    const useFemaleRig = gender === "female" && Boolean(femaleRig) && femaleModelCount < 6;
-    const preferBoss =
-      !useFemaleRig &&
-      !isCourier &&
-      gender === "male" &&
-      Boolean(bossRig) &&
-      bossModelCount < 5 &&
-      (/老板|经理|高管|金融|律师|保安|教头|店长|商务|主管/.test(npc.job) || seed % 3 === 0);
-    if (useFemaleRig) femaleModelCount++;
-    if (preferBoss) bossModelCount++;
-    const rig = useFemaleRig ? femaleRig! : preferBoss ? bossRig! : maleRig;
+    // Use only verified locomotion rigs (no stage dance models) with diverse outfit/height/build
+    let rig: CharacterRig;
+    if (gender === "female" && femaleRig && femaleHeavyCount < 5) {
+      femaleHeavyCount++;
+      rig = femaleRig;
+    } else if (!isCourier && bossRig && bossModelCount < 4 && (/老板|经理|高管|金融|律师|保安|教头|店长|商务|主管/.test(npc.job) || seed % 3 === 0)) {
+      bossModelCount++;
+      rig = bossRig;
+    } else {
+      rig = maleRig;
+    }
     const courierBrandColor = COURIER_BRAND_COLORS[seed % COURIER_BRAND_COLORS.length]!;
     const actor = rig.createActor({
       shirt: isCourier ? (npc.shirt ?? courierBrandColor) : (npc.shirt ?? STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]),
@@ -670,18 +772,32 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     if (!actor.isGlb) addAccessory(actor.group, npc.accessory);
     else if (isCourier) attachCourierHelmet(actor.group, courierBrandColor);
     else attachStreetAccessories(actor.group, seed, gender);
+    // Cache shadow-casting meshes once so only the closest 4 NPCs (<16m) cast shadows,
+    // cutting ~200 SkinnedMesh shadow-pass draw calls per frame on crowded avenues!
+    const shadowMeshes: THREE.Mesh[] = [];
+    actor.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.castShadow) shadowMeshes.push(obj);
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+      }
+    });
     actor.group.position.set(entry.home.x, 0, entry.home.z);
     // The shopkeeper faces out of the shop, toward the counter.
     if (entry.role === "shopkeeper") actor.setFacing(Math.PI);
+    actor.group.visible = !opts.warmObject;
     opts.scene.add(actor.group);
     let courierScooter: THREE.Group | null = null;
+    let delivery: LiveNpc["delivery"] = null;
     if (isCourier) {
       const scooterRoot = new THREE.Group();
       scooterRoot.name = `courier-ebike-${npc.name}`;
+      scooterRoot.visible = false;
       scooterRoot.position.set(entry.home.x, 0, entry.home.z);
-      const deliveryBox = createCourierDeliveryBox(courierBrandColor);
-      deliveryBox.position.set(0, 0.72, -0.58);
-      scooterRoot.add(deliveryBox);
+      const cargo = createCourierDeliveryBox(courierBrandColor);
+      cargo.box.position.set(0, 0.72, -0.58);
+      scooterRoot.add(cargo.box, cargo.parcel);
+      delivery = cargo;
       opts.scene.add(scooterRoot);
       courierScooter = scooterRoot;
     }
@@ -711,20 +827,24 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       fleeDir: null,
       courierScooter,
       courierBindings: null,
+      delivery,
       playerDetourSide: 0,
       playerDetourUntil: 0,
+      shadowMeshes,
+      castsShadow: false,
     };
     if (courierScooter) {
       const targetRoot = courierScooter;
       targetRoot.add(actor.group);
       actor.group.position.set(0, 0, 0);
       actor.group.rotation.y = 0;
-      void loadCourierScooterTemplate().then((tpl) => {
+      void prepareCourierScooter().then((tpl) => {
         if (!tpl || !targetRoot.parent) return;
         const clone = tpl.clone(true);
         targetRoot.add(clone);
         targetRoot.updateMatrixWorld(true);
         const scooterModel = clone.children[0] ?? clone;
+        scooterModel.name = "courier-scooter-body";
         person.courierBindings = buildRideContacts(targetRoot, scooterModel, "电动车");
       });
     }
@@ -734,6 +854,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       const rigid = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(person.pos.x, 0.79, person.pos.z));
       const shape = world.createCollider(rapier.ColliderDesc.capsule(0.51, 0.28), rigid);
       person.collisionBody = rigid;
+      if (opts.warmObject) rigid.setEnabled(false);
       opts.physics.onVehicleImpact(shape, (direction, speed) => {
         if (person.fall) return;
         const nowMs = performance.now();
@@ -777,6 +898,46 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     const { role } = n.entry;
     const wps = n.entry.waypoints ?? [];
     if (role === "shopkeeper") return null;
+    const { delivery } = n;
+    if (delivery && n.courierBindings && opts.deliveryStops) {
+      const destination = delivery.loaded ? opts.deliveryStops.customer : opts.deliveryStops.shop;
+      delivery.stop = null;
+      if (!localNetworkMode) {
+        delivery.stop = destination;
+        return destination;
+      }
+      const start = nearestRoadNode(n.pos);
+      const firstNode = start ? localNodes.get(start) : undefined;
+      if (start && firstNode) {
+        const route = [start];
+        const parents = new Map<string, string>([[start, start]]);
+        let best = start;
+        let bestDistance = Math.hypot(firstNode.point.x - destination.x, firstNode.point.z - destination.z);
+        for (let i = 0; i < route.length && i < 256; i++) {
+          const key = route[i]!;
+          const node = localNodes.get(key)!;
+          const distance = Math.hypot(node.point.x - destination.x, node.point.z - destination.z);
+          if (distance < bestDistance) {
+            best = key;
+            bestDistance = distance;
+          }
+          for (const neighbor of node.neighbors) {
+            if (parents.has(neighbor)) continue;
+            parents.set(neighbor, key);
+            route.push(neighbor);
+          }
+        }
+        const approach = Math.hypot(firstNode.point.x - n.pos.x, firstNode.point.z - n.pos.z);
+        let hop = best;
+        if (approach > 1.4) hop = start;
+        else while (hop !== start && parents.get(hop) !== start) hop = parents.get(hop)!;
+        if (bestDistance <= 24 || hop !== start) {
+          const point = localNodes.get(hop)!.point;
+          if (hop === best && bestDistance <= 24) delivery.stop = point;
+          return point;
+        }
+      }
+    }
     if (localNetworkMode && localNodes.size) {
       const currentKey = nearestRoadNode(n.pos);
       const currentNode = currentKey ? localNodes.get(currentKey) : undefined;
@@ -911,12 +1072,22 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         loot,
       };
     },
-    hijackCourierScooter(playerPos: { x: number; z: number }, maxDist = 5.2) {
+    nearbyCourierScooters(pos, maxDist = 5.2) {
+      const now = performance.now();
+      return live.flatMap((n) => {
+        if (!n.courierScooter?.visible || !n.courierBindings || n.deadUntil > now) return [];
+        const { x, z } = n.pos;
+        const dist = Math.hypot(x - pos.x, z - pos.z);
+        return dist < maxDist ? [{ id: n.courierScooter.uuid, label: `${n.entry.npc.name}的外卖电动车`, dist, x, z }] : [];
+      });
+    },
+    hijackCourierScooter(playerPos: { x: number; z: number }, maxDist = 5.2, targetId?: string) {
       const nowMs = performance.now();
       let best: LiveNpc | null = null;
       let bestD = maxDist;
       for (const n of live) {
-        if (!n.courierScooter || n.deadUntil > nowMs) continue;
+        if (!n.courierScooter?.visible || !n.courierBindings || n.deadUntil > nowMs ||
+            (targetId && n.courierScooter.uuid !== targetId)) continue;
         const d = Math.hypot(n.pos.x - playerPos.x, n.pos.z - playerPos.z);
         if (d < bestD) {
           bestD = d;
@@ -930,7 +1101,18 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       opts.scene.add(best.actor.group);
       best.actor.group.position.set(x, opts.groundHeight?.(x, z) ?? 0, z);
       best.actor.group.rotation.y = best.courierScooter.rotation.y;
-      opts.scene.remove(best.courierScooter);
+      const visual = best.courierScooter;
+      if (best.delivery) {
+        finishDelivery(best.delivery, false);
+        best.delivery.parcel.visible = false;
+        for (const partner of [best.delivery.shopkeeper, best.delivery.customer]) {
+          partner?.group.removeFromParent();
+          partner?.dispose();
+        }
+        best.delivery = null;
+      }
+      const seat = best.courierBindings?.seat ?? null;
+      opts.scene.remove(visual);
       best.courierScooter = null;
       best.courierBindings = null;
       best.actor.setBikePedaling(0);
@@ -942,7 +1124,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       best.fleeUntil = nowMs + 12_000;
       best.fleeDir = { x: outX, z: outZ };
       best.target = null;
-      return { x, z, heading, riderName: best.entry.npc.name };
+      return { x, z, heading, floorY: visual.position.y, riderName: best.entry.npc.name, visual, seat };
     },
     startStreetBrawl(origin: Vec3Like, weapon?: NpcBrawlWeapon) {
       const nowMs = performance.now();
@@ -1013,12 +1195,69 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         position: { ...n.pos },
       }));
     },
-    update(dt: number, focus?: Vec3Like) {
+    setRainy,
+    setPerfMode(enabled: boolean) {
+      perfMode = enabled;
+    },
+    update(dt: number, focus?: Vec3Like, visible = true) {
+      if (!visible) {
+        for (let i = 0; i < live.length; i++) {
+          const n = live[i]!;
+          if (n.actor.group.visible) n.actor.group.visible = false;
+          if (n.courierScooter && n.courierScooter.visible) n.courierScooter.visible = false;
+        }
+        return;
+      }
       if (!localNetworkMode) opts.crowd?.update(dt);
       const nowMs = performance.now();
+      if (focus && localNetworkMode && nowMs >= nextPedestrianPlacementAt) {
+        nextPedestrianPlacementAt = nowMs + 260;
+        // Move at most one inactive pedestrian per interval, onto a free sidewalk
+        // near the edge of the visible area. Existing pedestrians keep walking.
+        for (let i = 0; i < live.length; i++) {
+          const index = (nextPedestrianIndex + i) % live.length;
+          const n = live[index]!;
+          if (n.entry.role === "shopkeeper" || n.courierScooter || n.delivery?.start ||
+              n.rival || n.fall || n.fleeUntil > nowMs || n.speakingUntil > nowMs ||
+              n.deadUntil > nowMs || n.actor.group.visible ||
+              (n.pos.x - focus.x) ** 2 + (n.pos.z - focus.z) ** 2 <= 78 ** 2) continue;
+          const phase = hashName(n.entry.npc.name) * 2.39996;
+          const ring = 46 + (index % 8);
+          const targetX = focus.x + Math.cos(phase) * ring;
+          const targetZ = focus.z + Math.sin(phase) * ring;
+          let best: Vec3Like | undefined;
+          let bestScore = Infinity;
+          for (let cx = Math.floor((focus.x - 56) / sidewalkCellSize); cx <= Math.floor((focus.x + 56) / sidewalkCellSize); cx++) {
+            for (let cz = Math.floor((focus.z - 56) / sidewalkCellSize); cz <= Math.floor((focus.z + 56) / sidewalkCellSize); cz++) {
+              for (const point of sidewalkCells.get(sidewalkCellKey(cx, cz)) ?? []) {
+                const d2 = (point.x - focus.x) ** 2 + (point.z - focus.z) ** 2;
+                if (d2 < 36 ** 2 || d2 > 56 ** 2) continue;
+                const score = (point.x - targetX) ** 2 + (point.z - targetZ) ** 2;
+                if (score >= bestScore || live.some((other) => other !== n &&
+                    (other.pos.x - point.x) ** 2 + (other.pos.z - point.z) ** 2 < 5 ** 2) ||
+                    opts.isObstaclePoint?.(point.x, point.z, 0.65)) continue;
+                best = point;
+                bestScore = score;
+              }
+            }
+          }
+          nextPedestrianIndex = (index + 1) % live.length;
+          if (best) {
+            n.pos = { ...best };
+            n.target = null;
+            n.previousRoadNode = null;
+            n.dwellUntil = nowMs + 240 + (index % 11) * 80;
+            n.lastRelocateMs = nowMs;
+          }
+          break;
+        }
+      }
       // Hard budget on simultaneously visible SkinnedMesh NPCs (closest 12 within 68m)
       // prevents sudden 120 -> 30-40 FPS draw-call cliffs when stepping onto busy avenues!
       npcVisibleSet.clear();
+      npcShadowSet.clear();
+      let nearestColdPedestrian: LiveNpc | undefined;
+      let nearestColdDistance2 = pedestrianWarmRadius2;
       if (focus) {
         npcVisScratch.length = 0;
         const maxR2 = NPC_VIEW_RADIUS * NPC_VIEW_RADIUS;
@@ -1027,19 +1266,32 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           const dx = item.pos.x - focus.x;
           const dz = item.pos.z - focus.z;
           const d2 = dx * dx + dz * dz;
+          if (opts.warmObject && !warmingPedestrian && d2 < nearestColdDistance2 && !readyPedestrians.has(item)) {
+            nearestColdPedestrian = item;
+            nearestColdDistance2 = d2;
+          }
           if (d2 <= maxR2) {
-            const prio = (item.injuredUntil > nowMs || item.speakingUntil > nowMs) ? d2 * 0.25 : d2;
+            // Hysteresis (0.72x bias for already-visible NPCs) prevents visibility-cap boundary flickering!
+            const hyst = item.actor.group.visible ? 0.72 : 1.0;
+            const prio = (((item.injuredUntil ?? 0) > nowMs || item.speakingUntil > nowMs) ? d2 * 0.25 : d2) * hyst;
             npcVisScratch.push({ n: item, d2: prio });
           }
         }
-        if (npcVisScratch.length > MAX_VISIBLE_NPCS) {
-          npcVisScratch.sort((a, b) => a.d2 - b.d2);
-          npcVisScratch.length = MAX_VISIBLE_NPCS;
+        npcVisScratch.sort((a, b) => a.d2 - b.d2);
+        const capNow = perfMode ? 6 : MAX_VISIBLE_NPCS;
+        if (npcVisScratch.length > capNow) {
+          npcVisScratch.length = capNow;
         }
         for (let i = 0; i < npcVisScratch.length; i++) {
-          npcVisibleSet.add(npcVisScratch[i]!.n);
+          const entry = npcVisScratch[i]!;
+          npcVisibleSet.add(entry.n);
+          if (i < 4 && entry.d2 < 16 * 16) npcShadowSet.add(entry.n);
         }
       }
+      if (!focus && opts.warmObject && !warmingPedestrian) {
+        nearestColdPedestrian = live.find((n) => !readyPedestrians.has(n));
+      }
+      if (nearestColdPedestrian) preparePedestrian(nearestColdPedestrian);
       const npcTickFrame = (Math.floor(nowMs / 16) & 3);
       for (let npcIdx = 0; npcIdx < live.length; npcIdx++) {
         const n = live[npcIdx]!;
@@ -1057,9 +1309,14 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         const beforeX = n.pos.x, beforeZ = n.pos.z;
         if (n.fall && n.fall.until > nowMs) {
+          if (n.delivery?.start) finishDelivery(n.delivery, false);
           n.collisionBody?.setEnabled(false);
-          n.pos.x += n.fall.x * dt;
-          n.pos.z += n.fall.z * dt;
+          const x = beforeX + n.fall.x * dt;
+          const z = beforeZ + n.fall.z * dt;
+          if (!opts.isObstaclePoint?.(x, z, 0.45)) {
+            n.pos.x = x;
+            n.pos.z = z;
+          }
           n.fall.x *= Math.exp(-dt * 4);
           n.fall.z *= Math.exp(-dt * 4);
           const angle = n.fall.until - nowMs > 520 ? n.fall.angle * 1.46 : 0;
@@ -1091,10 +1348,17 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             n.actor.setFacing(Math.atan2(rdx, rdz));
             if (rdist > idealRange + 0.4) {
               const chase = 2.6 * dt;
-              n.pos.x += (rdx / rdist) * chase;
-              n.pos.z += (rdz / rdist) * chase;
-              n.lastSpeed = 2.6;
-              n.actor.setState("run");
+              const x = beforeX + (rdx / rdist) * chase;
+              const z = beforeZ + (rdz / rdist) * chase;
+              if (!opts.isObstaclePoint?.(x, z, 0.6)) {
+                n.pos.x = x;
+                n.pos.z = z;
+                n.lastSpeed = 2.6;
+                n.actor.setState("run");
+              } else {
+                n.lastSpeed = 0;
+                n.actor.setState("idle");
+              }
             } else {
               n.lastSpeed = 0;
               n.actor.setState("idle");
@@ -1129,12 +1393,14 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         // If the NPC's destination is right underneath the player, pick a fresh waypoint immediately
         // instead of orbiting the player forever.
-        if (focus && n.target && Math.hypot(n.target.x - focus.x, n.target.z - focus.z) < 1.85) {
+        if (focus && n.target && n.target !== n.delivery?.stop && Math.hypot(n.target.x - focus.x, n.target.z - focus.z) < 1.85) {
           n.target = null;
           n.dwellUntil = 0;
         }
         // --- movement ---
-        if (!localNetworkMode && n.agentId !== null && opts.crowd) {
+        if (n.delivery?.start && n.fleeUntil <= nowMs) {
+          n.lastSpeed = 0;
+        } else if (!localNetworkMode && n.agentId !== null && opts.crowd) {
           const [px, pz] = opts.crowd.position(n.agentId);
           const dx = px - n.pos.x;
           const dz = pz - n.pos.z;
@@ -1147,8 +1413,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           // Crowd arrival: the crowd stops at its destination — clear the
           // target so a new one gets picked after a dwell.
         if (n.target && Math.hypot(n.target.x - px, n.target.z - pz) < 0.6) {
-            n.target = null;
-            n.dwellUntil = nowMs + (localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
+            finishWaypoint(n, nowMs, localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
           }
         } else if (n.fleeUntil > nowMs && n.fleeDir) {
           // GTA-style panic sprint away from threat (gunfire / explosion / carjacking)
@@ -1169,13 +1434,13 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           if (!crossingOpen) {
             n.lastSpeed = 0;
           } else {
-          const moveSpeed = n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED;
+          const paceFactor = (0.86 + (((n.entry.npc.name.charCodeAt(0) * 17) % 31) / 100)) * (npcRainy ? 1.28 : 1.0);
+          const moveSpeed = n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED * paceFactor;
           const step = moveSpeed * dt;
           if (d <= Math.max(step, 0.4)) {
             n.pos.x = n.target.x; n.pos.y = n.target.y; n.pos.z = n.target.z;
-            n.target = null;
             n.lastSpeed = 0;
-            n.dwellUntil = nowMs + (localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
+            finishWaypoint(n, nowMs, localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
           } else {
             n.pos.x += (dx / d) * step;
             n.pos.z += (dz / d) * step;
@@ -1185,6 +1450,50 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           }
         } else {
           n.lastSpeed = 0;
+        }
+        // Real right-hand-side sidewalk passing etiquette:
+        // Oncoming pedestrians smoothly sidestep to their RIGHT instead of shoving each other backwards ("人推着人走路")!
+        if (preVisible && !n.courierScooter && n.lastSpeed > 0.05) {
+          const moveDx = n.pos.x - beforeX;
+          const moveDz = n.pos.z - beforeZ;
+          const moveD = Math.hypot(moveDx, moveDz);
+          if (moveD > 1e-4) {
+            const fwdX = moveDx / moveD;
+            const fwdZ = moveDz / moveD;
+            const rightX = -fwdZ;
+            const rightZ = fwdX;
+            let latPush = 0;
+            for (let oi = 0; oi < npcVisScratch.length; oi++) {
+              const other = npcVisScratch[oi]!.n;
+              if (other === n) continue;
+              const toOx = other.pos.x - n.pos.x;
+              const toOz = other.pos.z - n.pos.z;
+              const d2 = toOx * toOx + toOz * toOz;
+              if (d2 < 1e-4 || d2 > 2.2 * 2.2) continue;
+              const ahead = toOx * fwdX + toOz * fwdZ;
+              const lateral = toOx * rightX + toOz * rightZ;
+              if (ahead > -0.35 && ahead < 2.2 && Math.abs(lateral) < 0.95) {
+                // Keep-right passing: step right unless the other person is already strongly to our right
+                const passSide = lateral > 0.22 ? -1 : 1;
+                const urgency = THREE.MathUtils.clamp((2.2 - Math.max(0, ahead)) / 2.2, 0.2, 1.0);
+                latPush += passSide * (0.95 - Math.abs(lateral)) * 1.85 * urgency;
+              }
+            }
+            if (latPush !== 0) {
+              const clamped = THREE.MathUtils.clamp(latPush, -1.6, 1.6);
+              const candX = n.pos.x + rightX * clamped * dt;
+              const candZ = n.pos.z + rightZ * clamped * dt;
+              if (!opts.isObstaclePoint || !opts.isObstaclePoint(candX, candZ, 0.55)) {
+                n.pos.x = candX;
+                n.pos.z = candZ;
+                const finalDx = n.pos.x - beforeX;
+                const finalDz = n.pos.z - beforeZ;
+                if (finalDx * finalDx + finalDz * finalDz > 1e-6) {
+                  n.actor.setFacing(Math.atan2(finalDx, finalDz));
+                }
+              }
+            }
+          }
         }
         // Committed tangential detour steering around the player:
         // NPCs smoothly walk PAST the player in a natural arc instead of pushing, freezing, or orbiting in place!
@@ -1303,63 +1612,113 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             n.previousRoadNode = null;
           }
         }
-        // Soft NPC-to-NPC personal-space separation so pedestrians never overlap/clip through each other
-        for (const other of live) {
-          if (other === n) continue;
-          const sdx = n.pos.x - other.pos.x;
-          const sdz = n.pos.z - other.pos.z;
-          const sd2 = sdx * sdx + sdz * sdz;
-          if (sd2 > 1e-4 && sd2 < 0.62 * 0.62) {
-            const sd = Math.sqrt(sd2);
-            const push = (0.62 - sd) * 0.35;
-            const nx = n.pos.x + (sdx / sd) * push;
-            const nz = n.pos.z + (sdz / sd) * push;
-            if (!opts.isObstaclePoint || !opts.isObstaclePoint(nx, nz, 0.55)) {
-              n.pos.x = nx;
-              n.pos.z = nz;
+        // Soft lateral personal-space separation so pedestrians pass cleanly without head-on pushing
+        if (preVisible && !n.delivery?.start) {
+          for (let oi = 0; oi < npcVisScratch.length; oi++) {
+            const other = npcVisScratch[oi]!.n;
+            if (other === n) continue;
+            const sdx = n.pos.x - other.pos.x;
+            const sdz = n.pos.z - other.pos.z;
+            const sd2 = sdx * sdx + sdz * sdz;
+            if (sd2 > 1e-4 && sd2 < 0.95 * 0.95) {
+              const sd = Math.sqrt(sd2);
+              // Bias separation tangentially so two pedestrians sidestep rather than shove head-on or bunch up
+              const ux = sdx / sd;
+              const uz = sdz / sd;
+              const side = n.entry.npc.name < other.entry.npc.name ? 1 : -1;
+              const tx = -uz * side;
+              const tz = ux * side;
+              const push = (0.95 - sd) * 0.48;
+              const nx = n.pos.x + (ux * 0.45 + tx * 0.85) * push;
+              const nz = n.pos.z + (uz * 0.45 + tz * 0.85) * push;
+              if (!opts.isObstaclePoint || !opts.isObstaclePoint(nx, nz, 0.55)) {
+                n.pos.x = nx;
+                n.pos.z = nz;
+              }
             }
           }
         }
-        // Stagger Rapier WASM vehicle-clearance intersection queries (1-in-4 frames, within 32m of focus)
-        // so 20+ panicked fleeing NPCs NEVER burn 25ms/frame + 25MB/s WASM GC churn!
+        // Solid vehicle-clearance check against ALL nearby trucks, buses, traffic cars & player vehicles
+        // (1-in-3 frames within 42m — an NPC walks <=7cm in 3 frames, so zero truck clipping at 1/3 WASM cost!)
+        const distFocusM = focus ? Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) : 0;
         const checkVehicleClearance =
           Boolean(opts.physics && pedestrianClearance) &&
           (n.pos.x !== beforeX || n.pos.z !== beforeZ) &&
-          (!focus || Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) <= 32) &&
-          (((Math.floor(nowMs / 16) + n.entry.npc.name.charCodeAt(0)) & 3) === 0);
+          (!focus || distFocusM <= 42) &&
+          (((Math.floor(nowMs / 16) + n.entry.npc.name.charCodeAt(0)) % 3) === 0);
         if (checkVehicleClearance && opts.physics && pedestrianClearance) {
-          const moveX = n.pos.x - beforeX, moveZ = n.pos.z - beforeZ;
           const floor = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
+          let blockedVehiclePos: { x: number; z: number } | null = null;
           const block = opts.physics.world.intersectionWithShape(
             { x: n.pos.x, y: floor + 0.87, z: n.pos.z }, { x: 0, y: 0, z: 0, w: 1 },
             pedestrianClearance, undefined, undefined, undefined, n.collisionBody,
             (candidate) => {
               if (!opts.physics?.isVehicleCollider(candidate)) return false;
-              const position = candidate.translation();
-              return (position.x - beforeX) * moveX + (position.z - beforeZ) * moveZ >= 0;
+              const p = candidate.translation();
+              blockedVehiclePos = { x: p.x, z: p.z };
+              return true;
             },
           );
           if (block) {
-            // Sidestep laterally around parked cars instead of freezing in place
-            const mLen = Math.hypot(moveX, moveZ) || 1;
-            const sideSign = (n.entry.npc.name.charCodeAt(0) % 2 === 0 ? 1 : -1);
-            n.pos.x = beforeX + (-moveZ / mLen) * sideSign * 0.55;
-            n.pos.z = beforeZ + (moveX / mLen) * sideSign * 0.55;
-            n.lastSpeed = 0;
-            n.target = null;
-            n.previousRoadNode = null;
-            n.dwellUntil = nowMs + 220;
+            // Revert outside the vehicle and sidestep LATERALLY off the driving lane onto the sidewalk
+            // instead of bouncing straight back in front of the truck bumper and deadlocking traffic!
+            n.pos.x = beforeX;
+            n.pos.z = beforeZ;
+            if (blockedVehiclePos) {
+              const awayX = beforeX - blockedVehiclePos.x;
+              const awayZ = beforeZ - blockedVehiclePos.z;
+              const awayD = Math.hypot(awayX, awayZ) || 1;
+              const ux = awayX / awayD;
+              const uz = awayZ / awayD;
+              const prefSide = (n.entry.npc.name.charCodeAt(0) % 2 === 0) ? 1 : -1;
+              let chosenSide = prefSide;
+              const tryStep = (s: number) => ({
+                sx: beforeX + ux * 0.30 + (-uz * s) * 0.52,
+                sz: beforeZ + uz * 0.30 + (ux * s) * 0.52,
+                dx: beforeX + ux * 1.4 + (-uz * s) * 4.2,
+                dz: beforeZ + uz * 1.4 + (ux * s) * 4.2,
+              });
+              let pick = tryStep(prefSide);
+              if (opts.isObstaclePoint && opts.isObstaclePoint(pick.sx, pick.sz, 0.55)) {
+                chosenSide = -prefSide;
+                pick = tryStep(chosenSide);
+              }
+              if (!opts.isObstaclePoint || !opts.isObstaclePoint(pick.sx, pick.sz, 0.55)) {
+                n.pos.x = pick.sx;
+                n.pos.z = pick.sz;
+              }
+              n.lastSpeed = 0;
+              n.previousRoadNode = null;
+              n.dwellUntil = 0;
+              if (!opts.isObstaclePoint || !opts.isObstaclePoint(pick.dx, pick.dz, 0.55)) {
+                setTarget(n, { x: pick.dx, y: 0, z: pick.dz });
+              } else {
+                n.target = null;
+              }
+            } else {
+              n.lastSpeed = 0;
+              n.target = null;
+              n.previousRoadNode = null;
+              n.dwellUntil = nowMs + 180;
+            }
           }
         }
         // --- pick the next destination when idle (after a dwell) ---
-        if (!n.target && nowMs >= n.dwellUntil && n.entry.role !== "shopkeeper") {
+        if (!n.target && !n.delivery?.start && nowMs >= n.dwellUntil && n.entry.role !== "shopkeeper") {
           const next = pickNextTarget(n);
           if (next) setTarget(n, next);
         }
         // --- distance culling & hard visible budget (caps SkinnedMesh draw calls on busy streets!) ---
         const distToFocus = focus ? Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) : 0;
         const barredCourier = Boolean(n.courierScooter) && isInsideTicketedScenicPark(n.pos.x, n.pos.z);
-        const inViewRange = !barredCourier && (!focus || npcVisibleSet.has(n));
+        const delivery = n.delivery;
+        const deliveryTime = delivery?.start ? (nowMs - delivery.start) / 1000 : 0;
+        if (delivery?.start && (deliveryTime >= DELIVERY_DURATION || n.fleeUntil > nowMs)) {
+          finishDelivery(delivery, deliveryTime >= DELIVERY_DURATION);
+          if (n.fleeUntil <= nowMs) n.actor.group.rotation.y = 0;
+        }
+        const inViewRange = (!opts.warmObject || readyPedestrians.has(n)) && !barredCourier &&
+          (!n.courierScooter || Boolean(n.courierBindings)) && (!focus || npcVisibleSet.has(n));
         if (n.courierScooter && n.courierScooter.visible !== inViewRange) n.courierScooter.visible = inViewRange;
         if (n.actor.group.visible !== inViewRange) {
           n.actor.group.visible = inViewRange;
@@ -1368,16 +1727,23 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         if (!inViewRange) {
           continue;
         }
+        const wantShadow = !focus || npcShadowSet.has(n);
+        if (n.castsShadow !== wantShadow) {
+          n.castsShadow = wantShadow;
+          for (let sm = 0; sm < n.shadowMeshes.length; sm++) n.shadowMeshes[sm]!.castShadow = wantShadow;
+        }
         // --- animation LOD & placement (60Hz <22m, 30Hz 22-44m, 15Hz 44-68m) ---
         const isFleeing = n.fleeUntil > nowMs && Boolean(n.fleeDir);
         const groundY = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
-        const animInterval = distToFocus < 22 ? 1 / 60 : distToFocus < 44 ? 1 / 30 : 1 / 15;
+        const animInterval = perfMode
+          ? (distToFocus < 16 ? 1 / 30 : distToFocus < 34 ? 1 / 18 : 1 / 10)
+          : (distToFocus < 14 ? 1 / 30 : distToFocus < 32 ? 1 / 20 : 1 / 10);
         const acc = (npcAnimAcc.get(n) ?? animInterval) + dt;
         const shouldTickAnim = acc >= animInterval;
         let seatAlign: (() => void) | undefined;
         if (n.courierScooter) {
           // Transfer any world yaw written by setFacing() onto the scooter root, keeping rider local yaw = 0
-          if (Math.abs(n.actor.group.rotation.y) > 1e-4) {
+          if (!delivery?.start && Math.abs(n.actor.group.rotation.y) > 1e-4) {
             n.courierScooter.rotation.y = n.actor.group.rotation.y;
             n.actor.group.rotation.y = 0;
           }
@@ -1386,8 +1752,51 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             n.actor.group.position.set(0, 0, 0);
             n.actor.group.rotation.y = 0;
           }
-          n.courierScooter.position.set(n.pos.x, groundY, n.pos.z);
-          if (shouldTickAnim) {
+          // Raise scooter cleanly above the 0.14m concrete sidewalk curb / asphalt deck so wheels never sink
+          n.courierScooter.position.set(n.pos.x, groundY + 0.16, n.pos.z);
+          if (delivery?.start) {
+            const partnerRole = delivery.loaded ? "customer" : "shopkeeper";
+            delivery.partner ??= delivery[partnerRole] ?? null;
+            if (!delivery.partner && distToFocus < 26) {
+              const clerk = partnerRole === "shopkeeper";
+              const partner = maleRig.createActor({
+                faceSeed: `${n.entry.npc.name}-${partnerRole}`,
+                shirt: clerk ? 0x725648 : 0x3d536e,
+                pants: 0x242832,
+                gender: clerk ? "female" : "male",
+              });
+              partner.group.name = clerk ? "delivery-shop-clerk" : "delivery-customer";
+              partner.group.traverse((node) => { if (node instanceof THREE.Mesh) node.castShadow = false; });
+              n.courierScooter.add(partner.group);
+              delivery[partnerRole] = delivery.partner = partner;
+            }
+            const side = delivery.partnerPosition.x < 0 ? 1 : -1;
+            const phase = delivery.loaded ? DELIVERY_DURATION - deliveryTime : deliveryTime;
+            const lidOpen = THREE.MathUtils.smoothstep(phase, 1.95, 2.5)
+              * (1 - THREE.MathUtils.smoothstep(phase, 3.95, 4.45));
+            delivery.lid.rotation.x = -lidOpen * 1.65;
+            const exchange = THREE.MathUtils.smoothstep(phase, 0.35, 1.05);
+            const carry = THREE.MathUtils.smoothstep(phase, 1.12, 1.95);
+            const stow = THREE.MathUtils.smoothstep(phase, 2.55, 3.85);
+            const parcelPosition = delivery.parcel.position;
+            parcelPosition.set(-1.38, 0.92, DELIVERY_EXCHANGE.z).lerp(DELIVERY_EXCHANGE, exchange);
+            parcelPosition.lerp(DELIVERY_CARRY, carry).lerp(DELIVERY_STOCK, stow);
+            parcelPosition.y += Math.sin(stow * Math.PI) * 0.48;
+            parcelPosition.x *= side;
+            delivery.parcel.visible = true;
+            n.actor.group.position.copy(DELIVERY_RIDER);
+            n.actor.group.position.x *= side;
+            const turn = THREE.MathUtils.smoothstep(phase, 1.35, 1.95);
+            n.actor.setFacing(THREE.MathUtils.lerp(-Math.PI / 2, Math.PI / 2, turn) * side);
+            n.actor.setBikePedaling(0);
+            n.actor.setState("idle");
+            if (delivery.partner) {
+              delivery.partner.group.visible = distToFocus < 26;
+              delivery.partner.group.position.copy(delivery.partnerPosition);
+              delivery.partner.setFacing(side * Math.PI / 2);
+            }
+          } else if (shouldTickAnim) {
+            n.actor.group.rotation.y = 0;
             if (distToFocus < 26 && n.courierBindings?.contacts && n.courierBindings.seat) {
               n.courierScooter.updateMatrixWorld(true);
               const contacts = sampleRideContacts(n.courierBindings.contacts);
@@ -1410,6 +1819,24 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         if (shouldTickAnim) {
           npcAnimAcc.set(n, 0);
           n.actor.update(Math.min(0.1, acc), seatAlign);
+          if (delivery?.start && distToFocus < 26) {
+            const phase = delivery.loaded ? DELIVERY_DURATION - deliveryTime : deliveryTime;
+            const partner = delivery.partner;
+            partner?.update(Math.min(0.1, acc));
+            delivery.parcel.getWorldPosition(deliveryWorld);
+            if (phase >= 0.85 && phase <= 3.85) {
+              deliveryHand.copy(deliveryWorld);
+              deliveryHand.y -= 0.065;
+              n.actor.group.worldToLocal(deliveryHand);
+              applyCyclingLimbIK(n.actor.group, "Right", "Arm", "ForeArm", "Hand", -1, deliveryHand, deliveryPole);
+            }
+            if (partner && phase <= 1.26) {
+              deliveryPartnerHand.copy(deliveryWorld);
+              deliveryPartnerHand.y += 0.045;
+              partner.group.worldToLocal(deliveryPartnerHand);
+              applyCyclingLimbIK(partner.group, "Right", "Arm", "ForeArm", "Hand", -1, deliveryPartnerHand, deliveryPole);
+            }
+          }
         } else {
           npcAnimAcc.set(n, acc);
         }
@@ -1488,10 +1915,18 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       localCrossings = crossings.filter((fixture) => fixture.kind === "crossing" &&
         Math.hypot(fixture.position[0] - focus.x, fixture.position[1] - focus.z) <= 680)
         .map((fixture) => fixture.position);
+      const cells = new Map<string, Vec3Like[]>();
       const ensureNode = (point: Vec3Like) => {
         const key = roadNodeKey(point.x, point.z);
         let node = nodes.get(key);
-        if (!node) { node = { point, neighbors: new Set() }; nodes.set(key, node); }
+        if (!node) {
+          node = { point, neighbors: new Set() };
+          nodes.set(key, node);
+          const cell = sidewalkCellKey(Math.floor(point.x / sidewalkCellSize), Math.floor(point.z / sidewalkCellSize));
+          const bucket = cells.get(cell);
+          if (bucket) bucket.push(point);
+          else cells.set(cell, [point]);
+        }
         return key;
       };
       for (const road of roads) {
@@ -1552,24 +1987,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       if (nodes.size === 0) return false;
       localNetworkMode = true;
       localNodes = nodes;
-      const ranked = [...nodes.entries()].sort((a, b) =>
-        Math.hypot(a[1].point.x - focus.x, a[1].point.z - focus.z) - Math.hypot(b[1].point.x - focus.x, b[1].point.z - focus.z));
-      for (let i = 0; i < live.length; i++) {
-        const n = live[i]!;
-        if (n.entry.role === "shopkeeper") continue;
-        if (Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) > 135) {
-          const [, node] = ranked[(i * 5 + 2) % Math.min(ranked.length, 24)]!;
-          n.pos.x = node.point.x; n.pos.y = node.point.y; n.pos.z = node.point.z;
-          const gy = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
-          n.actor.group.position.set(n.pos.x, gy, n.pos.z);
-          n.collisionBody?.setTranslation({ x: n.pos.x, y: gy + 0.79, z: n.pos.z }, true);
-        }
-        n.target = null;
-        n.dwellUntil = 0;
-        n.waypointIdx = 0;
-        const next = pickNextTarget(n);
-        if (next) setTarget(n, next);
-      }
+      sidewalkCells = cells;
       return true;
     },
     resolveInjuredNear(x: number, z: number, radius = 16) {
@@ -1599,7 +2017,10 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       return rescued.entry.npc.name;
     },
     dispose() {
+      cancelPedestrianWarmup?.();
       for (const n of live) {
+        n.delivery?.shopkeeper?.dispose();
+        n.delivery?.customer?.dispose();
         if (n.collisionBody) opts.physics?.world.removeRigidBody(n.collisionBody);
         if (n.courierScooter) opts.scene.remove(n.courierScooter);
         opts.scene.remove(n.actor.group);

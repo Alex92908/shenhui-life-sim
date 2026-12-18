@@ -40,31 +40,24 @@ float archHash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-// Evaluates crisp, coherent real-world architectural office/residential windows
-// along a single horizontal wall coordinate u (meters) and world height y (meters).
+// Evaluates realistic room/suite night illumination along horizontal coordinate u
+// and world height y. Masked strictly by PBR glass roughness in the fragment shader
+// so concrete walls, spandrels, mullions, and AC louvers NEVER glow.
 vec3 evalArchWallWindows(float u, float y, vec2 bldgId, float bldgSeed) {
-  // Ground-floor commercial lobby / storefront (y < 4.8m)
-  if (y < 4.8) {
-    // Residential and office ground floors have sparse entry lighting.
-    // Commercial wall materials can support a longer illuminated frontage.
-    if (uArchMappedFrontage == 1.0) {
-      float door = abs(fract(u / 9.0) - 0.5);
-      float aperture = (1.0 - smoothstep(0.085, 0.12, door)) * (1.0 - smoothstep(2.65, 3.0, y));
-      return vec3(0.78, 0.66, 0.51) * (aperture * 0.33);
-    }
-    float fy = clamp(y / 4.8, 0.0, 1.0);
-    float bay = floor(u / 3.6);
-    float fx = fract(u / 3.6);
-    float winY = smoothstep(0.08, 0.16, fy) * (1.0 - smoothstep(0.84, 0.92, fy));
-    float winX = smoothstep(0.05, 0.13, fx) * (1.0 - smoothstep(0.87, 0.95, fx));
-    float lit = step(0.35, archHash21(vec2(bay, bldgSeed * 71.0)));
-    float depthGrad = mix(0.55, 0.95, fy);
-    vec3 shopCol = mix(vec3(0.95, 0.82, 0.62), vec3(0.92, 0.88, 0.80), archHash21(vec2(bay + 3.0, bldgSeed * 19.0)));
-    return shopCol * (winX * winY * lit * depthGrad * 0.78);
+  // Ground-floor lobby / commercial glazing (y < 4.5m): only illuminates actual glass panes
+  if (y < 4.5) {
+    float bay = floor(u / 4.2);
+    float litProb = uArchMappedFrontage == 2.0 ? 0.30 : 0.62;
+    float lit = step(litProb, archHash21(vec2(bay + 1.7, bldgSeed * 71.0)));
+    if (lit < 0.01) return vec3(0.0);
+    float fy = clamp(y / 4.5, 0.0, 1.0);
+    float depthGrad = mix(0.62, 1.05, fy);
+    vec3 lobbyCol = mix(vec3(1.0, 0.80, 0.48), vec3(0.96, 0.88, 0.72), archHash21(vec2(bay + 3.0, bldgSeed * 19.0)));
+    return lobbyCol * (lit * depthGrad * 0.95);
   }
 
-  // Standard 3.6m floor-to-floor architectural rhythm
-  float floorH = 3.6;
+  // Standard floor & suite occupancy rhythm (no hardcoded fake grid borders that clash with PBR mullions)
+  float floorH = 3.5;
   float floorIdx = floor(y / floorH);
   float fy = fract(y / floorH);
 
@@ -73,66 +66,51 @@ vec3 evalArchWallWindows(float u, float y, vec2 bldgId, float bldgSeed) {
     return vec3(0.0);
   }
 
-  // Solid dark spandrel floor slab (bottom 26% + top 10% of each floor)
-  float winY = smoothstep(0.24, 0.30, fy) * (1.0 - smoothstep(0.88, 0.93, fy));
-  if (winY < 0.005) return vec3(0.0);
-
-  // 2.2m window bays with crisp dark aluminum vertical mullions
-  float bayW = 2.2;
-  float bayIdx = floor(u / bayW);
-  float fx = fract(u / bayW);
-  float winX = smoothstep(0.06, 0.11, fx) * (1.0 - smoothstep(0.89, 0.94, fx));
-  if (winX < 0.005) return vec3(0.0);
-
-  // Coherent office-suite grouping (3-5 bays per suite so floors look real, not TV static)
-  float suiteIdx = floor(bayIdx / 4.0);
+  // Coherent apartment / office-suite grouping (rooms 3.8m wide, suites 2-3 rooms)
+  float bayIdx = floor(u / 3.8);
+  float suiteIdx = floor(bayIdx / 2.0);
   float floorOcc = archHash21(bldgId + vec2(floorIdx * 0.73, 13.7));
   float suiteRand = archHash21(bldgId + vec2(suiteIdx * 1.31 + floorIdx * 0.17, floorIdx * 2.13));
   float bayRand = archHash21(vec2(bayIdx * 1.19 + bldgSeed * 37.0, floorIdx * 3.11));
 
-  // Realistic skyline sparsity (~26% average lit ratio, grouped by floor & suite)
-  float threshold = floorOcc > 0.74 ? 0.34 : (floorOcc > 0.42 ? 0.70 : 0.91);
+  // Realistic urban night occupancy (~28% average lit ratio)
+  float threshold = floorOcc > 0.72 ? 0.36 : (floorOcc > 0.40 ? 0.68 : 0.88);
   float isLit = step(threshold, suiteRand);
-  // Subtle per-bay blind/curtain variation within a lit suite
-  if (isLit > 0.5 && bayRand < 0.16) isLit = 0.25;
+  if (isLit > 0.5 && bayRand < 0.22) isLit = 0.0;
   if (isLit < 0.01) return vec3(0.0);
 
-  // Fake interior depth: ceiling fluorescent/LED brighter at top, dimmer toward sill
-  float interiorGrad = mix(0.48, 1.18, smoothstep(0.26, 0.88, fy));
-  float subtleDivider = 0.88 + 0.12 * sin(fx * 12.566 + suiteRand * 6.28);
+  // Subtle interior ceiling-to-floor light falloff inside each lit room
+  float interiorGrad = mix(0.60, 1.18, smoothstep(0.10, 0.88, fy));
 
-  // Soft, eye-friendly architectural color temperatures (no harsh glare)
-  float tempMix = clamp(bldgSeed * 0.65 + suiteRand * 0.45, 0.0, 1.0);
-  vec3 coolOffice = vec3(0.76, 0.85, 0.94);
-  vec3 neutralWhite = vec3(0.95, 0.87, 0.72);
-  vec3 warmRes = vec3(0.94, 0.75, 0.50);
-  vec3 col = tempMix < 0.5
-    ? mix(coolOffice, neutralWhite, tempMix * 2.0)
-    : mix(neutralWhite, warmRes, (tempMix - 0.5) * 2.0);
+  // Rich, photographic GBA night color temperatures: warm tungsten homes + crisp office white
+  float tempMix = clamp(bldgSeed * 0.55 + suiteRand * 0.50, 0.0, 1.0);
+  vec3 coolOffice = vec3(0.76, 0.88, 1.0);
+  vec3 warmWhite = vec3(1.0, 0.90, 0.70);
+  vec3 warmAmber = vec3(1.0, 0.74, 0.38);
+  vec3 col = tempMix < 0.38
+    ? mix(coolOffice, warmWhite, tempMix / 0.38)
+    : mix(warmWhite, warmAmber, (tempMix - 0.38) / 0.62);
 
-  // Gentle per-suite brightness diversity
-  float luma = mix(0.48, 0.92, bayRand);
-  return col * (winX * winY * isLit * interiorGrad * subtleDivider * luma);
+  float luma = mix(0.58, 1.12, bayRand);
+  return col * (isLit * interiorGrad * luma);
 }
 `;
 
 const ARCH_NIGHT_FRAG_MAIN = /* glsl */ `
 #include <emissivemap_fragment>
-if (uArchMappedFrontage > 0.0 && vArchWorldPos.y < 4.0) {
-  float streetWall = 1.0 - smoothstep(0.2, 0.5, abs(normalize(vArchWorldNormal).y));
-  float stoneBase = 1.0 - smoothstep(0.32, 0.52, vArchWorldPos.y);
-  float lintel = smoothstep(3.02, 3.08, vArchWorldPos.y) * (1.0 - smoothstep(3.25, 3.38, vArchWorldPos.y));
-  diffuseColor.rgb *= 1.0 - streetWall * max(0.23 * stoneBase, 0.10 * lintel);
-}
 if (uArchNight > 0.01) {
   vec3 wn = normalize(vArchWorldNormal);
   // Mask out roofs and downward soffits strictly
   float wallMask = 1.0 - smoothstep(0.42, 0.70, abs(wn.y));
   if (wallMask > 0.01 && vArchWorldPos.y > 0.2) {
-    // GTA 6 Vice City / Shenzhen Bay rich HDR night contrast + warm streetlamp uplight bounce on lower floors
-    diffuseColor.rgb *= mix(1.0, 0.44, uArchNight * wallMask);
+    // Deep, clean night architectural contrast so unlit concrete/aluminum stays crisp cool slate (never muddy brown)
+    diffuseColor.rgb *= mix(1.0, 0.32, uArchNight * wallMask);
 
-    vec2 bldgId = floor(vArchWorldPos.xz / 32.0);
+    // Pixel-exact PBR glass mask from roughnessMap: ONLY low-roughness window glass panes (<0.36) can emit light;
+    // matte concrete walls, mullions, spandrels, and AC louvers (>0.50) remain 100% solid & unlit!
+    float glassMask = smoothstep(0.48, 0.24, roughnessFactor);
+
+    vec2 bldgId = floor(vArchWorldPos.xz / 28.0);
     float bldgSeed = archHash21(bldgId + vec2(4.7, 9.2));
 
     // Seamless triplanar horizontal blend (works on box towers AND curved cylinders)
@@ -141,20 +119,16 @@ if (uArchNight > 0.01) {
     float wSum = max(wx + wz, 0.0001);
     vec3 winZ = evalArchWallWindows(vArchWorldPos.x, vArchWorldPos.y, bldgId, bldgSeed);
     vec3 winX = evalArchWallWindows(vArchWorldPos.z, vArchWorldPos.y, bldgId, bldgSeed);
-    vec3 winGlow = (winZ * wz + winX * wx) / wSum;
+    vec3 winGlow = ((winZ * wz + winX * wx) / wSum) * glassMask;
 
-    // Soft-knee filmic rolloff so lit windows glow warmly without ever blowing out / glaring
-    vec3 softGlow = winGlow / (vec3(1.0) + winGlow * 0.55);
+    // Soft-knee filmic rolloff so lit windows glow richly without clipping
+    vec3 softGlow = winGlow / (vec3(1.0) + winGlow * 0.42);
 
-    // Subtle warm golden sodium-vapor street bounce washing the bottom 16m of facades
-    float streetBounce = smoothstep(16.0, 0.0, vArchWorldPos.y) * 0.14;
-    vec3 bounceCol = vec3(0.96, 0.74, 0.46) * streetBounce;
+    // Gentle skyline architectural crown wash on tall skyscrapers only (>48m)
+    float crownBand = smoothstep(48.0, 104.0, vArchWorldPos.y) * 0.06;
+    vec3 crownCol = mix(vec3(0.46, 0.70, 0.96), vec3(0.96, 0.78, 0.48), bldgSeed) * crownBand;
 
-    // Gentle skyline architectural crown wash on tall skyscrapers
-    float crownBand = smoothstep(45.0, 98.0, vArchWorldPos.y) * 0.08;
-    vec3 crownCol = mix(vec3(0.50, 0.72, 0.92), vec3(0.94, 0.78, 0.52), bldgSeed) * crownBand;
-
-    totalEmissiveRadiance += (softGlow * 0.92 + bounceCol + crownCol) * (uArchNight * uArchIntensity * wallMask);
+    totalEmissiveRadiance += (softGlow * 1.15 + crownCol) * (uArchNight * uArchIntensity * wallMask);
   }
 }
 `;
@@ -172,7 +146,7 @@ export function attachWorldSpaceNightWindows(
   if (material.userData.__archNightInjected) return;
   material.userData.__archNightInjected = true;
   const prevCompile = material.onBeforeCompile;
-  material.customProgramCacheKey = () => `arch-night-win-v2-${intensity.toFixed(2)}-${mappedFrontage ?? "default"}`;
+  material.customProgramCacheKey = () => `arch-night-win-v3-${intensity.toFixed(2)}-${mappedFrontage ?? "default"}`;
   material.onBeforeCompile = (shader, renderer) => {
     prevCompile?.call(material, shader, renderer);
     shader.uniforms.uArchNight = nightUniform;

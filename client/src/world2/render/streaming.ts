@@ -1,3 +1,4 @@
+import { browserFrameCallbacks, type WorldFrameCallbacks } from "./worldFrameQueue";
 // Bay Area Life 2.0 — renderer: meter-based chunk streamer (32 m chunks).
 //
 // Semantics copied from the 10g ChunkManager (`client/src/chunks.ts`):
@@ -123,11 +124,10 @@ export function contentKeysForCity(city: SliceCity): string[] {
 
 const roadChunkIndexes = new WeakMap<SliceCity, Map<string, Set<SliceRoad>>>();
 
-function roadChunkIndex(city: SliceCity): Map<string, Set<SliceRoad>> {
+function* buildRoadChunkIndex(city: SliceCity): Generator<void, Map<string, Set<SliceRoad>>> {
   const previous = roadChunkIndexes.get(city);
   if (previous) return previous;
   const index = new Map<string, Set<SliceRoad>>();
-  roadChunkIndexes.set(city, index);
   const worldBounds = sliceRenderBounds(city);
   for (const road of city.roads) {
     const margin = Math.max(12, roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 0.5);
@@ -147,9 +147,22 @@ function roadChunkIndex(city: SliceCity): Map<string, Set<SliceRoad>> {
           list.add(road);
         }
       }
+      yield;
     }
   }
+  roadChunkIndexes.set(city, index);
   return index;
+}
+
+export function* prepareRoadChunkIndex(city: SliceCity): Generator<void, void> {
+  yield* buildRoadChunkIndex(city);
+}
+
+function roadChunkIndex(city: SliceCity): Map<string, Set<SliceRoad>> {
+  const work = buildRoadChunkIndex(city);
+  let result = work.next();
+  while (!result.done) result = work.next();
+  return result.value;
 }
 
 export function roadKeysForCity(city: SliceCity): string[] {
@@ -159,6 +172,13 @@ export function roadKeysForCity(city: SliceCity): string[] {
 export function cityRoadsForChunk(city: SliceCity, key: string): SliceCity {
   const roads = [...(roadChunkIndex(city).get(key) ?? [])];
   return { ...city, roads };
+}
+
+export function sameChunkRoads(previous: SliceCity, next: SliceCity, key: string): boolean {
+  const before = roadChunkIndex(previous).get(key);
+  const after = roadChunkIndex(next).get(key);
+  if ((before?.size ?? 0) !== (after?.size ?? 0)) return false;
+  return !before || [...before].every((road) => after?.has(road));
 }
 
 export interface ChunkBuilding {
@@ -273,16 +293,22 @@ export interface ChunkRecord {
 
 export type BuildChunkFn = (key: string, content: { buildings: ChunkBuilding[] }, city: SliceCity) => THREE.Group;
 export type BuildSimpleFn = (key: string, city: SliceCity) => THREE.Group | null;
+export type ChunkBuildStep = () => THREE.Group | Generator<void, THREE.Group>;
 
 export interface ChunkStreamerOpts {
+  frameCallbacks?: WorldFrameCallbacks;
+  prepareCitySteps?: (city: SliceCity) => Generator<void, void>;
+  sameChunkRoads?: (previous: SliceCity, next: SliceCity, key: string) => boolean;
   /** Per-frame budget in ms (default 8). */
   frameBudgetMs?: number;
   /** Optional resumable full-detail work; each step owns the group it returns. */
-  buildChunkSteps?: (key: string, content: { buildings: ChunkBuilding[] }, city: SliceCity) => Array<() => THREE.Group>;
+  buildChunkSteps?: (key: string, content: { buildings: ChunkBuilding[] }, city: SliceCity) => ChunkBuildStep[];
   /** Extra simple-tier scenery (merged building silhouettes are always added). */
   buildSimpleChunk?: BuildSimpleFn;
   /** Use the same exterior mesh generator at both levels of detail. */
   buildSimpleBuildings?: BuildChunkFn;
+  buildSimpleSteps?: (key: string, content: { buildings: ChunkBuilding[] }, city: SliceCity) => ChunkBuildStep[];
+  buildFacadeSteps?: (key: string, content: { buildings: ChunkBuilding[] }, city: SliceCity) => Generator<void, THREE.Group>;
   /** Additional world layers that have their own chunk builder, such as roads. */
   additionalContentKeys?: string[];
   /** Recomputed when streamed city cells change. */
@@ -325,6 +351,7 @@ export function createChunkStreamer(
     "[world2/streaming] street fog far exceeds full-detail ring — raise FULL_R",
   );
 
+  const frameCallbacks = opts.frameCallbacks ?? browserFrameCallbacks;
   const frameBudgetMs = opts.frameBudgetMs ?? FRAME_BUDGET_MS;
   let city = initialCity;
   const extraKeys = () => [...(opts.additionalContentKeys ?? []), ...(opts.additionalContentKeysForCity?.(city) ?? [])];
@@ -333,7 +360,14 @@ export function createChunkStreamer(
   let contentSet = new Set(contentKeys);
   const records = new Map<string, ChunkRecord>();
   const queue: string[] = [];
-  const partials = new Map<string, { steps: Array<() => THREE.Group>; next: number; group: THREE.Group; buildId: number; hasFacadePlaceholder: boolean }>();
+  const partials = new Map<string, {
+    steps: ChunkBuildStep[];
+    next: number;
+    activeStep?: Generator<void, THREE.Group>;
+    group: THREE.Group;
+    buildId: number;
+    hasFacadePlaceholder: boolean;
+  }>();
   const ledger = new ChunkLedger();
   let nextBuildId = 1;
   let mode: "street" | "map" = "street";
@@ -347,6 +381,8 @@ export function createChunkStreamer(
   let cityIndexBuildStartedAt = 0;
   let maxChunkStepMs = 0;
   let maxChunkStepIndex = -1;
+  let firstStreetSync = true;
+  let bootstrapChunkKey: string | null = null;
   let cityIndexBuildElapsedMs = 0;
   let cityIndexBuildMaxBatchMs = 0;
   let streetCellX = NaN;
@@ -483,11 +519,11 @@ export function createChunkStreamer(
   function buildSimpleGroup(key: string): THREE.Group | null {
     const buildings = buildSimpleFacade(key);
     const scenery = opts.buildSimpleChunk?.(key, city) ?? null;
-    if (scenery) scenery.userData.coverageRoads = true;
+    if (scenery && scenery.userData.coverageRoads === undefined) scenery.userData.coverageRoads = scenery.children.length > 0;
     if (!buildings) return scenery;
     if (!scenery) return buildings;
     const combined = new THREE.Group();
-    combined.userData.coverageRoads = true;
+    combined.userData.coverageRoads = scenery.userData.coverageRoads;
     combined.add(buildings, scenery);
     return combined;
   }
@@ -520,7 +556,7 @@ export function createChunkStreamer(
     if (!queue.includes(rec.key)) queue.push(rec.key);
   }
 
-  function buildRecord(rec: ChunkRecord): void {
+  function buildRecord(rec: ChunkRecord): boolean {
     cancelPartial(rec.key);
     const qi = queue.indexOf(rec.key);
     if (qi >= 0) queue.splice(qi, 1);
@@ -533,7 +569,7 @@ export function createChunkStreamer(
     const live = records.get(rec.key);
     if (!live || live.buildId !== buildId) {
       disposeGroup(group);
-      return;
+      return false;
     }
     disposeGroup(live.group);
     disposeGroup(live.simpleGroup);
@@ -543,6 +579,7 @@ export function createChunkStreamer(
     live.state = "ready";
     if (group) scene.add(group);
     ledger.track(rec.key, group ? groupGeometryBytes(group, opts.sharedGeometries) : 0);
+    return true;
   }
 
   function cheb(key: string, pcx: number, pcz: number): number {
@@ -562,6 +599,9 @@ export function createChunkStreamer(
   function syncStreet(px: number, pz: number): void {
     const pcx = Math.floor(px / CHUNK);
     const pcz = Math.floor(pz / CHUNK);
+    if (firstStreetSync && (opts.buildSimpleBuildings || opts.buildFacadeSteps) && opts.buildChunkSteps) {
+      bootstrapChunkKey = `${pcx},${pcz}`;
+    }
     streetCellX = pcx;
     streetCellZ = pcz;
     const d = (key: string) => cheb(key, pcx, pcz);
@@ -588,7 +628,12 @@ export function createChunkStreamer(
         const key = `${cx},${cz}`;
         if (!contentSet.has(key) || records.has(key)) continue;
         if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) <= FULL_R) {
-          records.set(key, newRecord(key));
+          const record = newRecord(key);
+          // Paint the spawn chunk with its lightweight facade first. The
+          // normal full-detail upgrade then runs through layered frame-budgeted
+          // steps, avoiding one expensive road/building batch on the first RAF.
+          if (key === bootstrapChunkKey) record.detail = "simple";
+          records.set(key, record);
           queue.push(key);
         } else {
           buildSimpleRecord(key);
@@ -603,6 +648,7 @@ export function createChunkStreamer(
         Number(Boolean(records.get(b)?.group || records.get(b)?.simpleGroup));
       return empty || dist2(a, px, pz) - dist2(b, px, pz) || tier;
     });
+    firstStreetSync = false;
   }
 
   function loadAll(): void {
@@ -618,32 +664,39 @@ export function createChunkStreamer(
     queue.sort((a, b) => dist2(a, lastFocus.x, lastFocus.z) - dist2(b, lastFocus.x, lastFocus.z));
   }
 
-  function stepRecord(rec: ChunkRecord): void {
+  function stepRecord(rec: ChunkRecord, budgetMs: number): void {
     let partial = partials.get(rec.key);
     if (!partial) {
-      // Reuse the already-visible simple silhouette while a full chunk is
-      // built. Creating another coincident copy makes both surfaces compete
-      // in the depth buffer, causing the crawling black stipple seen while
-      // moving. The new placeholder also used to overwrite the old reference,
-      // leaving that duplicate in the scene permanently after the upgrade.
-      const hasFacadePlaceholder = Boolean(opts.buildSimpleBuildings && contentIndex.get(rec.key)?.buildings.length) && !rec.simpleGroup && !rec.group;
+      // Preserve any existing facade while the complete replacement is assembled.
+      const content = contentIndex.get(rec.key) ?? { buildings: [] };
+      const hasFacadePlaceholder = rec.detail === "full" && content.buildings.length > 0 &&
+        Boolean(opts.buildSimpleBuildings || opts.buildFacadeSteps) && !rec.simpleGroup && !rec.group;
+      const steps = rec.detail === "simple" ? opts.buildSimpleSteps!(rec.key, content, city)
+        : opts.buildChunkSteps!(rec.key, content, city);
+      if (hasFacadePlaceholder) {
+        steps.unshift(() => opts.buildFacadeSteps?.(rec.key, content, city) ?? buildSimpleFacade(rec.key)!);
+      }
       partial = {
-        // Make a low-detail but footprint-correct silhouette the first
-        // incremental layer. It avoids a blank wall pop while quadrants and
-        // detailed facades are being generated, without doing geometry work
-        // synchronously during movement/chunk synchronization.
-        steps: [
-          ...(hasFacadePlaceholder ? [() => buildSimpleFacade(rec.key)!] : []),
-          ...opts.buildChunkSteps!(rec.key, contentIndex.get(rec.key) ?? { buildings: [] }, city),
-        ],
-        next: 0, group: new THREE.Group(), buildId: rec.buildId, hasFacadePlaceholder,
+        steps, next: 0, group: new THREE.Group(), buildId: rec.buildId, hasFacadePlaceholder,
       };
       partials.set(rec.key, partial);
     }
     const stepIndex = partial.next;
-    const step = partial.steps[partial.next++];
     const stepStartedAt = performance.now();
-    const child = step?.();
+    const work = partial.activeStep ?? partial.steps[stepIndex]?.();
+    let child: THREE.Group | undefined;
+    if (work instanceof THREE.Group) child = work;
+    else if (work) {
+      const deadline = stepStartedAt + Math.max(0.5, budgetMs);
+      let result = work.next();
+      while (!result.done && performance.now() < deadline) result = work.next();
+      if (result.done) {
+        child = result.value;
+        partial.activeStep = undefined;
+      } else {
+        partial.activeStep = work;
+      }
+    }
     const stepElapsedMs = performance.now() - stepStartedAt;
     if (stepElapsedMs > maxChunkStepMs) {
       maxChunkStepMs = stepElapsedMs;
@@ -653,6 +706,11 @@ export function createChunkStreamer(
       if (child) disposeGroup(child);
       return;
     }
+    if (partial.activeStep) {
+      queue.push(rec.key);
+      return;
+    }
+    partial.next++;
     if (child) {
       if (partial.hasFacadePlaceholder && stepIndex === 0) {
         rec.simpleGroup = child;
@@ -671,18 +729,24 @@ export function createChunkStreamer(
     partials.delete(rec.key);
     disposeGroup(rec.group);
     disposeGroup(rec.simpleGroup);
-    rec.simpleGroup = null;
-    rec.group = partial.group;
+    rec.simpleGroup = rec.detail === "simple" ? partial.group : null;
+    rec.group = rec.detail === "full" ? partial.group : null;
     rec.state = "ready";
-    scene.add(rec.group);
-    ledger.track(rec.key, groupGeometryBytes(rec.group, opts.sharedGeometries));
+    partial.group.visible = active && (rec.detail === "full" || simpleVisible);
+    scene.add(partial.group);
+    ledger.track(rec.key, groupGeometryBytes(partial.group, opts.sharedGeometries));
+    if (rec.detail === "simple" && rec.key === bootstrapChunkKey &&
+        cheb(rec.key, streetCellX, streetCellZ) <= FULL_R) {
+      upgradeRecord(rec);
+    }
   }
 
   function processQueue(budgetMs: number): number {
+    const cappedBudget = mode === "street" ? Math.min(budgetMs, 5.5) : budgetMs;
     const t0 = performance.now();
     let done = 0;
     while (queue.length > 0) {
-      if (performance.now() - t0 >= budgetMs) break;
+      if (performance.now() - t0 >= cappedBudget) break;
       const key = queue[0]!;
       const rec = records.get(key);
       if (!rec || rec.state !== "queued") {
@@ -690,16 +754,26 @@ export function createChunkStreamer(
         continue;
       }
       queue.shift();
-      if (rec.detail === "full" && opts.buildChunkSteps) {
-        stepRecord(rec);
+      if (rec.detail === "full" ? opts.buildChunkSteps : opts.buildSimpleSteps) {
+        stepRecord(rec, Math.min(2, cappedBudget - (performance.now() - t0)));
         // Yield between layers even if the nominal budget remains: browser
         // input and rendering must get an opportunity before the next layer.
         done++;
         break;
       }
-      buildRecord(rec);
+      const buildBootstrapFacade = rec.key === bootstrapChunkKey && rec.detail === "simple";
+      const built = buildRecord(rec);
       done++;
-      if (performance.now() - t0 >= budgetMs) break;
+      if (buildBootstrapFacade && built) {
+        // Keep the facade visible, but defer the full-detail upgrade to the
+        // next RAF so the first paint and the first full layer cannot stack.
+        rec.detail = "full";
+        rec.state = "queued";
+        rec.buildId = nextBuildId++;
+        queue.push(rec.key);
+        break;
+      }
+      if (performance.now() - t0 >= cappedBudget) break;
     }
     return done;
   }
@@ -764,8 +838,10 @@ export function createChunkStreamer(
         const hasBuildings = (group: THREE.Group | null): boolean => Boolean(group &&
           (group.userData.buildingCount > 0 && group.children.length > 0 ||
             group.children.some((child) => child.userData.buildingCount > 0 && child.children.length > 0)));
+        const hasRoads = (group: THREE.Group | null): boolean => Boolean(group &&
+          (group.userData.coverageRoads || group.children.some((child) => child.userData.coverageRoads)));
         visit(record.cx, record.cz, hasBuildings(record.group) || hasBuildings(record.simpleGroup),
-          Boolean(record.group || record.simpleGroup?.userData.coverageRoads));
+          hasRoads(record.group) || hasRoads(record.simpleGroup));
       }
     },
     refreshKeys(keys: string[]): void {
@@ -781,18 +857,22 @@ export function createChunkStreamer(
     },
     setCityData(nextCity: SliceCity): void {
       const generation = ++cityIndexBuildGeneration;
-      if (cityIndexBuildRaf) cancelAnimationFrame(cityIndexBuildRaf);
+      if (cityIndexBuildRaf) frameCallbacks.cancel(cityIndexBuildRaf);
       cityIndexBuilding = true;
       cityIndexBuildStartedAt = performance.now();
       cityIndexBuildElapsedMs = 0;
       cityIndexBuildMaxBatchMs = 0;
       const nextIndex = new Map<string, { buildings: ChunkBuilding[] }>();
-      const work = createChunkContentIndexSteps(nextCity, nextIndex);
+      const work = (function* () {
+        yield* createChunkContentIndexSteps(nextCity, nextIndex);
+        if (opts.prepareCitySteps) yield* opts.prepareCitySteps(nextCity);
+      })();
       const finish = () => {
         if (disposed || generation !== cityIndexBuildGeneration) return;
         cityIndexBuildRaf = 0;
         cityIndexBuilding = false;
         cityIndexBuildElapsedMs = performance.now() - cityIndexBuildStartedAt;
+        const prevCity = city;
         city = nextCity;
         const prevIndex = contentIndex;
         contentIndex = nextIndex;
@@ -808,8 +888,9 @@ export function createChunkStreamer(
             unloadRecord(record);
             continue;
           }
-          // Skip rebuilding chunks whose clipped building set is identical
-          if (record.state === "ready" && chunkBuildingSig(prevIndex, record.key) === chunkBuildingSig(nextIndex, record.key)) {
+          const roadsUnchanged = opts.sameChunkRoads?.(prevCity, nextCity, record.key) ?? true;
+          if (record.state === "ready" && roadsUnchanged &&
+              chunkBuildingSig(prevIndex, record.key) === chunkBuildingSig(nextIndex, record.key)) {
             continue;
           }
           // Keep the mesh visible until its replacement is ready to publish.
@@ -829,9 +910,9 @@ export function createChunkStreamer(
         while (!result.done && performance.now() - started < 3) result = work.next();
         cityIndexBuildMaxBatchMs = Math.max(cityIndexBuildMaxBatchMs, performance.now() - started);
         if (result.done) finish();
-        else cityIndexBuildRaf = requestAnimationFrame(buildBatch);
+        else cityIndexBuildRaf = frameCallbacks.request(buildBatch);
       };
-      if (typeof requestAnimationFrame === "function") cityIndexBuildRaf = requestAnimationFrame(buildBatch);
+      if (typeof requestAnimationFrame === "function") cityIndexBuildRaf = frameCallbacks.request(buildBatch);
       else {
         let result = work.next();
         while (!result.done) result = work.next();
@@ -864,7 +945,7 @@ export function createChunkStreamer(
       disposed = true;
       cityIndexBuildGeneration++;
       cityIndexBuilding = false;
-      if (cityIndexBuildRaf) cancelAnimationFrame(cityIndexBuildRaf);
+      if (cityIndexBuildRaf) frameCallbacks.cancel(cityIndexBuildRaf);
       cityIndexBuildRaf = 0;
       for (const rec of [...records.values()]) unloadRecord(rec);
       queue.length = 0;

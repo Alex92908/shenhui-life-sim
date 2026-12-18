@@ -354,31 +354,60 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     postInst.instanceMatrix.needsUpdate = true;
     group.add(postInst);
 
-    // 3. South China Subtropical Ecology (3 InstancedMeshes: Broadleaf Trees, Masson Pines, Granite Boulders)
-    const BROADLEAF_MAX = 190;
-    const PINE_MAX = 140;
-    const BOULDER_MAX = 95;
+    // 3. Dense South China Subtropical Forest Ecology (4 InstancedMeshes = 4 Draw Calls total!)
+    const BROADLEAF_MAX = 1100;
+    const PINE_MAX = 720;
+    const BOULDER_MAX = 240;
+    const SHRUB_MAX = 850;
 
     const bScale = config.id === "lianhuashan" ? 1.0 : 1.45;
-    const broadleafGeo = new THREE.DodecahedronGeometry(3.4 * bScale, 1);
-    broadleafGeo.scale(1.2, 0.78, 1.15);
-    broadleafGeo.translate(0, 4.6 * bScale, 0);
-    const broadleafMat = new THREE.MeshStandardMaterial({ color: 0x225c2e, roughness: 0.86 });
+    const broadleafGeo = new THREE.IcosahedronGeometry(4.4 * bScale, 0);
+    broadleafGeo.scale(1.32, 0.76, 1.24);
+    broadleafGeo.translate(0, 4.4 * bScale, 0);
+    const broadleafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
     const broadleafInst = new THREE.InstancedMesh(broadleafGeo, broadleafMat, BROADLEAF_MAX);
 
-    const pineGeo = new THREE.ConeGeometry(3.2 * bScale, 10.2 * bScale, 6);
-    pineGeo.translate(0, 5.1 * bScale, 0);
-    const pineMat = new THREE.MeshStandardMaterial({ color: 0x1b4728, roughness: 0.88 });
+    const pineGeo = new THREE.ConeGeometry(3.8 * bScale, 11.4 * bScale, 5);
+    pineGeo.translate(0, 5.4 * bScale, 0);
+    const pineMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.90, metalness: 0.02 });
     const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, PINE_MAX);
 
-    const boulderGeo = new THREE.DodecahedronGeometry(2.1 * bScale, 1);
-    boulderGeo.scale(1.3, 0.72, 1.05);
-    const boulderMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.92 });
+    const shrubGeo = new THREE.OctahedronGeometry(2.6 * bScale, 0);
+    shrubGeo.scale(1.35, 0.58, 1.30);
+    shrubGeo.translate(0, 1.2 * bScale, 0);
+    const shrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.01 });
+    const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, SHRUB_MAX);
+
+    const boulderGeo = new THREE.DodecahedronGeometry(2.2 * bScale, 0);
+    boulderGeo.scale(1.35, 0.70, 1.08);
+    const boulderMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.93 });
     const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, BOULDER_MAX);
+
+    const broadleafPalette = [
+      new THREE.Color(0x1f562b),
+      new THREE.Color(0x2b6b34),
+      new THREE.Color(0x36793b),
+      new THREE.Color(0x235f34),
+      new THREE.Color(0x427c38),
+      new THREE.Color(0x52823a),
+    ];
+    const pinePalette = [
+      new THREE.Color(0x184226),
+      new THREE.Color(0x1f4f2c),
+      new THREE.Color(0x265931),
+      new THREE.Color(0x1b482b),
+    ];
+    const shrubPalette = [
+      new THREE.Color(0x2f6830),
+      new THREE.Color(0x3f7a36),
+      new THREE.Color(0x4d843b),
+      new THREE.Color(0x265828),
+    ];
 
     let bCount = 0;
     let pCount = 0;
     let rCount = 0;
+    let sCount = 0;
     const approxSlopeDeg = (lx: number, lz: number): number => {
       const eps = 3.0;
       const hx = (localHeightAt(lx + eps, lz) - localHeightAt(lx - eps, lz)) / (2 * eps);
@@ -386,48 +415,63 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
       return (Math.atan(Math.hypot(hx, hz)) * 180) / Math.PI;
     };
 
-    const totalSamples = 560;
+    const totalSamples = 2900;
     for (let i = 0; i < totalSamples; i++) {
-      const r = Math.sqrt((i + 1) / totalSamples) * (half * 0.82);
+      const r = Math.sqrt((i + 1) / totalSamples) * (half * 0.90);
       const ang = i * 2.3999632;
       const tx = Math.cos(ang) * r;
       const tz = Math.sin(ang) * r;
       const ty = localHeightAt(tx, tz);
-      if (ty < 1.8) continue;
-      if (Math.hypot(tx - sx, tz - sz) < 18) continue;
+      if (ty < 1.2) continue;
+      if (Math.hypot(tx - sx, tz - sz) < 16) continue;
       const sDeg = approxSlopeDeg(tx, tz);
       const hNorm = ty / maxRel;
 
-      if (sDeg > 24 && rCount < BOULDER_MAX) {
-        dummy.position.set(tx, ty - 0.3, tz);
+      if (sDeg > 28 && rCount < BOULDER_MAX) {
+        dummy.position.set(tx, ty - 0.35, tz);
         dummy.rotation.set(ang * 0.3, ang, (i % 3) * 0.4);
-        const sc = 0.65 + (i % 5) * 0.22;
-        dummy.scale.set(sc, sc * 0.85, sc);
+        const sc = 0.65 + (i % 5) * 0.24;
+        dummy.scale.set(sc, sc * 0.82, sc);
         dummy.updateMatrix();
         boulderInst.setMatrixAt(rCount++, dummy.matrix);
-      } else if (hNorm > 0.48 && sDeg < 36 && pCount < PINE_MAX) {
+      } else if (hNorm > 0.44 && sDeg < 40 && pCount < PINE_MAX && (i % 3 !== 0)) {
+        dummy.position.set(tx, ty - 0.6, tz);
+        dummy.rotation.set(0, ang, 0);
+        const sc = 0.78 + (i % 5) * 0.16;
+        dummy.scale.set(sc, sc * (0.9 + (i % 3) * 0.14), sc);
+        dummy.updateMatrix();
+        pineInst.setColorAt(pCount, pinePalette[i % pinePalette.length]!);
+        pineInst.setMatrixAt(pCount++, dummy.matrix);
+      } else if (sDeg < 38 && bCount < BROADLEAF_MAX && (i % 5 !== 0)) {
         dummy.position.set(tx, ty - 0.5, tz);
         dummy.rotation.set(0, ang, 0);
-        const sc = 0.72 + (i % 5) * 0.14;
-        dummy.scale.set(sc, sc, sc);
+        const sc = 0.85 + (i % 5) * 0.18;
+        dummy.scale.set(sc, sc * (0.88 + (i % 3) * 0.12), sc);
         dummy.updateMatrix();
-        pineInst.setMatrixAt(pCount++, dummy.matrix);
-      } else if (sDeg < 34 && bCount < BROADLEAF_MAX) {
-        dummy.position.set(tx, ty - 0.4, tz);
-        dummy.rotation.set(0, ang, 0);
-        const sc = 0.78 + (i % 4) * 0.16;
-        dummy.scale.set(sc, sc, sc);
-        dummy.updateMatrix();
+        broadleafInst.setColorAt(bCount, broadleafPalette[i % broadleafPalette.length]!);
         broadleafInst.setMatrixAt(bCount++, dummy.matrix);
+      } else if (sDeg < 42 && sCount < SHRUB_MAX) {
+        dummy.position.set(tx, ty - 0.25, tz);
+        dummy.rotation.set(0, ang, 0);
+        const sc = 0.85 + (i % 4) * 0.22;
+        dummy.scale.set(sc, sc * 0.85, sc);
+        dummy.updateMatrix();
+        shrubInst.setColorAt(sCount, shrubPalette[i % shrubPalette.length]!);
+        shrubInst.setMatrixAt(sCount++, dummy.matrix);
       }
     }
     broadleafInst.count = bCount;
     broadleafInst.instanceMatrix.needsUpdate = true;
+    if (broadleafInst.instanceColor) broadleafInst.instanceColor.needsUpdate = true;
     pineInst.count = pCount;
     pineInst.instanceMatrix.needsUpdate = true;
+    if (pineInst.instanceColor) pineInst.instanceColor.needsUpdate = true;
+    shrubInst.count = sCount;
+    shrubInst.instanceMatrix.needsUpdate = true;
+    if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
     boulderInst.count = rCount;
     boulderInst.instanceMatrix.needsUpdate = true;
-    group.add(broadleafInst, pineInst, boulderInst);
+    group.add(broadleafInst, pineInst, shrubInst, boulderInst);
 
     // 3b. Granite Trail Stone Steps along the ascent curve (1 InstancedMesh = 1 draw call)
     const STEP_COUNT = 220;

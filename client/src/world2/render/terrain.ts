@@ -1,7 +1,8 @@
+import { browserFrameCallbacks } from "./worldFrameQueue";
 import * as THREE from "three";
 import { enuToLatLon, fetchGzipBytes, latLonToEnu, type SliceCity } from "../cityData";
 import { createMappedCoast, isCoastalWater, type CoastData } from "./mappedCoast";
-import { paintSurface, surfaceCanvas, whenSurfaceReady } from "./surfaceKit";
+import { surfaceCanvas } from "./surfaceKit";
 import { makeWaterSurface } from "./waterSurface";
 
 interface DemMetadata {
@@ -19,8 +20,8 @@ const RELIEF_RAMP_M = 300;
 // Regional terrain stays deliberately coarse; city DEMs own the near grid.
 const FAR_MARGIN_M = 200_000;
 const FAR_SAMPLE_STEP_M = 250;
-const HORIZON_STEP = 200;
-const HORIZON_CELLS = 80;
+const HORIZON_STEP = 100;
+const HORIZON_CELLS = 160;
 
 export interface SrtmTerrain extends THREE.Group {
   elevationAt(x: number, z: number): number;
@@ -31,49 +32,8 @@ export interface SrtmTerrain extends THREE.Group {
   disposeCoast(): void;
 }
 
-/** A small seamless ripple field: ocean LODs cover hundreds of kilometres,
- * so texture it in world metres rather than painting a single blue sheet. */
-function makeWaterTexture(anisotropy: number): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext("2d");
-  if (context) {
-    const image = context.createImageData(size, size);
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-      // Periodic functions meet exactly at the tile edges, avoiding visible
-      // seams even when the same map is stretched across a very large bay.
-      const a = Math.sin((x / size) * Math.PI * 2 + Math.sin((y / size) * Math.PI * 2) * 1.35);
-      const b = Math.sin((y / size) * Math.PI * 4 + Math.sin((x / size) * Math.PI * 2) * 0.48);
-      const grain = Math.sin((x * 17 + y * 29) * Math.PI * 2 / size) * Math.sin((x * 11 - y * 7) * Math.PI * 2 / size);
-      const value = Math.round(226 + a * 8 + b * 4 + grain * 2);
-      const i = (y * size + x) * 4;
-      image.data[i] = Math.min(255, value + 3);
-      image.data[i + 1] = Math.min(255, value + 5);
-      image.data[i + 2] = Math.min(255, value + 4);
-      image.data[i + 3] = 255;
-    }
-    context.putImageData(image, 0, 0);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  paintSurface(canvas, "water");
-  whenSurfaceReady("water", () => {
-    if (paintSurface(canvas, "water")) texture.needsUpdate = true;
-  });
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(1, 1);
-  texture.anisotropy = anisotropy;
-  texture.generateMipmaps = true;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  return texture;
-}
-
 /** Load observed SRTM samples and form a lightweight terrain mesh around the playable city tile. */
-export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise<CoastData | null> = Promise.resolve(null)): Promise<SrtmTerrain | null> {
+export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise<CoastData | null> = Promise.resolve(null), frameCallbacks = browserFrameCallbacks): Promise<SrtmTerrain | null> {
   const loadMetadata = async (tile: string, spacings: number[]) => {
     for (const spacing of spacings) {
       const response = await fetch(new URL(`${import.meta.env.BASE_URL}terrain/dem/${tile}.srtm${spacing}.dem.json`, document.baseURI));
@@ -95,10 +55,10 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     }
     return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   };
-  const candidates = await Promise.all(["sz", "hk", "hz"].map(async (tile) => {
-    // Each raster's resolution is encoded in its filename (1 arc-sec for
-    // SZ/HK, 3 arc-sec for the broader Huizhou backdrop).
-    return await loadMetadata(tile, [1, 3]);
+  const candidates = await Promise.all(["sz", "hk", "hz", "west", "central"].map(async (tile) => {
+    // Shenzhen and Hong Kong are sampled at one arc-second. The broader
+    // central, western and Huizhou rasters use three arc-seconds.
+    return await loadMetadata(tile, tile === "sz" || tile === "hk" ? [1] : [3]);
   }));
   const gba = await loadMetadata("gba", [6]);
   const matching = candidates.filter((candidate): candidate is { tile: string; meta: DemMetadata } =>
@@ -439,29 +399,47 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     vertexColors: true,
     fog: false,
     toneMapped: false,
+    side: THREE.FrontSide,
     polygonOffset: true,
-    polygonOffsetFactor: 20,
-    polygonOffsetUnits: 48,
+    polygonOffsetFactor: 4,
+    polygonOffsetUnits: 8,
   });
   horizonMaterial.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", `
+    shader.uniforms.canopyMap = { value: surfaceCanvas("forest") };
+    shader.uniforms.rockMap = { value: surfaceCanvas("rock") };
+    shader.vertexShader = "varying vec3 ridgePos;\n" + shader.vertexShader.replace("#include <project_vertex>", `
+      ridgePos = transformed;
       vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
-      mvPosition.xyz *= min(1.0, 2050.0 / max(1.0, length(mvPosition.xyz)));
+      // Monotonic radial compression preserves strict front-to-back depth ordering across 2km..15km mountain ridges (ZERO Z-fighting!)
+      float dist = max(1.0, length(mvPosition.xyz));
+      float mappedDist = dist <= 2000.0 ? dist : 2000.0 + 480.0 * (1.0 - exp(-(dist - 2000.0) / 5500.0));
+      mvPosition.xyz *= mappedDist / dist;
       gl_Position = projectionMatrix * mvPosition;
     `);
+    shader.fragmentShader = "varying vec3 ridgePos; uniform sampler2D canopyMap; uniform sampler2D rockMap;\n" +
+      shader.fragmentShader.replace("#include <color_fragment>", `#include <color_fragment>
+        vec2 st = ridgePos.xz + ridgePos.y * vec2(.34, -.51);
+        float canopy = texture2D(canopyMap, st / 115.).g - 0.48;
+        float groves = texture2D(canopyMap, mat2(.8,.6,-.6,.8) * st / 380.).g - 0.48;
+        float crownFine = texture2D(canopyMap, st / 34.).g - 0.48;
+        float rockTex = texture2D(rockMap, st / 85.).r - 0.50;
+        // Multi-scale subtropical rainforest canopy crown shading + granite ridge outcrops (ZERO Z-fighting!)
+        float crownShade = clamp(1.0 + canopy * 0.92 + groves * 0.68 + crownFine * 0.62, 0.48, 1.46);
+        vec3 lushLeaf = diffuseColor.rgb * vec3(0.92, 1.06, 0.88) * crownShade;
+        float distM = distance(cameraPosition, ridgePos);
+        // Natural coastal granite rock veins on steeper upper ridges
+        float outcrop = smoothstep(0.18, 0.38, rockTex + groves * 0.55) * smoothstep(85., 290., ridgePos.y);
+        vec3 peakCol = mix(lushLeaf, vec3(0.46, 0.45, 0.42) * (0.88 + rockTex * 0.42), outcrop * 0.34);
+        float haze = smoothstep(1800., 9600., distM) * 0.34;
+        diffuseColor.rgb = mix(peakCol, vec3(0.58, 0.69, 0.80), haze);
+      `);
   };
-  horizonMaterial.customProgramCacheKey = () => "world2-street-horizon";
+  horizonMaterial.customProgramCacheKey = () => "world2-street-horizon-v5";
   const horizon = new THREE.Mesh(horizonGeometry, horizonMaterial);
   horizon.name = "SRTM street mountain horizon";
   horizon.frustumCulled = false;
   horizon.visible = false;
-  const bayMaterial = new THREE.MeshStandardMaterial({
-    color: 0x4b829b,
-    map: makeWaterTexture(4),
-    roughness: 0.57,
-    emissive: 0x17394b,
-    emissiveIntensity: 0.22,
-  });
+  const bayMaterial = makeWaterSurface("sea");
   const bay = new THREE.Mesh(new THREE.BufferGeometry(), bayMaterial);
   bay.name = "SRTM coastal water";
   bay.visible = false;
@@ -488,7 +466,12 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   };
   const mappedData = await mappedCoastData;
   const coast = mappedData ? createMappedCoast(mappedData) : null;
-  terrain.disposeCoast = () => coast?.dispose();
+  let horizonFrame = 0;
+  terrain.disposeCoast = () => {
+    if (horizonFrame) frameCallbacks.cancel(horizonFrame);
+    horizonFrame = 0;
+    coast?.dispose();
+  };
   if (coast) terrain.add(coast.group);
   terrain.elevationAt = (x, z) => {
     const [lat, lon] = enuToLatLon(x, z, city.origin);
@@ -501,92 +484,86 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   let lastCellZ = Infinity;
   let wasMapped = false;
   terrain.surveyHeight = (elevationM) => Math.max(0, elevationM - referenceElevation - 4);
-  terrain.updateHorizon = (x, z) => {
-    if (overviewRequested) return;
-    const mapped = coast?.covers(x, z) ?? false;
-    if (coast) {
-      coast.group.visible = mapped;
-      if (mapped) coast.update(x, z);
-    }
-    if (mapped) bay.visible = false;
-    const cx = Math.round(x / (HORIZON_STEP * 2));
-    const cz = Math.round(z / (HORIZON_STEP * 2));
-    if (cx === lastCellX && cz === lastCellZ && wasMapped === mapped) return;
-    wasMapped = mapped;
-    lastCellX = cx;
-    lastCellZ = cz;
-    const west = cx * HORIZON_STEP * 2 - HORIZON_CELLS * HORIZON_STEP / 2;
-    const north = cz * HORIZON_STEP * 2 - HORIZON_CELLS * HORIZON_STEP / 2;
-    for (let row = 0; row < horizonSize; row++) for (let col = 0; col < horizonSize; col++) {
-      const px = west + col * HORIZON_STEP;
-      const pz = north + row * HORIZON_STEP;
-      const [lat, lon] = enuToLatLon(px, pz, city.origin);
-      const raw = sample(lat, lon);
-      const y = Math.max(0, raw - referenceElevation);
-      const distance = Math.hypot(px - x, pz - z);
-      const cellIdx = row * horizonSize + col;
-      const i = cellIdx * 3;
-      horizonPositions[i] = px;
-      // Distant silhouettes stay behind the separately simulated street
-      // relief and high-res SRTM mountains, and low land stays below the city datum.
-      const visibleRelief = THREE.MathUtils.smoothstep(distance, 780, 1_350);
-      const lowlandRelief = THREE.MathUtils.smoothstep(distance, 920, 1_650);
-      const upland = THREE.MathUtils.smoothstep(y, 48, 160);
-      // Suppress coarse 200m horizon mesh inside high-res SRTM mountain footprints (莲花山 / 梧桐山)
-      // so flat green 200m triangles never cut across detailed mountain peaks & valleys!
-      const dLianhua = Math.hypot((lat - 22.5535) * METERS_PER_DEGREE, (lon - 114.0585) * METERS_PER_DEGREE * 0.923);
-      const dWutong = Math.hypot((lat - 22.5762) * METERS_PER_DEGREE, (lon - 114.2138) * METERS_PER_DEGREE * 0.923);
-      const mtnMask = THREE.MathUtils.smoothstep(dLianhua, 680, 1_050) * THREE.MathUtils.smoothstep(dWutong, 1_050, 1_550);
-      // Keep the flat lowland sheet of the horizon cleanly below the city ground plane
-      // so distant mountain foothills never Z-fight with the ground plane at grazing angles.
-      const baseOffset = THREE.MathUtils.lerp(-14.0, -3.8, THREE.MathUtils.smoothstep(distance, 700, 1_350));
-      const shapedY = y * THREE.MathUtils.lerp(lowlandRelief, visibleRelief, upland) * mtnMask + baseOffset;
-      horizonPositions[i + 1] = shapedY;
-      horizonPositions[i + 2] = pz;
-      horizonHeightBuf[cellIdx] = y;
-      horizonDistBuf[cellIdx] = distance;
+  const nextPositions = new Float32Array(horizonPositions.length);
+  const nextColors = new Float32Array(horizonColors.length);
+  let requestedCell = "";
+  function* prepareHorizon(x: number, z: number, cx: number, cz: number, mapped: boolean): Generator<void, THREE.BufferGeometry | null> {
+    const west = cx * HORIZON_STEP * 4 - HORIZON_CELLS * HORIZON_STEP / 2;
+    const north = cz * HORIZON_STEP * 4 - HORIZON_CELLS * HORIZON_STEP / 2;
+    for (let row = 0; row < horizonSize; row++) {
+      for (let col = 0; col < horizonSize; col++) {
+        const px = west + col * HORIZON_STEP;
+        const pz = north + row * HORIZON_STEP;
+        const [lat, lon] = enuToLatLon(px, pz, city.origin);
+        const raw = sample(lat, lon);
+        const y = Math.max(0, raw - referenceElevation);
+        const distance = Math.hypot(px - x, pz - z);
+        const cellIdx = row * horizonSize + col;
+        const i = cellIdx * 3;
+        nextPositions[i] = px;
+        // Distant silhouettes stay behind the separately simulated street
+        // relief and high-res SRTM mountains, and low land stays below the city datum.
+        const visibleRelief = THREE.MathUtils.smoothstep(distance, 780, 1_350);
+        const lowlandRelief = THREE.MathUtils.smoothstep(distance, 920, 1_650);
+        const upland = THREE.MathUtils.smoothstep(y, 48, 160);
+        // Suppress coarse 100m horizon mesh inside high-res SRTM mountain footprints (莲花山 / 梧桐山)
+        // so flat green 100m triangles never cut across detailed mountain peaks & valleys!
+        const dLianhua = Math.hypot((lat - 22.5535) * METERS_PER_DEGREE, (lon - 114.0585) * METERS_PER_DEGREE * 0.923);
+        const dWutong = Math.hypot((lat - 22.5762) * METERS_PER_DEGREE, (lon - 114.2138) * METERS_PER_DEGREE * 0.923);
+        const mtnMask = THREE.MathUtils.smoothstep(dLianhua, 680, 1_050) * THREE.MathUtils.smoothstep(dWutong, 1_050, 1_550);
+        // Keep the flat lowland sheet of the horizon cleanly below the city ground plane
+        // so distant mountain foothills never Z-fight with the ground plane at grazing angles.
+        const baseOffset = THREE.MathUtils.lerp(-14.0, -3.8, THREE.MathUtils.smoothstep(distance, 700, 1_350));
+        const shapedY = y * THREE.MathUtils.lerp(lowlandRelief, visibleRelief, upland) * mtnMask + baseOffset;
+        nextPositions[i + 1] = shapedY;
+        nextPositions[i + 2] = pz;
+        horizonHeightBuf[cellIdx] = y;
+        horizonDistBuf[cellIdx] = distance;
+      }
+      yield;
     }
     // Second pass: finite-difference mountain normals + Lingnan subtropical biome + sun-ridge relief + Rayleigh haze
-    for (let row = 0; row < horizonSize; row++) for (let col = 0; col < horizonSize; col++) {
-      const cellIdx = row * horizonSize + col;
-      const i = cellIdx * 3;
-      const y = horizonHeightBuf[cellIdx]!;
-      const distance = horizonDistBuf[cellIdx]!;
-      const hL = horizonHeightBuf[row * horizonSize + Math.max(0, col - 1)]!;
-      const hR = horizonHeightBuf[row * horizonSize + Math.min(horizonSize - 1, col + 1)]!;
-      const hU = horizonHeightBuf[Math.max(0, row - 1) * horizonSize + col]!;
-      const hD = horizonHeightBuf[Math.min(horizonSize - 1, row + 1) * horizonSize + col]!;
-      const dxSlope = (hL - hR) / (HORIZON_STEP * 2);
-      const dzSlope = (hU - hD) / (HORIZON_STEP * 2);
-      const nLen = Math.hypot(dxSlope, 1, dzSlope);
-      const nx = dxSlope / nLen;
-      const ny = 1 / nLen;
-      const nz = dzSlope / nLen;
-      // Biome elevation gradient: deep emerald foothill -> sunlit pine slope -> high-altitude ridge scrub
-      if (y < 90) {
-        hillColor.copy(valleyGreen).lerp(slopeForest, Math.min(1, y / 90));
-      } else {
-        hillColor.copy(slopeForest).lerp(ridgeScrub, Math.min(1, (y - 90) / 180));
+    for (let row = 0; row < horizonSize; row++) {
+      for (let col = 0; col < horizonSize; col++) {
+        const cellIdx = row * horizonSize + col;
+        const i = cellIdx * 3;
+        const y = horizonHeightBuf[cellIdx]!;
+        const distance = horizonDistBuf[cellIdx]!;
+        const hL = horizonHeightBuf[row * horizonSize + Math.max(0, col - 1)]!;
+        const hR = horizonHeightBuf[row * horizonSize + Math.min(horizonSize - 1, col + 1)]!;
+        const hU = horizonHeightBuf[Math.max(0, row - 1) * horizonSize + col]!;
+        const hD = horizonHeightBuf[Math.min(horizonSize - 1, row + 1) * horizonSize + col]!;
+        const dxSlope = (hL - hR) / (HORIZON_STEP * 2);
+        const dzSlope = (hU - hD) / (HORIZON_STEP * 2);
+        const nLen = Math.hypot(dxSlope, 1, dzSlope);
+        const nx = dxSlope / nLen;
+        const ny = 1 / nLen;
+        const nz = dzSlope / nLen;
+        // Biome elevation gradient: deep emerald foothill -> sunlit pine slope -> high-altitude ridge scrub
+        if (y < 90) {
+          hillColor.copy(valleyGreen).lerp(slopeForest, Math.min(1, y / 90));
+        } else {
+          hillColor.copy(slopeForest).lerp(ridgeScrub, Math.min(1, (y - 90) / 180));
+        }
+        // Steep coastal granite outcrops on ridges/cliffs
+        if (ny < 0.88) {
+          hillColor.lerp(graniteCliff, Math.min(0.75, (0.88 - ny) / 0.28));
+        }
+        // Directional sun-ridge shading (sunlit warm flank vs deep cool shadowed valley)
+        const sunDot = THREE.MathUtils.clamp(nx * 0.62 + ny * 0.68 + nz * 0.38, 0, 1);
+        if (sunDot > 0.54) {
+          hillColor.lerp(ridgeSunTint, (sunDot - 0.54) * 0.44);
+        } else {
+          hillColor.lerp(shadowTint, (0.54 - sunDot) * 0.72);
+        }
+        // Subtle coastal Rayleigh perspective haze (capped at 0.42 so sunlit ridges & valleys stay rich and crisp!)
+        const hazeFactor = THREE.MathUtils.smoothstep(distance, 1_400, 11_000) * 0.42;
+        hillColor.lerp(haze, hazeFactor);
+        hillColor.toArray(nextColors, i);
       }
-      // Steep coastal granite outcrops on ridges/cliffs
-      if (ny < 0.88) {
-        hillColor.lerp(graniteCliff, Math.min(0.75, (0.88 - ny) / 0.28));
-      }
-      // Directional sun-ridge shading (sunlit warm flank vs deep cool shadowed valley)
-      const sunDot = THREE.MathUtils.clamp(nx * 0.62 + ny * 0.68 + nz * 0.38, 0, 1);
-      if (sunDot > 0.54) {
-        hillColor.lerp(ridgeSunTint, (sunDot - 0.54) * 0.44);
-      } else {
-        hillColor.lerp(shadowTint, (0.54 - sunDot) * 0.72);
-      }
-      // Subtle coastal Rayleigh perspective haze (capped at 0.42 so sunlit ridges & valleys stay rich and crisp!)
-      const hazeFactor = THREE.MathUtils.smoothstep(distance, 1_400, 11_000) * 0.42;
-      hillColor.lerp(haze, hazeFactor);
-      hillColor.toArray(horizonColors, i);
+      yield;
     }
-    horizonPosition.needsUpdate = horizonColor.needsUpdate = true;
-    horizon.visible = true;
-    if (mapped) return;
+    if (mapped) return null;
     const waterPositions: number[] = [];
     const waterUvs: number[] = [];
     const step = 64;
@@ -598,32 +575,73 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     const originX = Math.floor(x / step) * step - 28 * step;
     const originZ = Math.floor(z / step) * step - 28 * step;
     const wet = new Uint8Array(57 * 57);
-    for (let row = 0; row < 57; row++) for (let col = 0; col < 57; col++) {
-      wet[row * 57 + col] = ocean(originX + col * step, originZ + row * step) ? 1 : 0;
+    for (let row = 0; row < 57; row++) {
+      for (let col = 0; col < 57; col++) wet[row * 57 + col] = ocean(originX + col * step, originZ + row * step) ? 1 : 0;
+      yield;
     }
-    for (let row = 0; row < 56; row++) for (let col = 0; col < 56; col++) {
-      const id = row * 57 + col;
-      if (!(wet[id] && wet[id + 1] && wet[id + 57] && wet[id + 58])) continue;
-      const px = originX + col * step, pz = originZ + row * step;
-      for (const [vx, vz] of [[px, pz], [px, pz + step], [px + step, pz], [px + step, pz], [px, pz + step], [px + step, pz + step]] as const) {
-        waterPositions.push(vx, 0.019, vz);
-        waterUvs.push(vx / 38, vz / 38);
+    for (let row = 0; row < 56; row++) {
+      for (let col = 0; col < 56; col++) {
+        const id = row * 57 + col;
+        if (!(wet[id] && wet[id + 1] && wet[id + 57] && wet[id + 58])) continue;
+        const px = originX + col * step, pz = originZ + row * step;
+        for (const [vx, vz] of [[px, pz], [px, pz + step], [px + step, pz], [px + step, pz], [px, pz + step], [px + step, pz + step]] as const) {
+          waterPositions.push(vx, 0.019, vz);
+          waterUvs.push(vx / 38, vz / 38);
+        }
       }
+      yield;
     }
     const surface = new THREE.BufferGeometry();
     surface.setAttribute("position", new THREE.Float32BufferAttribute(waterPositions, 3));
     surface.setAttribute("uv", new THREE.Float32BufferAttribute(waterUvs, 2));
     surface.computeVertexNormals();
-    bay.geometry.dispose();
-    bay.geometry = surface;
-    bay.visible = waterPositions.length > 0;
+    return surface;
+  }
+  terrain.updateHorizon = (x, z) => {
+    if (overviewRequested) return;
+    const mapped = coast?.covers(x, z) ?? false;
+    if (coast) {
+      coast.group.visible = mapped;
+      if (mapped) coast.update(x, z);
+    }
+    if (mapped) bay.visible = false;
+    const cx = Math.round(x / (HORIZON_STEP * 4));
+    const cz = Math.round(z / (HORIZON_STEP * 4));
+    const key = `${cx},${cz},${mapped}`;
+    if (key === requestedCell) return;
+    if (horizonFrame) frameCallbacks.cancel(horizonFrame);
+    requestedCell = key;
+    const work = prepareHorizon(x, z, cx, cz, mapped);
+    const build = () => {
+      horizonFrame = 0;
+      const started = performance.now();
+      let result = work.next();
+      while (!result.done && performance.now() - started < 1.8) result = work.next();
+      if (!result.done) {
+        horizonFrame = frameCallbacks.request(build);
+        return;
+      }
+      horizonPositions.set(nextPositions);
+      horizonColors.set(nextColors);
+      horizonPosition.needsUpdate = horizonColor.needsUpdate = true;
+      horizon.visible = !overviewRequested;
+      lastCellX = cx;
+      lastCellZ = cz;
+      wasMapped = mapped;
+      if (result.value) {
+        bay.geometry.dispose();
+        bay.geometry = result.value;
+      }
+      bay.visible = !overviewRequested && !wasMapped && (bay.geometry.getAttribute("position")?.count ?? 0) > 0;
+    };
+    horizonFrame = frameCallbacks.request(build);
   };
   terrain.setOverview = (overview) => {
     overviewRequested = overview;
     nearTerrain.visible = overview;
     if (coast) coast.group.visible = false;
     horizon.visible = !overview && Number.isFinite(lastCellX);
-    bay.visible = !overview && !coast?.covers(lastCellX * HORIZON_STEP * 2, lastCellZ * HORIZON_STEP * 2) &&
+    bay.visible = !overview && !coast?.covers(lastCellX * HORIZON_STEP * 4, lastCellZ * HORIZON_STEP * 4) &&
       (bay.geometry.getAttribute("position")?.count ?? 0) > 0;
     if (overview && !overviewMesh && !overviewBuilding) {
       overviewBuilding = true;

@@ -21,9 +21,9 @@ interface AquaticActor {
 }
 
 const loader = createGLTFLoader();
-const DUCK_URL = "./models/world/animals/Duck.glb";
-const KOI_URL = "./models/world/animals/Koi.glb";
-const CRAB_URL = "./models/world/animals/Crab.glb";
+const DUCK_URL = "./models/world/animals/mallard-pond.glb";
+const KOI_URL = "./models/world/animals/koi-pond.glb";
+const CRAB_URL = "./models/world/animals/fiddler-crab.glb";
 
 /** Animated ducks, koi fish schools, and shore crabs inside OSM-mapped ponds, lakes, and rivers. */
 export function createWaterfowl(
@@ -49,7 +49,7 @@ export function createWaterfowl(
       const model = duckTemplate.clone(true);
       actor.group.add(model);
       const mixer = new THREE.AnimationMixer(model);
-      const clip = duckClips.find((candidate) => /idle|swim|walk/i.test(candidate.name)) ?? duckClips[0];
+      const clip = duckClips.find((candidate) => /swim/i.test(candidate.name)) ?? duckClips[0];
       if (clip) mixer.clipAction(clip).play();
       actor.mixer = mixer;
     } else if (actor.kind === "fish" && koiTemplate) {
@@ -268,23 +268,33 @@ export function createWaterfowl(
 
   populate(areas, waterways, roads);
 
-  const loadTemplate = (url: string, targetHeight: number, onReady: (tpl: THREE.Object3D, clips: THREE.AnimationClip[]) => void) => {
+  const loadTemplate = (url: string, targetSize: number, onReady: (tpl: THREE.Object3D, clips: THREE.AnimationClip[]) => void, kind: AquaticActor["kind"]) => {
     void loader.loadAsync(url).then((gltf) => {
       if (disposed) { disposeModel(gltf.scene); return; }
       const tpl = gltf.scene;
       tpl.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(tpl);
       const size = bounds.getSize(new THREE.Vector3());
-      const factor = targetHeight / Math.max(size.y, 0.01);
+      const factor = targetSize / Math.max(kind === "crab" ? size.x : size.z, 0.01);
       const center = bounds.getCenter(new THREE.Vector3());
+      const waterline = kind === "fish" ? center.y + size.y * 0.28
+        : kind === "duck" ? bounds.min.y + size.y * 0.53 : bounds.min.y;
       tpl.scale.multiplyScalar(factor);
-      tpl.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+      tpl.position.set(-center.x * factor, -waterline * factor, -center.z * factor);
       tpl.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (mesh.isMesh) {
           mesh.castShadow = true;
           mesh.receiveShadow = true;
-          mesh.frustumCulled = false;
+          // The current models animate with morph targets. Their geometry
+          // box includes those targets, so both camera and shadow passes can
+          // cull offscreen animals without clipping a tail or claw mid-cycle.
+          mesh.frustumCulled = !(mesh instanceof THREE.SkinnedMesh);
+          if (mesh.frustumCulled) {
+            const geometry = mesh.geometry;
+            if (!geometry.boundingBox) geometry.computeBoundingBox();
+            geometry.boundingSphere = geometry.boundingBox?.getBoundingSphere(new THREE.Sphere()) ?? null;
+          }
         }
       });
       onReady(tpl, gltf.animations);
@@ -292,9 +302,9 @@ export function createWaterfowl(
     }).catch((error: unknown) => console.warn(`[world2] aquatic model unavailable: ${url}`, error));
   };
 
-  loadTemplate(DUCK_URL, 0.72, (tpl, clips) => { duckTemplate = tpl; duckClips = clips; });
-  loadTemplate(KOI_URL, 0.42, (tpl, clips) => { koiTemplate = tpl; koiClips = clips; });
-  loadTemplate(CRAB_URL, 0.28, (tpl, clips) => { crabTemplate = tpl; crabClips = clips; });
+  loadTemplate(DUCK_URL, 0.72, (tpl, clips) => { duckTemplate = tpl; duckClips = clips; }, "duck");
+  loadTemplate(KOI_URL, 0.58, (tpl, clips) => { koiTemplate = tpl; koiClips = clips; }, "fish");
+  loadTemplate(CRAB_URL, 0.32, (tpl, clips) => { crabTemplate = tpl; crabClips = clips; }, "crab");
 
   return {
     get count() { return actors.length; },
@@ -349,8 +359,13 @@ export function createWaterfowl(
             actor.wait = actor.kind === "fish" ? 0.2 + Math.random() * 0.9 : 1.5 + Math.random() * 4;
           }
         }
-        actor.group.position.y = actor.baseY + Math.sin(actor.phase * (actor.kind === "fish" ? 3.4 : 2.2)) * (actor.kind === "fish" ? 0.014 : 0.025);
-        actor.mixer?.update(dt);
+        if (actor.kind === "duck") actor.group.rotation.z = Math.sin(actor.phase * 2.2) * 0.025;
+        if (actor.kind === "crab") {
+          if (actor.target) actor.mixer?.update(dt);
+        } else {
+          actor.group.position.y = actor.baseY + Math.sin(actor.phase * (actor.kind === "fish" ? 3.4 : 2.2)) * (actor.kind === "fish" ? 0.014 : 0.025);
+          actor.mixer?.update(dt);
+        }
       }
     },
     dispose() {

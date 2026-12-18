@@ -575,6 +575,17 @@ function mappedRoadLampPoints(city: SliceCity, junctions: { x: number; z: number
 }
 
 /** Real OSM greens/fixtures plus street hardware placed along mapped roads. */
+/** Seat board bounds in bus-shelter-f786b4.glb, transformed with the shelter. */
+export function modeledBusBench(x: number, z: number, yaw: number) {
+  const nx = Math.sin(yaw), nz = Math.cos(yaw);
+  return {
+    x: x + Math.cos(yaw) * 0.90 + nx * 0.55,
+    z: z - Math.sin(yaw) * 0.90 + nz * 0.55,
+    yaw: yaw + Math.PI,
+    seatY: 0.46,
+  };
+}
+
 export function createStreetscape(
   scene: THREE.Scene,
   city: SliceCity,
@@ -731,6 +742,7 @@ export function createStreetscape(
     // Large land-cover polygons should keep stable albedo; projected city
     // shadows on kilometre-scale wetland/park shapes caused broad dark bands.
     mesh.receiveShadow = !isWater && area.footprint.length < 500;
+    mesh.userData.continuousGroundCover = true;
     root.add(mesh);
     if (/flowerbed/i.test(area.kind)) {
       const ring = area.footprint.slice(0, -1);
@@ -904,6 +916,7 @@ export function createStreetscape(
     ownedGeometries.add(geometry);
     const mesh = new THREE.Mesh(geometry, waterMat);
     mesh.name = waterway.name ?? `OSM ${waterway.kind}`;
+    mesh.userData.continuousGroundCover = true;
     mesh.receiveShadow = false;
     root.add(mesh);
   }
@@ -942,10 +955,10 @@ export function createStreetscape(
             .setRotation(qRot),
         ));
       }
-      // Bus shelter bench
+      const bench = modeledBusBench(x, z, yaw);
       ownedColliders.push(physics.world.createCollider(
-        physics.rapier.ColliderDesc.cuboid(0.92, 0.28, 0.22)
-          .setTranslation(x - vx * 0.65 + nx * 0.30, 0.28, z - vz * 0.65 + nz * 0.30)
+        physics.rapier.ColliderDesc.cuboid(0.85, bench.seatY / 2, 0.21)
+          .setTranslation(bench.x, bench.seatY / 2, bench.z)
           .setRotation(qRot),
       ));
       // Bus stop sign pole
@@ -1312,6 +1325,7 @@ export function createStreetscape(
   // when their center is outside the nearby detail window.
   for (const child of [...root.children]) {
     if (child.name.startsWith("world2-streetscape-chunk:")) continue;
+    if (child.userData.continuousGroundCover) continue;
     const mesh = child as THREE.Mesh;
     if (mesh.isMesh) {
       if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
@@ -1342,24 +1356,24 @@ export function createStreetscape(
       }),
     ],
     stats: { lamps: roadsideLamps.length, litNodes: lampLights.length, greenAreas: city.greenAreas?.length ?? 0, fixtures: city.fixtures?.length ?? 0, signalizedJunctions: signalJunctions.length },
-    update(dt: number, hour: number, focus?: { x: number; z: number }, mapMode = false, exterior = true) {
+    update(dt: number, hour: number, focus?: { x: number; z: number }, mapMode = false, exterior = true, streetProps = true) {
       elapsed += Math.max(0, dt);
       // Base Nanshan streetscape only covers ~750m around (0, 0); cull entire 3,042-mesh root when far away!
       const nearBase = !focus || (focus.x * focus.x + focus.z * focus.z) <= 950 * 950;
       root.visible = exterior && nearBase;
-      streetBarriers.setVisible(exterior && !mapMode && nearBase);
+      streetBarriers.setVisible(exterior && streetProps && !mapMode && nearBase);
       if (!root.visible) return;
       if (focus) {
         const key = `${Math.floor(focus.x / 32)},${Math.floor(focus.z / 32)}`;
-        if (key !== activeFocusKey || mapMode !== activeMapMode || exterior !== activeExterior) {
+        if (key !== activeFocusKey || mapMode !== activeMapMode || streetProps !== activeExterior) {
           activeFocusKey = key;
           activeMapMode = mapMode;
-          activeExterior = exterior;
+          activeExterior = streetProps;
           const radius = 128;
           for (const { group, cx, cz } of streetscapeChunks.values()) {
             const dx = (cx + 0.5) * 32 - focus.x;
             const dz = (cz + 0.5) * 32 - focus.z;
-            group.visible = exterior && !mapMode && dx * dx + dz * dz <= radius * radius;
+            group.visible = streetProps && !mapMode && dx * dx + dz * dz <= radius * radius;
           }
         }
       }

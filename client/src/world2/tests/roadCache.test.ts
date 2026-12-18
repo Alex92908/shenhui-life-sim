@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { buildRoads, disposeRoads, polylineRibbon } from "../render/roads";
 import { chunkRectOf, roadKeysForCity } from "../render/streaming";
+import { setPavementWetness } from "../render/wetPavement";
 import type { SliceCity } from "../cityData";
 const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
 const original = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -31,6 +32,10 @@ const maps = (group: THREE.Group) => {
   });
   return [...result];
 };
+const pavedMaterial = (group: THREE.Group) => group.children
+  .filter((child): child is THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> => child instanceof THREE.Mesh)
+  .map((mesh) => mesh.material)
+  .find((material) => material.map?.userData.roadSurfaceShared)!;
 try {
   for (const way of [[[0, 0], [16, 0]], [[16, 0], [0, 0]], [[0, 0], [0, 16]]] as [number, number][][]) {
     const ribbon = polylineRibbon(way, 6, 0.04);
@@ -48,11 +53,21 @@ try {
   const coldMs = performance.now() - start;
   const textures = maps(first);
   assert.ok(textures.length > 0);
+  const pavement = pavedMaterial(first);
+  const dryRoughness = pavement.roughness;
+  const dryColor = pavement.color.clone();
+  setPavementWetness(1.15);
+  assert.ok(pavement.roughness < dryRoughness && pavement.color.r < dryColor.r);
   const canvasCount = canvases;
   const warmStart = performance.now();
   const second = buildRoads(city, { clipRect }); groups.push(second);
   const warmMs = performance.now() - warmStart;
   assert.deepEqual(maps(second), textures, "live chunks must share texture objects");
+  assert.equal(pavedMaterial(second).roughness, pavement.roughness,
+    "a road built during rain must load with the same wet finish as its neighbors");
+  setPavementWetness(0);
+  assert.equal(pavement.roughness, dryRoughness);
+  assert.ok(pavement.color.equals(dryColor));
   // A missing surface may create and immediately release an unused texture;
   // the textures actually held by chunks must remain shared.
   let released = 0;
@@ -66,6 +81,7 @@ try {
   console.log(JSON.stringify({ coldMs, warmMs, sharedTextures: textures.length, firstCanvases: canvasCount, totalCanvases: canvases }));
   console.log("PASS road surface cache sharing and reference-counted release (headless CPU only)");
 } finally {
+  setPavementWetness(0);
   for (const group of groups) disposeRoads(group);
   if (original) Object.defineProperty(globalThis, "document", original);
   else Reflect.deleteProperty(globalThis, "document");

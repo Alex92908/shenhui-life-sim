@@ -41,14 +41,14 @@ export type MatFactory = (c: number, r?: number) => THREE.MeshStandardMaterial;
 export function addAccessory(g: THREE.Group, id: string | undefined) {
   if (!id || id === "none") return;
   if (id === "cap") {
-    const mat = new THREE.MeshStandardMaterial({ color: 0x24304d, roughness: 0.8 });
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.1, 0.36), mat);
-    cap.position.y = 2.2; g.add(cap);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.22), mat);
-    brim.position.set(0, 2.16, 0.27); g.add(brim);
+    const mat = new THREE.MeshStandardMaterial({ color: 0x24304d, roughness: 0.86, metalness: 0.02 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.17, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.52), mat);
+    dome.position.y = 2.02; dome.scale.set(1, 0.92, 1.08); g.add(dome);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.185, 0.018, 16, 1, false, -Math.PI * 0.34, Math.PI * 0.68), mat);
+    brim.position.set(0, 2.02, 0.10); brim.rotation.x = 0.14; g.add(brim);
   } else if (id === "helmet") {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 8), new THREE.MeshStandardMaterial({ color: 0xf5b301, roughness: 0.35 }));
-    m.position.y = 1.99; m.scale.y = 0.75; g.add(m);
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.21, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), new THREE.MeshStandardMaterial({ color: 0xf0b429, roughness: 0.25 }));
+    m.position.y = 1.98; m.scale.set(1, 0.95, 1.10); g.add(m);
   } else if (id === "tie") {
     const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.38, 0.03), new THREE.MeshStandardMaterial({ color: 0x8c2b2e, roughness: 0.6 }));
     m.position.set(0, 1.44, 0.16); g.add(m);

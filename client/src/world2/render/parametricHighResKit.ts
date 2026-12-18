@@ -413,9 +413,10 @@ export function buildHighResCyberShelter(
     color: 0x8ad8ff,
     roughness: 0.08,
     metalness: 0.05,
-    transmission: 0.68,
+    // Thin tinted glazing preserves reflections without a second street pass.
     transparent: true,
-    opacity: 0.76,
+    opacity: 0.34,
+    depthWrite: false,
     clearcoat: 1.0,
   });
   const neonEdgeMat = new THREE.MeshStandardMaterial({

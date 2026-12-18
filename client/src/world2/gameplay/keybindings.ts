@@ -29,7 +29,7 @@ export interface KeyActionMeta {
 
 export const KEY_ACTION_LIST: readonly KeyActionMeta[] = [
   { id: "interact", label: "主交互 / 上下车 / 进门", group: "foot", defaultKey: "f", note: "同时兼容 E / Enter" },
-  { id: "camera", label: "切换镜头远近", group: "foot", defaultKey: "c", note: "近景 / 标准 / 远景循环" },
+  { id: "camera", label: "切换镜头视角", group: "foot", defaultKey: "v", note: "标准过肩 / 近景 / 广角 / 第一人称 FPP" },
   { id: "horn", label: "车辆鸣笛", group: "vehicle", defaultKey: "h" },
   { id: "headlights", label: "车灯：近光 / 远光 / 关闭", group: "vehicle", defaultKey: "l" },
   { id: "wipers", label: "车窗雨刮", group: "vehicle", defaultKey: "b" },
@@ -40,7 +40,7 @@ export const KEY_ACTION_LIST: readonly KeyActionMeta[] = [
   { id: "reload", label: "枪械换弹", group: "combat", defaultKey: "r" },
   { id: "cycleWeapon", label: "切换随身武器", group: "combat", defaultKey: "q", note: "也支持数字键 1-9" },
   { id: "firework", label: "燃放庆祝烟花", group: "combat", defaultKey: "k" },
-  { id: "map", label: "打开 / 关闭整片地图", group: "world", defaultKey: "v" },
+  { id: "map", label: "打开 / 关闭整片地图", group: "world", defaultKey: "m" },
   { id: "night", label: "切换昼夜", group: "world", defaultKey: "n" },
   { id: "weather", label: "切换晴雨天气", group: "world", defaultKey: "t" },
   { id: "underground", label: "地下地铁透视", group: "world", defaultKey: "u" },

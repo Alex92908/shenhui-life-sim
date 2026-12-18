@@ -1,0 +1,4 @@
+interface:
+  display_name: "湾区 Blender 写实建模"
+  short_description: "用 Blender 制作写实模型，接入湾区游戏并在浏览器实测"
+  default_prompt: "使用 $world2-blender 将指定模型重建为写实资产，接入游戏并实测。"

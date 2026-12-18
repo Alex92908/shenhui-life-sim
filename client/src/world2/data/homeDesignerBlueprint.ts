@@ -1,6 +1,6 @@
 export type HomeStyleId = "nordic" | "luxury" | "japanese" | "chinese" | "industrial";
 export type HomeLightingMood = "daylight" | "warm" | "cinema";
-export type HomeFloorplanId = "apartment_2bed" | "villa_pbr";
+export type HomeFloorplanId = "apartment_2bed" | "villa_pbr" | "villa_glass" | "set_cafe" | "set_office" | "set_restaurant";
 export type HomeFloorLevel = "1F" | "2F" | "rooftop";
 export type HomeFacadeStyle = "stucco" | "glass";
 
@@ -81,6 +81,11 @@ export interface HomeStylePreset {
   rugHex: string;
 }
 
+export interface HomeFloorOverride {
+  partitions: HomePartitionWall[];
+  items: HomePlacedItem[];
+}
+
 export interface HomeBlueprint {
   floorplanId: HomeFloorplanId;
   styleId: HomeStyleId;
@@ -90,6 +95,82 @@ export interface HomeBlueprint {
   yard?: HomeYardConfig;
   partitions: HomePartitionWall[];
   items: HomePlacedItem[];
+  /** Per-floor edits for 2F / rooftop (1F stays synced with top-level partitions/items). */
+  floorOverrides?: Partial<Record<HomeFloorLevel, HomeFloorOverride>>;
+}
+
+export interface HomeArchitectureSpec {
+  w: number;
+  d: number;
+  h: number;
+  entryDoorX: number;
+  entryDoorZ: number;
+  windowCenterX: number;
+  windowW: number;
+  livingRug: { x: number; z: number; w: number; d: number } | null;
+  yard: {
+    pool: { x: number; z: number; deckW: number; deckD: number; waterW: number; waterD: number };
+    garage: { x: number; z: number; w: number; d: number; carX: number; motoX: number };
+    pergola: { x: number; z: number; size: number };
+    trees: readonly [number, number, number][];
+  };
+  interiorDoors: readonly [number, number, number, number][];
+}
+
+/** Single source of truth for door, window, yard, and interior-door geometry shared by 2D CAD, 3D Studio Preview, and in-game 3D Interior. */
+export function getHomeArchitectureSpec(bp: HomeBlueprint): HomeArchitectureSpec {
+  const tpl = HOME_FLOORPLANS[bp.floorplanId] ?? HOME_FLOORPLANS.villa_pbr;
+  const { w, d, h } = tpl;
+  const isVilla = bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass";
+  const floor: HomeFloorLevel = isVilla ? (bp.floor ?? "1F") : "1F";
+  const isVilla1F = isVilla && floor === "1F";
+  const garageX = -w / 2 - 6.8;
+  const garageZ = -2.2;
+  return {
+    w,
+    d,
+    h,
+    entryDoorX: isVilla ? -4.5 : 0,
+    entryDoorZ: d / 2,
+    windowCenterX: isVilla1F ? 2.25 : 0,
+    windowW: isVilla1F ? 3.2 : Math.min(3.8, w * 0.30),
+    livingRug: isVilla1F ? { x: -4.0, z: 2.8, w: 3.4, d: 4.2 } : null,
+    yard: {
+      // North garden pool directly visible out the north casement window in both 3D Studio and in-game!
+      pool: { x: 2.5, z: -d / 2 - 4.8, deckW: 9.6, deckD: 5.2, waterW: 8.4, waterD: 4.0 },
+      garage: { x: garageX, z: garageZ, w: 7.2, d: 6.2, carX: garageX + 1.45, motoX: garageX - 1.55 },
+      pergola: { x: w / 2 + 4.4, z: -2.2, size: 4.8 },
+      trees: [
+        [-5.5, -d / 2 - 4.6, 1.15],
+        [10.2, -d / 2 - 4.0, 1.05],
+        [-10.8, -d / 2 - 7.2, 1.25],
+        [12.4, 3.2, 1.12],
+        [-14.5, 4.5, 1.15],
+        [6.5, d / 2 + 5.2, 1.05],
+      ],
+    },
+    interiorDoors: isVilla1F
+      ? [
+          [-8.10, -2.2, -0.32, -1.32], // Kitchen
+          [-3.45, -2.2, -0.32, -1.32], // Bathroom
+          [0.15, -2.2, -0.32, -1.32],  // Dining
+          [0.35, 0.15, 0.32, 1.32],    // Study
+          [5.35, 0.15, 0.32, 1.32],    // Walk-in closet
+        ]
+      : [],
+  };
+}
+
+/** Shared orientation-invariant GLB scale factor so 3D Studio Preview and in-game 3D Interior render every furniture model at the exact same size. */
+export function computeHomeFurnitureScale(
+  rawSize: { x: number; y: number; z: number },
+  targetW: number,
+  targetD: number,
+  targetH: number,
+): number {
+  const maxHorizTarget = Math.max(targetW, targetD);
+  const maxHorizRaw = Math.max(rawSize.x, rawSize.z, 0.01);
+  return Math.min(targetH / Math.max(rawSize.y, 0.01), maxHorizTarget / maxHorizRaw);
 }
 
 export const HOME_STYLE_PRESETS: Record<HomeStyleId, HomeStylePreset> = {
@@ -197,6 +278,20 @@ export const HOME_FURNITURE_CATALOG: readonly HomeCatalogItem[] = [
   { id: "lampMarble", name: "大理石氛围台灯", emoji: "🛋️", category: "decor", glbUrl: "./models/world/interiors/home-designer/lamp_marble.glb", w: 0.36, d: 0.36, h: 0.52, y: 0.76, planColor: "#fcd34d" },
   { id: "screenDoor", name: "中式隔断屏风门", emoji: "🚪", category: "decor", glbUrl: "./models/world/interiors/home-designer/screen-door.glb", w: 2.2, d: 0.35, h: 2.25, planColor: "#b45309" },
   { id: "moonGate", name: "中式园林月洞门", emoji: "🌙", category: "decor", glbUrl: "./models/world/interiors/home-designer/moon-gate.glb", w: 2.2, d: 0.36, h: 2.45, planColor: "#92400e" },
+  // Commercial Filmset PBR Assets (zhuyahome.com/showcase: 咖啡馆片场 / 办公室片场 / 餐厅片场)
+  { id: "espressoMachine", name: "意式双头咖啡机", emoji: "☕", category: "kitchen", glbUrl: "./models/world/interiors/home-designer/espresso_machine.glb", w: 0.72, d: 0.52, h: 0.58, y: 1.04, planColor: "#b45309" },
+  { id: "cakeDisplay", name: "弧形玻璃甜品展示柜", emoji: "🍰", category: "kitchen", glbUrl: "./models/world/interiors/home-designer/cake_display.glb", w: 1.25, d: 0.72, h: 1.24, planColor: "#f59e0b" },
+  { id: "posRegister", name: "点单收银 POS 机", emoji: "💳", category: "kitchen", glbUrl: "./models/world/interiors/home-designer/pos_register.glb", w: 0.44, d: 0.38, h: 0.40, y: 1.04, planColor: "#64748b" },
+  { id: "menuChalkboard", name: "立式手写菜单黑板", emoji: "📋", category: "decor", glbUrl: "./models/world/interiors/home-designer/menu_chalkboard.glb", w: 0.72, d: 0.48, h: 1.28, planColor: "#475569" },
+  { id: "barStool", name: "吧台高脚凳", emoji: "🪑", category: "living", glbUrl: "./models/world/interiors/home-designer/bar_stool.glb", w: 0.48, d: 0.48, h: 0.80, planColor: "#ef4444" },
+  { id: "cafeTableSet", name: "咖啡馆圆桌椅组", emoji: "🍵", category: "living", glbUrl: "./models/world/interiors/home-designer/cafe_table_set.glb", w: 1.95, d: 1.95, h: 0.88, planColor: "#fbbf24" },
+  { id: "dinerBooth", name: "酒红软包卡座", emoji: "🛋️", category: "living", glbUrl: "./models/world/interiors/home-designer/diner_booth.glb", w: 2.15, d: 2.45, h: 1.15, planColor: "#be123c" },
+  { id: "drinkFridge", name: "商用玻璃立式冷饮柜", emoji: "🥤", category: "kitchen", glbUrl: "./models/world/interiors/home-designer/drink_fridge.glb", w: 0.92, d: 0.78, h: 2.02, planColor: "#dc2626" },
+  { id: "backBarBottles", name: "发光陈列酒水背柜", emoji: "🍾", category: "kitchen", glbUrl: "./models/world/interiors/home-designer/back_bar_bottles.glb", w: 3.4, d: 0.65, h: 2.25, planColor: "#d97706" },
+  { id: "conferenceTable", name: "现代多人会议长桌", emoji: "📊", category: "study", glbUrl: "./models/world/interiors/home-designer/conference_table.glb", w: 3.6, d: 1.55, h: 0.82, planColor: "#0ea5e9" },
+  { id: "whiteboard", name: "移动磁吸白板", emoji: "📝", category: "study", glbUrl: "./models/world/interiors/home-designer/whiteboard.glb", w: 1.45, d: 0.55, h: 1.85, planColor: "#e2e8f0" },
+  { id: "waterDispenser", name: "茶水间立式饮水机", emoji: "💧", category: "kitchen", glbUrl: "./models/world/interiors/home-designer/water_dispenser.glb", w: 0.45, d: 0.45, h: 1.28, planColor: "#38bdf8" },
+  { id: "serverRack", name: "机房服务器机柜", emoji: "🖥️", category: "study", glbUrl: "./models/world/interiors/home-designer/server_rack.glb", w: 0.85, d: 0.95, h: 2.15, planColor: "#1e293b" },
 ];
 
 export const HOME_FLOORPLANS: Record<HomeFloorplanId, HomeFloorplanTemplate> = {
@@ -263,9 +358,9 @@ export const HOME_FLOORPLANS: Record<HomeFloorplanId, HomeFloorplanTemplate> = {
   },
   villa_pbr: {
     id: "villa_pbr",
-    badge: "🏡 独栋样板别墅 · 2F+天台+院子+车库",
-    name: "湾区独栋全景别墅（1F全屋·2F套房·天台·院子·车库）",
-    subtitle: "234㎡ · 1:1复刻别墅一层（厨房/卫浴/餐厅/楼梯/走廊/客厅/书房/衣帽间）+ 独立双车库 + 泳池庭院",
+    badge: "🏡 度假别墅 · 2F+天台 · 实墙 · 车库",
+    name: "度假别墅（实墙开窗立面 · 独立车库 · 两层带天台露台）",
+    subtitle: "234㎡ · 复刻 zhuyahome 度假别墅（1F全屋·2F套房·天台·独立车库·泳池庭院）",
     areaSqm: 234,
     w: 18,
     d: 13,
@@ -289,10 +384,10 @@ export const HOME_FLOORPLANS: Record<HomeFloorplanId, HomeFloorplanTemplate> = {
       { id: "kitchen_bath_wall", label: "厨/卫隔墙", x: -3.7, z: -4.35, w: 0.16, d: 4.14, enabled: true },
       { id: "bath_dining_wall", label: "卫/餐隔墙", x: -0.35, z: -4.35, w: 0.16, d: 4.14, enabled: true },
       { id: "dining_stair_wall", label: "餐/楼梯隔墙", x: 4.9, z: -4.35, w: 0.16, d: 4.14, enabled: true },
-      // 北走廊隔墙（精确留出 1.05m 门洞：厨房 -8.1..-7.05 / 卫浴 -3.45..-2.4 / 餐厅 0.15..1.20）
-      { id: "corridor_n0", label: "厨房西端墙", x: -8.52, z: -2.2, w: 0.84, d: 0.16, enabled: true },
-      { id: "corridor_n1", label: "厨房走廊墙", x: -5.38, z: -2.2, w: 3.34, d: 0.16, enabled: true },
-      { id: "corridor_n2", label: "卫浴走廊墙", x: -1.38, z: -2.2, w: 2.04, d: 0.16, enabled: true },
+      // 北走廊隔墙（精确留出 1.05m 门洞：厨房 -8.10..-7.05 / 卫浴 -3.45..-2.40 / 餐厅 0.15..1.20，无缝衔接）
+      { id: "corridor_n0", label: "厨房西端墙", x: -8.55, z: -2.2, w: 0.90, d: 0.16, enabled: true },
+      { id: "corridor_n1", label: "厨房走廊墙", x: -5.25, z: -2.2, w: 3.60, d: 0.16, enabled: true },
+      { id: "corridor_n2", label: "卫浴走廊墙", x: -1.125, z: -2.2, w: 2.55, d: 0.16, enabled: true },
       { id: "corridor_n3", label: "餐厅走廊墙", x: 3.05, z: -2.2, w: 3.70, d: 0.16, enabled: true },
       // 南排两道纵向分墙（客厅 / 书房 / 衣帽间, z = 0.23 .. 6.42）
       { id: "living_study_wall", label: "客/书房隔墙", x: -0.2, z: 3.32, w: 0.16, d: 6.18, enabled: true },
@@ -357,6 +452,279 @@ export const HOME_FLOORPLANS: Record<HomeFloorplanId, HomeFloorplanTemplate> = {
       { itemId: "ceilingLed", x: 6.9, z: 3.2, yawDeg: 0 },
     ],
   },
+  villa_glass: {
+    id: "villa_glass",
+    badge: "✨ 通透玻璃幕墙别墅 · 3F · 玻璃幕墙 · 车库",
+    name: "通透玻璃幕墙别墅（胡桃木挑檐 · 逐面可调立面 · 独立车库）",
+    subtitle: "234㎡ · 复刻 zhuyahome 通透玻璃幕墙别墅（全落地幕墙 + 胡桃木挑檐 + 双层复式 + 独立车库）",
+    areaSqm: 234,
+    w: 18,
+    d: 13,
+    h: 3.8,
+    villaGlbUrl: "./models/world/interiors/home-designer/villa_pbr.glb",
+    zones: [
+      { label: "厨房", x: -6.3, z: -4.35, w: 5.2, d: 4.1, tint: "rgba(251,146,60,0.14)" },
+      { label: "卫生间", x: -2.0, z: -4.35, w: 3.3, d: 4.1, tint: "rgba(45,212,191,0.14)" },
+      { label: "餐厅", x: 2.3, z: -4.35, w: 5.1, d: 4.1, tint: "rgba(245,158,11,0.14)" },
+      { label: "楼梯间 1F→2F", x: 6.9, z: -4.35, w: 3.9, d: 4.1, tint: "rgba(129,140,248,0.16)" },
+      { label: "走廊", x: 0.0, z: -1.1, w: 17.6, d: 2.1, tint: "rgba(217,179,130,0.18)" },
+      { label: "客厅", x: -4.6, z: 3.25, w: 8.6, d: 6.2, tint: "rgba(56,189,248,0.14)" },
+      { label: "书房", x: 2.3, z: 3.25, w: 4.9, d: 6.2, tint: "rgba(52,211,153,0.14)" },
+      { label: "衣帽间", x: 6.9, z: 3.25, w: 4.0, d: 6.2, tint: "rgba(167,139,250,0.14)" },
+    ],
+    defaultPartitions: [
+      { id: "kitchen_bath_wall", label: "厨/卫隔墙", x: -3.7, z: -4.35, w: 0.16, d: 4.14, enabled: true },
+      { id: "bath_dining_wall", label: "卫/餐隔墙", x: -0.35, z: -4.35, w: 0.16, d: 4.14, enabled: true },
+      { id: "dining_stair_wall", label: "餐/楼梯隔墙", x: 4.9, z: -4.35, w: 0.16, d: 4.14, enabled: true },
+      { id: "corridor_n0", label: "厨房西端墙", x: -8.55, z: -2.2, w: 0.90, d: 0.16, enabled: true },
+      { id: "corridor_n1", label: "厨房走廊墙", x: -5.25, z: -2.2, w: 3.60, d: 0.16, enabled: true },
+      { id: "corridor_n2", label: "卫浴走廊墙", x: -1.125, z: -2.2, w: 2.55, d: 0.16, enabled: true },
+      { id: "corridor_n3", label: "餐厅走廊墙", x: 3.05, z: -2.2, w: 3.70, d: 0.16, enabled: true },
+      { id: "living_study_wall", label: "客/书房隔墙", x: -0.2, z: 3.32, w: 0.16, d: 6.18, enabled: true },
+      { id: "study_closet_wall", label: "书房/衣帽间隔墙", x: 4.85, z: 3.32, w: 0.16, d: 6.18, enabled: true },
+      { id: "corridor_s0", label: "书房西端墙", x: 0.08, z: 0.15, w: 0.54, d: 0.16, enabled: true },
+      { id: "corridor_s1", label: "书房走廊墙", x: 3.12, z: 0.15, w: 3.44, d: 0.16, enabled: true },
+      { id: "corridor_s2", label: "衣帽间走廊墙", x: 7.66, z: 0.15, w: 2.52, d: 0.16, enabled: true },
+    ],
+    defaultItems: [
+      { itemId: "kitchenCabinet", x: -6.7, z: -5.65, yawDeg: 90 },
+      { itemId: "rangeHood", x: -6.7, z: -6.08, yawDeg: 0 },
+      { itemId: "microwave", x: -7.12, z: -5.65, yawDeg: 0 },
+      { itemId: "riceCooker", x: -6.68, z: -5.65, yawDeg: 0 },
+      { itemId: "kettle", x: -6.32, z: -5.65, yawDeg: 0 },
+      { itemId: "fridge", x: -4.45, z: -5.75, yawDeg: 0 },
+      { itemId: "kitchenSink", x: -8.35, z: -4.25, yawDeg: 0 },
+      { itemId: "shower", x: -1.45, z: -5.45, yawDeg: 180 },
+      { itemId: "toilet", x: -3.05, z: -5.55, yawDeg: 0 },
+      { itemId: "vanity", x: -3.12, z: -3.65, yawDeg: 90 },
+      { itemId: "washingMachine", x: -1.05, z: -3.25, yawDeg: 270 },
+      { itemId: "dining", x: 2.25, z: -4.55, yawDeg: 0 },
+      { itemId: "diningChair", x: 1.05, z: -4.55, yawDeg: 90 },
+      { itemId: "diningChair", x: 3.45, z: -4.55, yawDeg: 270 },
+      { itemId: "diningChair", x: 2.25, z: -5.65, yawDeg: 0 },
+      { itemId: "diningChair", x: 2.25, z: -3.45, yawDeg: 180 },
+      { itemId: "chandelier", x: 2.25, z: -4.55, yawDeg: 0 },
+      { itemId: "sideboard", x: 4.25, z: -3.15, yawDeg: 270 },
+      { itemId: "plant", x: -8.1, z: -0.45, yawDeg: 0 },
+      { itemId: "pendantLight", x: -2.0, z: -1.1, yawDeg: 0 },
+      { itemId: "sofa", x: -5.4, z: 2.8, yawDeg: 90 },
+      { itemId: "coffeeTable", x: -3.4, z: 2.8, yawDeg: 0 },
+      { itemId: "floorLamp", x: -2.3, z: 5.25, yawDeg: 0 },
+      { itemId: "tvConsole", x: -0.82, z: 2.6, yawDeg: 270 },
+      { itemId: "tvCurved", x: -0.82, z: 2.6, yawDeg: 0 },
+      { itemId: "speaker", x: -0.92, z: 1.05, yawDeg: 270 },
+      { itemId: "speaker", x: -0.92, z: 4.15, yawDeg: 270 },
+      { itemId: "chandelier", x: -3.8, z: 2.8, yawDeg: 0 },
+      { itemId: "desk", x: 2.45, z: 5.25, yawDeg: 180 },
+      { itemId: "monitor", x: 2.35, z: 5.3, yawDeg: 180 },
+      { itemId: "pcFuturistic", x: 3.25, z: 5.25, yawDeg: 180 },
+      { itemId: "officeChair", x: 2.45, z: 4.05, yawDeg: 0 },
+      { itemId: "shelves", x: 4.25, z: 3.6, yawDeg: 270 },
+      { itemId: "wardrobe", x: 7.9, z: 2.3, yawDeg: 270 },
+      { itemId: "wardrobe", x: 7.9, z: 4.4, yawDeg: 270 },
+      { itemId: "dresser", x: 5.65, z: 4.8, yawDeg: 90 },
+    ],
+  },
+  set_cafe: {
+    id: "set_cafe",
+    badge: "☕ 咖啡馆片场 · 单层 · 玻璃门面",
+    name: "咖啡馆片场（玻璃门面 · 点单柜台+展示柜 · 密集桌位 · 书架墙）",
+    subtitle: "154㎡ · 复刻 zhuyahome 咖啡馆片场（点单吧台 + 甜品柜 + 密集卡座圆桌 + 书架墙 + 后厨备餐间）",
+    areaSqm: 154,
+    w: 15,
+    d: 10.5,
+    h: 3.6,
+    zones: [
+      { label: "点单吧台 · 咖啡制作区", x: -1.5, z: -3.2, w: 8.6, d: 3.6, tint: "rgba(245,158,11,0.16)" },
+      { label: "后厨备餐间", x: 5.1, z: -3.2, w: 4.4, d: 3.6, tint: "rgba(251,146,60,0.14)" },
+      { label: "密集圆桌堂食区", x: -1.8, z: 2.0, w: 9.8, d: 5.8, tint: "rgba(56,189,248,0.13)" },
+      { label: "书架墙 · 临窗卡座", x: 5.2, z: 2.0, w: 4.0, d: 5.8, tint: "rgba(167,139,250,0.14)" },
+    ],
+    defaultPartitions: [
+      { id: "cafe_boh_w", label: "备餐间西墙", x: 2.9, z: -3.3, w: 0.16, d: 3.8, enabled: true },
+      { id: "cafe_boh_s", label: "备餐间南墙", x: 5.7, z: -1.4, w: 3.6, d: 0.16, enabled: true },
+    ],
+    defaultItems: [
+      // 点单柜台 + 咖啡机 + POS + 玻璃甜品柜 + 红色冷饮柜 + 吧台高脚凳
+      { itemId: "barCounter", x: -1.4, z: -3.2, yawDeg: 0 },
+      { itemId: "espressoMachine", x: -0.4, z: -3.2, yawDeg: 0 },
+      { itemId: "posRegister", x: -2.2, z: -3.2, yawDeg: 0 },
+      { itemId: "cakeDisplay", x: -4.1, z: -3.2, yawDeg: 0 },
+      { itemId: "drinkFridge", x: -6.2, z: -4.4, yawDeg: 0 },
+      { itemId: "menuChalkboard", x: -5.4, z: -2.2, yawDeg: 25 },
+      { itemId: "barStool", x: -2.4, z: -1.75, yawDeg: 180 },
+      { itemId: "barStool", x: -1.4, z: -1.75, yawDeg: 180 },
+      { itemId: "barStool", x: -0.4, z: -1.75, yawDeg: 180 },
+      { itemId: "barStool", x: 0.6, z: -1.75, yawDeg: 180 },
+      // 后厨备餐间
+      { itemId: "kitchenCabinet", x: 5.8, z: -4.2, yawDeg: 90 },
+      { itemId: "kitchenSink", x: 6.7, z: -2.6, yawDeg: 270 },
+      { itemId: "fridge", x: 3.7, z: -4.4, yawDeg: 0 },
+      // 密集圆桌堂食区 + 卡座
+      { itemId: "cafeTableSet", x: -4.6, z: 1.5, yawDeg: 0 },
+      { itemId: "cafeTableSet", x: -1.2, z: 1.5, yawDeg: 0 },
+      { itemId: "cafeTableSet", x: 2.2, z: 1.5, yawDeg: 0 },
+      { itemId: "cafeTableSet", x: -4.6, z: 3.8, yawDeg: 0 },
+      { itemId: "cafeTableSet", x: -1.2, z: 3.8, yawDeg: 0 },
+      { itemId: "dinerBooth", x: 5.6, z: 1.2, yawDeg: 270 },
+      { itemId: "dinerBooth", x: 5.6, z: 3.7, yawDeg: 270 },
+      // 书架墙 + 绿植 + 工业风吊灯
+      { itemId: "shelves", x: -6.9, z: 0.8, yawDeg: 90 },
+      { itemId: "shelves", x: -6.9, z: 2.8, yawDeg: 90 },
+      { itemId: "pendantLight", x: -2.8, z: 1.8, yawDeg: 0 },
+      { itemId: "pendantLight", x: 1.6, z: 1.8, yawDeg: 0 },
+      { itemId: "plant", x: -6.6, z: 4.5, yawDeg: 0 },
+      { itemId: "plant", x: 2.5, z: 4.5, yawDeg: 0 },
+    ],
+  },
+  set_office: {
+    id: "set_office",
+    badge: "💻 办公室片场 · 单层 · 回字形大厅",
+    name: "办公室片场（回字形大厅环绕 · 开放工位 · 会议室 · 独立办公室 · 茶水间）",
+    subtitle: "252㎡ · 复刻 zhuyahome 办公室片场（开放工位 + 会议室 + 总裁独立办公室 + 茶水间 + 机房）",
+    areaSqm: 252,
+    w: 18,
+    d: 14,
+    h: 3.8,
+    zones: [
+      { label: "会议室", x: -5.4, z: -4.4, w: 6.8, d: 4.8, tint: "rgba(14,165,233,0.15)" },
+      { label: "独立办公室", x: 1.6, z: -4.4, w: 5.8, d: 4.8, tint: "rgba(167,139,250,0.15)" },
+      { label: "茶水间 · 机房", x: 6.7, z: -4.4, w: 4.2, d: 4.8, tint: "rgba(251,146,60,0.15)" },
+      { label: "回字形环绕走廊", x: 0.0, z: -0.9, w: 17.4, d: 2.0, tint: "rgba(217,179,130,0.18)" },
+      { label: "开放工位大厅", x: -1.8, z: 3.5, w: 13.8, d: 6.4, tint: "rgba(52,211,153,0.14)" },
+      { label: "资料书架与洽谈角", x: 6.9, z: 3.5, w: 3.8, d: 6.4, tint: "rgba(45,212,191,0.14)" },
+    ],
+    defaultPartitions: [
+      { id: "off_meet_e", label: "会议室东墙", x: -1.8, z: -4.5, w: 0.16, d: 4.8, enabled: true },
+      { id: "off_boss_e", label: "独立办东墙", x: 4.5, z: -4.5, w: 0.16, d: 4.8, enabled: true },
+      { id: "off_n_corridor_1", label: "会议室走廊墙", x: -6.2, z: -2.0, w: 5.2, d: 0.16, enabled: true },
+      { id: "off_n_corridor_2", label: "独立办走廊墙", x: 1.9, z: -2.0, w: 4.6, d: 0.16, enabled: true },
+      { id: "off_pantry_s", label: "茶水间走廊墙", x: 7.2, z: -2.0, w: 3.4, d: 0.16, enabled: true },
+    ],
+    defaultItems: [
+      // 会议室（会议长桌 + 6 办公椅 + 移动白板 + 空调）
+      { itemId: "conferenceTable", x: -5.4, z: -4.4, yawDeg: 0 },
+      { itemId: "officeChair", x: -6.6, z: -5.5, yawDeg: 0 },
+      { itemId: "officeChair", x: -5.4, z: -5.5, yawDeg: 0 },
+      { itemId: "officeChair", x: -4.2, z: -5.5, yawDeg: 0 },
+      { itemId: "officeChair", x: -6.6, z: -3.3, yawDeg: 180 },
+      { itemId: "officeChair", x: -5.4, z: -3.3, yawDeg: 180 },
+      { itemId: "officeChair", x: -4.2, z: -3.3, yawDeg: 180 },
+      { itemId: "whiteboard", x: -8.3, z: -4.4, yawDeg: 90 },
+      { itemId: "acIndoor", x: -5.4, z: -6.7, yawDeg: 0 },
+      // 独立办公室（行政升降桌 + 4K 显示器 + 电竞主机 + 沙发会客区 + 书架）
+      { itemId: "desk", x: 1.6, z: -5.4, yawDeg: 0 },
+      { itemId: "monitor", x: 1.6, z: -5.4, yawDeg: 0 },
+      { itemId: "officeChair", x: 1.6, z: -4.4, yawDeg: 180 },
+      { itemId: "shelves", x: 3.9, z: -5.2, yawDeg: 270 },
+      { itemId: "plant", x: -1.1, z: -6.1, yawDeg: 0 },
+      // 茶水间 & 服务器机房（双开门冰箱 + 饮水机 + 咖啡机 + 水壶 + 2 台服务器机柜）
+      { itemId: "fridge", x: 5.3, z: -6.1, yawDeg: 0 },
+      { itemId: "waterDispenser", x: 6.4, z: -6.2, yawDeg: 0 },
+      { itemId: "kitchenCabinet", x: 7.9, z: -5.5, yawDeg: 270 },
+      { itemId: "kettle", x: 7.9, z: -5.5, yawDeg: 270 },
+      { itemId: "serverRack", x: 5.3, z: -3.1, yawDeg: 90 },
+      { itemId: "serverRack", x: 6.4, z: -3.1, yawDeg: 90 },
+      // 开放工位大厅（6 组电动升降桌 + 显示器 + 人体工学椅 + 绿植）
+      { itemId: "desk", x: -6.2, z: 2.2, yawDeg: 180 },
+      { itemId: "monitor", x: -6.2, z: 2.2, yawDeg: 180 },
+      { itemId: "officeChair", x: -6.2, z: 1.2, yawDeg: 0 },
+      { itemId: "desk", x: -2.8, z: 2.2, yawDeg: 180 },
+      { itemId: "monitor", x: -2.8, z: 2.2, yawDeg: 180 },
+      { itemId: "officeChair", x: -2.8, z: 1.2, yawDeg: 0 },
+      { itemId: "desk", x: 0.8, z: 2.2, yawDeg: 180 },
+      { itemId: "monitor", x: 0.8, z: 2.2, yawDeg: 180 },
+      { itemId: "officeChair", x: 0.8, z: 1.2, yawDeg: 0 },
+      { itemId: "desk", x: -6.2, z: 4.8, yawDeg: 0 },
+      { itemId: "monitor", x: -6.2, z: 4.8, yawDeg: 0 },
+      { itemId: "officeChair", x: -6.2, z: 5.8, yawDeg: 180 },
+      { itemId: "desk", x: -2.8, z: 4.8, yawDeg: 0 },
+      { itemId: "monitor", x: -2.8, z: 4.8, yawDeg: 0 },
+      { itemId: "officeChair", x: -2.8, z: 5.8, yawDeg: 180 },
+      { itemId: "desk", x: 0.8, z: 4.8, yawDeg: 0 },
+      { itemId: "monitor", x: 0.8, z: 4.8, yawDeg: 0 },
+      { itemId: "officeChair", x: 0.8, z: 5.8, yawDeg: 180 },
+      // 资料书架墙 + 洽谈沙发
+      { itemId: "shelves", x: 8.2, z: 1.5, yawDeg: 270 },
+      { itemId: "shelves", x: 8.2, z: 3.8, yawDeg: 270 },
+      { itemId: "sofa", x: 5.6, z: 4.8, yawDeg: 270 },
+      { itemId: "coffeeTable", x: 4.1, z: 4.8, yawDeg: 0 },
+      { itemId: "ceilingLed", x: -4.2, z: 3.4, yawDeg: 0 },
+      { itemId: "ceilingLed", x: 1.2, z: 3.4, yawDeg: 0 },
+      { itemId: "plant", x: -8.2, z: 0.6, yawDeg: 0 },
+      { itemId: "plant", x: 8.2, z: 6.1, yawDeg: 0 },
+    ],
+  },
+  set_restaurant: {
+    id: "set_restaurant",
+    badge: "🍽️ 餐厅片场 · 单层 · 骑楼露天",
+    name: "餐厅片场（大堂散座 · 包间×2+VIP · 商用后厨 · 男女洗手间 · 骑楼露天）",
+    subtitle: "260㎡ · 复刻 zhuyahome 餐厅片场（大堂散座 + 2包间 + VIP厅 + 商用后厨 + 男女卫 + 骑楼露天）",
+    areaSqm: 260,
+    w: 20,
+    d: 13,
+    h: 3.8,
+    zones: [
+      { label: "商用后厨", x: -6.8, z: -4.2, w: 6.0, d: 4.4, tint: "rgba(251,146,60,0.15)" },
+      { label: "包间一", x: -1.4, z: -4.2, w: 4.4, d: 4.4, tint: "rgba(167,139,250,0.14)" },
+      { label: "包间二 · VIP厅", x: 3.8, z: -4.2, w: 5.6, d: 4.4, tint: "rgba(245,158,11,0.15)" },
+      { label: "男女洗手间", x: 8.2, z: -4.2, w: 3.2, d: 4.4, tint: "rgba(45,212,191,0.15)" },
+      { label: "大堂散座 · 吧台酒墙", x: -1.5, z: 2.2, w: 14.2, d: 7.4, tint: "rgba(56,189,248,0.13)" },
+      { label: "骑楼露天外摆区", x: 7.8, z: 2.2, w: 4.0, d: 7.4, tint: "rgba(34,197,94,0.14)" },
+    ],
+    defaultPartitions: [
+      { id: "rest_kit_e", label: "后厨东墙", x: -3.7, z: -4.3, w: 0.16, d: 4.4, enabled: true },
+      { id: "rest_vip_w", label: "包间分隔墙", x: 0.9, z: -4.3, w: 0.16, d: 4.4, enabled: true },
+      { id: "rest_wc_w", label: "洗手间西墙", x: 6.6, z: -4.3, w: 0.16, d: 4.4, enabled: true },
+      { id: "rest_n_wall_1", label: "后厨南墙", x: -7.2, z: -2.0, w: 5.2, d: 0.16, enabled: true },
+      { id: "rest_n_wall_2", label: "包间走廊墙", x: -1.2, z: -2.0, w: 3.0, d: 0.16, enabled: true },
+      { id: "rest_n_wall_3", label: "VIP厅走廊墙", x: 4.1, z: -2.0, w: 4.4, d: 0.16, enabled: true },
+      { id: "rest_n_wall_4", label: "洗手间南墙", x: 8.6, z: -2.0, w: 2.4, d: 0.16, enabled: true },
+    ],
+    defaultItems: [
+      // 商用后厨（双套橱柜 + 抽油烟机 + 水槽 + 双开门冰箱 + 微波炉）
+      { itemId: "kitchenCabinet", x: -7.8, z: -5.5, yawDeg: 90 },
+      { itemId: "rangeHood", x: -7.8, z: -6.0, yawDeg: 0 },
+      { itemId: "kitchenSink", x: -5.2, z: -5.5, yawDeg: 0 },
+      { itemId: "fridge", x: -4.4, z: -3.4, yawDeg: 270 },
+      { itemId: "microwave", x: -7.8, z: -5.5, yawDeg: 0 },
+      // 包间一
+      { itemId: "dining", x: -1.4, z: -4.3, yawDeg: 0 },
+      { itemId: "diningChair", x: -2.6, z: -4.3, yawDeg: 90 },
+      { itemId: "diningChair", x: -0.2, z: -4.3, yawDeg: 270 },
+      { itemId: "pendantLight", x: -1.4, z: -4.3, yawDeg: 0 },
+      // 包间二 / VIP 厅（大餐桌 + 电视 + 软包卡座 + 水晶吊灯）
+      { itemId: "dining", x: 3.8, z: -4.2, yawDeg: 0 },
+      { itemId: "diningChair", x: 2.5, z: -4.2, yawDeg: 90 },
+      { itemId: "diningChair", x: 5.1, z: -4.2, yawDeg: 270 },
+      { itemId: "diningChair", x: 3.8, z: -5.3, yawDeg: 0 },
+      { itemId: "diningChair", x: 3.8, z: -3.1, yawDeg: 180 },
+      { itemId: "tvCurved", x: 3.8, z: -6.2, yawDeg: 0 },
+      { itemId: "chandelier", x: 3.8, z: -4.2, yawDeg: 0 },
+      // 男女洗手间
+      { itemId: "vanity", x: 8.8, z: -5.4, yawDeg: 270 },
+      { itemId: "toilet", x: 7.4, z: -5.5, yawDeg: 0 },
+      { itemId: "toilet", x: 7.4, z: -3.5, yawDeg: 0 },
+      // 大堂散座 + 吧台酒墙 + 酒红软包卡座
+      { itemId: "barCounter", x: -7.2, z: 0.4, yawDeg: 90 },
+      { itemId: "backBarBottles", x: -9.1, z: 0.4, yawDeg: 90 },
+      { itemId: "dinerBooth", x: -7.5, z: 4.2, yawDeg: 90 },
+      { itemId: "dining", x: -2.8, z: 1.8, yawDeg: 0 },
+      { itemId: "diningChair", x: -4.0, z: 1.8, yawDeg: 90 },
+      { itemId: "diningChair", x: -1.6, z: 1.8, yawDeg: 270 },
+      { itemId: "dining", x: 1.8, z: 1.8, yawDeg: 0 },
+      { itemId: "diningChair", x: 0.6, z: 1.8, yawDeg: 90 },
+      { itemId: "diningChair", x: 3.0, z: 1.8, yawDeg: 270 },
+      { itemId: "cafeTableSet", x: -2.8, z: 4.5, yawDeg: 0 },
+      { itemId: "cafeTableSet", x: 1.8, z: 4.5, yawDeg: 0 },
+      { itemId: "chandelier", x: -0.5, z: 2.2, yawDeg: 0 },
+      // 骑楼露天外摆桌椅 + 绿植
+      { itemId: "cafeTableSet", x: 7.8, z: 1.2, yawDeg: 0 },
+      { itemId: "cafeTableSet", x: 7.8, z: 4.2, yawDeg: 0 },
+      { itemId: "plant", x: 5.6, z: 5.5, yawDeg: 0 },
+      { itemId: "plant", x: -9.0, z: 5.5, yawDeg: 0 },
+    ],
+  },
 };
 
 export const VILLA_2F_ZONES: readonly HomeRoomZone[] = [
@@ -368,9 +736,15 @@ export const VILLA_2F_ZONES: readonly HomeRoomZone[] = [
 ];
 
 export const VILLA_2F_PARTITIONS: readonly HomePartitionWall[] = [
-  { id: "f2_bath_wall", label: "主卫隔墙", x: -5.2, z: -1.6, w: 7.0, d: 0.16, enabled: true },
-  { id: "f2_mid_wall", label: "主/次卧隔墙", x: -1.3, z: 2.5, w: 0.16, d: 7.2, enabled: true },
-  { id: "f2_stair_wall", label: "楼梯间隔墙", x: 4.9, z: -4.1, w: 0.16, d: 4.4, enabled: true },
+  // 主卫隔墙（精确留出 1.05m 门洞：-3.20..-2.15）
+  { id: "f2_bath_wall_w", label: "主卫西墙", x: -6.05, z: -1.6, w: 5.7, d: 0.16, enabled: true },
+  { id: "f2_bath_wall_e", label: "主卫东墙", x: -1.72, z: -1.6, w: 0.86, d: 0.16, enabled: true },
+  // 主卫与 2F 观景起居厅纵向隔墙（彻底把马桶/浴缸与起居厅沙发隔开！）
+  { id: "f2_bath_lounge_wall", label: "主卫/起居厅隔墙", x: -1.3, z: -4.05, w: 0.16, d: 4.9, enabled: true },
+  // 次卧北墙（将 2F 次卧客房与 2F 观景起居厅正式隔开，精确留出 1.05m 门洞：-0.85..+0.20）
+  { id: "f2_guest_wall_e", label: "次卧北隔墙", x: 2.55, z: -1.6, w: 4.7, d: 0.16, enabled: true },
+  { id: "f2_mid_wall", label: "主/次卧隔墙", x: -1.3, z: 2.35, w: 0.16, d: 8.1, enabled: true },
+  { id: "f2_stair_wall", label: "楼梯间隔墙", x: 4.9, z: -4.15, w: 0.16, d: 4.5, enabled: true },
 ];
 
 export const VILLA_2F_ITEMS: readonly Omit<HomePlacedItem, "uid">[] = [
@@ -428,21 +802,24 @@ export function getEffectiveFloorData(bp: HomeBlueprint): {
   partitions: HomePartitionWall[];
   items: HomePlacedItem[];
 } {
-  const floor: HomeFloorLevel = bp.floorplanId === "villa_pbr" ? (bp.floor ?? "1F") : "1F";
-  if (bp.floorplanId === "villa_pbr" && floor === "2F") {
+  const isVilla = bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass";
+  const floor: HomeFloorLevel = isVilla ? (bp.floor ?? "1F") : "1F";
+  if (isVilla && floor === "2F") {
+    const ov = bp.floorOverrides?.["2F"];
     return {
       floor,
       zones: VILLA_2F_ZONES,
-      partitions: VILLA_2F_PARTITIONS.map((p) => ({ ...p })),
-      items: VILLA_2F_ITEMS.map((it, idx) => ({ ...it, uid: `f2_${idx}_${it.itemId}` })),
+      partitions: ov ? ov.partitions : VILLA_2F_PARTITIONS.map((p) => ({ ...p })),
+      items: ov ? ov.items : VILLA_2F_ITEMS.map((it, idx) => ({ ...it, uid: `f2_${idx}_${it.itemId}` })),
     };
   }
-  if (bp.floorplanId === "villa_pbr" && floor === "rooftop") {
+  if (isVilla && floor === "rooftop") {
+    const ov = bp.floorOverrides?.rooftop;
     return {
       floor,
       zones: VILLA_ROOFTOP_ZONES,
-      partitions: [],
-      items: VILLA_ROOFTOP_ITEMS.map((it, idx) => ({ ...it, uid: `roof_${idx}_${it.itemId}` })),
+      partitions: ov ? ov.partitions : [],
+      items: ov ? ov.items : VILLA_ROOFTOP_ITEMS.map((it, idx) => ({ ...it, uid: `roof_${idx}_${it.itemId}` })),
     };
   }
   return {
@@ -450,6 +827,25 @@ export function getEffectiveFloorData(bp: HomeBlueprint): {
     zones: HOME_FLOORPLANS[bp.floorplanId].zones,
     partitions: bp.partitions,
     items: bp.items,
+  };
+}
+
+/** Update partitions or items on the currently active floor (1F, 2F, or rooftop) so all tabs & 3D stay 100% synced. */
+export function updateActiveFloorData(
+  bp: HomeBlueprint,
+  updater: (cur: HomeFloorOverride) => HomeFloorOverride,
+): HomeBlueprint {
+  const eff = getEffectiveFloorData(bp);
+  const next = updater({ partitions: eff.partitions, items: eff.items });
+  if (eff.floor === "1F") {
+    return { ...bp, partitions: next.partitions, items: next.items };
+  }
+  return {
+    ...bp,
+    floorOverrides: {
+      ...(bp.floorOverrides ?? {}),
+      [eff.floor]: next,
+    },
   };
 }
 
@@ -482,14 +878,89 @@ export function createDefaultHomeBlueprint(floorplanId: HomeFloorplanId = "villa
   const tpl = HOME_FLOORPLANS[floorplanId];
   return {
     floorplanId,
-    styleId,
-    lightingMood: "warm",
+    styleId: floorplanId === "villa_glass" ? "luxury" : styleId,
+    lightingMood: floorplanId === "set_cafe" || floorplanId === "set_restaurant" ? "warm" : floorplanId === "set_office" ? "daylight" : "warm",
     floor: "1F",
-    facadeStyle: "stucco",
+    facadeStyle: floorplanId === "villa_glass" || floorplanId === "set_cafe" ? "glass" : "stucco",
     yard: { pool: true, garage: true, pergola: true, gardenTrees: true },
     partitions: tpl.defaultPartitions.map((p) => ({ ...p })),
     items: tpl.defaultItems.map((it, idx) => ({ ...it, uid: `item_${idx}_${it.itemId}` })),
   };
+}
+
+export type ShowcaseHomeLayoutId =
+  | "apartment"
+  | "villaResort"
+  | "villaGlass"
+  | "styleNordic"
+  | "styleLuxury"
+  | "styleIndustrial"
+  | "styleJapanese"
+  | "styleChinese";
+
+/** Curated full-room architectural HomeBlueprints for all 8 Showcase Rooms (样板间) so every style has real rooms, walls, windows, curtains, lighting, and style-authentic PBR furniture! */
+export function createShowcaseHomeBlueprint(layout: ShowcaseHomeLayoutId): HomeBlueprint {
+  switch (layout) {
+    case "apartment": {
+      const bp = createDefaultHomeBlueprint("apartment_2bed", "nordic");
+      bp.lightingMood = "warm";
+      return bp;
+    }
+    case "villaResort": {
+      const bp = createDefaultHomeBlueprint("villa_pbr", "nordic");
+      bp.lightingMood = "daylight";
+      bp.facadeStyle = "stucco";
+      return bp;
+    }
+    case "villaGlass": {
+      const bp = createDefaultHomeBlueprint("villa_glass", "luxury");
+      bp.lightingMood = "daylight";
+      bp.facadeStyle = "glass";
+      return bp;
+    }
+    case "styleNordic": {
+      const bp = createDefaultHomeBlueprint("apartment_2bed", "nordic");
+      bp.lightingMood = "daylight";
+      return bp;
+    }
+    case "styleLuxury": {
+      const bp = createDefaultHomeBlueprint("villa_pbr", "luxury");
+      bp.lightingMood = "warm";
+      bp.facadeStyle = "glass";
+      return bp;
+    }
+    case "styleIndustrial": {
+      const bp = createDefaultHomeBlueprint("apartment_2bed", "industrial");
+      bp.lightingMood = "cinema";
+      // Open-plan Loft feel: remove bedroom-2 divider and add loft bar counter + steel shelves!
+      bp.partitions = bp.partitions.map((p) => (p.id === "kitchen_wall" ? { ...p, enabled: false } : p));
+      bp.items.push(
+        { uid: "loft_bar", itemId: "barCounter", x: 1.8, z: 3.6, yawDeg: 0 },
+        { uid: "loft_shelf", itemId: "shelves", x: -6.5, z: 2.2, yawDeg: 90 },
+      );
+      return bp;
+    }
+    case "styleJapanese": {
+      const bp = createDefaultHomeBlueprint("apartment_2bed", "japanese");
+      bp.lightingMood = "warm";
+      // Add authentic shoji screen-door divider + extra greenery
+      bp.items.push(
+        { uid: "jp_screen", itemId: "screenDoor", x: -0.2, z: -1.0, yawDeg: 0 },
+        { uid: "jp_plant", itemId: "plant", x: 3.1, z: 3.6, yawDeg: 0 },
+      );
+      return bp;
+    }
+    case "styleChinese": {
+      const bp = createDefaultHomeBlueprint("villa_pbr", "chinese");
+      bp.lightingMood = "warm";
+      // Place carved Chinese screen cleanly along the west living accent wall (never blocking corridor doorways, zero low-poly moon-gate!)
+      bp.items.push(
+        { uid: "cn_screen", itemId: "screenDoor", x: -8.3, z: 2.8, yawDeg: 90 },
+        { uid: "cn_plant", itemId: "plant", x: -8.1, z: 5.3, yawDeg: 0 },
+      );
+      return bp;
+    }
+  }
 }
 
 export function loadHomeBlueprint(): HomeBlueprint {
@@ -500,7 +971,7 @@ export function loadHomeBlueprint(): HomeBlueprint {
     const parsed = JSON.parse(raw) as Partial<HomeBlueprint>;
     const rawId = parsed.floorplanId as string | undefined;
     const mappedId: HomeFloorplanId =
-      rawId === "apartment_2bed" ? "apartment_2bed" : "villa_pbr";
+      rawId && rawId in HOME_FLOORPLANS ? (rawId as HomeFloorplanId) : "villa_pbr";
     const styleId: HomeStyleId = parsed.styleId && HOME_STYLE_PRESETS[parsed.styleId] ? parsed.styleId : "nordic";
     const lightingMood: HomeLightingMood =
       parsed.lightingMood === "daylight" || parsed.lightingMood === "warm" || parsed.lightingMood === "cinema"
@@ -524,6 +995,7 @@ export function loadHomeBlueprint(): HomeBlueprint {
       yard,
       partitions: Array.isArray(parsed.partitions) ? parsed.partitions : HOME_FLOORPLANS[mappedId].defaultPartitions.map((p) => ({ ...p })),
       items: Array.isArray(parsed.items) ? parsed.items : createDefaultHomeBlueprint(mappedId, styleId).items,
+      ...(parsed.floorOverrides && typeof parsed.floorOverrides === "object" ? { floorOverrides: parsed.floorOverrides } : {}),
     };
   } catch {
     return createDefaultHomeBlueprint();

@@ -18,6 +18,9 @@ export class FullCityTileStreamer {
   private centerCz: number | null = null;
   private stickyNeighbor: string | null = null;
   private viewSignature = "";
+  private committedCenter = "";
+  private emittedCenter = "";
+  private emittedTiles: SliceCity[] = [];
   private disposed = false;
   private readonly cellSize: number;
 
@@ -86,7 +89,10 @@ export class FullCityTileStreamer {
     // empty intermediate emit removes roads, buildings and their colliders
     // together while a full-city asset is still in flight.
     const centerReady = this.cache.has(center);
-    if (centerReady && changed) this.activeKeys = new Set(desired);
+    if (centerReady && changed) {
+      this.committedCenter = center;
+      this.activeKeys = new Set(desired);
+    }
     for (const key of desired) this.request(key);
     // Keep just the active set and the requested set. This adds at most one
     // short transition cell to the normal center + edge-prefetch footprint.
@@ -111,7 +117,10 @@ export class FullCityTileStreamer {
       this.retryAt.delete(key);
       // Only the desired center commits the transition. A prefetch neighbor
       // arriving first must not displace the still-valid active center.
-      if (key === this.center) this.activeKeys = new Set(this.desiredKeys);
+      if (key === this.center) {
+        this.committedCenter = key;
+        this.activeKeys = new Set(this.desiredKeys);
+      }
       this.pruneCache();
       this.emit();
     }).catch((error: unknown) => {
@@ -126,7 +135,12 @@ export class FullCityTileStreamer {
     const tiles = [...this.activeKeys]
       .map((key) => this.cache.get(key))
       .filter((city): city is SliceCity => city !== undefined);
-    this.onChange(this.center, tiles);
+    const center = this.committedCenter || this.center;
+    if (center === this.emittedCenter && tiles.length === this.emittedTiles.length &&
+        tiles.every((tile, index) => tile === this.emittedTiles[index])) return;
+    this.emittedCenter = center;
+    this.emittedTiles = tiles;
+    this.onChange(center, tiles);
   }
 
   private pruneCache(): void {

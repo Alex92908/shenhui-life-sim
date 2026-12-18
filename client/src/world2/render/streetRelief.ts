@@ -14,10 +14,11 @@ const SHOULDER = 28;
 const CUT = 80;
 const UPLAND = 48;
 
-// Fade sea-level grading into the hillside before it can form deep trenches.
+// Smoothly grade SRTM hills down to 0m at city roads & buildings so SRTM skyscraper
+// radar bounces never erupt as sharp cone spikes in downtown blocks!
 export function streetReliefHeight(raw: number, distance: number): number {
-  const preserve = THREE.MathUtils.smoothstep(raw, 16, UPLAND);
-  return raw * THREE.MathUtils.lerp(THREE.MathUtils.smoothstep(distance, 0, CUT), 1, preserve);
+  if (distance <= 0 || raw <= 0) return 0;
+  return raw * THREE.MathUtils.smoothstep(distance, 0, CUT);
 }
 
 /** Local SRTM ground with level building pads and road corridors. The
@@ -27,9 +28,10 @@ export function createStreetRelief(
   setCollider: (positions: Float32Array, indices: Uint32Array) => void,
   surveyHeight = (elevation: number) => elevation,
 ) {
-  const texture = surfaceCanvas("rock");
+  // Clean, subtle subtropical hillside texture (eliminates harsh black squiggly spots on slopes!)
+  const texture = surfaceCanvas("grass");
   const material = new THREE.MeshStandardMaterial({
-    map: texture, vertexColors: true, roughness: 0.98,
+    map: texture, vertexColors: true, roughness: 0.95,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
   });
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
@@ -192,19 +194,39 @@ export function createStreetRelief(
       const raw = elevations.slice();
       for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
         const id = row * SIZE + col;
-        const height = surface[id] === 3
+        elevations[id] = surface[id] === 3
           ? sandHeight[id]! * THREE.MathUtils.smoothstep(grade[id]!, 0, 14)
           : streetReliefHeight(raw[id]!, grade[id]!);
+      }
+      // 2-pass spatial smoothing + slope-cap (<= 0.58 grade / ~30°) eliminates isolated
+      // skyscraper-radar spikes while keeping real broad mountains (莲花山 / 梧桐山 / 南山) natural!
+      for (let pass = 0; pass < 2; pass++) {
+        const prev = elevations.slice();
+        for (let row = 1; row < CELLS; row++) for (let col = 1; col < CELLS; col++) {
+          const id = row * SIZE + col;
+          // Preserve the level samples under roads and building pads. Let
+          // the transition slope meet the paved corridor at its edge.
+          if (surface[id] === 3 || grade[id] === 0) continue;
+          const n0 = prev[id - 1]!, n1 = prev[id + 1]!, n2 = prev[id - SIZE]!, n3 = prev[id + SIZE]!;
+          const minNeighbor = Math.min(n0, n1, n2, n3);
+          const avgNeighbor = (n0 + n1 + n2 + n3) * 0.25;
+          const smoothed = prev[id]! * 0.52 + avgNeighbor * 0.48;
+          // Never allow a single 12m cell to jump > 6.8m above its lowest neighbor (eliminates cones/spikes!)
+          elevations[id] = Math.min(smoothed, minNeighbor + STEP * 0.56);
+        }
+      }
+      for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
+        const id = row * SIZE + col;
+        const height = elevations[id]!;
         const px = west + col * STEP, pz = north + row * STEP;
-        elevations[id] = height;
         positions.set([px, height, pz], id * 3);
-        uvs.set([px / 9, pz / 9], id * 2);
-        const right = raw[row * SIZE + Math.min(CELLS, col + 1)]!;
-        const left = raw[row * SIZE + Math.max(0, col - 1)]!;
-        const forward = raw[Math.min(CELLS, row + 1) * SIZE + col]!;
-        const back = raw[Math.max(0, row - 1) * SIZE + col]!;
+        uvs.set([px / 24, pz / 24], id * 2);
+        const right = elevations[row * SIZE + Math.min(CELLS, col + 1)]!;
+        const left = elevations[row * SIZE + Math.max(0, col - 1)]!;
+        const forward = elevations[Math.min(CELLS, row + 1) * SIZE + col]!;
+        const back = elevations[Math.max(0, row - 1) * SIZE + col]!;
         const slope = Math.hypot(right - left, forward - back) / (2 * STEP);
-        const rocky = surface[id] === 2 ? 1 : THREE.MathUtils.smoothstep(slope, 0.36, 1.08) * 0.67;
+        const rocky = surface[id] === 2 ? 0.85 : THREE.MathUtils.smoothstep(slope, 0.42, 0.95) * 0.48;
         tint.copy(surface[id] === 1 ? woodland : grass).lerp(rock, rocky);
         if (surface[id] === 3) tint.copy(wetSand).lerp(sand, THREE.MathUtils.smoothstep(height, 0.035, 0.40));
         else tint.multiplyScalar(0.97 + 0.035 * Math.sin(px / 41 + Math.sin(pz / 57)) + 0.025 * Math.cos(pz / 31 - px / 102));
@@ -230,7 +252,7 @@ export function createStreetRelief(
     const trailUvs: number[] = [];
     const orderedPaths = [...hillPaths.filter((path) => path.trail), ...hillPaths.filter((path) => !path.trail)];
     let trailVertexCount = 0;
-    for (const { ax, az, bx, bz, width, trail } of orderedPaths) {
+    for (const { ax, az, bx, bz, width } of orderedPaths) {
       const dx = bx - ax, dz = bz - az;
       const length = Math.hypot(dx, dz);
       const nx = -dz / length * width / 2, nz = dx / length * width / 2;

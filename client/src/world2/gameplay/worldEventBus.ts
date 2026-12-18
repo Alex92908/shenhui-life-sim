@@ -14,7 +14,8 @@ export type WorldEventType =
   | "explosion"
   | "police_resist"
   | "vehicle_honk"
-  | "construction_noise";
+  | "construction_noise"
+  | "wildlife_attack";
 
 export interface WorldEvent {
   type: WorldEventType;

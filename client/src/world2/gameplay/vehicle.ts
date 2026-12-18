@@ -18,9 +18,9 @@ import { createTransportAudio, playVehicleImpact, wakeSound } from "../../sound"
 import { createGLTFLoader } from "./modelLoader";
 import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from "./vehicleRig";
 import type { BikeRiderContactPoints, Vec3Like } from "./character";
-import { alignRideSeat, buildRideContacts, sampleRideContacts, type VehicleContacts } from "./rideContacts";
+import { alignRideSeat, buildRideContacts, sampleRideContacts, UTILITY_STEERING, type VehicleContacts } from "./rideContacts";
 import { computeOpenPilotLateral, LongitudinalPidController, planLocalRoadChain, sampleRouteLookahead, type AvPoint2D, type RouteProjection } from "./openPilotL4";
-import { DETAILED_SEDAN_URL, finishSedan } from "./sedanFinish";
+import { DETAILED_SEDAN_URL, fitSedanSteering, fitSedanWipers, finishSedan, SEDAN_WIPER_PIVOT, SEDAN_WIPER_ORIENTATION } from "./sedanFinish";
 import { matchesKeyAction } from "./keybindings";
 import type { VehicleSpec } from "../physics";
 
@@ -68,6 +68,10 @@ interface RideDef {
 }
 const isHighResSedanRide = (ride: RideDef): boolean =>
   !ride.watercraft && (ride.url === CAR_GLB_URL || ride.url.endsWith("graphite-sedan.glb"));
+export const ARMORED_RIDE_NAME = "装甲巡逻车";
+const armoredSpec = (length: number): VehicleSpec => ({
+  width: 2.72, height: 2.72, length, maxSpeedKmh: 46, acceleration: 3.4, steerRate: 0.68, massKg: 15000,
+});
 const carSpec = (width: number, height: number, length: number, maxSpeedKmh: number, acceleration: number, steerRate: number): VehicleSpec => ({ width, height, length, maxSpeedKmh, acceleration, steerRate });
 const RIDE_TYPES: RideDef[] = [
   // GTA 6 realistic proportions (~4.65 m sedan / ~1.44 m roof vs ~1.8 m character)
@@ -76,58 +80,54 @@ const RIDE_TYPES: RideDef[] = [
   { name: "轿车", url: CAR_GLB_URL, length: 4.65, spec: carSpec(1.92, 1.44, 4.65, 48, 7.2, 1.15), reverseModel: true },
   {
     name: "法拉利红 · 湾区超跑 GT",
-    url: CAR_GLB_URL,
+    url: "./models/vehicles/mid-engine-supercar-street.glb",
     length: 4.58,
     spec: carSpec(2.02, 1.24, 4.58, 86, 12.2, 1.44),
-    reverseModel: true,
     luxuryStyle: { paintHex: 0xc8102e, accentHex: 0x11151d, gtWing: true, wideStance: true },
   },
   {
     name: "兰博基尼黄 · 飓风超跑",
-    url: CAR_GLB_URL,
+    url: "./models/vehicles/rear-engine-sports-coupe-street.glb",
     length: 4.56,
     spec: carSpec(2.04, 1.22, 4.56, 90, 12.8, 1.46),
-    reverseModel: true,
     luxuryStyle: { paintHex: 0xf5b800, accentHex: 0x161922, gtWing: true, wideStance: true },
   },
   {
     name: "蒂芙尼蓝 · 保时捷 Taycan",
-    url: CAR_GLB_URL,
+    url: "./models/vehicles/electric-fastback-street.glb",
     length: 4.78,
     spec: carSpec(1.98, 1.32, 4.78, 82, 11.4, 1.38),
-    reverseModel: true,
     luxuryStyle: { paintHex: 0x2ec4b6, accentHex: 0x0f172a, gtWing: false, wideStance: true },
   },
   {
     name: "珠光白 · 迈巴赫 S680",
-    url: CAR_GLB_URL,
+    url: "./models/vehicles/luxury-limousine-street.glb",
     length: 5.08,
     spec: carSpec(1.96, 1.48, 5.08, 74, 9.6, 1.24),
-    reverseModel: true,
     luxuryStyle: { paintHex: 0xf4f6fb, accentHex: 0xd4af37, hoodOrnament: true },
   },
   {
     name: "曜石金 · 劳斯莱斯幻影",
-    url: CAR_GLB_URL,
+    url: "./models/vehicles/luxury-limousine-street.glb",
     length: 5.22,
     spec: carSpec(2.00, 1.54, 5.22, 70, 9.2, 1.18),
-    reverseModel: true,
     luxuryStyle: { paintHex: 0x10141c, accentHex: 0xe6c15a, hoodOrnament: true },
   },
-  { name: "前海超跑 GT", url: CAR_GLB_URL, length: 4.62, spec: carSpec(1.96, 1.30, 4.62, 76, 10.6, 1.38), reverseModel: true, luxuryStyle: { paintHex: 0x1d4ed8, accentHex: 0x111827, gtWing: true, wideStance: true } },
-  { name: "豪华行政商务车", url: "./models/vehicles/van-street.glb", length: 4.95, spec: carSpec(1.98, 1.85, 4.95, 52, 7.4, 1.15) },
+  { name: "前海超跑 GT", url: "./models/vehicles/grand-tourer-street.glb", length: 4.62, spec: carSpec(1.96, 1.30, 4.62, 76, 10.6, 1.38), luxuryStyle: { paintHex: 0x1d4ed8, accentHex: 0x111827, gtWing: true, wideStance: true } },
+  { name: "豪华行政商务车", url: "./models/vehicles/passenger-van-street.glb", length: 4.95, spec: carSpec(1.98, 1.85, 4.95, 52, 7.4, 1.15) },
   { name: "治安铁骑警车", url: CAR_GLB_URL, length: 4.65, spec: carSpec(1.92, 1.48, 4.65, 64, 8.8, 1.28), reverseModel: true },
-  { name: "湾警特勤冲锋车", url: "./models/vehicles/van-street.glb", length: 4.85, spec: carSpec(2.02, 1.94, 4.85, 60, 8.2, 1.22) },
+  { name: ARMORED_RIDE_NAME, url: "./models/vehicles/armored-carrier-street.glb", length: 7.4, spec: armoredSpec(7.4) },
+  { name: "湾警特勤冲锋车", url: "./models/vehicles/police-command-truck-street.glb", length: 7.85, spec: carSpec(2.4, 3.34, 7.85, 60, 8.2, 1.22) },
   { name: "出租车", url: CAR_GLB_URL, length: 4.65, spec: carSpec(1.92, 1.46, 4.65, 48, 6.8, 1.15), reverseModel: true },
   { name: "RoboTaxi 无人出租", url: CAR_GLB_URL, length: 4.65, spec: carSpec(1.92, 1.48, 4.65, 46, 6.6, 1.15), reverseModel: true },
   { name: "海湾豪华快艇", url: "", length: 6.8, spec: carSpec(2.35, 1.45, 6.8, 62, 8.5, 1.35), watercraft: "speedboat" },
   { name: "维港豪华游艇", url: "", length: 12.6, spec: carSpec(3.6, 3.1, 12.6, 46, 5.4, 0.85), watercraft: "yacht" },
-  { name: "面包车", url: "./models/vehicles/van-street.glb", length: 4.4, spec: carSpec(1.9, 1.8, 4.4, 38, 5, 0.95) },
-  { name: "配送货车", url: "./models/vehicles/delivery-street.glb", length: 4.4, spec: carSpec(1.9, 1.9, 4.4, 35, 4.5, 0.9) },
-  { name: "货车", url: "./models/vehicles/truck-street.glb", length: 5.6, spec: carSpec(2.2, 2.5, 5.6, 32, 4, 0.8) },
-  { name: "大型货车", url: "./models/world/vehicles/heavy_truck.glb", length: 8.5, spec: carSpec(2.5, 3.2, 8.5, 28, 3.4, 0.65) },
-  { name: "城市公交", url: "./models/world/vehicles/city_bus.glb", length: 7.6, spec: carSpec(2.5, 3.1, 7.6, 32, 3.8, 0.7) },
-  { name: "双层观光巴士", url: "./models/world/vehicles/city_bus.glb", length: 8.2, spec: carSpec(2.52, 3.35, 8.2, 36, 4.2, 0.72) },
+  { name: "面包车", url: "./models/vehicles/crew-van-street.glb", length: 5.21, spec: carSpec(1.98, 2.11, 5.21, 38, 5, 0.95) },
+  { name: "配送货车", url: "./models/vehicles/electric-delivery-street.glb", length: 5.36, spec: carSpec(2.06, 2.54, 5.36, 35, 4.5, 0.9) },
+  { name: "货车", url: "./models/vehicles/rigid-box-truck-street.glb", length: 6.57, spec: carSpec(2.4, 3.36, 6.57, 32, 4, 0.8) },
+  { name: "大型货车", url: "./models/vehicles/tipper-8x4-street.glb", length: 8.08, spec: carSpec(2.54, 3.21, 8.08, 28, 3.4, 0.65) },
+  { name: "城市公交", url: "./models/vehicles/city-bus-street.glb", length: 12.17, spec: carSpec(2.6, 3.19, 12.17, 32, 3.8, 0.7) },
+  { name: "双层观光巴士", url: "./models/vehicles/double-decker-bus-street.glb", length: 11.13, spec: carSpec(2.6, 4.35, 11.13, 36, 4.2, 0.72) },
   { name: "地铁列车", url: "./models/train/train-electric-subway-a.glb", length: 10, spec: carSpec(3, 3.2, 10, 80, 5, 0.32), railModel: true },
   { name: "高铁列车", url: "./models/train/train-electric-bullet-a.glb", length: 12, spec: carSpec(3.2, 3.4, 12, 120, 7, 0.28), railModel: true },
   { name: "摩托车", url: "./models/vehicles/sport-touring-motorcycle-street.glb", length: 2.1, spec: carSpec(0.85, 1.45, 2.1, 55, 7, 1.7) },
@@ -136,9 +136,9 @@ const RIDE_TYPES: RideDef[] = [
   { name: "自行车", url: "./models/vehicles/city-bicycle.glb", length: 1.8, spec: carSpec(0.65, 1.55, 1.8, 22, 2.4, 1.7) },
   { name: "电动车", url: "./models/vehicles/vino-scooter-street.glb", length: 1.76, spec: carSpec(0.74, 1.25, 1.76, 38, 6.8, 1.85) },
   { name: "电助力自行车", url: "./models/vehicles/ebike.glb", length: 1.8, spec: carSpec(0.7, 1.5, 1.8, 25, 3.1, 1.5) },
-  { name: "挖掘机", url: "./models/world/vehicles/tracked_excavator.glb", length: 4.6, spec: carSpec(2.4, 2.8, 4.6, 12, 2, 0.5) },
-  { name: "推土机", url: "./models/world/vehicles/tracked_bulldozer.glb", length: 4.8, spec: carSpec(2.7, 2.2, 4.8, 10, 1.8, 0.45) },
-  { name: "拖拉机", url: "./models/world/vehicles/farm_tractor.glb", length: 4.2, spec: carSpec(2, 2.2, 4.2, 20, 2.5, 0.65) },
+  { name: "挖掘机", url: "./models/vehicles/excavator-street.glb", length: 4.6, spec: carSpec(2.4, 2.8, 4.6, 12, 2, 0.5) },
+  { name: "推土机", url: "./models/vehicles/bulldozer-street.glb", length: 4.8, spec: carSpec(2.7, 2.2, 4.8, 10, 1.8, 0.45) },
+  { name: "拖拉机", url: "./models/vehicles/tractor-street.glb", length: 4.2, spec: carSpec(2, 2.2, 4.2, 20, 2.5, 0.65) },
 ];
 
 export interface VehicleControllerOpts {
@@ -156,6 +156,7 @@ export interface VehicleControllerOpts {
   warmObject?: (object: THREE.Object3D, ready: () => void) => void;
   boost?: () => boolean;
   carGlbUrl?: string;
+  rightHandDrive?: boolean;
   /** Actor group used as the visible rider for two-wheel and board modes. */
   rider?: THREE.Object3D;
   stick?: { readonly current: { x: number; y: number } };
@@ -224,10 +225,12 @@ export interface VehicleController {
   /** E near the parked vehicle (<= 4.5 m) enters; E while driving exits. */
   tryEnter(): boolean;
   /** GTA-style instant carjack boarding at a hijacked ambient traffic pose. */
-  boardAtPose(x: number, z: number, heading: number, rideTypeName?: string): boolean;
+  boardAtPose(x: number, z: number, heading: number, rideTypeName?: string, appearance?: { visual: THREE.Object3D; seat?: THREE.Vector3 | null; floorY?: number; length?: number; armored?: boolean }): boolean;
   /** True when the active ride is a speedboat or yacht. */
   readonly isWatercraft: boolean;
-  exit(): boolean;
+  aimMountedWeapon(target: THREE.Vector3, dt: number): { origin: THREE.Vector3; direction: THREE.Vector3 } | null;
+  exit(options?: { escorted?: boolean }): boolean;
+  previewExitPosition(): Vec3Like | null;
   /** Where the player steps out after exit() — read right after exit(). */
   getExitPosition(): Vec3Like;
   nearestDistance(playerPos: Vec3Like): number;
@@ -278,7 +281,11 @@ export async function createRemoteRideVisual(name: string): Promise<THREE.Group 
       const scaled = new THREE.Box3().setFromObject(model);
       const center = scaled.getCenter(new THREE.Vector3());
       model.position.set(-center.x, -scaled.min.y, -center.z);
-      batchVehicleBody(model);
+      if (isHighResSedanRide(ride)) {
+        fitSedanSteering(model);
+        fitSedanWipers(model);
+      }
+      if (ride.name !== ARMORED_RIDE_NAME) batchVehicleBody(model);
       model.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (mesh.isMesh) mesh.receiveShadow = true;
@@ -518,6 +525,8 @@ function buildWatercraftMesh(kind: "speedboat" | "yacht"): { root: THREE.Group; 
 export function createVehicleController(opts: VehicleControllerOpts): VehicleController {
   let selectedIndex = 0;
   const initialRide = RIDE_TYPES[selectedIndex]!;
+  let capturedRide: RideDef | null = null;
+  const currentRide = () => capturedRide ?? RIDE_TYPES[selectedIndex]!;
   const resolved = opts.resolveSpawn?.(opts.getPlayerPos(), initialRide.spec);
   const initialSpawn = resolved ?? opts.spawn;
   const body = opts.createVehicle(initialSpawn.x, initialSpawn.z, initialSpawn.heading, initialRide.spec);
@@ -535,76 +544,20 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   inner.rotation.y = Math.PI / 2;
   group.add(inner);
 
-  // Night headlights, taillights, and road illumination beam (+Z in inner is forward)
-  const nightLights = new THREE.Group();
-  nightLights.name = "vehicle-night-lights";
-  const headLensGeo = new THREE.BoxGeometry(0.24, 0.12, 0.06);
-  const headLensMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
-  const tailLensGeo = new THREE.BoxGeometry(0.24, 0.11, 0.06);
-  const tailLensMat = new THREE.MeshBasicMaterial({ color: 0xff261b, toneMapped: false });
-  const headLeft = new THREE.Mesh(headLensGeo, headLensMat);
-  const headRight = new THREE.Mesh(headLensGeo, headLensMat);
-  const tailLeft = new THREE.Mesh(tailLensGeo, tailLensMat);
-  const tailRight = new THREE.Mesh(tailLensGeo, tailLensMat);
-  const beamCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
-  if (beamCanvas) {
-    beamCanvas.width = 128;
-    beamCanvas.height = 256;
-    const beamCtx = beamCanvas.getContext("2d");
-    if (beamCtx) {
-      const grad = beamCtx.createLinearGradient(0, 256, 0, 0);
-      grad.addColorStop(0, "rgba(255, 245, 200, 0.48)");
-      grad.addColorStop(0.45, "rgba(255, 240, 185, 0.22)");
-      grad.addColorStop(1, "rgba(255, 235, 170, 0)");
-      beamCtx.fillStyle = grad;
-      beamCtx.beginPath();
-      beamCtx.moveTo(46, 256);
-      beamCtx.lineTo(82, 256);
-      beamCtx.lineTo(126, 0);
-      beamCtx.lineTo(2, 0);
-      beamCtx.closePath();
-      beamCtx.fill();
-    }
-  }
-  const beamTex = beamCanvas ? new THREE.CanvasTexture(beamCanvas) : null;
-  if (beamTex) beamTex.colorSpace = THREE.SRGBColorSpace;
-  const beamGeo = new THREE.PlaneGeometry(5.6, 13.5);
-  beamGeo.rotateX(-Math.PI / 2);
-  const beamMat = new THREE.MeshBasicMaterial({
-    ...(beamTex ? { map: beamTex } : { color: 0xfff2c0 }),
-    transparent: true,
-    opacity: beamTex ? 0.85 : 0.25,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    toneMapped: false,
-  });
-  const roadBeam = new THREE.Mesh(beamGeo, beamMat);
-  roadBeam.renderOrder = 3;
-  // Keep headSpot detached from scene graph so Three.js compiles 0 dynamic SpotLights into
-  // every city PBR fragment shader (emissive roadBeam + headLeft/headRight already illuminate the road!)
-  const headSpot = new THREE.SpotLight(0xfff4d2, 3.2, 26, Math.PI / 4.2, 0.55, 1.4);
+  // Keep one shadow-free cone attached so switching modes does not change
+  // the scene's light count or trigger a shader recompile.
+  const headSpot = new THREE.SpotLight(0xfff4d2, 0, 30, 0.38, 0.72, 1.4);
+  headSpot.name = "player-vehicle-headlight";
   headSpot.castShadow = false;
-  nightLights.add(headLeft, headRight, tailLeft, tailRight, roadBeam);
-  nightLights.visible = false;
-  inner.add(nightLights);
-
-  const layoutNightLights = (ride: RideDef) => {
-    const nonMotor = /^(自行车|滑板车|滑板|轮滑)$/.test(ride.name);
-    const singleLamp = /^(摩托车|踏板摩托|电动车|电助力自行车)$/.test(ride.name);
-    const halfW = singleLamp ? 0 : Math.max(0.22, ride.spec.width * 0.34);
-    const halfL = ride.length * 0.5 + 0.02;
-    const lampY = Math.min(0.95, Math.max(0.42, ride.spec.height * 0.45));
-    headLeft.position.set(-halfW * 0.82, lampY, halfL - 0.06);
-    headRight.position.set(halfW * 0.82, lampY, halfL - 0.06);
-    headRight.visible = !singleLamp;
-    tailLeft.position.set(-halfW * 0.78, lampY * 0.96, -halfL + 0.08);
-    tailRight.position.set(halfW * 0.78, lampY * 0.96, -halfL + 0.08);
-    tailRight.visible = !singleLamp;
-    roadBeam.position.set(0, 0.045, halfL + 6.6);
-    roadBeam.scale.set(singleLamp ? 0.55 : 1, 1, singleLamp ? 0.72 : 1);
-    headSpot.position.set(0, lampY + 0.15, halfL);
-    headSpot.target.position.set(0, 0, halfL + 14);
-    nightLights.userData.disabled = nonMotor;
+  inner.add(headSpot, headSpot.target);
+  let headlampModel: THREE.Object3D | null = null;
+  let headlampMaterials: THREE.MeshStandardMaterial[] = [];
+  const ownedHeadlampMaterials = new WeakSet<THREE.MeshStandardMaterial>();
+  const layoutNightLights = (ride: RideDef, length = ride.length) => {
+    const front = length / 2;
+    const height = Math.min(1.35, Math.max(0.44, ride.spec.height * 0.45));
+    headSpot.position.set(0, height, front + 0.06);
+    headSpot.target.position.set(0, 0.08, front + 12);
   };
   layoutNightLights(initialRide);
 
@@ -674,45 +627,22 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
 
   const cockpitGroup = new THREE.Group();
   cockpitGroup.name = "vehicle-cockpit-hardware";
-  const wiperMat = new THREE.MeshStandardMaterial({ color: 0x111418, roughness: 0.45, metalness: 0.65 });
-  const makeWiper = (x: number) => {
-    const pivot = new THREE.Group();
-    // Tuck wipers flush & nearly horizontal along the lower windshield cowl (never sticking above roof/A-pillars!)
-    pivot.position.set(x, 0.87, 0.86);
-    pivot.rotation.x = -0.62;
-    pivot.rotation.z = -1.28;
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.36, 0.014), wiperMat);
-    arm.position.y = 0.18;
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.30, 0.010), wiperMat);
-    blade.position.set(0.008, 0.24, 0.006);
-    pivot.add(arm, blade);
-    return pivot;
+  let wiperModel: THREE.Object3D | null = null;
+  let wiperPivots: THREE.Object3D[] = [];
+
+  let doorHinge: THREE.Object3D | undefined;
+  let doorModel: THREE.Object3D | null = null;
+  let boundDoorSide = 0;
+  let doorSide = opts.rightHandDrive ? -1 : 1;
+  const cycleDoor = () => {
+    doorOpen = true;
+    doorAutoCloseTimer = 1.05;
+    playDoorLatchSfx(true);
   };
-  const wiperLeft = makeWiper(0.30);
-  const wiperRight = makeWiper(-0.18);
-  cockpitGroup.add(wiperLeft, wiperRight);
 
-  // Hinged left-side driver door panel (swings 0° -> 62° smoothly on boarding/exiting/button!)
-  const driverDoorPivot = new THREE.Group();
-  driverDoorPivot.position.set(0.95, 0.72, 0.66);
-  const doorSkinMat = new THREE.MeshPhysicalMaterial({ color: 0x1e293b, roughness: 0.2, metalness: 0.65, clearcoat: 0.9 });
-  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.66, 1.08), doorSkinMat);
-  doorPanel.position.set(0, 0, -0.54);
-  const doorGlass = new THREE.Mesh(
-    new THREE.BoxGeometry(0.03, 0.36, 0.88),
-    new THREE.MeshPhysicalMaterial({ color: 0x101c2a, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.55 }),
-  );
-  doorGlass.position.set(-0.02, 0.46, -0.50);
-  const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.14), new THREE.MeshStandardMaterial({ color: 0xdbe2ea, metalness: 0.9, roughness: 0.2 }));
-  doorHandle.position.set(0.04, 0.18, -0.84);
-  driverDoorPivot.add(doorPanel, doorGlass, doorHandle);
-  driverDoorPivot.visible = false;
-  cockpitGroup.add(driverDoorPivot);
-
-  // Keep cabinDomeLight & headlightPoint detached from scene graph so Three.js doesn't compile
-  // extra PointLights into every city PBR fragment shader (headSpot + emissive beam cones already light the road!)
+  // Keep cabinDomeLight detached from scene graph so Three.js doesn't compile
+  // extra cabin lights into every city PBR fragment shader.
   const cabinDomeLight = new THREE.PointLight(0xffe0a3, 0, 4.5, 1.6);
-  const headlightPoint = new THREE.PointLight(0xfff4d6, 0, 32, 1.4);
   inner.add(cockpitGroup);
 
   let cockpitAudioCtx: AudioContext | null = null;
@@ -842,6 +772,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let modelRoot: THREE.Object3D | null = null;
   let crankPivot: THREE.Group | null = null;
   let bicycleFork: THREE.Group | null = null;
+  let steeringWheel: THREE.Group | null = null;
   let pedalPlatforms: THREE.Object3D[] = [];
   let wheelRig: ReturnType<typeof createVehicleWheelRig> | null = null;
   let mountPoint: THREE.Vector3 | null = null;
@@ -854,6 +785,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     model: THREE.Object3D;
     crank: THREE.Group | null;
     fork: THREE.Group | null;
+    steering: THREE.Group | null;
     pedals: THREE.Object3D[];
     wheels: ReturnType<typeof createVehicleWheelRig>;
     seat: THREE.Vector3 | null;
@@ -871,6 +803,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   const loadRideModel = (ride: RideDef) => {
     const serial = ++loadSerial;
     meshKind = "loading";
+    doorOpen = false;
+    doorAutoCloseTimer = 0;
     // Hide shadow & wipers/cockpit hardware until the GLB body finishes loading (zero floating wipers/shadow!)
     inner.visible = false;
     body.setEnabled?.(false);
@@ -878,6 +812,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     detachModel();
     crankPivot = null;
     bicycleFork = null;
+    steeringWheel = null;
     pedalPlatforms = [];
     wheelRig = null;
     mountPoint = null;
@@ -885,11 +820,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     pedalPhase = 0;
     const cached = modelCache.get(ride.name);
     if (cached) {
+      detachModel();
       modelCache.delete(ride.name);
       modelCache.set(ride.name, cached);
       modelRoot = cached.model;
       crankPivot = cached.crank;
       bicycleFork = cached.fork;
+      steeringWheel = cached.steering;
+      if (steeringWheel) steeringWheel.rotation.set(0, 0, 0);
       pedalPlatforms = cached.pedals;
       wheelRig = cached.wheels;
       mountPoint = cached.seat;
@@ -901,6 +839,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return;
     }
     if (ride.watercraft) {
+      detachModel();
       const built = buildWatercraftMesh(ride.watercraft);
       const fitted = built.root;
       mountPoint = built.seat;
@@ -908,13 +847,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       inner.visible = true;
       modelRoot = fitted;
       modelCache.set(ride.name, {
-        model: fitted, crank: null, fork: null, pedals: [],
+        model: fitted, crank: null, fork: null, steering: null, pedals: [],
         wheels: createVehicleWheelRig(fitted, fitted), seat: built.seat, contacts: null,
       });
       meshKind = "glb";
       return;
     }
-    void gltfLoader.loadAsync(ride.url).then((gltf) => {
+    const modelUrl = isHighResSedanRide(ride) ? "./models/vehicles/graphite-sedan-hinged.glb" : ride.url;
+    void gltfLoader.loadAsync(modelUrl).then((gltf) => {
       if (disposed || serial !== loadSerial) {
         disposeVehicleModel(gltf.scene);
         return;
@@ -966,7 +906,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       fitted.add(model);
       fitted.updateMatrixWorld(true);
       const isHighResSedan = isHighResSedanRide(ride);
-      const bindings = buildRideContacts(fitted, model, isHighResSedan ? "driver" : ride.name);
+      let steering = isHighResSedan ? fitSedanSteering(model, opts.rightHandDrive) : null;
+      const bindings = buildRideContacts(fitted, model, isHighResSedan ? "driver" : ride.name, opts.rightHandDrive);
+      steering ??= fitted.getObjectByName(UTILITY_STEERING) as THREE.Group | undefined ?? null;
       const wheels = createVehicleWheelRig(fitted, model);
       if (isHighResSedan) {
         finishSedan(model, fitted, ride.name === "出租车" ? "taxi" : ride.name.startsWith("RoboTaxi") ? "robotaxi" : "private", ride.length);
@@ -974,7 +916,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       // Bespoke luxury/supercar metallic clearcoat paint, low-wide stance, carbon GT wing & hood ornament
       if (ride.luxuryStyle) {
         const { paintHex, accentHex, gtWing, hoodOrnament, wideStance } = ride.luxuryStyle;
-        if (wideStance) {
+        if (wideStance && isHighResSedan) {
           model.scale.x *= 1.07;
           model.scale.y *= 0.89;
         }
@@ -985,7 +927,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           const next = mats.map((m) => {
             const std = m as THREE.MeshStandardMaterial;
             const n = (std?.name || o.name || "").toLowerCase();
-            if (!std || !("color" in std) || /(glass|window|tire|wheel|rim|lamp|light|chrome|interior|seat)/i.test(n)) return m;
+            if (!std || !("color" in std) || (!isHighResSedan && !n.startsWith("paint")) ||
+                /(glass|window|tire|wheel|rim|lamp|light|chrome|interior|seat)/i.test(n)) return m;
             const cloned = std.clone();
             // Clear dark charcoal base map so bespoke Ferrari Red / Lambo Yellow / Tiffany Blue
             // render in true blazing showroom color instead of dark plum!
@@ -999,7 +942,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           o.material = Array.isArray(o.material) ? next : next[0]!;
         });
         const accentMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.22, metalness: 0.82 });
-        if (gtWing) {
+        if (gtWing && isHighResSedan) {
           const wingGroup = new THREE.Group();
           const blade = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.045, 0.28), accentMat);
           blade.position.set(0, 1.18, -ride.length * 0.44);
@@ -1017,7 +960,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           wingGroup.add(blade, splitter);
           fitted.add(wingGroup);
         }
-        if (hoodOrnament) {
+        if (hoodOrnament && isHighResSedan) {
           const goldMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.15, metalness: 0.95 });
           const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.06, 10), goldMat);
           pedestal.position.set(0, 0.94, ride.length * 0.46);
@@ -1032,12 +975,17 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           fitted.add(pedestal, emblem);
         }
       }
-      batchVehicleBody(model);
+      if (ride.name !== ARMORED_RIDE_NAME) batchVehicleBody(model);
       if (bindings.fork) wheels.bindFrontAxleTo(bindings.fork);
+      let shadowCasters = 0;
       fitted.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh) {
-          m.castShadow = true;
+        if (m.isMesh && m.visible) {
+          const isMainShell = m.name === "vehicle-solid-batch" || m.name === "vehicle-body-batch";
+          const vertCount = m.geometry?.attributes?.position?.count ?? 0;
+          const shouldCast = isMainShell || (shadowCasters < 4 && vertCount >= 400);
+          m.castShadow = shouldCast;
+          if (shouldCast) shadowCasters++;
           m.receiveShadow = true;
         }
       });
@@ -1058,17 +1006,19 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           disposeVehicleModel(fitted);
           return;
         }
+        detachModel();
         bikeContacts = bindings.contacts;
         mountPoint = bindings.seat;
         crankPivot = bindings.crank;
         bicycleFork = bindings.fork;
+        steeringWheel = steering;
         pedalPlatforms = bindings.pedals;
         wheelRig = wheels;
         inner.add(fitted);
         inner.visible = true;
         modelRoot = fitted;
         modelCache.set(ride.name, {
-          model: fitted, crank: crankPivot, fork: bicycleFork, pedals: pedalPlatforms,
+          model: fitted, crank: crankPivot, fork: bicycleFork, steering: steeringWheel, pedals: pedalPlatforms,
           wheels, seat: mountPoint, contacts: bikeContacts,
         });
         while (modelCache.size > 3) {
@@ -1173,12 +1123,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const safeY = Math.min(0.68, 0.68 / Math.max(0.95, base.y));
       const safeXZ = Math.min(0.69, 0.69 / Math.max(0.95, base.x));
       activeRider.scale.set(base.x * safeXZ, base.y * safeY, base.z * safeXZ);
-      activeRider.traverse((obj) => {
-        if ((obj.name === "hero-identity-props" || obj.name === "hero-identity-gear") && obj.visible) {
-          obj.visible = false;
-          stowedCabinProps.push(obj);
-        }
-      });
+    } else if (bikeContacts?.driver) {
+      const scale = bikeContacts.compactCabin ? 0.75 : 0.82;
+      activeRider.scale.copy(base).multiplyScalar(scale);
     } else if (isTwoWheeler) {
       // Keep helmet/headwear & backpack visible on open 2-wheelers, while clamping extreme
       // height/build so knees & hands lock cleanly onto handlebars, saddle, and pedals.
@@ -1187,6 +1134,15 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       activeRider.scale.set(clampXZ, clampY, clampXZ);
     } else {
       activeRider.scale.copy(base);
+    }
+
+    if (isHighResSedanRide(ride) || bikeContacts?.driver) {
+      activeRider.traverse((obj) => {
+        if ((obj.name === "hero-identity-props" || obj.name === "hero-identity-gear") && obj.visible) {
+          obj.visible = false;
+          stowedCabinProps.push(obj);
+        }
+      });
     }
 
     if (isStandingDeck) {
@@ -1199,6 +1155,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     activeRider.visible = true;
     if (mountPoint && !isStandingDeck) {
       alignRideSeat(activeRider, mountPoint);
+    } else if (!isStandingDeck && ride.spec.height < 1.38) {
+      activeRider.position.y -= 0.26;
     }
   };
   const exitPos = { x: opts.spawn.x, y: 0, z: opts.spawn.z };
@@ -1227,7 +1185,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let terrainRoll = 0;
   let wheelSurface: ((x: number, z: number) => number) | undefined;
   const syncMesh = () => {
-    const ride = RIDE_TYPES[selectedIndex]!;
+    const ride = currentRide();
     const p = body.renderPosition?.() ?? body.position();
     const nowMs = performance.now();
     const syncDt = Math.min(0.05, Math.max(0.004, (nowMs - lastSyncMs) * 0.001));
@@ -1312,11 +1270,36 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   syncMesh();
   let nextRecoveryCheck = 0;
   const recoverEmbedded = () => {
-    const safe = opts.recoverEmbedded?.(body.position(), body.heading(), RIDE_TYPES[selectedIndex]!.spec);
+    const safe = opts.recoverEmbedded?.(body.position(), body.heading(), currentRide().spec);
     if (!safe) return;
     body.place(safe.x, safe.z, safe.heading, safe.floorY);
     syncMesh();
     opts.onRecover?.();
+  };
+
+  const findExitPosition = (): { position: Vec3Like; side: number } | null => {
+    const ride = currentRide();
+    const p = body.position();
+    const floorY = Math.max(0, p.y - ride.spec.height / 2);
+    const h = body.heading();
+    const sideX = -Math.sin(h), sideZ = Math.cos(h);
+    const forwardX = Math.cos(h), forwardZ = Math.sin(h);
+    const side = ride.spec.width / 2 + 0.78;
+    const length = ride.spec.length / 2 + 0.85;
+    const preferredSide = opts.rightHandDrive ? side : -side;
+    const candidates = [[preferredSide, 0.2], [-preferredSide, 0.2], [side, -ride.spec.length * 0.35],
+      [-side, -ride.spec.length * 0.35], [0, -length], [0, length], [side, -length], [-side, -length]];
+    for (const [across, along] of candidates) {
+      const x = p.x + sideX * across! + forwardX * along!;
+      const z = p.z + sideZ * across! + forwardZ * along!;
+      // At road level, sample the floor at the landing point. Preserve a
+      // bridge deck only when the parked vehicle is above the terrain.
+      const deck = floorY > (opts.groundHeightAt?.(p.x, p.z) ?? 0) + 0.35 ? floorY : 0;
+      const y = opts.exitFloor ? opts.exitFloor(x, z, deck) : floorY;
+      if (y === null) continue;
+      return { position: { x, y, z }, side: Math.sign(across!) };
+    }
+    return null;
   };
 
   const controller: VehicleController = {
@@ -1326,12 +1309,30 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     get meshKind() {
       return meshKind;
     },
-    get vehicleName() { return RIDE_TYPES[selectedIndex]!.name; },
-    get isWatercraft() { return Boolean(RIDE_TYPES[selectedIndex]!.watercraft); },
+    get vehicleName() { return currentRide().name; },
+    get isWatercraft() { return Boolean(currentRide().watercraft); },
+    aimMountedWeapon(target, dt) {
+      if (!driving || currentRide().name !== ARMORED_RIDE_NAME) return null;
+      const turret = modelRoot?.getObjectByName("Turret");
+      const gun = turret?.getObjectByName("Gun");
+      const muzzle = gun?.getObjectByName("armored-muzzle");
+      if (!turret?.parent || !gun || !muzzle) return null;
+      const localTarget = turret.parent.worldToLocal(target.clone()).sub(turret.position);
+      const targetYaw = Math.atan2(localTarget.x, localTarget.z);
+      const yawDelta = Math.atan2(Math.sin(targetYaw - turret.rotation.y), Math.cos(targetYaw - turret.rotation.y));
+      turret.rotation.y += THREE.MathUtils.clamp(yawDelta, -dt * 4.8, dt * 4.8);
+      const gunTarget = turret.worldToLocal(target.clone()).sub(gun.position);
+      const pitch = Math.atan2(gunTarget.y, Math.hypot(gunTarget.x, gunTarget.z));
+      gun.rotation.x = THREE.MathUtils.damp(gun.rotation.x, -THREE.MathUtils.clamp(pitch, -0.24, 0.55), 17, dt);
+      return {
+        origin: muzzle.getWorldPosition(new THREE.Vector3()),
+        direction: new THREE.Vector3(0, 0, 1).applyQuaternion(gun.getWorldQuaternion(new THREE.Quaternion())),
+      };
+    },
     get carGroup() { return group; },
     cameraFocus() {
       const p = body.renderPosition?.() ?? body.position();
-      const ride = RIDE_TYPES[selectedIndex]!;
+      const ride = currentRide();
       const y = smoothedVisualY !== null ? smoothedVisualY + ride.spec.height * 0.5 : p.y;
       return { x: p.x, y, z: p.z };
     },
@@ -1395,10 +1396,12 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       };
     },
     riderContactPoints() {
-      return bikeContacts ? sampleRideContacts(bikeContacts, isHighResSedanRide(RIDE_TYPES[selectedIndex]!)) : null;
+      return bikeContacts ? sampleRideContacts(bikeContacts, isHighResSedanRide(currentRide())) : null;
     },
     alignRiderToSeat() {
-      if (riderMounted && mountPoint && activeRider) alignRideSeat(activeRider, mountPoint);
+      if (riderMounted && mountPoint && activeRider) {
+        alignRideSeat(activeRider, mountPoint);
+      }
     },
     syncRiderFit() {
       if (!activeRider) return;
@@ -1406,7 +1409,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         standingScale = activeRider.scale.clone();
         restoreStowedCabinProps();
       } else {
-        applyMountedRiderFit(RIDE_TYPES[selectedIndex]!);
+        applyMountedRiderFit(currentRide());
       }
     },
     setRider(nextRider: THREE.Object3D | undefined) {
@@ -1452,6 +1455,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         scrape.visible = false;
       }
       selectedIndex = nextIndex;
+      capturedRide = null;
       stowed = false;
       group.visible = true;
       body.setEnabled?.(true);
@@ -1493,6 +1497,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return wipersOn;
     },
     toggleDoor() {
+      doorSide = opts.rightHandDrive ? -1 : 1;
       doorOpen = !doorOpen;
       doorAutoCloseTimer = 0;
       playDoorLatchSfx(doorOpen);
@@ -1511,36 +1516,96 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       if (controller.nearestDistance(opts.getPlayerPos()) > 4.5) return false;
       previousPosition.copy(body.position());
       driving = true;
-      doorOpen = true;
-      doorAutoCloseTimer = 0.85;
-      playDoorLatchSfx(true);
+      const player = opts.getPlayerPos();
+      const parked = body.position();
+      const heading = body.heading();
+      const across = -(player.x - parked.x) * Math.sin(heading) + (player.z - parked.z) * Math.cos(heading);
+      doorSide = Math.abs(across) > 0.45 ? -Math.sign(across) : (opts.rightHandDrive ? -1 : 1);
+      if (isHighResSedanRide(currentRide())) cycleDoor();
       body.setEnabled?.(true);
       body.setParked?.(false);
       wakeSound();
-      riderMounted = (Boolean(mountPoint) || ["摩托车", "踏板摩托", "自行车", "电动车", "滑板车", "滑板", "轮滑"].includes(RIDE_TYPES[selectedIndex]!.name)) && Boolean(activeRider);
+      riderMounted = Boolean(activeRider);
       if (riderMounted && activeRider) {
         standingScale = activeRider.scale.clone();
         inner.add(activeRider);
-        applyMountedRiderFit(RIDE_TYPES[selectedIndex]!);
+        applyMountedRiderFit(currentRide());
       }
       opts.onEnter?.(riderMounted);
       return true;
     },
-    boardAtPose(x: number, z: number, heading: number, rideTypeName?: string) {
+    boardAtPose(x: number, z: number, heading: number, rideTypeName?: string, appearance?: { visual: THREE.Object3D; seat?: THREE.Vector3 | null; floorY?: number; length?: number; armored?: boolean }) {
       if (driving) return false;
-      if (rideTypeName) {
-        const nextIndex = RIDE_TYPES.findIndex((ride) => ride.name === rideTypeName);
-        if (nextIndex >= 0 && nextIndex !== selectedIndex) {
-          damage = 0;
-          scrape.visible = false;
-          selectedIndex = nextIndex;
-          const ride = RIDE_TYPES[selectedIndex]!;
-          body.configure(ride.spec);
-          layoutNightLights(ride);
-          loadRideModel(ride);
-        }
+      const nextIndex = rideTypeName ? RIDE_TYPES.findIndex((ride) => ride.name === rideTypeName) : selectedIndex;
+      if (nextIndex < 0 || (!appearance && !modelRoot && nextIndex === selectedIndex)) return false;
+      const switchedRide = nextIndex !== selectedIndex;
+      selectedIndex = nextIndex;
+      if (appearance) {
+        const base = RIDE_TYPES[nextIndex]!;
+        const length = appearance.length ?? base.length;
+        const spec = appearance.armored ? armoredSpec(length) : { ...base.spec, length };
+        capturedRide = { ...base, length, spec };
+      } else if (switchedRide) capturedRide = null;
+      if (switchedRide || appearance) {
+        damage = 0;
+        scrape.visible = false;
+        body.configure(currentRide().spec);
+        layoutNightLights(currentRide());
+        if (!appearance) loadRideModel(currentRide());
       }
-      const floorY = opts.groundHeightAt?.(x, z) ?? 0;
+      if (appearance) {
+        ++loadSerial;
+        detachModel();
+        const visual = appearance.visual.clone(true);
+        for (const name of ["armored-siren-left", "armored-siren-right"]) visual.getObjectByName(name)?.removeFromParent();
+        const model = appearance.armored ? visual : visual.getObjectByName("courier-scooter-body") ??
+          visual.getObjectByName("police-cabin-model") ?? visual.children[0] ?? visual;
+        visual.getObjectByName("traffic-driver-silhouette")?.removeFromParent();
+        visual.getObjectByName("traffic-vehicle-occupant")?.removeFromParent();
+        visual.getObjectByName("police-cabin-crew")?.removeFromParent();
+        // The traffic model may be reused while the player still drives this vehicle.
+        const textures = new Map<THREE.Texture, THREE.Texture>();
+        const cloneMaterial = (source: THREE.Material) => {
+          const material = source.clone();
+          for (const [key, value] of Object.entries(material)) {
+            if (!(value instanceof THREE.Texture)) continue;
+            if (!textures.has(value)) textures.set(value, value.clone());
+            Reflect.set(material, key, textures.get(value));
+          }
+          return material;
+        };
+        visual.traverse((object) => {
+          if (!(object instanceof THREE.Mesh)) return;
+          object.geometry = object.geometry.clone();
+          object.material = Array.isArray(object.material) ? object.material.map(cloneMaterial) : cloneMaterial(object.material);
+        });
+        visual.visible = true;
+        visual.position.set(0, 0, 0);
+        // Traffic visuals already face local +Z, like the player vehicle models.
+        visual.rotation.set(0, 0, 0);
+        const fitted = new THREE.Group();
+        fitted.add(visual);
+        modelRoot = fitted;
+        meshKind = "glb";
+        const ride = currentRide();
+        steeringWheel = isHighResSedanRide(ride) ? fitSedanSteering(model, opts.rightHandDrive) : null;
+        const bindings = buildRideContacts(fitted, model, isHighResSedanRide(ride) ? "driver"
+          : appearance.armored ? "装甲巡逻车" : ride.name, opts.rightHandDrive);
+        if (!steeringWheel) steeringWheel = fitted.getObjectByName(UTILITY_STEERING) as THREE.Group | undefined ?? null;
+        crankPivot = bindings.crank;
+        bicycleFork = bindings.fork;
+        pedalPlatforms = bindings.pedals;
+        wheelRig = createVehicleWheelRig(fitted, model);
+        if (bicycleFork) wheelRig.bindFrontAxleTo(bicycleFork);
+        bikeContacts = bindings.contacts;
+        mountPoint = bindings.seat ?? appearance.seat?.clone() ?? null;
+        inner.add(fitted);
+      }
+      stowed = false;
+      group.visible = true;
+      inner.visible = Boolean(modelRoot);
+      const floorY = appearance?.floorY ?? opts.groundHeightAt?.(x, z) ?? 0;
+      smoothedVisualY = null;
       body.place(x, z, heading, floorY);
       syncMesh();
       previousPosition.copy(body.position());
@@ -1548,8 +1613,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       body.setEnabled?.(true);
       body.setParked?.(false);
       wakeSound();
-      const ride = RIDE_TYPES[selectedIndex]!;
-      riderMounted = (Boolean(mountPoint) || Boolean(ride.watercraft) || ["摩托车", "踏板摩托", "自行车", "电动车", "滑板车", "滑板", "轮滑"].includes(ride.name)) && Boolean(activeRider);
+      const ride = currentRide();
+      riderMounted = Boolean(activeRider);
       if (riderMounted && activeRider) {
         standingScale = activeRider.scale.clone();
         inner.add(activeRider);
@@ -1558,34 +1623,26 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       opts.onEnter?.(riderMounted);
       return true;
     },
-    exit() {
+    previewExitPosition() {
+      return driving ? findExitPosition()?.position ?? null : null;
+    },
+    exit({ escorted = false } = {}) {
       if (!driving) return false;
       recoverEmbedded();
-      const ride = RIDE_TYPES[selectedIndex]!;
+      const ride = currentRide();
       const p = body.position();
       const floorY = Math.max(0, p.y - ride.spec.height / 2);
-      const h = body.heading();
-      const sideX = -Math.sin(h), sideZ = Math.cos(h);
-      const forwardX = Math.cos(h), forwardZ = Math.sin(h);
-      const side = ride.spec.width / 2 + 0.78;
-      const length = ride.spec.length / 2 + 0.85;
-      const candidates = [[side, 0.2], [-side, 0.2], [side, -ride.spec.length * 0.35],
-        [-side, -ride.spec.length * 0.35], [0, -length], [0, length], [side, -length], [-side, -length]];
-      let out: Vec3Like | undefined;
-      for (const [across, along] of candidates) {
-        const x = p.x + sideX * across! + forwardX * along!;
-        const z = p.z + sideZ * across! + forwardZ * along!;
-        // At road level, sample the floor at the landing point. Preserve a
-        // bridge deck only when the parked vehicle is above the terrain.
-        const deck = floorY > (opts.groundHeightAt?.(p.x, p.z) ?? 0) + 0.35 ? floorY : 0;
-        const y = opts.exitFloor ? opts.exitFloor(x, z, deck) : floorY;
-        if (y === null) continue;
-        out = { x, y, z };
-        break;
-      }
+      const exit = findExitPosition();
+      let out = exit?.position;
+      const exitSide = exit?.side ?? 0;
+      if (!out && escorted) out = { x: p.x, y: floorY, z: p.z };
       if (!out) {
         body.drive(0, 0, true);
         return false;
+      }
+      if (exitSide && isHighResSedanRide(ride)) {
+        doorSide = -exitSide;
+        cycleDoor();
       }
       driving = false;
       autopilotActive = false;
@@ -1618,7 +1675,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         // A model may appear while someone is standing in the reserved parking space.
         const parked = body.position();
         const player = opts.getPlayerPos();
-        const spec = RIDE_TYPES[selectedIndex]!.spec;
+        const spec = currentRide().spec;
         const dx = player.x - parked.x;
         const dz = player.z - parked.z;
         const cos = Math.cos(body.heading());
@@ -1634,17 +1691,51 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const now = performance.now();
       const hour = opts.getTimeOfDay?.() ?? 12;
       const isNight = hour < 6.3 || hour >= 17.7;
-      const showLights = isNight && !nightLights.userData.disabled;
-      if (nightLights.visible !== showLights) nightLights.visible = showLights;
-      if (showLights) {
-        headSpot.intensity = driving ? 3.4 : 1.1;
-        roadBeam.visible = driving;
+      const ride = currentRide();
+      const lampsOn = isNight && headlightMode !== "off" && !ride.watercraft &&
+        !/^(自行车|滑板车|滑板|轮滑)$/.test(ride.name) && (driving || modelRoot !== null);
+      const highBeam = headlightMode === "high";
+      headSpot.intensity = lampsOn ? (highBeam ? 185 : 104) : 0;
+      headSpot.angle = highBeam ? 0.27 : 0.38;
+      headSpot.distance = highBeam ? 49 : 29;
+      headSpot.target.position.y = highBeam ? 0.46 : 0.08;
+      if (headlampModel !== modelRoot) {
+        headlampModel = modelRoot;
+        headlampMaterials = [];
+        const lenses = new Map<THREE.MeshStandardMaterial, THREE.MeshStandardMaterial>();
+        modelRoot?.traverse((node) => {
+          if (!(node instanceof THREE.Mesh)) return;
+          const fit = (material: THREE.Material): THREE.Material => {
+            if (!(material instanceof THREE.MeshStandardMaterial) ||
+                !/^(clearlens|headlamp|headlight)(?:[ ._-]|$)/i.test(material.name)) return material;
+            let lens = lenses.get(material);
+            if (!lens) {
+              lens = ownedHeadlampMaterials.has(material) ? material : material.clone();
+              ownedHeadlampMaterials.add(lens);
+              lens.emissive.setHex(0xffefd2);
+              lenses.set(material, lens);
+              headlampMaterials.push(lens);
+            }
+            return lens;
+          };
+          node.material = Array.isArray(node.material) ? node.material.map(fit) : fit(node.material);
+        });
       }
-      const isCarLike = isHighResSedanRide(RIDE_TYPES[selectedIndex]!);
+      for (const lens of headlampMaterials) lens.emissiveIntensity = lampsOn ? (highBeam ? 2.1 : 1.25) : 0;
+      const isCarLike = isHighResSedanRide(currentRide());
       cockpitGroup.visible = isCarLike;
       if (isCarLike) {
-        const rideStyle = RIDE_TYPES[selectedIndex]!.luxuryStyle;
-        doorSkinMat.color.setHex(rideStyle ? rideStyle.paintHex : 0x1e293b);
+        if (modelRoot !== doorModel || doorSide !== boundDoorSide) {
+          if (doorHinge) doorHinge.rotation.y = 0;
+          doorHinge = modelRoot?.getObjectByName(doorSide > 0 ? "Sedan_Door_Left" : "Sedan_Door_Right");
+          doorAngle = 0;
+          doorModel = modelRoot;
+          boundDoorSide = doorSide;
+        }
+        if (doorOpen && Math.abs(body.speedKmh()) > 9) {
+          doorOpen = false;
+          playDoorLatchSfx(false);
+        }
         if (doorAutoCloseTimer > 0) {
           doorAutoCloseTimer = Math.max(0, doorAutoCloseTimer - dt);
           if (doorAutoCloseTimer === 0 && doorOpen) {
@@ -1652,46 +1743,30 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
             playDoorLatchSfx(false);
           }
         }
-        const targetDoorAngle = doorOpen ? -1.08 : 0;
+        const targetDoorAngle = doorOpen ? -doorSide * 1.04 : 0;
         doorAngle = THREE.MathUtils.damp(doorAngle, targetDoorAngle, 9, dt);
-        // Hide synthetic box door panel (the real GLB sedan has sealed molded doors);
-        // use warm cabin welcome dome light + audio latch chime for clean realism.
-        driverDoorPivot.visible = false;
+        if (doorHinge) doorHinge.rotation.y = doorAngle;
         cabinDomeLight.intensity = doorOpen ? 4.2 : 0;
 
-        if (wipersOn) {
-          wiperPhase += dt * 5.6;
-          const sweep = Math.sin(wiperPhase) * 0.72 - 0.15;
-          wiperLeft.rotation.z = sweep;
-          wiperRight.rotation.z = sweep;
-        } else {
-          wiperLeft.rotation.z = THREE.MathUtils.damp(wiperLeft.rotation.z, -0.82, 8, dt);
-          wiperRight.rotation.z = THREE.MathUtils.damp(wiperRight.rotation.z, -0.82, 8, dt);
+        if (wiperModel !== modelRoot) {
+          wiperModel = modelRoot;
+          wiperPivots = modelRoot?.getObjectsByProperty("name", SEDAN_WIPER_PIVOT) ?? [];
+          wiperPhase = 0;
+        }
+        if (wiperPivots.length) {
+          // Finish the current sweep and return to the cowl when switched off.
+          if (wipersOn || wiperPhase > 0) {
+            wiperPhase += dt * 5.6;
+            if (wiperPhase >= Math.PI * 2) wiperPhase = wipersOn ? wiperPhase % (Math.PI * 2) : 0;
+          }
+          const sweep = (1 - Math.cos(wiperPhase)) * 0.49;
+          for (const pivot of wiperPivots) {
+            pivot.quaternion.copy(SEDAN_WIPER_ORIENTATION);
+            pivot.rotateZ(sweep * Number(pivot.userData.sweepSign));
+          }
         }
 
-        // Real GTA 6 low/high beam illumination + road penetration
-        if (headlightMode === "off") {
-          headlightPoint.intensity = 0;
-          nightLights.visible = false;
-        } else if (headlightMode === "high") {
-          nightLights.visible = true;
-          headSpot.intensity = 6.2;
-          roadBeam.visible = true;
-          headlightPoint.color.setHex(0xeef6ff);
-          headlightPoint.distance = 48;
-          headlightPoint.intensity = 24;
-          beamMat.opacity = 0.52;
-        } else if (driving || showLights) {
-          nightLights.visible = true;
-          headSpot.intensity = driving ? 3.8 : 1.4;
-          roadBeam.visible = driving;
-          headlightPoint.color.setHex(0xfff1d0);
-          headlightPoint.distance = 30;
-          headlightPoint.intensity = driving ? 12 : 4;
-          beamMat.opacity = 0.30;
-        } else {
-          headlightPoint.intensity = 0;
-        }
+
       }
       if (now >= nextRecoveryCheck) {
         nextRecoveryCheck = now + 280;
@@ -1711,7 +1786,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         const position = body.position();
         const groundHeight = opts.groundHeightAt;
         if (groundHeight) {
-          const spec = RIDE_TYPES[selectedIndex]!.spec;
+          const spec = currentRide().spec;
           const heading = body.heading();
           const floor = groundHeight(position.x, position.z);
           // A fixed parked body cannot settle when a higher slope tile streams in.
@@ -1726,9 +1801,6 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       let brake = keys.has(" ") || (pedalBrake && Math.abs(body.speedKmh()) > 2);
       const reverse = keys.has("s") || keys.has("arrowdown") || pedalBrake;
       const gasPressed = keys.has("w") || keys.has("arrowup") || pedalGas;
-      if (isCarLike) {
-        tailLensMat.color.setHex(brake || reverse ? 0xff1122 : 0xc82228);
-      }
       const manualSteer = keys.has("a") || keys.has("arrowleft") || keys.has("d") || keys.has("arrowright") || Math.abs(steer) > 0.28;
       if (autopilotActive && (brake || reverse || manualSteer)) {
         autopilotActive = false;
@@ -1822,7 +1894,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         // vs a raw 2-point straight-line fallback across buildings/plazas.
         const isTrueGpsRoute = route.length >= 3 || (route.length === 2 && Math.hypot(route[1]!.x - route[0]!.x, route[1]!.z - route[0]!.z) <= 55);
 
-        const activeRideSpec = RIDE_TYPES[selectedIndex]!;
+        const activeRideSpec = currentRide();
         // True wheel-bottom elevation (pos.y is rigidbody center = floorY + height / 2!)
         const wheelFloorY = pos.y - activeRideSpec.spec.height * 0.5;
         const elevDeck = !activeRideSpec.watercraft
@@ -2185,7 +2257,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
 
         // 3. Pedestrian yield (with deadlock-free polite horn + slow lateral bypass after 1.6s!),
         // construction enclosure bypass & static pillar / pole / sign avoidance
-        const rideSpec = RIDE_TYPES[selectedIndex]!.spec;
+        const rideSpec = currentRide().spec;
         let maxLatClamp = 1.8;
         let pedInFront = false;
         for (const obs of obstacles) {
@@ -2615,10 +2687,10 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         if (keys.has("a") || keys.has("arrowleft")) steer -= 1;
         if (keys.has("d") || keys.has("arrowright")) steer += 1;
       }
-      const name = RIDE_TYPES[selectedIndex]!.name;
+      const name = currentRide().name;
       const voice = /^(自行车|电助力自行车|滑板车|滑板|轮滑)$/.test(name) ? "bicycle"
         : name === "电动车" ? "electric" : name.includes("摩托") ? "motorcycle"
-        : RIDE_TYPES[selectedIndex]!.railModel ? "rail" : "car";
+        : currentRide().railModel ? "rail" : "car";
       rideAudio.update(voice, body.speedKmh());
       body.drive(steer, throttle, brake, keys.has("shift") || opts.boost?.() === true);
       // Anti-tunnel bridge-ramp/deck lock: prevents a dynamic rigidbody from clipping under a
@@ -2630,7 +2702,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       // 3) Uses true wheel-bottom floorY (postPos.y - height/2) so ground cars under 5.3m overpasses are NEVER pulled up!
       let postPos = body.position();
       const postHeading = body.heading();
-      const activeRide = RIDE_TYPES[selectedIndex]!;
+      const activeRide = currentRide();
       let postFloorY = postPos.y - activeRide.spec.height * 0.5;
       let postDeckY: number | null = null;
       if (!activeRide.watercraft) {
@@ -2682,7 +2754,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       // Anti-wall-trap guard: every 0.30s verify the vehicle hasn't clipped inside a building/podium
       if (opts.recoverEmbedded && now - lastEmbedCheckAt >= 300) {
         lastEmbedCheckAt = now;
-        const safe = opts.recoverEmbedded(body.position(), body.heading(), RIDE_TYPES[selectedIndex]!.spec);
+        const safe = opts.recoverEmbedded(body.position(), body.heading(), currentRide().spec);
         if (safe) {
           body.place(safe.x, safe.z, safe.heading, safe.floorY);
           fsdLocalChain = [];
@@ -2692,6 +2764,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         }
       }
       previousPosition.copy(group.position);
+      const previousYaw = group.rotation.y;
       if (!activeRide.watercraft) {
         const center = opts.groundHeightAt?.(postPos.x, postPos.z);
         if (center !== undefined && center > postFloorY + 0.09) body.liftToFloor?.(center);
@@ -2701,7 +2774,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const curSpeedMs = body.speedKmh() / 3.6;
       const longAccel = THREE.MathUtils.clamp((curSpeedMs - prevSpeedMs) / Math.max(0.016, dt), -14, 14);
       prevSpeedMs = curSpeedMs;
-      const isTwoWheel = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(RIDE_TYPES[selectedIndex]!.name);
+      const isTwoWheel = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/.test(currentRide().name);
       const targetPitch = (isTwoWheel
         ? THREE.MathUtils.clamp(-longAccel * 0.0045, -0.04, 0.04)
         : THREE.MathUtils.clamp(-longAccel * (longAccel > 0 ? 0.002 : 0.0065), -0.018, 0.055));
@@ -2722,11 +2795,12 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       if (Math.abs(hit) > 2.25 && now - lastHitTime > 350) {
         lastHitTime = now;
         damage = Math.min(1, damage + Math.abs(hit) * 0.13);
-        const ride = RIDE_TYPES[selectedIndex]!;
+        const ride = currentRide();
         scrape.position.set(ride.spec.width * 0.23, ride.spec.height * 0.46, Math.sign(hit) * (ride.length / 2 + 0.005));
         scrape.rotation.y = hit < 0 ? Math.PI : 0;
         scrape.scale.setScalar(0.58 + damage * 0.52);
-        scrape.visible = true;
+        // Keep legacy 5-line wireframe scrape permanently hidden (sparks + vehicleDamage.ts handle physical damage cleanly)
+        scrape.visible = false;
         const position = inner.localToWorld(scrape.position.clone());
         for (let i = 0; i < sparksPositions.length; i += 3) {
           sparksPositions.set([position.x, position.y, position.z], i);
@@ -2740,9 +2814,20 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const dx = group.position.x - previousPosition.x;
       const dz = group.position.z - previousPosition.z;
       const distance = dx * Math.cos(group.rotation.y) - dz * Math.sin(group.rotation.y);
-      const displacement = Math.abs(distance) < 5 ? distance : 0;
-      wheelRig?.update(displacement, steer, dt);
+      const nearby = dx * dx + dz * dz < 25;
+      const displacement = nearby ? distance : 0;
+      const yawChange = group.rotation.y - previousYaw;
+      const yawDelta = nearby ? Math.atan2(Math.sin(yawChange), Math.cos(yawChange)) : 0;
+      wheelRig?.update(displacement, steer, dt, yawDelta);
       wheelRig?.fitGround(wheelSurface);
+      if (steeringWheel) {
+        const axis = steeringWheel.name === UTILITY_STEERING ? "z" : "x";
+        steeringWheel.rotation[axis] = THREE.MathUtils.damp(steeringWheel.rotation[axis], -steer * 0.95, 11, dt);
+      }
+      if (bikeContacts?.accelerator) {
+        const pedal = bikeContacts.accelerator;
+        pedal.rotation.x = THREE.MathUtils.damp(pedal.rotation.x, Math.max(0, throttle) * 0.24, 12, dt);
+      }
       if (bicycleFork) bicycleFork.rotation.y = THREE.MathUtils.damp(bicycleFork.rotation.y, -steer * 0.42, 12, dt);
       if (crankPivot) {
         const cadence = throttle > 0.03 && displacement > 0.0002
@@ -2760,13 +2845,6 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       sparkMaterial.dispose();
       crackShape.dispose();
       crackMaterial.dispose();
-      headLensGeo.dispose();
-      headLensMat.dispose();
-      tailLensGeo.dispose();
-      tailLensMat.dispose();
-      beamGeo.dispose();
-      beamMat.dispose();
-      beamTex?.dispose();
       contactShadowGeo.dispose();
       contactShadowMat.dispose();
       wakeGeo.dispose();

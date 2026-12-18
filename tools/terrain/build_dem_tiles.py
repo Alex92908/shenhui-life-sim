@@ -34,11 +34,13 @@ BBOXES = {
     # Broad 9+2 Greater Bay Area envelope. At 6 arc-seconds (~185 m), this is
     # a backdrop raster, while SZ/HK/HZ retain higher-resolution local DEMs.
     "gba": {"minLat": 21.40, "maxLat": 24.70, "minLon": 111.20, "maxLon": 115.70},
+    "west": {"minLat": 21.74, "maxLat": 22.78, "minLon": 112.68, "maxLon": 113.98},
+    "central": {"minLat": 22.65, "maxLat": 23.58, "minLon": 112.34, "maxLon": 114.35},
     "sz": {"minLat": 22.15, "maxLat": 22.90, "minLon": 113.70, "maxLon": 114.66},
     "hk": {"minLat": 22.13, "maxLat": 22.58, "minLon": 113.80, "maxLon": 114.46},
     "hz": {"minLat": 22.45, "maxLat": 23.85, "minLon": 113.30, "maxLon": 115.45},
 }
-OUTPUT_SPACING_ARCSEC = {"gba": 6, "sz": 1, "hk": 1, "hz": 3}
+OUTPUT_SPACING_ARCSEC = {"gba": 6, "sz": 1, "hk": 1, "hz": 3, "west": 3, "central": 3}
 
 
 def request_context() -> ssl.SSLContext:

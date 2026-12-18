@@ -278,6 +278,7 @@ export function createScenicAttractionsSystem(
   anchorCenter: { x: number; z: number },
   physics?: PhysicsWorld,
   isWaterAt?: (x: number, z: number) => boolean,
+  warmObject?: (object: THREE.Object3D, ready: () => void) => void,
 ): ScenicAttractionsSystem {
   const root = new THREE.Group();
   root.name = "world2-scenic-attractions";
@@ -624,13 +625,21 @@ export function createScenicAttractionsSystem(
       roughness: 0.2,
     });
 
-    // A-frame support legs placed OUTSIDE the twin rims (z = ±3.2) so legs NEVER touch cabins!
+    // A-frame support legs placed OUTSIDE the twin rims (z = ±3.2) and extended deep into the ground so legs NEVER float!
     const RIM_Z = 2.55; // Twin rims at z = -2.55 and z = +2.55 -> 5.1m wide bay, 0.85m clearance on each side of cabin!
+    const extraDrop = Math.max(8, platformHeight + 6);
+    const legLen = HUB_Y + 3.5 + extraDrop;
+    const legTilt = 0.31;
     for (const sx of [-1, 1]) {
       for (const sz of [-3.35, 3.35]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.72, HUB_Y + 3.5, 10), wheelMat);
-        leg.position.set(sx * 7.4, HUB_Y * 0.5, sz);
-        leg.rotation.z = sx * 0.31;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.82, legLen, 10), wheelMat);
+        // Keep top hub attachment exact while extending the lower foot down past ground datum
+        leg.position.set(
+          sx * (7.4 + Math.sin(legTilt) * extraDrop * 0.5),
+          HUB_Y * 0.5 - Math.cos(legTilt) * extraDrop * 0.5,
+          sz,
+        );
+        leg.rotation.z = sx * legTilt;
         ferrisGroup.add(leg);
         if (physics && ferrisOrigin !== bayGloryOrigin) {
           const footX = ferrisOrigin.x + sx * (7.4 + Math.sin(0.31) * HUB_Y * 0.5);
@@ -1425,7 +1434,7 @@ export function createScenicAttractionsSystem(
         gltf.scene.scale.setScalar(0.55);
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
-            child.castShadow = true;
+            child.castShadow = false;
             child.receiveShadow = true;
           }
         });
@@ -1449,7 +1458,7 @@ export function createScenicAttractionsSystem(
       (gltf) => {
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
-            child.castShadow = true;
+            child.castShadow = false;
             child.receiveShadow = true;
             const mats = Array.isArray((child as THREE.Mesh).material)
               ? ((child as THREE.Mesh).material as THREE.Material[])
@@ -1485,7 +1494,7 @@ export function createScenicAttractionsSystem(
       (gltf) => {
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
-            child.castShadow = true;
+            child.castShadow = false;
             child.receiveShadow = true;
           }
         });
@@ -1529,7 +1538,7 @@ export function createScenicAttractionsSystem(
   const loadCruiseModel = () => {
     if (typeof window === "undefined" || cruiseModelRequested || scenicDisposed) return;
     cruiseModelRequested = true;
-    void createGLTFLoader().loadAsync("./models/world/vehicles/gba-luxury-cruise-ship.glb?v=2").then(({ scene: model }) => {
+    void createGLTFLoader().loadAsync("./models/world/vehicles/gba-luxury-cruise-ship.glb?v=2").then(async ({ scene: model }) => {
       if (scenicDisposed) {
         disposeCruiseModel(model);
         return;
@@ -1539,6 +1548,11 @@ export function createScenicAttractionsSystem(
         child.castShadow = false;
         child.receiveShadow = true;
       });
+      if (warmObject) await new Promise<void>((ready) => warmObject(model, ready));
+      if (scenicDisposed) {
+        disposeCruiseModel(model);
+        return;
+      }
       radarBar = model.getObjectByName("RadarScanner") ?? radarBar;
       pennantFlag = model.getObjectByName("NauticalPennant") ?? null;
       cruiseModel = model;
@@ -1624,8 +1638,8 @@ export function createScenicAttractionsSystem(
     }
   }
   const cabinPointLight = new THREE.PointLight(0xffd27d, 0, 16);
-  cabinPointLight.position.set(0, 4.35, -0.4);
-  cruiseCabinGroup.add(cabinFloor, cabinCeilingLED, cabinPointLight);
+  const cabinLightOffset = new THREE.Vector3(0, 4.35, -0.4);
+  cruiseCabinGroup.add(cabinFloor, cabinCeilingLED);
 
   // Nighttime Deck & Hull Lighting Package (cyan-gold waterline LED ribbons, warm deck lights & bridge searchlight)
   const cruiseNightGroup = new THREE.Group();
@@ -1640,15 +1654,18 @@ export function createScenicAttractionsSystem(
     goldRibbon.position.set(side * 3.04, 4.92, -1.0);
     cruiseNightGroup.add(cyanRibbon, goldRibbon);
   }
-  const deckWarmLight = new THREE.PointLight(0xfde68a, 2.8, 22);
-  deckWarmLight.position.set(0, 7.6, -1.5);
+  const deckWarmLight = new THREE.PointLight(0xfde68a, 0, 22);
+  const deckLightOffset = new THREE.Vector3(0, 7.6, -1.5);
+  // Distance and night culling change intensity, keeping the world shader's
+  // number of lights stable as the cruise ship or its cabin comes into view.
+  scene.add(cabinPointLight, deckWarmLight);
   const searchlightBeam = new THREE.Mesh(
     new THREE.ConeGeometry(3.2, 26, 16, 1, true),
     new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }),
   );
   searchlightBeam.rotation.x = -Math.PI / 2 + 0.08;
   searchlightBeam.position.set(0, 6.2, 19.5);
-  cruiseNightGroup.add(deckWarmLight, searchlightBeam);
+  cruiseNightGroup.add(searchlightBeam);
 
   cruiseGroup.add(wakeL, wakeR, cruiseSeatSocket, cruiseCabinSocket, cruiseCabinGroup, cruiseNightGroup);
   cruiseGroup.position.set(pierOrigin.x, 0.08, pierOrigin.z - 26);
@@ -1841,7 +1858,7 @@ export function createScenicAttractionsSystem(
           const clone = gltf.scene.clone(true);
           clone.traverse((child) => {
             if ((child as THREE.Mesh).isMesh) {
-              child.castShadow = true;
+              child.castShadow = false;
               child.receiveShadow = true;
             }
           });
@@ -1866,7 +1883,7 @@ export function createScenicAttractionsSystem(
       (gltf) => {
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
-            child.castShadow = true;
+            child.castShadow = false;
             child.receiveShadow = true;
           }
         });
@@ -2189,8 +2206,8 @@ export function createScenicAttractionsSystem(
         rideMode === "bungee" || Math.hypot(activeBungeeOrigin.x - playerPos.x, activeBungeeOrigin.z - playerPos.z) < 480;
       const distCruise = Math.hypot(cruiseGroup.position.x - playerPos.x, cruiseGroup.position.z - playerPos.z);
       cruiseGroup.visible = rideMode === "cruise" || distCruise < 320;
+      if (visible && (rideMode === "cruise" || distCruise < 440)) loadCruiseModel();
       if (cruiseGroup.visible) {
-        loadCruiseModel();
         cruiseCabinGroup.visible = rideMode === "cruise" || distCruise < 45;
       }
       disneyGroup.visible =
@@ -2411,8 +2428,10 @@ export function createScenicAttractionsSystem(
 
         // Night lighting package & interior cabin warm glow + fluttering nautical pennant
         cruiseNightGroup.visible = cruiseNightLights;
-        cabinPointLight.intensity = cruiseNightLights ? 3.4 : 1.0;
-        deckWarmLight.intensity = cruiseNightLights ? 2.8 : 0;
+        cabinPointLight.intensity = visible && cruiseCabinGroup.visible ? (cruiseNightLights ? 3.4 : 1.0) : 0;
+        deckWarmLight.intensity = visible && cruiseNightLights ? 2.8 : 0;
+        if (cabinPointLight.intensity > 0) cruiseGroup.localToWorld(cabinPointLight.position.copy(cabinLightOffset));
+        if (deckWarmLight.intensity > 0) cruiseGroup.localToWorld(deckWarmLight.position.copy(deckLightOffset));
         if (cruiseNightLights) {
           searchlightBeam.rotation.y = Math.sin(elapsed * 0.65) * 0.32;
         }
@@ -2452,12 +2471,21 @@ export function createScenicAttractionsSystem(
         for (const cabin of ferrisCabins) {
           cabin.rotation.z = -wheelRotor.rotation.z;
         }
-        // Dynamic FPS optimization: skip Ferris companion skeletal bone updates when not actively riding and > 110m away
-        const animateFerrisComp = rideMode === "ferris" && wheel === activeFerris;
+        // Continuously animate Ferris companion NPCs whenever riding OR visible within 135m (no frozen statues!)
+        const animateFerrisComp =
+          (rideMode === "ferris" && wheel === activeFerris) ||
+          Math.hypot(ferrisGroup.position.x - playerPos.x, ferrisGroup.position.z - playerPos.z) < 135;
         if (animateFerrisComp) {
-          for (const comp of ferrisCompanionActors) {
+          for (let ci = 0; ci < ferrisCompanionActors.length; ci++) {
+            const comp = ferrisCompanionActors[ci]!;
             comp.setState("sit");
             comp.update(dt);
+            // Subtle lifelike head-turn & breathing looking out the panoramic glass cabin
+            const head = comp.group.getObjectByName("mixamorigHead") ?? comp.group.getObjectByName("Head");
+            if (head) {
+              head.rotation.y = Math.sin(elapsed * 0.85 + ci * 1.7) * 0.34;
+              head.rotation.x = Math.sin(elapsed * 0.55 + ci) * 0.08;
+            }
           }
         }
       }
@@ -3307,6 +3335,14 @@ export function createScenicAttractionsSystem(
             }
           });
           mountActorToSocket(npc, sock, { pose: "sit" });
+          // Immediately evaluate sit/idle pose & lower Mixamo bind-pose arms so gondola NPCs NEVER T-pose!
+          npc.setState("idle");
+          npc.update(0.1);
+          npc.group.traverse((b) => {
+            const bn = b.name.toLowerCase();
+            if (bn.includes("leftarm") && !bn.includes("fore")) b.rotation.z = 1.24;
+            if (bn.includes("rightarm") && !bn.includes("fore")) b.rotation.z = -1.24;
+          });
           ferrisCompanionActors.push(npc);
         }
       }
@@ -3734,6 +3770,7 @@ export function createScenicAttractionsSystem(
       if (cruiseModel) disposeCruiseModel(cruiseModel);
       clearLifeProp();
       scene.remove(root);
+      scene.remove(cabinPointLight, deckWarmLight);
       scene.remove(fishingGroup);
       scene.remove(swimRippleGroup);
       for (const coaster of coasters) coaster.dispose();
