@@ -58,7 +58,17 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
     fitted.add(point);
     return point;
   };
-  if (kind === "自行车") {
+  if (kind === "推土机") {
+    const saddle = model.getObjectByName("Driver_Hip");
+    const leftGrip = model.getObjectByName("Dozer_Grip_L");
+    const rightGrip = model.getObjectByName("Dozer_Grip_R");
+    const leftPedal = model.getObjectByName("Dozer_Foot_L");
+    const rightPedal = model.getObjectByName("Dozer_Foot_R");
+    if (saddle && leftGrip && rightGrip && leftPedal && rightPedal) {
+      bikeContacts = { driver: true, leftGrip, rightGrip, leftPedal, rightPedal, saddle };
+      mountPoint = fitted.worldToLocal(saddle.getWorldPosition(new THREE.Vector3()));
+    }
+  } else if (kind === "自行车") {
     const crank = new THREE.Group();
     crank.name = "vehicle-crank";
     crank.position.copy(fitted.worldToLocal(model.localToWorld(new THREE.Vector3(0, 0.29, -0.08))));

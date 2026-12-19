@@ -22,7 +22,9 @@ import { alignRideSeat, buildRideContacts, sampleRideContacts, UTILITY_STEERING,
 import { computeOpenPilotLateral, LongitudinalPidController, planLocalRoadChain, sampleRouteLookahead, type AvPoint2D, type RouteProjection } from "./openPilotL4";
 import { DETAILED_SEDAN_URL, fitSedanSteering, fitSedanWipers, finishSedan, SEDAN_WIPER_PIVOT, SEDAN_WIPER_ORIENTATION } from "./sedanFinish";
 import { matchesKeyAction } from "./keybindings";
+import { createDozerSoil } from "./dozerSoil";
 import type { VehicleSpec } from "../physics";
+import { roadWidth } from "../render/roads";
 
 /**
  * Structural mirror of the physics.ts VehicleBody contract.
@@ -137,7 +139,7 @@ const RIDE_TYPES: RideDef[] = [
   { name: "电动车", url: "./models/vehicles/vino-scooter-street.glb", length: 1.76, spec: carSpec(0.74, 1.25, 1.76, 38, 6.8, 1.85) },
   { name: "电助力自行车", url: "./models/vehicles/ebike.glb", length: 1.8, spec: carSpec(0.7, 1.5, 1.8, 25, 3.1, 1.5) },
   { name: "挖掘机", url: "./models/vehicles/excavator-street.glb", length: 4.6, spec: carSpec(2.4, 2.8, 4.6, 12, 2, 0.5) },
-  { name: "推土机", url: "./models/vehicles/bulldozer-street.glb", length: 4.8, spec: carSpec(2.7, 2.2, 4.8, 10, 1.8, 0.45) },
+  { name: "推土机", url: "./models/vehicles/bulldozer-rigged.glb?v=5", length: 4.8, spec: { ...carSpec(2.7, 2.2, 4.8, 12, 2.9, 0.92), tracked: true } },
   { name: "拖拉机", url: "./models/vehicles/tractor-street.glb", length: 4.2, spec: carSpec(2, 2.2, 4.2, 20, 2.5, 0.65) },
 ];
 
@@ -186,13 +188,14 @@ export interface VehicleControllerOpts {
   /** Nearby roads for free-cruise L4 lane keeping when no destination waypoint is set. */
   getElevatedDeckCenter?: (x: number, z: number, floorY?: number) => { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number } | null;
   getDeckHeightAt?: (x: number, z: number, floorY?: number) => number | null;
-  getNearbyRoads?: () => ReadonlyArray<{ kind: string; points: [number, number][]; layer?: number; bridge?: string | null }>;
+  getNearbyRoads?: () => ReadonlyArray<{ kind: string; points: [number, number][]; layer?: number; bridge?: string | null; widthM?: number | null }>;
   /** Shoreline / coastal water geofence so L4 Autopilot NEVER drives into water. */
   isWater?: (x: number, z: number) => boolean;
   /** Building footprint check so L4 Autopilot steers around walls instead of colliding. */
   isBlocked?: (x: number, z: number, radius?: number) => boolean;
   onAutopilotArrive?: () => void;
   onHorn?: (pos: { x: number; z: number }) => void;
+  onDozerWork?: (pos: { x: number; z: number }) => void;
   onEnter?: (riderMounted: boolean) => void;
   onExit?: () => void;
 }
@@ -247,6 +250,8 @@ export interface VehicleController {
   toggleDoor?(): boolean;
   getDoorOpen?(): boolean;
   honkHorn?(): void;
+  toggleDozerBlade(): boolean;
+  placeDozerSoil(): boolean;
   update(dt: number): void;
   dispose(): void;
 }
@@ -775,6 +780,20 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let steeringWheel: THREE.Group | null = null;
   let pedalPlatforms: THREE.Object3D[] = [];
   let wheelRig: ReturnType<typeof createVehicleWheelRig> | null = null;
+  let bladeWorking = false;
+  let soil: ReturnType<typeof createDozerSoil> | undefined;
+  let soilBounds: { x: number; z: number; y: number } | undefined;
+  type Carriageway = { ax: number; az: number; dx: number; dz: number; lengthSq: number; exclusion: number };
+  let soilCarriageways: Carriageway[] = [];
+  let nextWorkEvent = 0;
+  const cuttingEdge = new THREE.Vector3();
+  const soilSpaceClear = (x: number, z: number, carriageways = soilCarriageways) =>
+    !opts.isWater?.(x, z) && !opts.isBlocked?.(x, z, 2.2) &&
+    (opts.getDeckHeightAt?.(x, z) ?? 0) < 0.45 &&
+    !carriageways.some(({ ax, az, dx, dz, lengthSq, exclusion }) => {
+      const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / lengthSq, 0, 1);
+      return (x - ax - t * dx) ** 2 + (z - az - t * dz) ** 2 < exclusion ** 2;
+    });
   let mountPoint: THREE.Vector3 | null = null;
   let bikeContacts: VehicleContacts | null = null;
   let pedalPhase = 0;
@@ -1168,6 +1187,10 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     if (matchesKeyAction(e.key, "autopilot") && driving && !e.repeat) {
       controller.toggleAutopilot();
     }
+    if (e.code === "KeyU" && driving && wheelRig?.blade && !e.repeat) {
+      e.preventDefault();
+      controller.toggleDozerBlade();
+    }
     keys.add(key);
   };
   const onKeyUp = (e: KeyboardEvent) => {
@@ -1184,6 +1207,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let terrainPitch = 0;
   let terrainRoll = 0;
   let wheelSurface: ((x: number, z: number) => number) | undefined;
+  let parkedWheelFit: { rig: ReturnType<typeof createVehicleWheelRig>; x: number; y: number; z: number; heading: number; nextCheck: number } | undefined;
   const syncMesh = () => {
     const ride = currentRide();
     const p = body.renderPosition?.() ?? body.position();
@@ -1265,7 +1289,15 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     group.position.set(p.x, smoothedVisualY, p.z);
     // Physics heading 0 = +x east; three rotation.y = -heading (see above).
     group.rotation.y = -heading;
-    if (!driving) wheelRig?.fitGround(wheelSurface);
+    if (!driving && wheelRig && (
+      parkedWheelFit?.rig !== wheelRig || parkedWheelFit.x !== p.x || parkedWheelFit.z !== p.z ||
+      parkedWheelFit.y !== p.y || parkedWheelFit.heading !== heading || nowMs >= parkedWheelFit.nextCheck
+    )) {
+      // A parked truck's four wheels use the same contact samples until it
+      // moves or a streamed surface changes below it.
+      wheelRig.fitGround(wheelSurface);
+      parkedWheelFit = { rig: wheelRig, x: p.x, y: p.y, z: p.z, heading, nextCheck: nowMs + 250 };
+    }
   };
   syncMesh();
   let nextRecoveryCheck = 0;
@@ -1397,6 +1429,36 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     },
     riderContactPoints() {
       return bikeContacts ? sampleRideContacts(bikeContacts, isHighResSedanRide(currentRide())) : null;
+    },
+    toggleDozerBlade() {
+      if (!driving || !wheelRig?.blade) return false;
+      bladeWorking = !bladeWorking;
+      return bladeWorking;
+    },
+    placeDozerSoil() {
+      if (!driving || !wheelRig?.blade || Math.abs(body.speedKmh()) > 0.9) return false;
+      const p = body.position();
+      const yaw = group.rotation.y + Math.PI / 2;
+      const x = p.x + Math.sin(yaw) * 4.5, z = p.z + Math.cos(yaw) * 4.5;
+      const y = opts.groundHeightAt?.(x, z) ?? 0;
+      const carriageways: Carriageway[] = [];
+      for (const road of opts.getNearbyRoads?.() ?? []) {
+        if ((road.layer ?? 0) !== 0 || road.bridge || !/^(motorway|trunk|primary|secondary|tertiary|residential|living_street|unclassified|service)(?:_link)?$/.test(road.kind)) continue;
+        const exclusion = roadWidth(road.kind, road.widthM) / 2 + 2.8, range = exclusion + 22;
+        for (let i = 1; i < road.points.length; i++) {
+          const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
+          if (x < Math.min(ax, bx) - range || x > Math.max(ax, bx) + range ||
+              z < Math.min(az, bz) - range || z > Math.max(az, bz) + range) continue;
+          const dx = bx - ax, dz = bz - az, lengthSq = dx * dx + dz * dz;
+          if (lengthSq > 0.001) carriageways.push({ ax, az, dx, dz, lengthSq, exclusion });
+        }
+      }
+      if (!soilSpaceClear(x, z, carriageways) || Math.abs((opts.groundHeightAt?.(p.x, p.z) ?? 0) - y) > 0.24) return false;
+      soilBounds = { x, z, y };
+      soilCarriageways = carriageways;
+      soil ??= createDozerSoil(opts.scene, opts.groundHeightAt ?? (() => 0));
+      soil.place(x, z, yaw);
+      return true;
     },
     alignRiderToSeat() {
       if (riderMounted && mountPoint && activeRider) {
@@ -1671,6 +1733,10 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return { ...exitPos };
     },
     update(dt: number) {
+      if (!driving && wheelRig?.blade) {
+        bladeWorking = false;
+        wheelRig.blade.update(false, 0, 0, dt);
+      }
       if (parkingCollisionPending && !driving && modelRoot && inner.visible) {
         // A model may appear while someone is standing in the reserved parking space.
         const parked = body.position();
@@ -2820,6 +2886,18 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const yawDelta = nearby ? Math.atan2(Math.sin(yawChange), Math.cos(yawChange)) : 0;
       wheelRig?.update(displacement, steer, dt, yawDelta);
       wheelRig?.fitGround(wheelSurface);
+      const blade = wheelRig?.blade;
+      if (blade) {
+        blade.update(bladeWorking, throttle, steer, dt);
+        const workArea = soilBounds;
+        if (bladeWorking && blade.lowered && soil && workArea && throttle > 0 &&
+            soil.push(blade.cuttingEdge(cuttingEdge), group.rotation.y + Math.PI / 2, displacement, (x, z) =>
+              Math.hypot(x - workArea.x, z - workArea.z) < 22 &&
+              Math.abs((opts.groundHeightAt?.(x, z) ?? 0) - workArea.y) < 0.24 && soilSpaceClear(x, z)) && now >= nextWorkEvent) {
+          nextWorkEvent = now + 650;
+          opts.onDozerWork?.(cuttingEdge);
+        }
+      }
       if (steeringWheel) {
         const axis = steeringWheel.name === UTILITY_STEERING ? "z" : "x";
         steeringWheel.rotation[axis] = THREE.MathUtils.damp(steeringWheel.rotation[axis], -steer * 0.95, 11, dt);
@@ -2838,6 +2916,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       }
     },
     dispose() {
+      soil?.dispose();
       disposed = true;
       rideAudio.dispose();
       opts.scene.remove(sparks);
@@ -2878,6 +2957,7 @@ function disposeVehicleModel(root: THREE.Object3D): void {
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   root.traverse((object) => {
+    if (object instanceof THREE.InstancedMesh) object.dispose();
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
     geometries.add(mesh.geometry);

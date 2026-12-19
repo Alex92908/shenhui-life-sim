@@ -1,10 +1,12 @@
 import type { SliceFixture, SliceRoad } from "../cityData";
 import { isElevatedRoad, roadWidth } from "./roads";
+import { normalizeStopName } from "../data/busRoutes";
 
 type Segment = {
   ax: number; az: number; dx: number; dz: number; length: number; width: number;
   drivable: boolean;
   stopApproach: boolean;
+  oneway: number;
 };
 const CELL = 48;
 const key = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
@@ -17,7 +19,7 @@ function project(segment: Segment, x: number, z: number) {
 }
 
 /** The same surface geometry supplies gate orientation and safe bus-stop setbacks. */
-export function createCurbPlacement() {
+export function createCurbPlacement(rightHandDrive = false) {
   const bins = new Map<string, Segment[]>();
   function addRoad(road: SliceRoad) {
     if (isElevatedRoad(road) || (road.layer ?? 0) !== 0) return;
@@ -30,7 +32,7 @@ export function createCurbPlacement() {
       const dx = bx - ax, dz = bz - az;
       const length = Math.hypot(dx, dz);
       if (length < 0.1) continue;
-      const segment = { ax, az, dx, dz, length, width, drivable, stopApproach };
+      const segment = { ax, az, dx, dz, length, width, drivable, stopApproach, oneway: road.oneway ?? 0 };
       for (let x = Math.floor((Math.min(ax, bx) - padding) / CELL); x <= Math.floor((Math.max(ax, bx) + padding) / CELL); x++) {
         for (let z = Math.floor((Math.min(az, bz) - padding) / CELL); z <= Math.floor((Math.max(az, bz) + padding) / CELL); z++) {
           const address = `${x},${z}`;
@@ -71,7 +73,7 @@ export function createCurbPlacement() {
     const [x, z] = fixture.position;
     const nearest = closest(x, z, true);
     if (!nearest) return roadClear(x, z, 2.3) ? { x, z, yaw: 0, pullIn: undefined } : null;
-    const { dx, dz, length, width } = nearest.segment;
+    const { dx, dz, length, width, oneway } = nearest.segment;
     const vx = dx / length, vz = dz / length;
     const nx = vz, nz = -vx;
     const side = Math.sign((x - nearest.x) * nx + (z - nearest.z) * nz) || 1;
@@ -85,11 +87,12 @@ export function createCurbPlacement() {
         if (crossings.some(({ position }) => Math.hypot(px - position[0], pz - position[1]) < 6.2)) continue;
         const signs = [-1, 0, 1];
         if (signs.every((a) => signs.every((n) => roadClear(px + vx * a * 2.75 + nx * n * 1.05, pz + vz * a * 2.75 + nz * n * 1.05, 0.12)))) {
-          const laneOffset = Math.max(0, width / 2 - 1.35) * side;
+          const laneOffset = Math.max(0, width / 2 - 1.72) * side;
+          const direction = oneway || (rightHandDrive ? side : -side);
           return { x: px, z: pz, yaw: Math.atan2(-vz, vx), pullIn: {
             x: nearest.x + vx * along + nx * laneOffset,
             z: nearest.z + vz * along + nz * laneOffset,
-            yaw: Math.atan2(vx * side, vz * side),
+            yaw: Math.atan2(vx * direction, vz * direction),
           } };
         }
       }
@@ -97,4 +100,16 @@ export function createCurbPlacement() {
     return null;
   }
   return { addRoad, pose, busStop, roadClear, walkAccess };
+}
+
+export type BusPlatform = NonNullable<ReturnType<ReturnType<typeof createCurbPlacement>["busStop"]>> & { name: string };
+
+export function sameBusPlatform(a: BusPlatform, b: BusPlatform): boolean {
+  const distance = Math.hypot(a.x - b.x, a.z - b.z);
+  if (!a.pullIn || !b.pullIn) return distance < 5;
+  const heading = a.pullIn.yaw;
+  if (Math.cos(heading - b.pullIn.yaw) < 0.96) return false;
+  if (distance < 5) return true;
+  if (distance > 27 || a.name === "公交站" || normalizeStopName(a.name) !== normalizeStopName(b.name)) return false;
+  return Math.abs((a.x - b.x) * Math.cos(heading) - (a.z - b.z) * Math.sin(heading)) < 3.6;
 }

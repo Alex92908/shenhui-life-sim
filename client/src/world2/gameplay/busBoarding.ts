@@ -1,127 +1,465 @@
 import * as THREE from "three";
 import type { BusStop } from "../render/streetAmenities";
-import type { CharacterRig, Vec3Like } from "./character";
+import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
+import { alignRideSeat, sampleRideContacts } from "./rideContacts";
+import { createGLTFLoader } from "./modelLoader";
+import { batchVehicleBody, simplifyVehicleGlass } from "./vehicleRig";
+import { createTransportAudio } from "../../sound";
+import type { PhysicsWorld } from "../physics";
 
 export const BUS_BOARDING_SECONDS = 5;
 
-export function createCityBus() {
-  const root = new THREE.Group();
-  const cube = new THREE.BoxGeometry(1, 1, 1);
-  const tire = new THREE.CylinderGeometry(0.47, 0.47, 0.25, 18);
-  const body = new THREE.MeshStandardMaterial({ color: 0xe1eef0, roughness: 0.42, metalness: 0.16 });
-  const accent = new THREE.MeshStandardMaterial({ color: 0x147989, roughness: 0.4 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x254b61, roughness: 0.29, metalness: 0.24 });
-  const rubber = new THREE.MeshStandardMaterial({ color: 0x252c32, roughness: 0.88 });
-  const trim = new THREE.MeshStandardMaterial({ color: 0x758797, roughness: 0.34 });
-  const lamp = new THREE.MeshBasicMaterial({ color: 0xfff4d5 });
-  const box = (material: THREE.Material, p: [number, number, number], size: [number, number, number], parent: THREE.Group = root) => {
-    const m = new THREE.Mesh(cube, material);
-    m.position.set(...p);
-    m.scale.set(...size);
-    parent.add(m);
-  };
-  box(body, [0, 2.68, 0], [2.42, 0.21, 7.7]);
-  box(accent, [0, 0.49, 0], [2.39, 0.50, 7.65]);
-  box(rubber, [0, 0.62, 0], [2.32, 0.10, 7.57]);
-  box(glass, [0, 1.74, 3.82], [2.31, 1.68, 0.12]);
-  box(body, [0, 1.07, -3.82], [2.40, 1.40, 0.16]);
-  box(glass, [0, 2.08, -3.825], [2.27, 0.88, 0.11]);
-  box(trim, [0, 2.825, -0.7], [1.48, 0.10, 2.25]);
-  for (const side of [-1, 1]) {
-    box(lamp, [side * 0.87, 0.89, 3.915], [0.30, 0.12, 0.04]);
-    box(body, [side * 1.19, 2.51, 0], [0.09, 0.26, 7.62]);
-    for (const z of [-2.79, -1.23, 0.33, 1.89, 3.04]) {
-      if (side === 1 && z > 1.5) continue;
-      box(body, [side * 1.18, 1.03, z], [0.10, 0.55, 1.48]);
-      box(glass, [side * 1.195, 1.82, z], [0.085, 1.09, 1.48]);
+const FRONT_DOOR_Z = 4.76;
+const BUS_FLOOR = 0.37;
+const BUS_URL = "./models/vehicles/city-bus-street.glb";
+let busTemplates: Promise<readonly [THREE.Group, THREE.Group] | null> | undefined;
+
+function keepBusLetteringReadable(model: THREE.Group) {
+  model.traverse((object) => {
+    if (!(object instanceof THREE.Mesh) || Array.isArray(object.material) ||
+      !/^(Signs|Labels|Plate)$/.test(object.material.name)) return;
+    const geometry = object.geometry.clone();
+    const uv = geometry.getAttribute("uv");
+    const indices = geometry.index;
+    if (!uv || !indices) return;
+    const groups = new Map<number, Set<number>>();
+    for (let i = 0; i < indices.count; i += 3) {
+      const points = [indices.getX(i), indices.getX(i + 1), indices.getX(i + 2)];
+      const patch = groups.get(points[0]!) ?? groups.get(points[1]!) ?? groups.get(points[2]!) ?? new Set<number>();
+      for (const point of points) {
+        const neighbor = groups.get(point);
+        if (neighbor && neighbor !== patch) for (const vertex of neighbor) patch.add(vertex);
+        patch.add(point);
+      }
+      for (const vertex of patch) groups.set(vertex, patch);
     }
-    for (const z of [-2.35, 2.41]) {
-      const wheel = new THREE.Mesh(tire, rubber);
-      wheel.position.set(side * 1.08, 0.45, z);
-      wheel.rotation.z = Math.PI / 2;
-      root.add(wheel);
+    // Flip each decal within its own UV island so it stays on the same
+    // part of the atlas after the chassis is mirrored for the other curb.
+    for (const patch of new Set(groups.values())) {
+      let low = Infinity, high = -Infinity;
+      for (const vertex of patch) {
+        low = Math.min(low, uv.getX(vertex));
+        high = Math.max(high, uv.getX(vertex));
+      }
+      for (const vertex of patch) uv.setX(vertex, low + high - uv.getX(vertex));
     }
-  }
-  const doors = [-1, 1].map((side) => {
-    const leaf = new THREE.Group();
-    leaf.name = "公交滑动门";
-    leaf.position.x = 1.23;
-    box(accent, [0, 0.92, 0], [0.10, 0.47, 0.72], leaf);
-    box(glass, [0, 1.75, 0], [0.10, 1.24, 0.72], leaf);
-    box(body, [0, 2.405, 0], [0.10, 0.125, 0.72], leaf);
-    root.add(leaf);
-    return { side, leaf };
+    object.geometry = geometry;
   });
-  const setOpen = (open: number) => {
-    for (const { side, leaf } of doors) leaf.position.z = 2.64 + side * (0.374 + open * 0.59);
-  };
-  setOpen(0);
+}
+
+/** The street bus has separate hinged door leaves and wheel nodes. Cloned
+ * buses own their transforms, while sharing the original mesh and textures. */
+export async function createCityBus(doorSide = 1, rig?: CharacterRig) {
+  busTemplates ??= createGLTFLoader().loadAsync(BUS_URL).then(({ scene }) => {
+    simplifyVehicleGlass(scene);
+    const mirrored = scene.clone(true);
+    keepBusLetteringReadable(mirrored);
+    for (const variant of [scene, mirrored]) {
+      // Batch the body, each door and each wheel independently. The
+      // original textures and all articulated transforms stay intact.
+      for (const part of variant.children) batchVehicleBody(part);
+    }
+    mirrored.scale.x = -1;
+    return [scene, mirrored] as const;
+  }).catch((error) => {
+    console.warn("[world2] 公交模型暂未加载", error);
+    busTemplates = undefined;
+    return null;
+  });
+  const templates = await busTemplates;
+  if (!templates) return null;
+  const root = new THREE.Group();
+  const model = templates[doorSide > 0 ? 1 : 0].clone(true);
+  // The authored bus has its doors on local -X. Match the curb where
+  // this service stops and keep the rider and collision roots unmirrored.
+  root.add(model);
+  const front = model.getObjectByName("Door_1a");
+  const back = model.getObjectByName("Door_1b");
+  if (!front || !back) return null;
+  const frontRest = front.rotation.y, backRest = back.rotation.y;
+  const hip = model.getObjectByName("Driver_Hip");
+  const footwell = model.getObjectByName("Driver_Footwell");
+  const steering = model.getObjectByName("Steering_Wheel");
+  const driver = rig && hip && footwell && steering ? rig.createActor({ faceSeed: "公交司机" }) : undefined;
+  if (driver && hip && footwell && steering) {
+    const local = (node: THREE.Object3D) => root.worldToLocal(node.getWorldPosition(new THREE.Vector3()));
+    const marker = (base: THREE.Vector3, x: number, y = 0) => {
+      const node = new THREE.Object3D();
+      node.position.copy(base).add(new THREE.Vector3(x, y, 0));
+      root.add(node);
+      return node;
+    };
+    const wheel = local(steering), pedals = local(footwell), seat = local(hip);
+    const contacts = {
+      driver: true, saddle: hip,
+      leftGrip: marker(wheel, 0.18, 0.04), rightGrip: marker(wheel, -0.18, 0.04),
+      leftPedal: marker(pedals, 0.10), rightPedal: marker(pedals, -0.10),
+    };
+    driver.group.name = "公交司机";
+    root.add(driver.group);
+    driver.group.scale.setScalar(0.9);
+    driver.group.position.copy(seat);
+    driver.setState("sit");
+    driver.setBikePedaling(1, "城市公交", sampleRideContacts(contacts, true));
+    driver.update(0.24, () => alignRideSeat(driver.group, seat));
+  }
+  const wheels: { node: THREE.Object3D; rotation: THREE.Quaternion; direction: number }[] = [];
+  for (const side of ["L", "R"]) for (const axle of ["Front", "Rear"]) {
+    const node = model.getObjectByName(`Wheel_${axle}_${side}`);
+    if (node) wheels.push({ node, rotation: node.quaternion.clone(), direction: side === "L" ? 1 : -1 });
+  }
+  const spin = new THREE.Quaternion(), axis = new THREE.Vector3(1, 0, 0);
+  const cabinRiders = new Set<CharacterActor>();
+  let roll = 0;
   return {
-    root, setOpen,
+    root, doorSide,
+    setOpen(open: number) {
+      front.rotation.y = frontRest - open * 1.54;
+      back.rotation.y = backRest + open * 1.54;
+    },
+    roll(distance: number) {
+      roll = (roll + distance / 0.48) % (Math.PI * 2);
+      for (const wheel of wheels) wheel.node.quaternion.copy(wheel.rotation)
+        .multiply(spin.setFromAxisAngle(axis, roll * wheel.direction));
+    },
+    ownRider(rider: CharacterActor) { cabinRiders.add(rider); },
     dispose() {
+      for (const rider of cabinRiders) rider.dispose();
+      cabinRiders.clear();
+      driver?.dispose();
       root.removeFromParent();
-      cube.dispose(); tire.dispose();
-      for (const material of [body, accent, glass, rubber, trim, lamp]) material.dispose();
     },
   };
 }
 
+type CityBus = NonNullable<Awaited<ReturnType<typeof createCityBus>>>;
+
+export function createBusCollision(physics: PhysicsWorld, bus: THREE.Object3D) {
+  const { rapier, world } = physics;
+  const body = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased());
+  const collider = world.createCollider(rapier.ColliderDesc.cuboid(1.29, 1.48, 6.08)
+    .setFriction(0.55).setRestitution(0).setTranslation(0, 1.57, 0), body);
+  physics.markVehicleCollider(collider);
+  body.setEnabled(false);
+  const shape = new rapier.Cuboid(1.33, 1.46, 6.16);
+  const rotation = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+  const atHeight = (x: number, y: number, z: number) => ({ x, y: y + 1.62, z });
+  const solid = (other: typeof collider) => !other.isSensor();
+  return {
+    clearance(x: number, y: number, z: number, yaw: number, lookAhead: number) {
+      const dx = x - bus.position.x, dz = z - bus.position.z;
+      const travel = Math.hypot(dx, dz);
+      const rot = rotation(yaw);
+      const occupied = world.intersectionWithShape(atHeight(x, y, z), rot, shape,
+        undefined, undefined, undefined, body, solid);
+      if (occupied) return 0;
+      if (travel <= 0.0001 || lookAhead <= 0) return Infinity;
+      const hit = world.castShape(atHeight(bus.position.x, bus.position.y, bus.position.z), rot,
+        { x: dx / travel, y: 0, z: dz / travel }, shape, 0.04, travel + lookAhead, false,
+        undefined, undefined, undefined, body, solid);
+      return hit?.time_of_impact ?? Infinity;
+    },
+    sync() {
+      const rot = rotation(bus.rotation.y);
+      if (!body.isEnabled()) {
+        body.setTranslation(bus.position, true);
+        body.setRotation(rot, true);
+        body.setEnabled(true);
+      }
+      body.setNextKinematicTranslation(bus.position);
+      body.setNextKinematicRotation(rot);
+    },
+    dispose() { world.removeRigidBody(body); },
+  };
+}
+
 export function createBusBoarding(
-  scene: THREE.Scene, stop: BusStop, rig: CharacterRig, groundHeight: (x: number, z: number) => number,
+  scene: THREE.Scene, stop: BusStop, rig: CharacterRig, groundHeight: (x: number, z: number) => number, bus: CityBus,
+  physics: PhysicsWorld,
 ) {
   const pose = stop.pullIn!;
   const group = new THREE.Group();
   group.name = "公交候车队列";
   scene.add(group);
-  const bus = createCityBus();
+  const side = bus.doorSide;
   bus.root.name = "靠站公交车";
   group.add(bus.root);
   const dx = Math.sin(pose.yaw), dz = Math.cos(pose.yaw);
   const floor = groundHeight(pose.x, pose.z);
-  bus.root.position.set(pose.x - dx * 14, floor, pose.z - dz * 14);
+  const approach = 14;
+  bus.root.position.set(pose.x - dx * approach, floor, pose.z - dz * approach);
   bus.root.rotation.y = pose.yaw;
-  const door = { x: pose.x + dx * 2.64 + dz * 1.23, z: pose.z + dz * 2.64 - dx * 1.23 };
+  bus.root.visible = false;
+  const collision = createBusCollision(physics, bus.root);
+  const door = { x: pose.x + dx * FRONT_DOOR_Z + dz * side * 1.23, z: pose.z + dz * FRONT_DOOR_Z - dx * side * 1.23 };
+  const waitingPoint = { x: door.x + dz * side * 1.12, z: door.z - dx * side * 1.12 };
   const riders = [0, 1, 2].map((i) => {
-    const actor = rig.createActor({ faceSeed: `公交乘客 ${i + 1}` });
+    const actor = rig.createActor({
+      faceSeed: `公交乘客 ${i + 1}`,
+      shirt: [0x657a84, 0x81556d, 0x506747][i],
+    });
     actor.group.name = `公交排队乘客 ${i + 1}`;
     const x = stop.x + dx * (1.2 - i), z = stop.z + dz * (1.2 - i);
     actor.group.position.set(x, groundHeight(x, z), z);
     actor.setFacing(Math.atan2(door.x - x, door.z - z));
     actor.setState("idle");
     group.add(actor.group);
-    return { actor, x, z };
+    return { actor, x, z, seated: false };
   });
   let elapsed = 0;
   let animationTime = 0;
+  let priorProgress = 0;
+  const clearQueue = () => {
+    for (const { actor, seated } of riders.splice(0)) if (!seated) { actor.group.removeFromParent(); actor.dispose(); }
+    group.removeFromParent();
+  };
   return {
     update(dt: number) {
+      const progress = THREE.MathUtils.smoothstep(elapsed + dt, 1.2, BUS_BOARDING_SECONDS);
+      const x = pose.x - dx * approach * (1 - progress), z = pose.z - dz * approach * (1 - progress);
+      if (elapsed < BUS_BOARDING_SECONDS &&
+        collision.clearance(x, floor, z, pose.yaw, 0.3) <= approach * (progress - priorProgress) + 0.05) return;
       elapsed += dt;
-      const progress = THREE.MathUtils.smoothstep(elapsed, 1.2, BUS_BOARDING_SECONDS);
-      bus.root.position.set(pose.x - dx * 14 * (1 - progress), floor, pose.z - dz * 14 * (1 - progress));
+      bus.root.visible = true;
+      bus.root.position.set(x, floor, z);
+      collision.sync();
+      bus.roll((progress - priorProgress) * approach);
+      priorProgress = progress;
       bus.setOpen(THREE.MathUtils.smoothstep(elapsed, BUS_BOARDING_SECONDS, BUS_BOARDING_SECONDS + 0.55));
       animationTime += dt;
       if (animationTime < 1 / 24) return;
-      riders.forEach(({ actor, x, z }, i) => {
-        const t = THREE.MathUtils.clamp((elapsed - BUS_BOARDING_SECONDS - 0.55 - i * 0.65) * 0.72, 0, 1);
-        actor.group.position.set(THREE.MathUtils.lerp(x, door.x, t), THREE.MathUtils.lerp(groundHeight(x, z), floor + 0.47, t),
-          THREE.MathUtils.lerp(z, door.z, t));
-        actor.group.visible = t < 1;
-        actor.setState(t > 0 && t < 1 ? "walk" : "idle");
-        if (actor.group.visible) actor.update(animationTime);
+      riders.forEach((rider, i) => {
+        if (rider.seated) return;
+        const { actor, x, z } = rider;
+        const t = elapsed - BUS_BOARDING_SECONDS - 0.55 - i * 1.35;
+        const curb = new THREE.Vector3(side * 1.8, 0, FRONT_DOOR_Z);
+        const step = new THREE.Vector3(side * 1.02, BUS_FLOOR, FRONT_DOOR_Z);
+        const aisle = new THREE.Vector3(0, BUS_FLOOR, FRONT_DOOR_Z);
+        const row = new THREE.Vector3(0, BUS_FLOOR, [1.30, -1.78, -0.94][i]!);
+        const seat = new THREE.Vector3(-side * 0.54, BUS_FLOOR, row.z);
+        const untilDoor = 1.15;
+        if (t < untilDoor) {
+          const ahead = THREE.MathUtils.clamp(t / untilDoor, 0, 1);
+          const target = bus.root.localToWorld(curb);
+          actor.group.position.set(THREE.MathUtils.lerp(x, target.x, ahead), groundHeight(x, z),
+            THREE.MathUtils.lerp(z, target.z, ahead));
+          actor.setFacing(Math.atan2(target.x - x, target.z - z));
+          actor.setState(t > 0 ? "walk" : "idle");
+        } else {
+          if (actor.group.parent !== bus.root) bus.root.add(actor.group);
+          const time = t - untilDoor;
+          if (time >= 3.05) {
+            actor.group.position.copy(seat);
+            actor.setFacing(0);
+            actor.setState("sit");
+            actor.update(0.26, undefined, { seatY: 0.87, floorY: BUS_FLOOR, relativeToParent: true });
+            rider.seated = true;
+            bus.ownRider(actor);
+            return;
+          }
+          const pair = time < 0.42 ? [curb, step, time / 0.42] as const
+            : time < 0.85 ? [step, aisle, (time - 0.42) / 0.43] as const
+              : time < 2.55 ? [aisle, row, (time - 0.85) / 1.7] as const
+                : [row, seat, (time - 2.55) / 0.5] as const;
+          actor.group.position.copy(pair[0]).lerp(pair[1], pair[2]);
+          actor.setFacing(Math.atan2(pair[1].x - pair[0].x, pair[1].z - pair[0].z));
+          actor.setState("walk");
+        }
+        actor.update(animationTime);
       });
       animationTime = 0;
     },
     status() {
-      return { seconds: Math.max(0, Math.ceil(BUS_BOARDING_SECONDS - elapsed)), queued: riders.filter(({ actor }) => actor.group.visible).length,
+      return { seconds: Math.max(0, Math.ceil(BUS_BOARDING_SECONDS - elapsed)), queued: riders.filter(({ seated }) => !seated).length,
         open: elapsed >= BUS_BOARDING_SECONDS + 0.55 };
     },
     canBoard(player: Vec3Like) {
-      return elapsed >= BUS_BOARDING_SECONDS + 0.55 && Math.hypot(player.x - door.x, player.z - door.z) < 2.75;
+      const curbSide = ((player.x - pose.x) * dz - (player.z - pose.z) * dx) * side;
+      return elapsed >= BUS_BOARDING_SECONDS + 0.55 && riders.every(({ seated }) => seated) && curbSide >= 1.15 &&
+        Math.abs(player.y - floor - 0.9) < 1.8 && Math.hypot(player.x - door.x, player.z - door.z) <= 5.8;
+    },
+    door,
+    waitingPoint,
+    takeBus() {
+      // The waiting group is in world coordinates. Preserve the authored
+      // pure-Y rotation rather than decomposing it into three Euler axes.
+      scene.add(bus.root);
+      clearQueue();
+      return { bus, collision };
     },
     dispose() {
-      for (const { actor } of riders) { actor.group.removeFromParent(); actor.dispose(); }
+      collision.dispose();
       bus.dispose();
-      group.removeFromParent();
+      clearQueue();
+    },
+  };
+}
+
+export type BusStopStatus = { station: BusStop; boarding: boolean; doorsOpen: boolean; terminal: boolean };
+export type BusLeg = { stop: BusStop; path: [number, number][] };
+
+export function createScheduledBusTrip(
+  { bus, collision }: ReturnType<ReturnType<typeof createBusBoarding>["takeBus"]>,
+  rider: CharacterActor, start: Vec3Like, legs: readonly BusLeg[],
+  groundHeight: (x: number, z: number) => number,
+  exitFloor: (x: number, z: number) => number | null,
+  onStop: (status: BusStopStatus) => void,
+) {
+  const { root, doorSide } = bus;
+  const originalParent = rider.group.parent!;
+  const originalScale = rider.group.scale.clone();
+  const floor = groundHeight(start.x, start.z);
+  const entry = root.worldToLocal(new THREE.Vector3(start.x, floor, start.z));
+  const step = new THREE.Vector3(doorSide * 1.02, BUS_FLOOR, FRONT_DOOR_Z);
+  const aisle = new THREE.Vector3(0, BUS_FLOOR, FRONT_DOOR_Z);
+  const row = new THREE.Vector3(0, BUS_FLOOR, 2.15);
+  const seat = new THREE.Vector3(doorSide * 0.52, 0.99, 2.05);
+  const seatSurface = { seatY: 0.86, floorY: BUS_FLOOR, relativeToParent: true };
+  const view = new THREE.Vector3(), target = new THREE.Vector3();
+  const audio = createTransportAudio();
+  const paths = legs.map(({ path }) => {
+    const curve = new THREE.CurvePath<THREE.Vector3>();
+    for (let i = 1; i < path.length; i++) {
+      const [ax, az] = path[i - 1]!, [bx, bz] = path[i]!;
+      if (Math.hypot(bx - ax, bz - az) > 0.02) curve.add(new THREE.LineCurve3(new THREE.Vector3(ax, 0, az), new THREE.Vector3(bx, 0, bz)));
+    }
+    return { curve, duration: Math.max(5, curve.getLength() / 9.0 + 2) };
+  });
+  const angleTo = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  const curb = new THREE.Vector3(doorSide * Math.max(1.78, Math.min(2.2, Math.abs(entry.x))), entry.y, FRONT_DOOR_Z);
+  let leg = 0, elapsed = 0;
+  let speedFactor = 1;
+  let phase: "boarding" | "moving" | "stopped" | "leaving" = "boarding";
+  let exit: Vec3Like | null = null;
+  let exitLocal: THREE.Vector3 | null = null;
+  const reportStop = (boarding: boolean, doorsOpen: boolean) => {
+    onStop({ station: legs[leg]!.stop, boarding, doorsOpen, terminal: leg === legs.length - 1 });
+  };
+  rider.group.visible = true;
+  root.add(rider.group);
+  rider.stopGesture?.();
+  rider.setWeaponPosture?.("none");
+  rider.setBikePedaling(0);
+  rider.setProne?.(false);
+  rider.setUmbrella?.(false);
+  rider.setRaincoat?.(false);
+  reportStop(true, false);
+  const walk = (from: THREE.Vector3, to: THREE.Vector3, t: number, dt: number) => {
+    rider.group.position.copy(from).lerp(to, THREE.MathUtils.clamp(t, 0, 1));
+    rider.setFacing(Math.atan2(to.x - from.x, to.z - from.z));
+    rider.setState("walk");
+    rider.update(dt);
+  };
+  const sit = (dt: number, amount = 1) => {
+    if (amount >= 0.999) {
+      rider.group.position.set(seat.x, BUS_FLOOR, seat.z);
+      rider.setFacing(0);
+      rider.setState("sit");
+      rider.update(dt, undefined, seatSurface);
+      return;
+    }
+    rider.group.position.copy(row).lerp(seat, amount);
+    rider.setFacing(doorSide * Math.PI / 2 * (1 - amount));
+    rider.setState("sit");
+    target.set(row.x, row.y + 0.72, row.z).lerp(seat, amount);
+    rider.update(dt, () => alignRideSeat(rider.group, target));
+  };
+  return {
+    requestExit() {
+      if (phase !== "stopped") return false;
+      const stop = legs[leg]!.stop;
+      const atDoor = root.localToWorld(new THREE.Vector3(doorSide * 2.0, 0, FRONT_DOOR_Z));
+      const fromDoor = new THREE.Vector3(atDoor.x, 0, atDoor.z);
+      // Step out onto the same sidewalk as the doors. The sign is a
+      // reference point and can itself have a shelter or pole collider.
+      for (const setback of [0, 0.6, 1.2, 1.9]) {
+        const candidate = fromDoor.clone().add(new THREE.Vector3(Math.cos(root.rotation.y) * doorSide * setback, 0,
+          -Math.sin(root.rotation.y) * doorSide * setback));
+        if (Math.hypot(candidate.x - stop.x, candidate.z - stop.z) > 7) continue;
+        const y = exitFloor(candidate.x, candidate.z);
+        if (y === null) continue;
+        exit = { x: candidate.x, y, z: candidate.z };
+        exitLocal = root.worldToLocal(candidate.setY(y));
+        phase = "leaving";
+        elapsed = 0;
+        reportStop(false, false);
+        return true;
+      }
+      return false;
+    },
+    exitPoint: () => exit,
+    update(dt: number) {
+      if (phase !== "moving") elapsed += dt;
+      const section = paths[leg]!;
+      const stop = legs[leg]!.stop;
+      let speed = 0;
+      if (phase === "boarding") {
+        if (elapsed < 0.8) walk(entry, curb, elapsed / 0.8, dt);
+        else if (elapsed < 1.35) walk(curb, step, (elapsed - 0.8) / 0.55, dt);
+        else if (elapsed < 1.8) walk(step, aisle, (elapsed - 1.35) / 0.45, dt);
+        else if (elapsed < 2.95) walk(aisle, row, (elapsed - 1.8) / 1.15, dt);
+        else sit(dt, THREE.MathUtils.smoothstep(elapsed, 2.95, 3.45));
+        bus.setOpen(1 - THREE.MathUtils.smoothstep(elapsed, 3.45, 4.0));
+        if (elapsed >= 4.0) { phase = "moving"; elapsed = 0; reportStop(false, false); }
+      } else if (phase === "moving") {
+        const nextElapsed = elapsed + dt * speedFactor;
+        const travel = THREE.MathUtils.clamp(nextElapsed / section.duration, 0, 1);
+        // Ease into the stop without making the middle of a short trip crawl.
+        const flex = Math.min(0.24, 2 / section.duration);
+        const at = travel < flex ? travel * travel / (2 * flex * (1 - flex))
+          : travel > 1 - flex ? 1 - (1 - travel) ** 2 / (2 * flex * (1 - flex))
+            : (travel - flex / 2) / (1 - flex);
+        const position = section.curve.getPoint(at);
+        const before = section.curve.getPoint(Math.max(0, at - 0.008));
+        const after = section.curve.getPoint(Math.min(1, at + 0.008));
+        const heading = Math.atan2(after.x - before.x, after.z - before.z);
+        const yaw = heading + angleTo(heading, stop.pullIn!.yaw) * THREE.MathUtils.smoothstep(at, 0.94, 1);
+        const nextYaw = travel >= 1 ? stop.pullIn!.yaw : root.rotation.y + angleTo(root.rotation.y, yaw) * (1 - Math.exp(-dt * 8));
+        const y = groundHeight(position.x, position.z);
+        const distance = Math.hypot(position.x - root.position.x, position.z - root.position.z);
+        const clearance = collision.clearance(position.x, y, position.z, nextYaw, 4);
+        const clear = clearance > distance + 0.14;
+        const targetSpeed = THREE.MathUtils.clamp((clearance - distance - 0.14) / 3.7, 0, 1);
+        speedFactor = Math.max(0.12, THREE.MathUtils.damp(speedFactor, targetSpeed, 9, dt));
+        sit(dt);
+        if (clear) {
+          elapsed = nextElapsed;
+          bus.roll(distance);
+          root.position.set(position.x, y, position.z);
+          root.rotation.y = nextYaw;
+          collision.sync();
+          speed = (distance / dt) * 3.6;
+        }
+        if (clear && travel === 1) {
+          phase = "stopped"; elapsed = 0; reportStop(false, true);
+        }
+      } else if (phase === "stopped") {
+        sit(dt);
+        const terminal = leg === legs.length - 1;
+        bus.setOpen(THREE.MathUtils.smoothstep(elapsed, 0, 0.45) *
+          (terminal ? 1 : 1 - THREE.MathUtils.smoothstep(elapsed, 4.7, 5.25)));
+        if (!terminal && elapsed >= 5.25) { leg++; elapsed = 0; phase = "moving"; reportStop(false, false); }
+      } else {
+        bus.setOpen(1);
+        if (elapsed < 0.55) sit(dt, 1 - THREE.MathUtils.smoothstep(elapsed, 0, 0.55));
+        else if (elapsed < 1.65) walk(row, aisle, (elapsed - 0.55) / 1.1, dt);
+        else if (elapsed < 2.1) walk(aisle, step, (elapsed - 1.65) / 0.45, dt);
+        else walk(step, exitLocal!, (elapsed - 2.1) / 0.85, dt);
+      }
+      audio.update("car", speed, 0.58);
+      const { x, y, z } = root.position;
+      const yaw = root.rotation.y;
+      view.set(x - Math.sin(yaw) * 8.6 + Math.cos(yaw) * 3.6, y + 3.9, z - Math.cos(yaw) * 8.6 - Math.sin(yaw) * 3.6);
+      target.set(x, y + 1.28, z);
+      return { position: root.position, view, target, progress: 0, done: phase === "leaving" && elapsed >= 2.95, tunnel: false };
+    },
+    dispose() {
+      originalParent.add(rider.group);
+      rider.group.scale.copy(originalScale);
+      rider.setState("idle");
+      collision.dispose();
+      bus.dispose();
+      audio.dispose();
     },
   };
 }

@@ -205,7 +205,7 @@ export interface CharacterActor {
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
   gripHand?(side: "Left" | "Right"): void;
-  update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number }): void;
+  update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number; relativeToParent?: boolean }): void;
   dispose(): void;
 }
 
@@ -623,18 +623,58 @@ export function bindRideHand(
   grip: THREE.Vector3,
   rearward: THREE.Vector3,
   driver: boolean,
+  gripAtPalm = false,
 ) {
   const hand = mixamoBone(root, `${side}Hand`);
   const knuckle = mixamoBone(root, `${side}HandMiddle1`);
   const palmLength = hand && knuckle
     ? THREE.MathUtils.clamp(hand.getWorldPosition(new THREE.Vector3()).distanceTo(knuckle.getWorldPosition(new THREE.Vector3())), 0.034, 0.105)
     : 0.06;
-  const palmTarget = grip.clone().add(new THREE.Vector3(0, driver ? 0 : 0.020, 0));
-  const wrist = palmTarget.clone().addScaledVector(rearward, palmLength);
+  const palmTarget = grip.clone().add(new THREE.Vector3(0, gripAtPalm ? 0.023 : driver ? 0 : 0.020, 0));
+  const wrist = palmTarget.clone().addScaledVector(rearward, palmLength * (gripAtPalm ? 0.56 : 1));
   applyCyclingLimbIK(root, side, "Arm", "ForeArm", "Hand", side === "Left" ? 1 : -1,
-    root.worldToLocal(wrist), new THREE.Vector3(0.33, 0.70, 0.29));
+    root.worldToLocal(wrist), gripAtPalm ? new THREE.Vector3(0.43, 0.76, -0.10) : new THREE.Vector3(0.33, 0.70, 0.29));
   // The grip is already in world space, including the moving vehicle's pose.
-  if (hand && knuckle) rotateBoneToward(root, hand, knuckle, palmTarget);
+  if (!hand || !knuckle) return;
+  rotateBoneToward(root, hand, knuckle, palmTarget);
+  if (!gripAtPalm || !hand.parent) return;
+  const index = mixamoBone(root, `${side}HandIndex1`);
+  const pinky = mixamoBone(root, `${side}HandPinky1`);
+  if (!index || !pinky) return;
+  // Keep the palm down and the thumb on the inside of the joystick. Solving
+  // the wrist position alone leaves the original clip's random wrist roll.
+  const axis = knuckle.getWorldPosition(new THREE.Vector3()).sub(hand.getWorldPosition(new THREE.Vector3())).normalize();
+  const across = index.getWorldPosition(new THREE.Vector3()).sub(pinky.getWorldPosition(new THREE.Vector3()));
+  const inward = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), rearward)
+    .multiplyScalar(side === "Left" ? 1 : -1);
+  across.addScaledVector(axis, -across.dot(axis)).normalize();
+  inward.addScaledVector(axis, -inward.dot(axis)).normalize();
+  const twist = Math.atan2(axis.dot(new THREE.Vector3().crossVectors(across, inward)), across.dot(inward));
+  const desired = new THREE.Quaternion().setFromAxisAngle(axis, twist)
+    .multiply(hand.getWorldQuaternion(new THREE.Quaternion()));
+  hand.quaternion.copy(hand.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(desired));
+  hand.updateWorldMatrix(false, true);
+  const target = new THREE.Vector3();
+  const forward = rearward.clone().negate();
+  for (const [digit, lane] of [["Index", 0.019], ["Middle", 0.006], ["Ring", -0.007], ["Pinky", -0.019]] as const) {
+    const first = mixamoBone(root, `${side}Hand${digit}1`);
+    const second = mixamoBone(root, `${side}Hand${digit}2`);
+    const third = mixamoBone(root, `${side}Hand${digit}3`);
+    if (!first || !second || !third) continue;
+    target.copy(grip).addScaledVector(inward, lane).addScaledVector(forward, 0.025);
+    target.y += 0.008;
+    aimBoneAt(first, second, target);
+    target.copy(grip).addScaledVector(inward, lane).addScaledVector(forward, 0.018);
+    target.y -= 0.013;
+    aimBoneAt(second, third, target);
+  }
+  const thumb = mixamoBone(root, `${side}HandThumb1`);
+  const thumbJoint = mixamoBone(root, `${side}HandThumb2`);
+  if (thumb && thumbJoint) {
+    target.copy(grip).addScaledVector(inward, 0.021).addScaledVector(forward, -0.014);
+    aimBoneAt(thumb, thumbJoint, target);
+  }
+  hand.updateWorldMatrix(false, true);
 }
 
 const BIKE_POSES = {
@@ -2328,7 +2368,7 @@ function createGlbActor(
       bikeVehicleName = vehicleName;
       bikeContacts = contacts;
     },
-    update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number }) {
+    update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number; relativeToParent?: boolean }) {
       // On 120Hz displays, cap AnimationMixer + procedural bone/IK evaluation to smooth 60Hz
       // for ALL unmounted on-foot states (camera & world position still run at full 120Hz!),
       // eliminating the 120 -> 50 FPS drop during jumps, rolls, gestures, and weapon actions!
@@ -2375,7 +2415,9 @@ function createGlbActor(
       if (bench && sitActionActive) {
         const hips = mixamoBone(model, "Hips");
         if (hips) {
-          const hipY = hips.getWorldPosition(sitTmpA).y;
+          hips.getWorldPosition(sitTmpA);
+          if (bench.relativeToParent) group.parent?.worldToLocal(sitTmpA);
+          const hipY = sitTmpA.y;
           const target = bench.seatY + 0.13 * identityScale;
           model.position.y += THREE.MathUtils.clamp(target - hipY, -1.2, 1.2);
         }
@@ -2468,8 +2510,9 @@ function createGlbActor(
             applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, new THREE.Vector3(-0.26, 0.32, 0.06), stirrupKneePole);
           } else {
             if (bikeContacts) {
-              bindRideHand(group, "Left", bikeContacts.leftGrip, bikeContacts.rearward, driver);
-              bindRideHand(group, "Right", bikeContacts.rightGrip, bikeContacts.rearward, driver);
+              const isDozer = bikeVehicleName === "推土机";
+              bindRideHand(group, "Left", bikeContacts.leftGrip, bikeContacts.rearward, driver, isDozer);
+              bindRideHand(group, "Right", bikeContacts.rightGrip, bikeContacts.rearward, driver, isDozer);
             } else {
               applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
                 bikePointInActorSpace(group, layout.grips[0], layout.scale), new THREE.Vector3(0.42, 0.76, 0.38));
@@ -2486,7 +2529,7 @@ function createGlbActor(
               // sole, rather than the ankle, makes contact with the pedal face.
               ? group.worldToLocal(bikeContacts[side].clone().add(new THREE.Vector3(0, 0.105, 0)))
               : pedalTarget(sideSign, phase);
-            const kneePole = uprightScooter
+            const kneePole = bikeVehicleName === "推土机" ? new THREE.Vector3(0.16, 0.48, 0.71) : uprightScooter
               ? new THREE.Vector3(0.13, 0.56, 0.72)
               : new THREE.Vector3(0.32, 0.48, 0.65);
             applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
@@ -2494,8 +2537,10 @@ function createGlbActor(
             applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
               footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), kneePole);
           }
-          poseGrip("Left");
-          poseGrip("Right");
+          if (bikeVehicleName !== "推土机") {
+            poseGrip("Left");
+            poseGrip("Right");
+          }
         }
       }
       if (dodgeRollTimer > 0) {
@@ -4436,6 +4481,7 @@ export interface CharacterControllerOpts {
    *  x = strafe right, y = forward, each -1..1. */
   stick: { x: number; y: number };
   autoForward?: () => boolean;
+  walkTarget?: () => { x: number; z: number } | null;
   groundMotion?: (position: Vec3Like) => number;
   onStopAutoForward?: () => void;
   playFootstep?: (running: boolean) => void;
@@ -4558,11 +4604,20 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         ix += opts.stick.x;
         iy += opts.stick.y;
       }
+      const assisted = enabled && Math.hypot(ix, iy) < 0.01 ? opts.walkTarget?.() : null;
+      if (assisted) {
+        const pos = opts.body.position();
+        const x = assisted.x - pos.x, z = assisted.z - pos.z;
+        const yaw = opts.getCameraYaw();
+        const scale = Math.min(0.48 / Math.max(0.001, Math.hypot(x, z)), 1.6);
+        ix = (x * Math.cos(yaw) - z * Math.sin(yaw)) * scale;
+        iy = (-x * Math.sin(yaw) - z * Math.cos(yaw)) * scale;
+      }
       const mag = Math.hypot(ix, iy);
       const stickMag = Math.hypot(opts.stick.x, opts.stick.y);
       stickRunning = stickMag > (stickRunning ? 0.72 : 0.84);
       const navRunMode = speedMultiplier > 1.2;
-      const running = (keys.has("shift") || stickRunning || navRunMode) && stance === "stand";
+      const running = !assisted && (keys.has("shift") || stickRunning || navRunMode) && stance === "stand";
       if (keys.has("shift") && stance !== "stand" && mag > 0.1) applyStance("stand");
       const stanceSpeedMult = stance === "prone" ? 0.34 : stance === "crouch" ? 0.56 : 1;
       let onMovingBelt = false;
@@ -4594,7 +4649,7 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         const targetSpeed = Math.min(1, mag) * (running ? runSpeed : walkSpeed) * effectiveMult * stanceSpeedMult * proneAlignMult;
         opts.body.move(dirX, dirZ, targetSpeed);
         // GTA 6 / Sleeping Dogs auto-follow camera: gently drift camera behind character when moving forward/sideways
-        if (iy >= -0.25) {
+        if (!assisted && iy >= -0.25) {
           opts.nudgeCameraYaw?.(facing + Math.PI, dt, stance === "prone" ? 1.85 : 1.35);
         }
       } else {

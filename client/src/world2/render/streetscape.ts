@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { ShapeUtils } from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { SliceCity, SliceFixture, SliceRoad, SliceStreetLine } from "../cityData";
-import { createCurbPlacement } from "./curbPlacement";
+import { createCurbPlacement, sameBusPlatform, type BusPlatform } from "./curbPlacement";
 import type { PhysicsWorld } from "../physics";
 import { findIntersections, isElevatedRoad, polylineRibbon, roadWidth, sidewalkWidth } from "./roads";
 import { coverKind, surfaceCanvas } from "./surfaceKit";
@@ -927,10 +927,14 @@ export function createStreetscape(
   const curbPlacement = createCurbPlacement();
   for (const road of city.roads) curbPlacement.addRoad(road);
   const crossings = (city.fixtures ?? []).filter((fixture) => fixture.kind === "crossing");
+  const displayedPlatforms: BusPlatform[] = [];
   for (const fixture of city.fixtures ?? []) {
     if (fixture.kind !== "bus_stop") continue;
     const pose = curbPlacement.busStop(fixture, crossings);
     if (!pose) continue;
+    const platform = { ...pose, name: fixture.name || "公交站" };
+    if (displayedPlatforms.some((other) => sameBusPlatform(platform, other))) continue;
+    displayedPlatforms.push(platform);
     const { x, z, yaw } = pose;
     // Keep the shelter and its nameboard on the same side of the street.
     const markerX = x + Math.cos(yaw) * 2.45;

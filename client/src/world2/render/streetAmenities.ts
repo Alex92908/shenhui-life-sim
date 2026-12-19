@@ -4,7 +4,7 @@ import type { SliceCity, SliceFixture } from "../cityData";
 import { officialBusHops, type MappedBusRoute } from "../data/busRoutes";
 import type { PhysicsWorld } from "../physics";
 import { modeledBusBench, roadsideLampPoints } from "./streetscape";
-import { createCurbPlacement } from "./curbPlacement";
+import { createCurbPlacement, sameBusPlatform } from "./curbPlacement";
 import { isElevatedRoad, roadWidth } from "./roads";
 
 const BIN = 64;
@@ -33,6 +33,7 @@ export function createStreetAmenities(
   groundHeight: (x: number, z: number) => number,
   physics: PhysicsWorld,
   excludeLampAt?: (x: number, z: number) => boolean,
+  rightHandDrive = false,
 ) {
   const root = new THREE.Group();
   root.name = "streamed-street-lamps-and-entrances";
@@ -139,7 +140,7 @@ export function createStreetAmenities(
     const nextStops = new Map<string, BusStop[]>();
     const nextFurniture = new Map<string, Furniture[]>();
     const occupancy = new Map<string, Lamp[]>();
-    const placement = createCurbPlacement();
+    const placement = createCurbPlacement(rightHandDrive);
     const crossings = (city.fixtures ?? []).filter((fixture) => fixture.kind === "crossing");
     const namedGrounds = (city.greenAreas ?? []).filter((area) => area.name && (area.kind === "residential_court" || area.kind === "park" || area.kind === "garden"));
     function entranceName(fixture: SliceFixture) {
@@ -282,7 +283,13 @@ export function createStreetAmenities(
           const pose = placement.busStop(fixture, crossings);
           if (!pose) { yield; continue; }
           const stop = { ...pose, id: fixture.id, name: fixture.name || "公交站", alreadyRendered: baseStops.has(fixture.id) };
-          if (!nearby(nextStops, stop.x, stop.z, 1).some((other) => (other.x - stop.x) ** 2 + (other.z - stop.z) ** 2 < 6 ** 2)) append(nextStops, stop);
+          const duplicate = nearby(nextStops, stop.x, stop.z, 1).find((other) => sameBusPlatform(stop, other));
+          if (!duplicate) append(nextStops, stop);
+          else if (stop.alreadyRendered && !duplicate.alreadyRendered) {
+            const bin = nextStops.get(key(duplicate.x, duplicate.z))!;
+            bin.splice(bin.indexOf(duplicate), 1);
+            append(nextStops, stop);
+          }
         } else if ((fixture.kind === "bench" || fixture.kind === "waste_basket") && !baseFurniture.has(fixture.id)) {
           const pose = placement.pose(fixture);
           if (!isClearOfAllMotorRoads(pose.x, pose.z, 0.9) || !isClearOfElevatedBridges(pose.x, pose.z, 1.6)) { yield; continue; }

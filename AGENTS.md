@@ -22,6 +22,10 @@ against `~/workspace/ts-spaces/<slug>/app.db`.
 
 ## 3D Asset Quality & Performance Rules (`#world2`)
 
+### 载客动作与座驾绑定
+
+所有可载客座驾（含汽车、公交、轨道车辆、船和飞机）的乘客流程都要用同一套空间关系验收。靠门、上下车、就座、乘坐、离座与落地必须衔接成完整动作。门、踏板、通道、座位和扶手用座驾局部坐标，乘客骨盆、双脚和需要接触的手与对应接触点对齐。座驾行驶、转弯或俯仰时，乘客全身跟随座驾，镜头独立可控。下车时恢复角色碰撞、可见性、姿态和原有随身装备。乘客入口与驾驶座入口独立。公交按线路站序停靠，只在车停稳且有安全落脚点时响应玩家主动下车。用实际模型从第三人称和车内检查穿模、悬空、手脚错位和重复扣费。
+
 For realistic 3D model creation or replacement, follow [.agents/skills/world2-blender/SKILL.md](.agents/skills/world2-blender/SKILL.md). Run the asset-specific Blender recipe, integrate its output, and verify the result in the playable scene.
 
 1. **Hero-First Fidelity vs. Clean-Optimized NPCs/Traffic ("除了自己别人全是 NPC，别人的资源都可以精简，但是别 low")**:

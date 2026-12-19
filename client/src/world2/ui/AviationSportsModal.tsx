@@ -13,11 +13,18 @@ interface AviationSportsModalProps {
   onClose: () => void;
 }
 
+export const GARAGE_ACTIVITIES = [
+  ["airplane", "✈️ 客机"], ["helicopter", "🚁 直升机"], ["flying_car", "🛸 飞行汽车"],
+  ["hot_air_balloon", "🎈 热气球"], ["paraglider", "🪂 滑翔伞"], ["skateboard", "🛹 滑板"],
+  ["roller_skates", "🛼 轮滑"], ["surfing", "🏄 冲浪板"], ["kayak", "🛶 皮划艇"], ["skiing", "⛷️ 滑雪板"],
+] as const satisfies ReadonlyArray<readonly [Exclude<AviationSportMode, "none">, string]>;
+
+const HALL_ACTIVITIES = AVIATION_SPORT_CATALOG.filter((item) => !GARAGE_ACTIVITIES.some(([id]) => id === item.id));
 const TABS: ReadonlyArray<{ id: AviationSportCategory; label: string }> = [
-  { id: "aviation", label: "✈️ 航空与低空 (6)" },
-  { id: "action", label: "🛹 滑行·水上·冰雪 (6)" },
-  { id: "sports", label: "⚽ 球类对抗赛 (4)" },
-  { id: "outdoor", label: "🏕️ 户外与海洋 (7)" },
+  { id: "aviation", label: "🎮 低空航拍" },
+  { id: "action", label: "🚴 骑行" },
+  { id: "sports", label: "⚽ 球类对抗" },
+  { id: "outdoor", label: "🏕️ 户外与海洋" },
 ];
 
 export function AviationSportsModal({
@@ -29,7 +36,7 @@ export function AviationSportsModal({
 }: AviationSportsModalProps) {
   const [tab, setTab] = useState<AviationSportCategory>("aviation");
   const [starting, setStarting] = useState(false);
-  const items = AVIATION_SPORT_CATALOG.filter((item) => item.category === tab);
+  const items = HALL_ACTIVITIES.filter((item) => item.category === tab);
 
   return (
     <div
@@ -64,10 +71,7 @@ export function AviationSportsModal({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
           <div>
             <div style={{ fontSize: 18, fontWeight: 900, letterSpacing: 0.4 }}>
-              🚁 湾区低空飞行 · 街头滑行 · 全民球类 · 户外探险
-            </div>
-            <div style={{ fontSize: 12.5, color: "#94a3b8", marginTop: 3 }}>
-              23 项全 3D 实景互动玩法：客机 / 直升机 / 飞行汽车 / 热气球 / 滑翔伞 / 无人机 / 滑板 / 轮滑 / 冲浪 / 皮划艇 / 骑行 / 滑雪 / 篮足对抗赛 / 露营 / 野钓 / 爬山 / 远行 / 狩猎 / 音乐节 / 潜水
+              飞行·运动
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
@@ -142,7 +146,7 @@ export function AviationSportsModal({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 310px), 1fr))",
             gap: 12,
             marginTop: 16,
           }}

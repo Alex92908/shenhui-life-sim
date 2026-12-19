@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import * as THREE from "three";
 import { createEmptySliceCity, type SliceRoad } from "../cityData";
 import { clearGroundRoadGuardRails } from "../citySceneSnapshot";
 import { addGroundPlane, addStreetLineColliders, createPhysicsWorld, createPlayerCapsule, createVehicle } from "../physics";
 import { buildElevatedRoadGeometry, createElevatedRoads, planElevatedRoads } from "../render/elevatedRoads";
+import { ROAD_Y } from "../render/roads";
 
 const way = (id: string, kind: string, points: [number, number][], bridge: string | null, layer: number): SliceRoad =>
   ({ id, osmId: id.length, name: id, kind, points, bridge, layer });
@@ -11,6 +14,21 @@ const main = way("walkway", "footway", [[-22, 0], [0, 0], [22, 0]], "yes", 1);
 const stairs = way("north stairs", "steps", [[0, 0], [0, 12]], null, 0);
 const street = way("street underneath", "primary", [[0, -50], [0, 50]], null, 0);
 const roads = [main, stairs, street];
+const closedWalkway = way("elevated pedestrian loop", "footway",
+  [[0, -5], [17, -5], [17, 7], [3, 7], [0, -5]], "yes", 1);
+const loopStairs = way("loop access", "steps", [[17, 7], [31, 7]], null, 0);
+const loopProfiles = planElevatedRoads([closedWalkway, loopStairs, street]);
+const loopDeck = loopProfiles.find(({ road }) => road.id === closedWalkway.id);
+assert.ok(loopDeck?.heights.every((height) => height === 5.3), "a closed footbridge seam over a road has no ground-level endpoint");
+assert.equal(loopProfiles.find(({ road }) => road.id === loopStairs.id)?.heights[0], 5.3,
+  "the stairs connect to the real loop even when its seam is above a traffic lane");
+
+const isolatedLanding = way("isolated landing", "footway", [[0, 7], [2, 7]], "yes", 1);
+const isolatedFlight = way("isolated flight", "steps", [[0, 7], [0, 18]], null, 0);
+const phantomProfiles = planElevatedRoads([isolatedLanding, isolatedFlight]);
+assert.ok(!phantomProfiles.some(({ road }) => road.id === isolatedFlight.id || road.id === isolatedLanding.id),
+  "a leftover landing cannot turn a straight flight into stairs to nowhere");
+
 const profiles = planElevatedRoads(roads);
 const profile = profiles.find(({ road }) => road.id === stairs.id)!;
 assert.ok(profile.stairs, "a mapped staircase joins its footbridge even with a different layer tag");
@@ -296,3 +314,109 @@ console.log("PASS pedestrian overpass stays above the elevated vehicle route");
 
 const indoorCorridor = way("station corridor", "corridor", [[-20, 0], [20, 0]], null, 2);
 assert.equal(planElevatedRoads([indoorCorridor]).length, 0, "an indoor corridor cannot become an outdoor vehicle deck");
+
+const haide = way("r775709343", "footway", [[-2217.76, 3099.62], [-2216.08, 3086.6], [-2215.06, 3076.03]], "yes", 1);
+const mallDeck = way("r775709323", "pedestrian", [[-2399.6, 3064.13], [-2248.37, 3082.74], [-2216.08, 3086.6], [-2127.47, 3097.5]], "yes", 1);
+const haideNorth = way("north carriageway", "residential", [[-2226.93, 3088.74], [-2185.21, 3093.95]], null, 0);
+const haideSouth = way("south carriageway", "residential", [[-2226.19, 3082.61], [-2184.46, 3087.84]], null, 0);
+const houhai = way("r238454309", "footway", [[-2435.06, 4800.25], [-2477.61, 4806.32]], "yes", 0);
+const houhaiRoad = way("boulevard", "primary", [[-2438.05, 4754.84], [-2456.19, 4849.10]], null, 0);
+const bridgeWorld = await createPhysicsWorld();
+const repairedBridges = createElevatedRoads(new THREE.Scene(), bridgeWorld, [haide, mallDeck, haideNorth, haideSouth, houhai, houhaiRoad]);
+for (const [x, z, nx, nz, edge] of [
+  [-2216.52, 3090.04, -0.129, 0.992, 3.35],
+  [-2215.82, 3083.91, -0.096, 0.995, 3.35],
+  [-2447.12, 4801.97, 1.047, -0.149, 6.85],
+] as const) {
+  for (let i = 0; i < 5; i++) repairedBridges.update(x, z, true);
+  for (const lane of [-edge, 0, edge]) {
+    const tx = x + lane * nx, tz = z + lane * nz;
+    const deck = repairedBridges.pedestrianDeckHeightAt(tx, tz, 5.3);
+    assert.ok(deck !== null && deck - ROAD_Y - 0.32 >= 4.95, `bridge clears the full carriageway at ${tx}, ${tz}`);
+    assert.equal(repairedBridges.pedestrianDeckHeightAt(tx, tz, ROAD_Y), null, "the road below remains at ground level");
+  }
+}
+addGroundPlane(bridgeWorld, 6000);
+const repairs = planElevatedRoads([haide, mallDeck, haideNorth, haideSouth, houhai, houhaiRoad]);
+for (const crossing of [houhai, haide]) {
+  const bridge = repairs.find(({ road }) => road.id === crossing.id)!;
+  const [foot, landing] = bridge.road.points;
+  const [dx, dz] = [landing![0] - foot![0], landing![1] - foot![1]];
+  const length = Math.hypot(dx, dz);
+  const ux = dx / length, uz = dz / length;
+  for (let i = 0; i < 5; i++) repairedBridges.update(foot![0], foot![1], true);
+  const walker = createPlayerCapsule(bridgeWorld, foot![0] - ux * 0.6, foot![1] - uz * 0.6, 0.08);
+  const targets = bridge.road.points.slice(1).map(([x, z], i) => ({ x, z, upper: bridge.heights[i + 1]! > 0 }));
+  if (crossing === haide) {
+    const junction = targets[2]!;
+    targets.splice(3, 0, { x: -2210.1, z: 3087.34, upper: true }, junction);
+  }
+  for (const [index, { x, z, upper }] of targets.entries()) {
+    for (let frame = 0; frame < 1600; frame++) {
+      const pos = walker.position();
+      const dx = x - pos.x, dz = z - pos.z;
+      if (Math.hypot(dx, dz) < 0.12) break;
+      walker.move(dx, dz, 2.1);
+      bridgeWorld.step(1 / 60);
+    }
+    const pos = walker.position();
+    assert.ok(Math.hypot(pos.x - x, pos.z - z) < 0.12 && (upper ? pos.y > 5.3 : pos.y < 1.5),
+      `a pedestrian can reach waypoint ${index + 1} of ${crossing.id} (${JSON.stringify(pos)})`);
+  }
+  walker.dispose?.();
+}
+repairedBridges.dispose();
+bridgeWorld.dispose();
+
+const haideRoads = new Map<string, SliceRoad>();
+for (const tile of ["-2_1", "-1_1"]) {
+  const path = new URL(`../../../public/world2/cities/full/tiles/${tile}.json.gz`, import.meta.url);
+  const data = JSON.parse(gunzipSync(readFileSync(path)).toString()) as { roads: SliceRoad[] };
+  for (const road of data.roads) haideRoads.set(road.id, road);
+}
+const linkedHaideRoads = [...haideRoads.values()];
+const haideProfiles = planElevatedRoads(linkedHaideRoads);
+const haidePhysics = await createPhysicsWorld();
+const haideBridges = createElevatedRoads(new THREE.Scene(), haidePhysics, linkedHaideRoads);
+addGroundPlane(haidePhysics, 6000);
+for (const [id, crossings, mallExit] of [
+  ["r775735664", [[-2294.33, 3080.31], [-2293.54, 3074.17]], [-2288, 3070.15]],
+  ["r775735666", [[-2077.01, 3101.30]], [-2082.30, 3103.03]],
+  ["r775735667", [[-2007.70, 3109.97]], [-2013.40, 3112.08]],
+  ["r775735668", [[-1777.48, 3144.91], [-1776.71, 3138.88]], [-1784, 3146.77]],
+  ["r775735669", [[-1913.45, 3121.75]], [-1920, 3123.59]],
+  ["r775735697", [[-2248.77, 3086], [-2248.02, 3079.87]], [-2245.56, 3059.65]],
+] as const) {
+  for (const [x, z] of crossings) {
+    for (let i = 0; i < 5; i++) haideBridges.update(x, z, true);
+    for (const edge of [-3.35, 0, 3.35]) {
+      const y = haideBridges.roadDeckHeightAt(id, x - 0.125 * edge, z + 0.992 * edge);
+      assert.ok(y !== null && y - ROAD_Y - 0.32 >= 4.95, `${id} clears each side of the carriageway at ${x}, ${z}`);
+    }
+  }
+  const bridge = haideProfiles.find(({ road }) => road.id === id)!;
+  const descending = id === "r775735697";
+  const towerCrossing = id === "r775735664";
+  const points = descending || towerCrossing ? bridge.road.points : [...bridge.road.points].reverse();
+  const [start, next] = points;
+  const entry = new THREE.Vector2(next![0] - start![0], next![1] - start![1]).normalize();
+  const [startX, startZ] = towerCrossing ? [-2298, 3084.20] : [start![0] - entry.x * 0.55, start![1] - entry.y * 0.55];
+  const walker = createPlayerCapsule(haidePhysics, startX, startZ, towerCrossing ? 5.34 : 0.08);
+  const targets = towerCrossing ? [...points, mallExit] : [...points.slice(1), mallExit];
+  for (const [index, [x, z]] of targets.entries()) {
+    for (let frame = 0; frame < 950; frame++) {
+      const pos = walker.position();
+      if (Math.hypot(x - pos.x, z - pos.z) < 0.14) break;
+      walker.move(x - pos.x, z - pos.z, 2.1);
+      haidePhysics.step(1 / 60);
+    }
+    const pos = walker.position();
+    const atGroundExit = descending && index === targets.length - 1;
+    assert.ok(Math.hypot(x - pos.x, z - pos.z) < 0.14 && (atGroundExit ? pos.y < 1.6 : pos.y > 5.3),
+      `a pedestrian traverses ${id} at waypoint ${index + 1} (${JSON.stringify(pos)})`);
+  }
+  walker.dispose?.();
+}
+haideBridges.dispose();
+haidePhysics.dispose();
+console.log("PASS six Haide Road footbridges clear all nine crossings and connect to walkable landings");

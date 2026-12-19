@@ -69,7 +69,7 @@ const VEHICLE_DECEL = 8; // m/s^2 when easing off the throttle
 /** Steering rate (rad/s) at full lock and full speed; scaled down at low
  *  speed so the car cannot spin on the spot. */
 const VEHICLE_STEER_RATE = 1.1;
-export interface VehicleSpec { width: number; height: number; length: number; maxSpeedKmh: number; acceleration: number; steerRate: number; massKg?: number }
+export interface VehicleSpec { width: number; height: number; length: number; maxSpeedKmh: number; acceleration: number; steerRate: number; massKg?: number; tracked?: boolean }
 export const DEFAULT_VEHICLE_SPEC: VehicleSpec = { width: 1.8, height: 1.2, length: 4.2, maxSpeedKmh: VEHICLE_MAX_SPEED_KMH, acceleration: 6, steerRate: VEHICLE_STEER_RATE };
 
 export interface PhysicsWorld {
@@ -469,6 +469,7 @@ export interface PlayerBody {
   grounded(): boolean;
   clearTerrain(floorY: number): void;
   setMounted?(mounted: boolean): void;
+  isExitClear?(x: number, z: number, floorY: number): boolean;
   setPosition?(x: number, y: number, z: number): void;
   setStance?(stance: PlayerStance): void;
   centerOffset?(): number;
@@ -513,10 +514,12 @@ export function createPlayerCapsule(
   // abrupt velocity snaps at the start, stop, or during a direction change.
   let desiredX = 0;
   let desiredZ = 0;
+  let jumpGrace = 0;
   const controllers = controllersByWorld.get(w.world);
   const controller = {
       preStep(dt: number): void {
         if (!body.isEnabled()) return;
+        jumpGrace = Math.max(0, jumpGrace - dt);
         const v = body.linvel();
         const currentSpeed = Math.hypot(v.x, v.z);
         const targetSpeed = Math.hypot(desiredX, desiredZ);
@@ -557,6 +560,24 @@ export function createPlayerCapsule(
       postStep(): void {
         previousRenderPosition = currentRenderPosition;
         const t = body.translation();
+        if (body.isEnabled() && jumpGrace === 0) {
+          const velocity = body.linvel();
+          if (velocity.y > 1.8 || t.y - previousRenderPosition.y > 0.12) {
+            let touchesVehicle = false;
+            w.world.contactPairsWith(collider, (other) => {
+              if (w.isVehicleCollider(other)) touchesVehicle = true;
+            });
+            if (touchesVehicle) {
+              // A kinematic vehicle can clip the bottom hemisphere and
+              // turn horizontal movement into a large upward impulse.
+              const y = Math.min(t.y, previousRenderPosition.y + 0.05);
+              body.setTranslation({ x: t.x, y, z: t.z }, true);
+              body.setLinvel({ x: velocity.x, y: Math.min(0, velocity.y), z: velocity.z }, true);
+              currentRenderPosition = { x: t.x, y, z: t.z };
+              return;
+            }
+          }
+        }
         currentRenderPosition = { x: t.x, y: t.y, z: t.z };
       },
   };
@@ -615,6 +636,7 @@ export function createPlayerCapsule(
 
   function jump(): void {
     if (!grounded()) return;
+    jumpGrace = 0.55;
     const v = body.linvel();
     body.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
   }
@@ -637,7 +659,9 @@ export function createPlayerCapsule(
       previousRenderPosition = currentRenderPosition = { x: p.x, y, z: p.z };
     },
     setMounted(mounted) { body.setEnabled(!mounted); },
+    isExitClear(x: number, z: number, floorY: number) { return isPlayerExitClear(w, x, z, floorY, body); },
     setPosition(x: number, y: number, z: number) {
+      jumpGrace = 0;
       body.setTranslation({ x, y, z }, true);
       body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       desiredX = 0;
@@ -716,11 +740,12 @@ export function isVehicleParkingClear(w: PhysicsWorld, position: { x: number; z:
   );
 }
 
-export function isPlayerExitClear(w: PhysicsWorld, x: number, z: number, floorY: number): boolean {
+export function isPlayerExitClear(w: PhysicsWorld, x: number, z: number, floorY: number, ignore?: RAPIER.RigidBody): boolean {
   return !w.world.intersectionWithShape(
     { x, y: floorY + PLAYER_HEIGHT / 2 + 0.12, z },
     { x: 0, y: 0, z: 0, w: 1 },
     new RAPIER.Capsule(PLAYER_HALF_HEIGHT, PLAYER_RADIUS + 0.06),
+    undefined, undefined, undefined, ignore,
   );
 }
 
@@ -760,6 +785,7 @@ export function createVehicle(
   //    smooth contact point — zero 1.35m trimesh facet snagging or 20Hz judder!
   // 2) Raised full-length/width chassis roundCuboid handles building walls, concrete bridge
   //    guardrails, and vehicle impacts while clearing steep concave bridge ramp angles.
+  const chassisClearance = (s: VehicleSpec) => Math.min(s.height * 0.36, Math.max(0.28, s.length * 0.095));
   const createVehicleColliders = (s: VehicleSpec) => {
     const density = Math.max(18, Math.min(160, 1180 / Math.max(0.15, s.width * s.height * s.length)));
     const wheelR = Math.max(0.18, Math.min(s.height * 0.5, s.width * 0.46, s.length * 0.46));
@@ -771,7 +797,7 @@ export function createVehicle(
         .setDensity(density * 0.45),
       body,
     );
-    const clear = Math.min(s.height * 0.36, Math.max(0.28, s.length * 0.095));
+    const clear = chassisClearance(s);
     const bodyH = Math.max(0.24, s.height - clear);
     const r = Math.min(0.16, bodyH * 0.25, s.width * 0.2, s.length * 0.15);
     const isTwoWheeler = s.width < 0.95;
@@ -812,13 +838,15 @@ export function createVehicle(
   let heavyBrake = false;
   let impact = 0;
   let smoothedSlopeVy = 0;
-  let steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
+  const makeSteeringShape = (s: VehicleSpec) =>
+    new RAPIER.Cuboid(Math.max(0.05, s.length / 2 - 0.035), Math.max(0.05, (s.height - chassisClearance(s)) / 2), Math.max(0.05, s.width / 2 - 0.035));
+  let steeringShape = makeSteeringShape(spec);
 
   function configure(next: VehicleSpec): void {
     spec = { ...next };
     if (heavyBrake) body.setEnabledTranslations(true, true, true, true);
     heavyBrake = false;
-    steeringShape = new RAPIER.Cuboid(spec.length / 2 - 0.035, spec.height / 2, spec.width / 2 - 0.035);
+    steeringShape = makeSteeringShape(spec);
     w.world.removeCollider(collider, true);
     w.world.removeCollider(wheelCollider, true);
     ({ wheelCol: wheelCollider, chassisCol: collider } = createVehicleColliders(spec));
@@ -892,14 +920,19 @@ export function createVehicle(
         body.setEnabledTranslations(!heavyBrake, !heavyBrake, !heavyBrake, true);
         if (heavyBrake) body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       }
-      if (Math.abs(speed) > 0.05 && Math.abs(steer) > 0.005) {
+      if (Math.abs(steer) > 0.005 && (spec.tracked || Math.abs(speed) > 0.05)) {
+        const turnFactor = spec.tracked ? 1 : Math.min(1, Math.abs(speed) / 6) * Math.sign(speed);
         const turned = currentHeading +
           steer *
           spec.steerRate *
-          Math.min(1, Math.abs(speed) / 6) *
-          Math.sign(speed) *
+          turnFactor *
           dt;
-        const hitsWall = w.world.intersectionWithShape(body.translation(), headingToQuaternion(turned), steeringShape,
+        const at = body.translation();
+        // Test the raised chassis, whose bottom already clears the wheels'
+        // contact surface. A full-height box treats walkable plaza trimeshes
+        // as walls whenever the tires are resting on them.
+        const chassis = { x: at.x, y: at.y + chassisClearance(spec) / 2, z: at.z };
+        const hitsWall = w.world.intersectionWithShape(chassis, headingToQuaternion(turned), steeringShape,
           undefined, undefined, collider, body, w.isBuildingCollider);
         if (!hitsWall) currentHeading = turned;
       }
@@ -1032,7 +1065,7 @@ export function addScenicWallCollider(
   transform: { position: { x: number; y: number; z: number }; quaternion: { x: number; y: number; z: number; w: number }; scale: { x: number } },
   height: number,
   depth: number,
-): void {
+): RAPIER.Collider {
   const { position, quaternion, scale } = transform;
   const collider = physics.world.createCollider(
     physics.rapier.ColliderDesc.cuboid(scale.x / 2, height / 2, depth / 2)
@@ -1040,6 +1073,7 @@ export function addScenicWallCollider(
       .setTranslation(position.x, position.y + height / 2, position.z),
   );
   physics.markBuildingCollider(collider);
+  return collider;
 }
 
 export function addScenicTreeCollider(

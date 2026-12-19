@@ -1234,6 +1234,15 @@ export function createGbaScenicParks(
       tpl.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
         const mat = Array.isArray(obj.material) ? obj.material[0]! : obj.material;
+        if (mat instanceof THREE.MeshStandardMaterial && mat.map && mat.transparent && mat.opacity === 1 && mat.alphaTest === 0) {
+          // The tree atlases use alpha to cut out leaf silhouettes. Write
+          // depth for the leaves and let MSAA smooth their edges, so each
+          // crown no longer blends both sides of every overlapping leaf card.
+          mat.transparent = false;
+          mat.depthWrite = true;
+          mat.alphaTest = 0.36;
+          mat.alphaToCoverage = true;
+        }
         parts.push({ geometry: obj.geometry, material: mat, localMatrix: obj.matrixWorld.clone() });
       });
       return { normScale, baseYOffset, parts };

@@ -16,7 +16,7 @@ export const TRIP_LABELS: Record<TripKind, string> = {
   taxi: "出租车", bus: "公交", metro: "地铁", helicopter: "直升机", plane: "客机", ferry: "客船",
 };
 
-export function taxiPath(roads: readonly SliceRoad[], from: TripStop, to: TripStop): Point[] {
+export function taxiPath(roads: readonly SliceRoad[], from: TripStop, to: TripStop, headings?: { from: number; to: number }): Point[] {
   const nodes = new Map<string, { point: Point; edges: Map<string, number> }>();
   const key = ([x, z]: Point) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
   const add = (p: Point) => {
@@ -57,6 +57,10 @@ export function taxiPath(roads: readonly SliceRoad[], from: TripStop, to: TripSt
   };
   const start = nearest(from), goal = nearest(to);
   if (!start || !goal || start === goal) return [];
+  const followsHeading = (a: Point, b: Point, yaw: number) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    return dx * Math.sin(yaw) + dz * Math.cos(yaw) > 0.35 * Math.hypot(dx, dz);
+  };
   const frontier = [{ id: start, cost: 0, score: distance }];
   const costs = new Map<string, number>([[start, 0]]);
   const previous = new Map<string, string>();
@@ -70,11 +74,14 @@ export function taxiPath(roads: readonly SliceRoad[], from: TripStop, to: TripSt
       return route.reverse();
     }
     for (const [id, length] of nodes.get(next.id)!.edges) {
+      const point = nodes.get(next.id)!.point, target = nodes.get(id)!.point;
+      if (headings && ((next.id === start && !followsHeading(point, target, headings.from)) ||
+          (id === goal && !followsHeading(point, target, headings.to)))) continue;
       const cost = next.cost + length;
       if (cost >= (costs.get(id) ?? Infinity)) continue;
       costs.set(id, cost);
       previous.set(id, next.id);
-      const [nx, nz] = nodes.get(id)!.point;
+      const [nx, nz] = target;
       frontier.push({ id, cost, score: cost + Math.hypot(nx - to.x, nz - to.z) });
     }
   }
@@ -424,7 +431,7 @@ function makeMetroTrain(isHsr = false) {
 
 export async function preparePassengerModel(kind: TripKind, isHsr = false) {
   if (kind === "taxi") return createRemoteRideVisual("出租车");
-  if (kind === "bus") return createCityBus().root;
+  if (kind === "bus") return (await createCityBus())?.root ?? null;
   if (kind === "ferry") return makeCoastalFerry();
   if (kind === "plane") return makeAirliner();
   if (kind === "metro") return makeMetroTrain(isHsr);
@@ -578,7 +585,7 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
       root.removeFromParent();
       tunnel.removeFromParent();
       tube?.dispose(); tunnelMaterial.dispose(); ribMaterial.dispose(); lightMaterial.dispose(); lampShape.dispose(); ribShape.dispose();
-      if (kind !== "taxi") {
+      if (kind !== "taxi" && kind !== "bus") {
         model.traverse((object) => {
           const mesh = object as THREE.Mesh;
           if (!mesh.isMesh) return;

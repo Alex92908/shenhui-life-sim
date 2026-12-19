@@ -106,6 +106,7 @@ function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
     if (
       !mesh.isMesh ||
       !mesh.visible ||
+      mesh instanceof THREE.InstancedMesh ||
       (mesh as THREE.SkinnedMesh).isSkinnedMesh ||
       Array.isArray(mesh.material) ||
       mesh.parent?.name === SEDAN_STEERING_WHEEL ||
@@ -113,7 +114,9 @@ function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
     ) return;
     if (skipDynamicPivots) {
       for (let part: THREE.Object3D | null = mesh.parent; part && part !== root; part = part.parent) {
-        if (part.name === UTILITY_STEERING || part.name === "vehicle-wheel-roll") return;
+        if (part.name === UTILITY_STEERING || part.name === "vehicle-wheel-roll" || part.name.startsWith("Sedan_Door_") ||
+          /^Door_(?:[LR]|[12][ab])$/.test(part.name) ||
+          part.name.startsWith("Dozer_") || part.name.startsWith("Lift_Ram_") || part.name === "Blade") return;
       }
     }
     const material = mesh.material as THREE.MeshPhysicalMaterial;
@@ -194,8 +197,98 @@ export function batchVehicleBody(model: THREE.Object3D) {
   batchSubtreeMeshes(model, true);
 }
 
+function createTrackRig(model: THREE.Object3D) {
+  const pad = model.getObjectByName("Track_Pad");
+  const front = model.getObjectByName("Track_Front");
+  const rear = model.getObjectByName("Track_Rear");
+  if (!(pad instanceof THREE.Mesh) || !front || !rear) return null;
+  pad.visible = false;
+  const run = front.position.z - rear.position.z;
+  const radius = 0.36;
+  const end = Math.PI * radius;
+  const perimeter = 2 * (run + end);
+  const links = Math.round(perimeter / 0.178);
+  const lateral = front.position.x;
+  const worldScale = model.getWorldScale(new THREE.Vector3()).z;
+  const belt = new THREE.InstancedMesh(pad.geometry, pad.material, links * 2);
+  belt.name = "dozer-track-links";
+  belt.receiveShadow = true;
+  model.add(belt);
+  const transform = new THREE.Object3D();
+  const phases = [0, 0];
+  const update = (distance: number, yaw: number) => {
+    for (const side of [0, 1] as const) {
+      const x = side === 0 ? -lateral : lateral;
+      phases[side] = THREE.MathUtils.euclideanModulo(phases[side]! + distance / worldScale - x * yaw, perimeter);
+      for (let i = 0; i < links; i++) {
+        const at = (phases[side]! + i * perimeter / links) % perimeter;
+        let angle = 0, y = radius, z = rear.position.z + at;
+        if (at >= run + end && at < 2 * run + end) {
+          angle = Math.PI; y = -radius; z = front.position.z - (at - run - end);
+        } else if (at >= run) {
+          const frontTurn = at < run + end;
+          angle = frontTurn ? (at - run) / radius : Math.PI + (at - 2 * run - end) / radius;
+          y = Math.cos(angle) * radius;
+          z = (frontTurn ? front.position.z : rear.position.z) + Math.sin(angle) * radius;
+        }
+        transform.position.set(x, front.position.y + y, z);
+        transform.rotation.x = angle;
+        transform.updateMatrix();
+        belt.setMatrixAt(side * links + i, transform.matrix);
+      }
+    }
+    belt.instanceMatrix.needsUpdate = true;
+  };
+  update(0, 0);
+  belt.computeBoundingSphere();
+  belt.boundingSphere!.radius += 0.18;
+  return update;
+}
+
+function createDozerBlade(model: THREE.Object3D) {
+  const blade = model.getObjectByName("Blade");
+  const edge = model.getObjectByName("Dozer_Cutting_Edge");
+  const leftLever = model.getObjectByName("Dozer_Lever_L");
+  const rightLever = model.getObjectByName("Dozer_Lever_R");
+  if (!blade || !edge || !leftLever || !rightLever) return null;
+  const direction = new THREE.Vector3(), target = new THREE.Vector3();
+  const delta = new THREE.Quaternion();
+  const cylinders = (["L", "R"] as const).flatMap((side) => {
+    const cylinder = model.getObjectByName("Lift_Ram_" + side);
+    const rod = model.getObjectByName("Lift_Ram_" + side + "_Rod");
+    const pin = blade.getObjectByName("Dozer_Arm_Pin_" + side);
+    if (!cylinder?.parent || !rod || !pin) return [];
+    const parent = cylinder.parent;
+    const rest = parent.worldToLocal(pin.getWorldPosition(new THREE.Vector3())).sub(cylinder.position);
+    return [{ cylinder, parent, rod, pin, restDistance: rest.length(), direction: rest.normalize(),
+      rotation: cylinder.quaternion.clone(), extension: rod.position.y }];
+  });
+  const restPitch = blade.rotation.x;
+  let position = 0;
+  return {
+    update(work: boolean, throttle: number, steer: number, dt: number) {
+      position = THREE.MathUtils.damp(position, work ? 1 : 0, 5.5, dt);
+      blade.rotation.x = restPitch - (1 - position) * 0.16;
+      leftLever.rotation.x = THREE.MathUtils.damp(leftLever.rotation.x, throttle * 0.19, 11, dt);
+      leftLever.rotation.z = THREE.MathUtils.damp(leftLever.rotation.z, steer * 0.21, 11, dt);
+      rightLever.rotation.x = (work ? 1 - position : -position) * 0.55;
+      for (const ram of cylinders) {
+        ram.parent.worldToLocal(ram.pin.getWorldPosition(target));
+        direction.copy(target).sub(ram.cylinder.position);
+        ram.rod.position.y = ram.extension + direction.length() - ram.restDistance;
+        delta.setFromUnitVectors(ram.direction, direction.normalize());
+        ram.cylinder.quaternion.copy(delta).multiply(ram.rotation);
+      }
+    },
+    cuttingEdge: (out: THREE.Vector3) => edge.getWorldPosition(out),
+    get lowered() { return position > 0.88; },
+  };
+}
+
 /** Build the axle pivots in the fitted vehicle's coordinate system (+Z forward). */
 export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) {
+  const tracks = createTrackRig(model);
+  const blade = createDozerBlade(model);
   const parts: THREE.Mesh[] = [];
   const authored: THREE.Object3D[] = [];
   const wheels: Wheel[] = [];
@@ -324,6 +417,7 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
   const axle = new THREE.Vector3();
   const normal = new THREE.Vector3();
   return {
+    blade,
     fitGround(sample?: (x: number, z: number) => number) {
       for (const wheel of wheels) wheel.steer.position.y = wheel.binding.restY;
       if (!sample || wheels.length < 4) return;
@@ -361,6 +455,7 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
       for (const geometry of splitGeometries) geometry.dispose();
     },
     update(distance: number, steer: number, dt: number, yawDelta = 0) {
+      if (Math.abs(distance) + Math.abs(yawDelta) > 0.0001) tracks?.(distance, yawDelta);
       for (const wheel of wheels) {
         const travel = distance - wheel.binding.lateral * yawDelta;
         wheel.roll.rotation.x = (wheel.roll.rotation.x + travel / Math.max(0.08, wheel.binding.radius)) % (2 * Math.PI);

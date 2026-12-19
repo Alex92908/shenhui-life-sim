@@ -149,7 +149,7 @@ import { createInteriors } from "./gameplay/interiors";
 import { createStreetShowcases, type StreetShowcases } from "./gameplay/streetShowcases";
 import { createMappedStreetSigns } from "./render/mappedSigns";
 import { createStreetAmenities, type BenchSeat, type BusStop } from "./render/streetAmenities";
-import { createBusBoarding } from "./gameplay/busBoarding";
+import { createBusBoarding, createCityBus, createScheduledBusTrip, type BusLeg, type BusStopStatus } from "./gameplay/busBoarding";
 import { makeCoastalFerry } from "./gameplay/ferryVisual";
 import { createElevatedRoads, PEDESTRIAN_STEP_HEIGHT } from "./render/elevatedRoads";
 import type { EnterableDef, Interiors } from "./gameplay/interiors";
@@ -319,9 +319,10 @@ import {
   CONCERT_SONG_LIST,
   GUITAR_NOTES,
   type AviationAndSportsSystem,
+  type AviationSportMode,
   type AviationSportSnapshot,
 } from "./render/aviationAndSports";
-import { AviationSportsModal } from "./ui/AviationSportsModal";
+import { AviationSportsModal, GARAGE_ACTIVITIES } from "./ui/AviationSportsModal";
 import {
   SCENIC_UNIQUE_EXPERIENCES,
   loadCompletedScenicStamps,
@@ -1014,7 +1015,7 @@ function World2Stick({ stick, continuous, onToggle }: {
 // HUD types + game ref (module scope so the loop and the E handler share it)
 // ---------------------------------------------------------------------------
 
-type StreetVehicleChoice = { id: string; label: string; dist: number; x: number; z: number };
+type StreetVehicleChoice = { id: string; label: string; modelId?: string; dist: number; x: number; z: number };
 
 interface GameRef {
   scene?: World2Scene;
@@ -1063,9 +1064,12 @@ interface GameRef {
   /** Direct 3D cabin interior ride (metro/bus/taxi/ferry/plane) launched from the 🚆 乘车 Transit Planner. */
   startTransitRide?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
   skipPassenger?(): void;
+  requestStreetDropoff?(): boolean;
+  requestBusExit?(): void;
+  setStreetPassengerDestination?(destination: TripStop): Promise<boolean>;
   nearbyBusStop?(): BusStop | null;
   busDestinations?(stop: BusStop): (BusStop & { route?: string })[];
-  queueBus?(from: BusStop, to: BusStop): boolean;
+  queueBus?(from: BusStop, to: BusStop & { route?: string }): boolean;
   boardBus?(player: Vec3Like): boolean;
   busWaiting?(): boolean;
   enterMetroStation?(): boolean;
@@ -1075,8 +1079,8 @@ interface GameRef {
   nearbyHijackableVehicles?(pos: { x: number; z: number }): StreetVehicleChoice[];
   hijackNearestCar?(pos: { x: number; z: number }, targetId?: string): { label: string } | null;
   /** Peaceful boarding of nearest street traffic vehicle (bus/taxi/car) within 6.2 m. */
-  nearestStreetVehicle?(pos: { x: number; z: number }): { label: string; modelId: string; dist: number } | null;
-  boardStreetVehicle?(pos: { x: number; z: number }): { label: string; fare: number } | null;
+  nearestPassengerVehicle?(pos: { x: number; z: number }): { label: string; dist: number } | null;
+  boardStreetVehicle?(pos: { x: number; z: number }): boolean;
   resetVehicleDamage?(): void;
   regionalStationLines?(): string[];
   switchRegionalMetroLine?(line: string): boolean;
@@ -2787,7 +2791,10 @@ export function World2App() {
   const [streakRewardBusy, setStreakRewardBusy] = useState(false);
   const [storeAccountOpen, setStoreAccountOpen] = useState(false);
   const [cityTransit, setCityTransit] = useState<string | null>(null);
-  const [passengerPicker, setPassengerPicker] = useState<"taxi" | "helicopter" | null>(null);
+  const [passengerPicker, setPassengerPicker] = useState<"taxi" | "helicopter" | "street" | null>(null);
+  const [passengerSearch, setPassengerSearch] = useState("");
+  const [passengerRouteError, setPassengerRouteError] = useState<string | null>(null);
+  const [passengerRoutePlanning, setPassengerRoutePlanning] = useState(false);
   const [carpoolOffer, setCarpoolOffer] = useState<{
     passengerName: string;
     role: string;
@@ -2810,7 +2817,8 @@ export function World2App() {
   const [localFerry, setLocalFerry] = useState<FerryService | null>(null);
   const airportServiceOpenRef = useRef(false);
   airportServiceOpenRef.current = airportService !== null;
-  const [passengerStatus, setPassengerStatus] = useState<{ kind: TripKind; destination: string; progress: number } | null>(null);
+  const [passengerStatus, setPassengerStatus] = useState<{ kind: TripKind; destination: string; progress: number; street?: boolean } | null>(null);
+  const [busRideStatus, setBusRideStatus] = useState<BusStopStatus | null>(null);
   const [metroQueueDestination, setMetroQueueDestination] = useState<string | null>(null);
   const [hijackPicker, setHijackPicker] = useState<StreetVehicleChoice[] | null>(null);
   const [busPicker, setBusPicker] = useState<BusStop | null>(null);
@@ -3022,15 +3030,16 @@ export function World2App() {
     };
   }, [liveSyncEnabled, regionId]);
   const hasSearch = searchQuery.trim().length > 0;
+  const searchingPassenger = passengerPicker === "street" && passengerSearch.trim().length > 0;
   useEffect(() => {
-    if (!hasSearch || cityNames?.region === regionId) return;
+    if ((!hasSearch && !searchingPassenger) || cityNames?.region === regionId) return;
     let active = true;
     setCityNamesFailed(false);
     Promise.all([loadCityNames(regionId), loadAtlasRegions()]).then(([places, registry]) => {
       if (active) setCityNames({ region: regionId, places, cells: new Set(registry[regionId].cells) });
     }).catch(() => { if (active) setCityNamesFailed(true); });
     return () => { active = false; };
-  }, [hasSearch, regionId, cityNames?.region]);
+  }, [hasSearch, searchingPassenger, regionId, cityNames?.region]);
   const mapMatches = useMemo(() => {
     if (!hasSearch) return [];
     const names = cityNames?.region === regionId ? cityNames : undefined;
@@ -3038,6 +3047,19 @@ export function World2App() {
       : mapPlaces.filter((place) => Math.hypot(place.x - livePose.x, place.z - livePose.z) < 6_000);
     return rankAtlasSearch([...regionalMarks, ...local, ...(names?.places ?? [])], searchQuery, livePose);
   }, [cityNames, hasSearch, mapPlaces, regionalMarks, regionId, searchQuery]);
+  const passengerDestinations = useMemo(() => {
+    if (!passengerPicker) return [];
+    const focus = { x: livePose.x, z: livePose.z };
+    const measure = (place: MapDestination) => ({ place, distance: Math.hypot(place.x - focus.x, place.z - focus.z) });
+    if (searchingPassenger) {
+      const names = cityNames?.region === regionId ? cityNames.places : [];
+      return rankAtlasSearch([...regionalMarks, ...mapPlaces, ...names], passengerSearch, focus, 20).map(measure);
+    }
+    const limit = passengerPicker === "helicopter" ? 20_000 : 1950;
+    return mapPlaces.map(measure)
+      .filter(({ distance }) => distance >= (passengerPicker === "street" ? 35 : 120) && distance < limit)
+      .sort((a, b) => a.distance - b.distance).slice(0, 14);
+  }, [passengerPicker, searchingPassenger, passengerSearch, mapPlaces, regionalMarks, cityNames, regionId]);
 
   useEffect(() => {
     if (!waypoint) { setGuide({ path: [], status: "" }); return; }
@@ -3569,6 +3591,12 @@ export function World2App() {
       respawnPlayer(out.x, out.z, out.y);
       return true;
     };
+    const onStreetPassengerKey = (event: KeyboardEvent) => {
+      if (event.code !== "KeyE" || event.repeat || (event.target instanceof HTMLElement &&
+          (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)))) return;
+      if (gameRef.current?.requestStreetDropoff?.()) event.preventDefault();
+    };
+    window.addEventListener("keydown", onStreetPassengerKey);
     const doInteract = (key?: string) => {
       if (passengerActive.current || metroLiftBusy.current) return;
       const game = gameRef.current;
@@ -3998,67 +4026,54 @@ export function World2App() {
         setHud((h) => ({ ...h, mood: game.needs.mood, toast: `${streetFixture.emoji} 已使用【${streetFixture.label}】！心情 +8` }));
         return;
       }
-      const nearestPoliceDist = game.cityLaw?.nearestPoliceUnitDistance?.(playerPos) ?? Infinity;
-      const ownCarPos = game.vehicle.carGroup.position;
-      const ownCarDist = game.vehicle.isStowed?.() ? Infinity : Math.hypot(ownCarPos.x - playerPos.x, ownCarPos.z - playerPos.z);
-      // Explicit transit doors (metro/airport) keep top priority only when player is NOT right beside their own car.
+      const ownCarDist = game.vehicle.nearestDistance(playerPos);
+      if (key !== "f") {
+        if (game.boardBus?.(playerPos)) return;
+        const busStop = game.nearbyBusStop?.();
+        if (busStop?.pullIn && !game.busWaiting?.() && Math.hypot(busStop.x - playerPos.x, busStop.z - playerPos.z) <= 7) {
+          setBusPicker(busStop);
+          return;
+        }
+        const bus = game.nearbyHijackableVehicles?.(playerPos)?.find((choice) => choice.modelId === "bus");
+        if (bus && ownCarDist > bus.dist) {
+          if (busStop?.pullIn) {
+            setWaypoint(busStop);
+            setHud((h) => ({ ...h, toast: `请到「${busStop.name}」站台，公交停稳后按 E 上车` }));
+          } else setHud((h) => ({ ...h, toast: "公交行驶中，请到站台乘车" }));
+          return;
+        }
+      }
       if (nearbyDoor?.transit && ownCarDist > 3.6) {
         enterBuilding(game, nearbyDoor);
         return;
       }
-      const candidates = key === "e" ? [] : game.nearbyHijackableVehicles?.(playerPos) ?? [];
-      const ownChoice = ownCarDist <= 4.5 ? {
-        id: "owned-vehicle", label: `自己的${game.vehicle.vehicleName}`, dist: ownCarDist, x: ownCarPos.x, z: ownCarPos.z,
-      } : null;
-      if (candidates.length && ownChoice) {
-        setHijackPicker([ownChoice, ...candidates].sort((a, b) => a.dist - b.dist));
-        return;
-      }
-      if (candidates.length > 1 && (!nearbyDoor?.layout || nearestPoliceDist < ownCarDist)) {
-        setHijackPicker(candidates);
-        return;
-      }
-      if (key !== "e" && nearestPoliceDist < 6.8 && nearestPoliceDist < ownCarDist) {
-        const hijacked = game.hijackNearestCar?.(playerPos);
-        if (hijacked) {
-          body?.setMounted?.(true);
-          setHud((h) => ({ ...h, toast: `已夺取【${hijacked.label}】` }));
+      if (key === "f") {
+        const candidates = game.nearbyHijackableVehicles?.(playerPos) ?? [];
+        if (candidates.length > 1) {
+          setHijackPicker(candidates);
           return;
         }
-      }
-      // Always prioritize boarding the player's own nearby vehicle over generic residential/shop doors (fixes Dongguan spawn KeyF hijack!)
-      if (game.vehicle.tryEnter()) {
-        body?.setMounted?.(true);
-        return;
+        const target = candidates[0];
+        if (target) {
+          const hijacked = game.hijackNearestCar?.(playerPos, target.id);
+          if (hijacked) {
+            body?.setMounted?.(true);
+            setHud((h) => ({ ...h, toast: `已夺取【${hijacked.label}】` }));
+          }
+          return;
+        }
+      } else {
+        if (game.boardStreetVehicle?.(playerPos)) return;
+        if (game.vehicle.tryEnter()) {
+          body?.setMounted?.(true);
+          return;
+        }
       }
       if (nearbyDoor?.transit || nearbyDoor?.role === "home" || nearbyDoor?.layout) {
         enterBuilding(game, nearbyDoor);
         return;
       }
-      if (key === "e") {
-        const boarded = game.boardStreetVehicle?.(playerPos);
-        if (boarded) {
-          body?.setMounted?.(true);
-          setHud((h) => ({ ...h, money: game.ledger.money, toast: `已乘坐【${boarded.label}】 · 车费 ¥${boarded.fare}` }));
-          return;
-        }
-      } else if (candidates.length > 1) {
-        setHijackPicker(candidates);
-        return;
-      }
-      const hijacked = key === "e" ? null : game.hijackNearestCar?.(playerPos, candidates[0]?.id);
-      if (hijacked) {
-        body?.setMounted?.(true);
-        setHud((h) => ({ ...h, toast: `已夺取【${hijacked.label}】` }));
-        return;
-      }
       if (game.enterMetroStation?.()) return;
-      if (game.boardBus?.(playerPos)) return;
-      const busStop = game.nearbyBusStop?.();
-      if (busStop?.pullIn && !game.busWaiting?.() && Math.hypot(busStop.x - playerPos.x, busStop.z - playerPos.z) <= 7) {
-        setBusPicker(busStop);
-        return;
-      }
       const pet = game.pets?.nearest(playerPos, 2.1);
       if (pet) {
         const response = game.pets?.pet(pet.id);
@@ -4141,6 +4156,7 @@ export function World2App() {
     // interior pocket, or the car's side). The actor group is reused.
     let body: PlayerBody | null = null;
     let character: CharacterController | null = null;
+    let streetPickupTarget: { x: number; z: number } | null = null;
     let actor: CharacterActor | null = null;
     let physicsWorld: PhysicsWorld | null = null;
     const dynamicBuildingColliders = new Map<string, { source: SliceBuilding; colliders: ReturnType<typeof addBuildingColliders> }>();
@@ -4177,6 +4193,7 @@ export function World2App() {
         nudgeCameraYaw: (targetYaw, dt, rate) => w2scene?.nudgeYawToward?.(targetYaw, dt, rate),
         stick: stickRef.current,
         autoForward: () => continuousForwardRef.current,
+        walkTarget: () => streetPickupTarget,
         groundMotion: (position) => gameRef.current?.interiors?.metroGroundMotion(position) ?? 0,
         onStopAutoForward: () => changeContinuousForward(false),
         playFootstep: playPlayerFootstep,
@@ -4913,6 +4930,7 @@ export function World2App() {
         const mY = mountainHeightFn?.(x, z);
         return mY !== null && mY !== undefined && mY > gY ? mY : gY;
       };
+      const rightHandDrive = regionId === "hk" || regionId === "mo";
       const amenities = createStreetAmenities(
         scene,
         city,
@@ -4922,6 +4940,7 @@ export function World2App() {
           const deckY = elevatedRoads.deckHeightAt(x, z);
           return deckY !== null && deckY > 0.12 && deckY < 7.2;
         },
+        rightHandDrive,
       );
       g.nearbyBusStop = () => {
         const position = body?.position();
@@ -4930,13 +4949,13 @@ export function World2App() {
       g.busDestinations = amenities.busDestinations;
       void loadBusRoutes().then((routes) => amenities.setBusRoutes(routes));
       const worldBus = createWorldEventBus();
-      const rightHandDrive = regionId === "hk" || regionId === "mo";
       const traffic = createTraffic(scene, city.roads, streetscape.signals, {
         frameCallbacks: worldFrameQueue.forTask("traffic routes"),
         rightHandDrive,
         warmObject: scene2.warmObject,
         physics: w,
         groundHeightAt: scene2.groundHeightAt,
+        deckHeightAt: elevatedRoads.roadDeckHeightAt,
         playerVehiclePosition: () => g.vehicle && !g.vehicle.isStowed?.() ? g.vehicle.carGroup.position : null,
         onDriverCounterHit: ({ x, z, name }) => {
           if (wastedRef.current || g.vehicle?.driving || g.cityLaw?.snapshot().cuffsLocked) return;
@@ -6350,18 +6369,7 @@ export function World2App() {
       };
       let recentMeleeHits = 0;
       let recentMeleeResetAt = 0;
-      g.nearestStreetVehicle = (pos) => traffic.nearestVisibleVehicle(pos, 6.2);
-      g.boardStreetVehicle = (pos) => {
-        if (vehicle.driving || interiors.inside || passengerActive.current || !body) return null;
-        const stolen = traffic.hijackNearestVehicle(pos, 6.2);
-        if (!stolen) return null;
-        vehicleDamage.resetVehicle(vehicle.carGroup);
-        const ok = vehicle.boardAtPose(stolen.x, stolen.z, stolen.heading, stolen.rideTypeName, stolen);
-        if (!ok) return null;
-        const fare = stolen.rideTypeName === "城市公交" ? 3 : 12;
-        ledger.debit(fare);
-        return { label: stolen.label, fare };
-      };
+      g.nearestPassengerVehicle = traffic.nearestPassengerVehicle;
       g.nearbyHijackableVehicles = (pos) => [
         ...traffic.nearbyVehicles(pos),
         ...npcs.nearbyCourierScooters(pos),
@@ -6415,6 +6423,8 @@ export function World2App() {
       placeDensityRef.current = (density) => placeSigns.setDensity(density);
       const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt, w, (model, ready) => scene2.warmObject(model, ready, "street"));
       landmarkMeshSource = gbaLandmarks;
+      gbaLandmarks.setRoads(renderCity.roads);
+      let lastLandmarkRoads = renderCity.roads;
       let landmarkColliderRetryAt = 0;
       const proBlocksLayer = gbaProBlocks = createGbaProBlocksLayer(scene, warmSceneObject, worldFrameQueue.forTask("building road clearance"));
       let proExcludedRev = -1;
@@ -6587,12 +6597,12 @@ export function World2App() {
         preferredX: VILLA_DISTRICT_LOT.x,
         preferredZ: VILLA_DISTRICT_LOT.z + 75,
       });
-      const outdoorExitFloor = (x: number, z: number, floorY: number) => {
+      const outdoorExitFloor = (x: number, z: number, floorY: number, ignorePlayer = false) => {
         const terrain = scene2.groundHeightAt(x, z);
         if (isCoastalWater(coastData, x, z) && Math.max(terrain, floorY) < 0.45) return null;
         const floor = Math.max(terrain, floorY);
         if (buildingAt(streetBuildings(), { x, y: floor + 0.07, z }, 0.4) ||
-          !isPlayerExitClear(w, x, z, floor)) return null;
+          !((ignorePlayer ? body?.isExitClear?.(x, z, floor) : undefined) ?? isPlayerExitClear(w, x, z, floor))) return null;
         return floor;
       };
       findOutdoorExit = (position, door) => {
@@ -6617,7 +6627,7 @@ export function World2App() {
           : anchors.carSpawn,
         getPlayerPos: () => body?.position() ?? { x: 0, y: 0, z: 0 },
         getTimeOfDay: () => scene2.getTimeOfDay(),
-        groundHeightAt: terrainHeightAt,
+        groundHeightAt: pedestrianGround,
         resolveSpawn: (position, spec) => {
           const parkingCity = initialParkingCity ?? renderCity;
           const entrances = (parkingCity.fixtures ?? []).filter((fixture) => fixture.kind === "barrier"
@@ -6921,6 +6931,7 @@ export function World2App() {
           worldBus.emit({ type: "vehicle_honk", pos: { x: pos.x, y: 0, z: pos.z }, radius: 14, severity: 0.35 });
           setHud((h) => ({ ...h, toast: "📯 嘀嘀！鸣笛示意前方行人车辆让行" }));
         },
+        onDozerWork: (pos) => worldBus.emit({ type: "construction_noise", pos, radius: 10, severity: 0.25 }),
         onEnter: (riderMounted) => {
           lastDryDrivePosition = null;
           shorelineCheckAt = 0;
@@ -6958,23 +6969,32 @@ export function World2App() {
           !buildingAt(tile.buildings, { ...point, y: 0.1 }, 0.55) &&
           (!checkColliders || outdoorExitFloor(point.x, point.z, 0) !== null));
       };
-      let passenger: { ride: ReturnType<typeof createPassengerTrip>; destination: TripStop; kind: TripKind;
+      let passenger: { ride: Pick<ReturnType<typeof createPassengerTrip>, "update" | "dispose">; destination: TripStop; kind: TripKind;
+        scheduledBus?: boolean;
+        streetExit?: () => { x: number; y: number; z: number } | null;
         metroArrival: ReturnType<typeof metroEntrances.forStation>;
         landing?: { x: number; z: number }; arrive?: () => void } | null = null;
       let pendingMetro: { stops: TripStop[]; fare: number; arrive?: () => void } | null = null;
-      let pendingBus: { from: BusStop; to: BusStop; path: [number, number][]; boarding: ReturnType<typeof createBusBoarding> } | null = null;
+      let pendingBus: { from: BusStop; to: BusStop; legs: BusLeg[]; boarding: ReturnType<typeof createBusBoarding>; requested: boolean } | null = null;
       g.busWaiting = () => pendingBus !== null;
       let previousMetroStage: MetroBoardingStatus["stage"] | undefined;
       let booking = false;
       let passengerProgress = -1;
       const finishPassenger = () => {
         if (!passenger) return;
-        const { ride, destination, kind, metroArrival, landing, arrive } = passenger;
+        const { ride, destination, kind, metroArrival, landing, arrive, streetExit } = passenger;
+        const dropoff = streetExit?.();
         passenger = null;
         passengerActive.current = false;
         ride.dispose();
         scene2.setPassengerCamera(null);
         setPassengerStatus(null);
+        if (dropoff) {
+          respawnPlayer(dropoff.x, dropoff.z, dropoff.y);
+          character?.setActorVisible(true);
+          setHud((h) => ({ ...h, toast: `已从【${destination.name}】下车` }));
+          return;
+        }
         setWaypoint(null);
         if (metroArrival) {
           const spawn = interiors.enterDefinition(metroDefinition(metroArrival), true);
@@ -6994,6 +7014,279 @@ export function World2App() {
         fullCityTiles?.update(exit);
         setHud((h) => ({ ...h, toast: `${TRIP_LABELS[kind]}到达 · ${destination.name}` }));
         arrive?.();
+      };
+      type StreetPickupRide = NonNullable<ReturnType<typeof traffic.hailPassengerVehicle>>;
+      let pickup: { ride: StreetPickupRide; expires: number; path: THREE.Vector3[]; nextPlan: number } | null = null;
+      const clearStreetPickup = () => {
+        pickup?.ride.release();
+        pickup = null;
+        streetPickupTarget = null;
+      };
+      const boardWalk = (ride: StreetPickupRide, pos: Vec3Like, local: THREE.Vector3, entry: THREE.Vector3) => {
+        const nearDoorSide = local.x * ride.side >= Math.abs(ride.entry.x) - 0.20;
+        const rearOrFront = ride.halfLength + 0.62;
+        const outside = Math.abs(ride.entry.x) + 0.12;
+        const routes = nearDoorSide ? [[entry]] : [-rearOrFront, rearOrFront].map((end) =>
+          [ride.cabin.localToWorld(new THREE.Vector3(-ride.side * outside, 0, end)),
+           ride.cabin.localToWorld(new THREE.Vector3(ride.side * outside, 0, end)), entry]);
+        let best: { length: number; route: THREE.Vector3[] } | null = null;
+        for (const route of routes) {
+          let from = pos;
+          let length = 0;
+          const clear = route.every((to) => {
+            const span = Math.hypot(to.x - from.x, to.z - from.z);
+            const samples = Math.max(1, Math.ceil(span / 0.38));
+            for (let i = 1; i <= samples; i++) {
+              const x = THREE.MathUtils.lerp(from.x, to.x, i / samples);
+              const z = THREE.MathUtils.lerp(from.z, to.z, i / samples);
+              if (outdoorExitFloor(x, z, 0, true) === null) return false;
+            }
+            length += span;
+            from = to;
+            return true;
+          });
+          if (clear && (!best || length < best.length)) best = { length, route };
+        }
+        return best?.route ?? [];
+      };
+      g.boardStreetVehicle = (pos) => {
+        if (vehicle.driving || interiors.inside || passenger || booking || !body || !actor) return false;
+        if (pickup) return true;
+        const ride = traffic.hailPassengerVehicle(pos);
+        if (!ride) return false;
+        if (ledger.money < ride.fare) {
+          ride.release();
+          setHud((h) => ({ ...h, toast: `乘车需 ¥${ride.fare}，余额不足` }));
+          return true;
+        }
+        pickup = { ride, expires: performance.now() + 14_000, path: [], nextPlan: 0 };
+        changeContinuousForward(false);
+        setHud((h) => ({ ...h, toast: `【${ride.label}】正在停车接你` }));
+        return true;
+      };
+      const updateStreetPickup = () => {
+        if (!pickup || !body || !actor) return;
+        const { ride, expires } = pickup;
+        const pos = body.position();
+        const now = performance.now();
+        if (booking || passenger || vehicle.driving || interiors.inside) {
+          clearStreetPickup();
+          return;
+        }
+        if (now > expires || Math.hypot(pos.x - ride.position.x, pos.z - ride.position.z) > 15) {
+          clearStreetPickup();
+          setHud((h) => ({ ...h, toast: "这次未能上车。请在开阔路边靠近车辆后按 E" }));
+          return;
+        }
+        if (!ride.stopped()) return;
+        const occupant = actor;
+        const view = new THREE.Vector3(), target = new THREE.Vector3();
+        const entry = ride.entry.clone();
+        const worldEntry = ride.cabin.localToWorld(entry.clone());
+        const floor = outdoorExitFloor(worldEntry.x, worldEntry.z, 0, true);
+        const start = ride.cabin.worldToLocal(new THREE.Vector3(pos.x, pos.y - (body.centerOffset?.() ?? 0.9), pos.z));
+        if (floor === null || start.x * ride.side < Math.abs(entry.x) - 0.26 ||
+            Math.hypot(start.x - entry.x, start.z - entry.z) > 0.46) {
+          if (character?.hasMoveInput?.()) {
+            streetPickupTarget = null;
+            pickup.path = [];
+            return;
+          }
+          let next = pickup.path[0];
+          if (next && Math.hypot(next.x - pos.x, next.z - pos.z) < 0.27) {
+            pickup.path.shift();
+            next = pickup.path[0];
+          }
+          if (!next && now >= pickup.nextPlan) {
+            pickup.nextPlan = now + 700;
+            pickup.path = floor === null ? [] : boardWalk(ride, pos, start, worldEntry);
+            next = pickup.path[0];
+            if (!next) setHud((h) => ({ ...h, toast: "副驾驶车门旁被挡住，请从开阔一侧靠近" }));
+            else character?.setStance?.("stand");
+          }
+          streetPickupTarget = next ?? null;
+          return;
+        }
+        if (!ledger.debit(ride.fare)) {
+          clearStreetPickup();
+          setHud((h) => ({ ...h, toast: "余额不足，未上车" }));
+          return;
+        }
+        pickup = null;
+        streetPickupTarget = null;
+        if (seatedBench) standUpFromBench();
+        const parent = occupant.group.parent ?? scene;
+        const originalScale = occupant.group.scale.clone();
+        const hip = new THREE.Vector3();
+        const base = new THREE.Vector3();
+        let phase: "enter" | "waiting" | "ride" | "stop" | "exit" = "enter";
+        let dropoffRequested = false;
+        let transition = 0;
+        let seatedDt = 0;
+        let nextBodySync = 0;
+        let dropoff: { x: number; y: number; z: number } | null = null;
+        entry.y = ride.cabin.worldToLocal(worldEntry.setY(floor)).y;
+        ride.cabin.add(occupant.group);
+        occupant.group.visible = true;
+        const stowedProps: THREE.Object3D[] = [];
+        occupant.group.traverse((part) => {
+          if (part.visible && (part.name === "hero-identity-props" || part.name === "hero-identity-gear")) {
+            part.visible = false;
+            stowedProps.push(part);
+          }
+        });
+        occupant.setUmbrella?.(false);
+        occupant.setRaincoat?.(false);
+        occupant.stopGesture?.();
+        occupant.setWeaponPosture?.("none");
+        occupant.setBikePedaling(0);
+        occupant.setDuckAmount?.(0);
+        occupant.setProne?.(false);
+        scene2.setAimZoom?.(false);
+        scene2.setYaw(ride.yaw() + Math.PI + ride.side * 0.36);
+        passengerActive.current = true;
+        changeContinuousForward(false);
+        body.setMounted?.(true);
+        g.requestStreetDropoff = () => {
+          if (phase === "ride" || phase === "waiting") {
+            dropoffRequested = true;
+            setPassengerPicker(null);
+            setHud((h) => ({ ...h, toast: ride.onElevatedRoad() ? "已请司机驶离桥面后停车" : "已请司机停车" }));
+          }
+          return true;
+        };
+        g.setStreetPassengerDestination = async (destination) => {
+          if (!passenger || (phase !== "waiting" && phase !== "ride")) return false;
+          const activePassenger = passenger;
+          let routed = await ride.setDestination(destination);
+          if (!routed && activePassenger === passenger && fullCityTileIndex) {
+            const { x, z } = ride.position;
+            const known = new Set(fullCityTileIndex.cells);
+            const pad = 1450;
+            let keys = mapCellKeys([Math.min(x, destination.x) - pad, Math.min(z, destination.z) - pad,
+              Math.max(x, destination.x) + pad, Math.max(z, destination.z) + pad], known, 64);
+            if (!keys) {
+              const corridor = new Set<string>();
+              const steps = Math.ceil(Math.hypot(x - destination.x, z - destination.z) / 1400);
+              for (let i = 0; i <= steps; i++) {
+                const px = THREE.MathUtils.lerp(x, destination.x, i / steps);
+                const pz = THREE.MathUtils.lerp(z, destination.z, i / steps);
+                for (const key of mapCellKeys([px - 2100, pz - 2100, px + 2100, pz + 2100], known, 16) ?? []) corridor.add(key);
+              }
+              keys = [...corridor];
+            }
+            const roads = new Map(renderCity.roads.map((road) => [road.id, road]));
+            for (let i = 0; i < keys.length; i += 5) {
+              const tiles = await Promise.allSettled(keys.slice(i, i + 5).map(loadMapTile));
+              if (cancelled || activePassenger !== passenger || (phase !== "waiting" && phase !== "ride")) return false;
+              for (const tile of tiles) if (tile.status === "fulfilled") {
+                for (const road of tile.value.roads) if (!roads.has(road.id)) roads.set(road.id, road);
+              }
+            }
+            routed = await ride.setDestination(destination, [...roads.values()]);
+          }
+          if (!routed || activePassenger !== passenger) return false;
+          passenger.destination = destination;
+          phase = "ride";
+          setPassengerStatus({ kind: "taxi", destination: destination.name, progress: 0, street: true });
+          return true;
+        };
+        passenger = {
+          kind: "taxi", destination: { name: ride.label, x: pos.x, z: pos.z }, metroArrival: null,
+          streetExit: () => dropoff,
+          ride: {
+            update(dt) {
+              if (!ride.onElevatedRoad() && ((phase === "ride" && ride.arrived()) ||
+                  (dropoffRequested && (phase === "waiting" || phase === "ride")))) {
+                phase = "stop";
+                dropoffRequested = false;
+                ride.stop();
+              }
+              if (phase === "stop" && ride.stopped()) {
+                const point = ride.cabin.localToWorld(ride.entry.clone());
+                const y = outdoorExitFloor(point.x, point.z, 0);
+                if (y === null) {
+                  phase = "ride";
+                  ride.resume();
+                  setHud((h) => ({ ...h, toast: "车门旁空间不足，请到开阔处再下车" }));
+                } else {
+                  dropoff = { x: point.x, y, z: point.z };
+                  entry.y = ride.cabin.worldToLocal(point.setY(y)).y;
+                  transition = 0;
+                  phase = "exit";
+                }
+              }
+              if (phase === "enter" || phase === "exit") transition += dt;
+              const entering = phase === "enter";
+              const exiting = phase === "exit";
+              const walkIn = entering && transition < 0.48;
+              const doorTime = entering ? transition - 0.48 : exiting ? 1.50 - transition : 1.50;
+              const doorOpen = THREE.MathUtils.smoothstep(doorTime, 0, 0.32) * (1 - THREE.MathUtils.smoothstep(doorTime, 1.16, 1.50));
+              const seating = THREE.MathUtils.smoothstep(doorTime, 0.36, 1.1);
+              if (entering || exiting) ride.openDoor(doorOpen);
+              if (walkIn) {
+                const blend = THREE.MathUtils.smoothstep(transition, 0, 0.47);
+                base.copy(start).lerp(entry, blend);
+                occupant.group.position.copy(base);
+                occupant.group.scale.copy(originalScale);
+                occupant.setFacing(Math.atan2(entry.x - start.x, entry.z - start.z));
+                occupant.setState("walk");
+                occupant.update(dt);
+              } else {
+                seatedDt += dt;
+                if (entering || exiting || seatedDt >= 1 / 60) {
+                  const duckHeight = Math.min(0.63, ride.seat.y + 0.16);
+                  if (entering || exiting) {
+                    occupant.group.scale.copy(originalScale).multiplyScalar(THREE.MathUtils.lerp(1, ride.scale, seating));
+                    occupant.setFacing(-ride.side * (1 - seating) * Math.PI / 2);
+                    occupant.setState(seating > 0.01 ? "sit" : "idle");
+                    occupant.setDuckAmount?.(doorTime > 0.20 && doorTime < 1.10 ? Math.sin(Math.PI * seating) * 0.8 : 0);
+                    occupant.group.position.copy(entry).lerp(ride.seat, seating);
+                  }
+                  hip.set(entry.x, entry.y + duckHeight, entry.z).lerp(ride.seat, seating);
+                  occupant.update(seatedDt, seating > 0.01 ? () => alignRideSeat(occupant.group, hip) : undefined);
+                  seatedDt = 0;
+                }
+              }
+              if (entering && doorTime >= 1.50) {
+                phase = "waiting";
+                setPassengerSearch("");
+                setPassengerRouteError(null);
+                setPassengerPicker("street");
+              }
+              const yaw = ride.yaw(), p = ride.position;
+              const now = performance.now();
+              if (now >= nextBodySync) {
+                nextBodySync = now + 1000 / 30;
+                body?.setPosition?.(p.x, p.y + (body.centerOffset?.() ?? 0.9), p.z);
+              }
+              if (phase === "ride") scene2.nudgeYawToward?.(yaw + Math.PI + ride.side * 0.36, dt, 0.8);
+              view.set(p.x - Math.sin(yaw) * 4.9 + ride.side * Math.cos(yaw) * 2.7,
+                p.y + 2.35, p.z - Math.cos(yaw) * 4.9 - ride.side * Math.sin(yaw) * 2.7);
+              target.set(p.x, p.y + 0.9, p.z);
+              return { position: p, view, target, progress: 0, done: exiting && transition >= 1.5, tunnel: false };
+            },
+            dispose() {
+              ride.release();
+              parent.add(occupant.group);
+              occupant.group.scale.copy(originalScale);
+              for (const part of stowedProps) part.visible = true;
+              occupant.setDuckAmount?.(0);
+              occupant.setState("idle");
+              if (rainActive) {
+                const index = playerUmbrellaRef.current.idx;
+                if (index >= UMBRELLA_CATALOG.length) occupant.setRaincoat?.(true, index - UMBRELLA_CATALOG.length);
+                else occupant.setUmbrella?.(true, index);
+              }
+              g.requestStreetDropoff = undefined;
+              g.setStreetPassengerDestination = undefined;
+              setPassengerPicker((kind) => kind === "street" ? null : kind);
+            },
+          },
+        };
+        passengerProgress = 0;
+        setPassengerStatus({ kind: "taxi", destination: ride.label, progress: 0, street: true });
+        setHud((h) => ({ ...h, money: ledger.money, toast: `乘坐【${ride.label}】· 车费 ¥${ride.fare}` }));
       };
       const departPassenger = async (kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void, busPath?: [number, number][], directPlanner = false) => {
         const fromAirportHall = kind === "plane" && interiors.airportBoardingStatus()?.stage === "aboard";
@@ -7086,27 +7379,134 @@ export function World2App() {
       g.queueBus = (from, to) => {
         if (!from.pullIn || !to.pullIn || !body || pendingBus || booking || passenger || interiors.inside || vehicle.driving ||
           Math.hypot(body.position().x - from.x, body.position().z - from.z) > 13) return false;
-        const path = taxiPath(renderCity.roads, { ...from.pullIn, name: from.name }, { ...to.pullIn, name: to.name });
-        if (path.length < 2) {
-          setHud((h) => ({ ...h, toast: "这一站暂无可用的接驳路线" }));
-          return false;
-        }
         if (ledger.money < 2) {
           setHud((h) => ({ ...h, toast: "公交 ¥2，余额不足" }));
           return false;
         }
+        const sameLine = to.route ? (g.busDestinations?.(from) ?? []).filter((stop) => stop.route === to.route) : [];
+        const selected = sameLine.findIndex((stop) => stop.id === to.id);
+        const stops = selected >= 0 ? sameLine.slice(0, selected + 1) : [to];
+        const legs: BusLeg[] = [];
+        let prior = from;
+        for (const stop of stops) {
+          if (!prior.pullIn || !stop.pullIn) return false;
+          const a = prior.pullIn, b = stop.pullIn;
+          const path = taxiPath(renderCity.roads, { ...a, name: prior.name }, { ...b, name: stop.name },
+            { from: a.yaw, to: b.yaw });
+          if (path.length < 2 || Math.hypot(path[0]![0] - a.x, path[0]![1] - a.z) > 13 ||
+            Math.hypot(path.at(-1)![0] - b.x, path.at(-1)![1] - b.z) > 13) {
+            setHud((h) => ({ ...h, toast: `暂未找到「${prior.name} → ${stop.name}」的连通车道` }));
+            return false;
+          }
+          const lane = rightHandDrive ? 1.75 : -1.75;
+          const lanePath = path.map(([x, z], index): [number, number] => {
+            const before = path[Math.max(0, index - 1)]!;
+            const after = path[Math.min(path.length - 1, index + 1)]!;
+            const dx = after[0] - before[0], dz = after[1] - before[1];
+            const length = Math.hypot(dx, dz) || 1;
+            return [x + dz * lane / length, z - dx * lane / length];
+          });
+          legs.push({ stop, path: [[a.x, a.z], ...lanePath, [b.x, b.z]] });
+          prior = stop;
+        }
         setWaypoint(null);
-        pendingBus = { from, to, path, boarding: createBusBoarding(scene, from, altRig, scene2.groundHeightAt) };
+        const { x, z, yaw } = from.pullIn;
+        const side = Math.sign((from.x - x) * Math.cos(yaw) - (from.z - z) * Math.sin(yaw)) || 1;
+        booking = true;
+        setHud((h) => ({ ...h, toast: "正在调度公交，请在站台候车" }));
+        void createCityBus(side, altRig).then((bus) => {
+          if (!bus) {
+            if (!cancelled) setHud((h) => ({ ...h, toast: "公交车辆暂未加载，请重试" }));
+            return;
+          }
+          const player = body?.position();
+          if (cancelled || !player || interiors.inside || vehicle.driving ||
+            Math.hypot(player.x - from.x, player.z - from.z) > 85) {
+            bus.dispose();
+            return;
+          }
+          clearStreetPickup();
+          pendingBus = { from, to, legs, boarding: createBusBoarding(scene, from, altRig, scene2.groundHeightAt, bus, w), requested: false };
+        }).finally(() => { booking = false; });
         return true;
       };
       g.boardBus = (player) => {
-        if (!pendingBus?.boarding.canBoard(player) || booking || passenger || vehicle.driving || interiors.inside) return false;
+        if (!pendingBus || !actor || !body || booking || passenger || vehicle.driving || interiors.inside) return false;
         const trip = pendingBus;
-        void departPassenger("bus", [trip.from, trip.to], 2, undefined, trip.path).then((started) => {
-          if (!started || pendingBus !== trip) return;
-          trip.boarding.dispose();
-          pendingBus = null;
+        const door = trip.boarding.door;
+        if (Math.hypot(player.x - trip.from.x, player.z - trip.from.z) > 8 &&
+          Math.hypot(player.x - door.x, player.z - door.z) > 6.5) return false;
+        if (!trip.boarding.canBoard(player)) {
+          trip.requested = true;
+          const { waitingPoint } = trip.boarding;
+          const distance = Math.hypot(player.x - waitingPoint.x, player.z - waitingPoint.z);
+          if (distance <= 7 && [0.25, 0.5, 0.75, 1].every((t) =>
+            outdoorExitFloor(THREE.MathUtils.lerp(player.x, waitingPoint.x, t),
+              THREE.MathUtils.lerp(player.z, waitingPoint.z, t), 0, true) !== null)) {
+            streetPickupTarget = waitingPoint;
+            character?.setStance?.("stand");
+          }
+          const status = trip.boarding.status();
+          setHud((h) => ({ ...h, toast: status.open && status.queued > 0 ? "已预约上车，请等前面的乘客先上车"
+            : status.open ? "请走到站台侧前门" : "请在站台安全候车，停稳后自动上车" }));
+          return true;
+        }
+        if (!ledger.debit(2)) {
+          trip.requested = false;
+          setHud((h) => ({ ...h, toast: "公交 ¥2，余额不足" }));
+          return true;
+        }
+        clearStreetPickup();
+        if (seatedBench) standUpFromBench();
+        pendingBus = null;
+        const occupant = actor;
+        const stowedProps: THREE.Object3D[] = [];
+        occupant.group.traverse((part) => {
+          if (part.visible && (part.name === "hero-identity-props" || part.name === "hero-identity-gear")) {
+            part.visible = false;
+            stowedProps.push(part);
+          }
         });
+        let currentStop = trip.legs[0]!.stop;
+        const ride = createScheduledBusTrip(trip.boarding.takeBus(), occupant, player, trip.legs,
+          scene2.groundHeightAt, (x, z) => outdoorExitFloor(x, z, 0), (status) => {
+            currentStop = status.station;
+            setBusRideStatus(status);
+          });
+        passenger = {
+          kind: "bus", destination: trip.to, metroArrival: null, scheduledBus: true, streetExit: ride.exitPoint,
+          ride: {
+            update(dt) {
+              const frame = ride.update(dt);
+              body?.setPosition?.(frame.position.x, frame.position.y + (body.centerOffset?.() ?? 0.9), frame.position.z);
+              return frame;
+            },
+            dispose() {
+              ride.dispose();
+              for (const part of stowedProps) part.visible = true;
+              if (rainActive) {
+                const index = playerUmbrellaRef.current.idx;
+                if (index >= UMBRELLA_CATALOG.length) occupant.setRaincoat?.(true, index - UMBRELLA_CATALOG.length);
+                else occupant.setUmbrella?.(true, index);
+              }
+              g.requestBusExit = undefined;
+              setBusRideStatus(null);
+            },
+          },
+        };
+        g.requestBusExit = () => {
+          if (!passenger?.scheduledBus) return;
+          if (ride.requestExit()) passenger.destination = currentStop;
+          else setHud((h) => ({ ...h, toast: "请等车停稳且车门旁有安全落脚位置再下车" }));
+        };
+        passengerActive.current = true;
+        passengerProgress = -1;
+        scene2.setAimZoom?.(false);
+        scene2.setYaw(trip.from.pullIn!.yaw + Math.PI);
+        changeContinuousForward(false);
+        body.setMounted?.(true);
+        setPassengerStatus({ kind: "bus", destination: trip.to.name, progress: 0 });
+        setHud((h) => ({ ...h, money: ledger.money, toast: "已登上公交 · 车费 ¥2" }));
         return true;
       };
       g.startPassenger = async (kind, stops, fare, arrive) => {
@@ -7145,7 +7545,10 @@ export function World2App() {
         }
         return departPassenger(kind, stops, fare, arrive, undefined, true);
       };
-      g.skipPassenger = finishPassenger;
+      g.skipPassenger = () => {
+        if (passenger?.scheduledBus) g.requestBusExit?.();
+        else if (!g.requestStreetDropoff?.()) finishPassenger();
+      };
       const isPointInDeepWater = (x: number, z: number): boolean => {
         // An active mapped motor road is ALWAYS dry drivable asphalt, even if a coarse shoreline polygon clips its edge
         for (let ri = 0; ri < renderCity.roads.length; ri++) {
@@ -7353,7 +7756,8 @@ export function World2App() {
           dragonBoat.active ||
           skyParkour.active ||
           extractionRaid.active ||
-          aviationAndSports.snapshot().mode !== "none";
+          aviationAndSports.snapshot().mode !== "none" ||
+          Boolean(passenger?.streetExit);
         const coatIndex = gear.idx - UMBRELLA_CATALOG.length;
         if (coatIndex >= 0) {
           actor?.setUmbrella?.(false);
@@ -8317,6 +8721,9 @@ export function World2App() {
             timed("roadGround", () => scene2.updateStreetGround(vehicle.driving ? vehicle.body.position() : p, renderCity));
             const streetFocus = vehicle.driving ? vehicle.body.position() : p;
             timed("elevatedRoads", () => elevatedRoads.update(streetFocus.x, streetFocus.z, true));
+          } else if (passenger?.streetExit) {
+            const streetFocus = frameBody.position();
+            timed("elevatedRoads", () => elevatedRoads.update(streetFocus.x, streetFocus.z, true));
           }
           timed("groundTiles", () => groundTiles.update(interiors.inside ? fullDetailFocus : frameBody.position(), vehicle.body.position()));
           timed("physicsStep", () => w.step(dt));
@@ -8339,6 +8746,8 @@ export function World2App() {
           if (escortMount) {
             const occupant = escortMount.actor;
             occupant.update(dt, () => alignRideSeat(occupant.group, escortSeatOrigin));
+          } else if (passenger?.streetExit) {
+            vehicle.update(dt);
           } else if (driving) {
             timed("vehicle", () => vehicle.update(dt));
             // Keep the character's seated riding clip advancing while the
@@ -8471,9 +8880,9 @@ export function World2App() {
         // Gameplay, collision and authoritative positions still use position().
         const rider = passenger?.ride.update(dt);
         if (rider && passenger) {
-          scene2.setPassengerCamera(rider);
+          if (!passenger.streetExit) scene2.setPassengerCamera(rider);
           const progress = Math.floor(rider.progress * 20);
-          if (progress !== passengerProgress) {
+          if (!passenger.scheduledBus && progress !== passengerProgress) {
             passengerProgress = progress;
             setPassengerStatus({ kind: passenger.kind, destination: passenger.destination.name, progress: progress * 5 });
           }
@@ -8600,7 +9009,12 @@ export function World2App() {
           if (interiors.inside || Math.hypot(focus.x - pendingBus.from.x, focus.z - pendingBus.from.z) > 85) {
             pendingBus.boarding.dispose();
             pendingBus = null;
-          } else pendingBus.boarding.update(dt);
+            streetPickupTarget = null;
+          } else {
+            pendingBus.boarding.update(dt);
+            const player = body?.position();
+            if (player && pendingBus.requested && pendingBus.boarding.canBoard(player)) g.boardBus?.(player);
+          }
         }
         if (flightHome && airportBoarding?.stage === "aboard" && !booking) {
           void departPassenger("plane", flightPath, 180).then((started) => {
@@ -8635,6 +9049,7 @@ export function World2App() {
           scene2.getTimeOfDay(),
           Boolean(scenicMountState),
         ));
+        updateStreetPickup();
         markFrameSpan("focus+AI+traffic");
         let droneCamFocus: { x: number; y: number; z: number } | null = null;
         let aircraftCameraDistance: number | undefined;
@@ -9445,6 +9860,10 @@ export function World2App() {
           });
           const inStreetShowcase = Boolean(body && streetShowcases.isPlayerInside(body.position()));
           timed("gbaLandmarks", () => {
+            if (lastLandmarkRoads !== renderCity.roads) {
+              lastLandmarkRoads = renderCity.roads;
+              gbaLandmarks.setRoads(lastLandmarkRoads);
+            }
             const ferrisLoc = scenicAttractions.getAttractionLocations().ferris;
             const scSnapLand = scenicAttractions.snapshot();
             const nearPlayableFerris =
@@ -9732,7 +10151,10 @@ export function World2App() {
         const isIndoorsCam = interiors.inside || Boolean(body && streetShowcases.isPlayerInside(body.position()));
         let effectiveCamDistance = aircraftCameraDistance;
         let effectiveCamFocus = flight.mode === "scuba_diving" ? scubaFocus : droneCamFocus ?? focus;
-        if (driving && effectiveCamDistance === undefined && scene2.getCameraPreset?.() !== "fpp") {
+        if (passenger?.streetExit && scene2.getCameraPreset?.() !== "fpp") {
+          effectiveCamFocus = { x: focus.x, y: (focus.y ?? 0) + 0.75, z: focus.z };
+          effectiveCamDistance = Math.max(passenger.scheduledBus ? 8.8 : 4.4, scene2.getStreetCameraDistance());
+        } else if (driving && effectiveCamDistance === undefined && scene2.getCameraPreset?.() !== "fpp") {
           const vName = vehicle.vehicleName;
           const isLargeTruckOrBus = /公交|巴士|大型货车|货车|装甲|冲锋车|游艇|列车/.test(vName);
           if (isLargeTruckOrBus) {
@@ -10053,6 +10475,7 @@ export function World2App() {
 
       cleanupRef.current = () => {
         passenger?.ride.dispose();
+        clearStreetPickup();
         releaseWaitingFerry();
         pendingBus?.boarding.dispose();
         window.clearTimeout(liftTimer);
@@ -10165,6 +10588,7 @@ export function World2App() {
     });
 
     return () => {
+      window.removeEventListener("keydown", onStreetPassengerKey);
       cancelled = true;
       persist();
       window.clearInterval(saveTimer);
@@ -10636,7 +11060,21 @@ export function World2App() {
     setMetroMapOpen(true);
   };
 
-  const onPassengerDestination = (kind: "taxi" | "helicopter", destination: MapDestination) => {
+  const onPassengerDestination = async (kind: "taxi" | "helicopter" | "street", destination: MapDestination) => {
+    if (kind === "street") {
+      if (passengerRoutePlanning) return;
+      setPassengerRoutePlanning(true);
+      setPassengerRouteError(null);
+      try {
+        if (await gameRef.current?.setStreetPassengerDestination?.(destination)) setPassengerPicker(null);
+        else setPassengerRouteError(`暂未找到通往「${destination.name}」的连通车道`);
+      } catch {
+        setPassengerRouteError("沿途道路暂时无法加载，请重试");
+      } finally {
+        setPassengerRoutePlanning(false);
+      }
+      return;
+    }
     const origin = { x: livePose.x, z: livePose.z, name: "上车点" };
     const km = Math.hypot(destination.x - origin.x, destination.z - origin.z) / 1000;
     const fare = kind === "taxi" ? 12 + Math.ceil(km * 2.6) : 90 + Math.ceil(km * 14);
@@ -10845,13 +11283,114 @@ export function World2App() {
     }).finally(() => { jobStartInFlightRef.current = false; });
   };
 
+  const startGarageActivity = async (nextMode: Exclude<AviationSportMode, "none">) => {
+    if (passengerActive.current) {
+      setHud((h) => ({ ...h, toast: "请先下车，再选择座驾。" }));
+      return false;
+    }
+    const request = ++outdoorStartRequest.current;
+    const game = gameRef.current;
+    if (!game?.aviationAndSports) return false;
+    const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
+    // Route ALL outdoor, ball-sports, coastal, mountain & snow activities to their REAL Greater Bay Area venues!
+    const outdoorSpotId =
+      nextMode === "surfing" || nextMode === "kayak" || nextMode === "scuba_diving"
+        ? "sz_dameisha_swim"
+        : nextMode === "beach_concert"
+          ? "sz_xiaomeisha_beach"
+          : nextMode === "camping"
+            ? "sz_yangmeikeng"
+            : nextMode === "wild_fishing" || nextMode === "coastal_cycling"
+              ? "sz_bay_fishing"
+              : nextMode === "wild_hiking" || nextMode === "paraglider"
+                ? "sz_wutong_sunrise"
+                : nextMode === "basketball" || nextMode === "football"
+                  ? "sz_baoan_stadium"
+                  : nextMode === "badminton" || nextMode === "pingpong"
+                    ? "sz_bay_sports"
+                    : nextMode === "expedition" || nextMode === "hunting"
+                      ? "sz_lianhuashan"
+                      : nextMode === "skiing"
+                        ? "gz_sunac_snow"
+                        : null;
+    const outdoorSpotEnu = outdoorSpotId ? getScenicSpotEnu(outdoorSpotId) : null;
+    const needsCourtClearance =
+      nextMode === "surfing" ||
+      nextMode === "kayak" ||
+      nextMode === "skiing" ||
+      nextMode === "coastal_cycling" ||
+      nextMode === "paraglider" ||
+      nextMode === "basketball" ||
+      nextMode === "football" ||
+      nextMode === "pingpong" ||
+      nextMode === "badminton" ||
+      nextMode === "camping" ||
+      nextMode === "wild_fishing" ||
+      nextMode === "wild_hiking" ||
+      nextMode === "expedition" ||
+      nextMode === "hunting" ||
+      nextMode === "beach_concert" ||
+      nextMode === "scuba_diving";
+    const baseOrigin = outdoorSpotEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
+    const requiresOutdoorSite = nextMode === "camping" || nextMode === "wild_fishing" || nextMode === "scuba_diving" || nextMode === "beach_concert";
+    const site = requiresOutdoorSite
+      ? await game.findOutdoorVenue?.(nextMode, baseOrigin)
+      : null;
+    if (request !== outdoorStartRequest.current || game !== gameRef.current) return false;
+    if (requiresOutdoorSite && !site) {
+      setHud((h) => ({ ...h, toast: "附近暂时找不到合适的活动地点。" }));
+      return false;
+    }
+    const origin = site ?? (needsCourtClearance
+      ? game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin
+      : baseOrigin);
+    if (game.vehicle?.driving) game.vehicle.exit();
+    const res = game.aviationAndSports.start(nextMode, nextMode === "scuba_diving"
+      ? { ...origin, returnPoint: site?.returnPoint ?? pos }
+      : origin);
+    if (site) {
+      game.teleportTo?.(res.spawnX, res.spawnZ, nextMode === "scuba_diving" ? -3 : undefined);
+      game.scene?.setYaw(site.yaw, true);
+      game.playerActor?.setFacing(site.yaw + Math.PI);
+    } else if (needsCourtClearance) {
+      const jumpDist = Math.hypot(res.spawnX - pos.x, res.spawnZ - pos.z);
+      if (jumpDist > 180 && travelRef.current) {
+        travelRef.current(res.spawnX, res.spawnZ);
+      } else {
+        game.teleportTo?.(res.spawnX, res.spawnZ);
+      }
+      game.scene?.setYaw(0, true);
+      game.playerActor?.setFacing(Math.PI);
+    }
+    sfx("chime");
+    setAvSnap(game.aviationAndSports.snapshot());
+    const venuePrefix =
+      nextMode === "basketball" || nextMode === "football"
+        ? "🏟️ 已前往【深圳宝安体育中心（宝体）】！"
+        : nextMode === "badminton" || nextMode === "pingpong"
+          ? "🏟️ 已前往【深圳湾体育中心（春茧）】！"
+          : "";
+    setHud((h) => ({ ...h, toast: `${venuePrefix}${res.toast}` }));
+    return true;
+  };
+
+  const startFreeWingsuit = () => {
+    if (passengerActive.current || !alpineHorseRef.current) return;
+    const g = gameRef.current;
+    const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+    const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
+    alpineHorseRef.current?.startWingsuit(p, startYaw, false);
+    if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
+    setHud((h) => ({ ...h, toast: "🦅 翼装自由飞行已启动！俯瞰大湾区天际线！" }));
+  };
+
   const onStowVehicle = () => {
     const game = gameRef.current;
     if (!game?.vehicle) return;
     game.vehicle.stow?.();
     setVehicleMenuOpen(false);
     setDockExpanded(false);
-    setHud((h) => ({ ...h, toast: "🅿️ 座驾已收回车库（物理与模型已清除），需要时在「选豪车」中随时召唤！" }));
+    setHud((h) => ({ ...h, toast: "🅿️ 座驾已收回车库（物理与模型已清除），需要时在「选座驾」中随时召唤！" }));
   };
 
   const onSelectVehicle = (name: string) => {
@@ -13773,92 +14312,7 @@ export function World2App() {
             setAviationModalOpen(false);
             setHud((current) => ({ ...current, toast: "已登上深圳湾游轮。用 WASD 在甲板上走动，或点击「进舱内」。" }));
           } : undefined}
-          onStart={async (nextMode) => {
-            const request = ++outdoorStartRequest.current;
-            const game = gameRef.current;
-            if (!game?.aviationAndSports) return false;
-            const pos = game.playerActor?.group.position ?? { x: 0, z: 0 };
-            // Route ALL outdoor, ball-sports, coastal, mountain & snow activities to their REAL Greater Bay Area venues!
-            const outdoorSpotId =
-              nextMode === "surfing" || nextMode === "kayak" || nextMode === "scuba_diving"
-                ? "sz_dameisha_swim"
-                : nextMode === "beach_concert"
-                  ? "sz_xiaomeisha_beach"
-                  : nextMode === "camping"
-                    ? "sz_yangmeikeng"
-                    : nextMode === "wild_fishing" || nextMode === "coastal_cycling"
-                      ? "sz_bay_fishing"
-                      : nextMode === "wild_hiking" || nextMode === "paraglider"
-                        ? "sz_wutong_sunrise"
-                        : nextMode === "basketball" || nextMode === "football"
-                          ? "sz_baoan_stadium"
-                          : nextMode === "badminton" || nextMode === "pingpong"
-                            ? "sz_bay_sports"
-                            : nextMode === "expedition" || nextMode === "hunting"
-                              ? "sz_lianhuashan"
-                              : nextMode === "skiing"
-                                ? "gz_sunac_snow"
-                                : null;
-            const outdoorSpotEnu = outdoorSpotId ? getScenicSpotEnu(outdoorSpotId) : null;
-            const needsCourtClearance =
-              nextMode === "surfing" ||
-              nextMode === "kayak" ||
-              nextMode === "skiing" ||
-              nextMode === "coastal_cycling" ||
-              nextMode === "paraglider" ||
-              nextMode === "basketball" ||
-              nextMode === "football" ||
-              nextMode === "pingpong" ||
-              nextMode === "badminton" ||
-              nextMode === "camping" ||
-              nextMode === "wild_fishing" ||
-              nextMode === "wild_hiking" ||
-              nextMode === "expedition" ||
-              nextMode === "hunting" ||
-              nextMode === "beach_concert" ||
-              nextMode === "scuba_diving";
-            const baseOrigin = outdoorSpotEnu ?? { x: pos.x, y: "y" in pos ? pos.y : undefined, z: pos.z };
-            const requiresOutdoorSite = nextMode === "camping" || nextMode === "wild_fishing" || nextMode === "scuba_diving" || nextMode === "beach_concert";
-            const site = requiresOutdoorSite
-              ? await game.findOutdoorVenue?.(nextMode, baseOrigin)
-              : null;
-            if (request !== outdoorStartRequest.current || game !== gameRef.current) return false;
-            if (requiresOutdoorSite && !site) {
-              setHud((h) => ({ ...h, toast: "附近暂时找不到合适的活动地点。" }));
-              return false;
-            }
-            const origin = site ?? (needsCourtClearance
-              ? game.findClearVenueAnchor?.(baseOrigin.x, baseOrigin.z, 13.5) ?? baseOrigin
-              : baseOrigin);
-            if (game.vehicle?.driving) game.vehicle.exit();
-            const res = game.aviationAndSports.start(nextMode, nextMode === "scuba_diving"
-              ? { ...origin, returnPoint: site?.returnPoint ?? pos }
-              : origin);
-            if (site) {
-              game.teleportTo?.(res.spawnX, res.spawnZ, nextMode === "scuba_diving" ? -3 : undefined);
-              game.scene?.setYaw(site.yaw, true);
-              game.playerActor?.setFacing(site.yaw + Math.PI);
-            } else if (needsCourtClearance) {
-              const jumpDist = Math.hypot(res.spawnX - pos.x, res.spawnZ - pos.z);
-              if (jumpDist > 180 && travelRef.current) {
-                travelRef.current(res.spawnX, res.spawnZ);
-              } else {
-                game.teleportTo?.(res.spawnX, res.spawnZ);
-              }
-              game.scene?.setYaw(0, true);
-              game.playerActor?.setFacing(Math.PI);
-            }
-            sfx("chime");
-            setAvSnap(game.aviationAndSports.snapshot());
-            const venuePrefix =
-              nextMode === "basketball" || nextMode === "football"
-                ? "🏟️ 已前往【深圳宝安体育中心（宝体）】！"
-                : nextMode === "badminton" || nextMode === "pingpong"
-                  ? "🏟️ 已前往【深圳湾体育中心（春茧）】！"
-                  : "";
-            setHud((h) => ({ ...h, toast: `${venuePrefix}${res.toast}` }));
-            return true;
-          }}
+          onStart={startGarageActivity}
           onStop={() => {
             const game = gameRef.current;
             if (!game?.aviationAndSports) return;
@@ -15457,22 +15911,6 @@ export function World2App() {
               🎡 景区
             </button>
 
-            <button
-              type="button"
-              aria-label="飞行运动"
-              title="客机 / 直升机 / 飞行汽车 / 无人机 / 滑板 / 轮滑 / 冲浪 / 篮足乒羽"
-              onClick={() => {
-                setAviationModalOpen((v) => !v);
-                setScenicModalOpen(false);
-                setConstructionModalOpen(false);
-                setCharacterStudioOpen(false);
-                setDockExpanded(false);
-              }}
-              style={{ display: featOpen("aviation") ? undefined : "none", height: 34, padding: "0 12px", borderRadius: 999, border: aviationModalOpen || avSnap.mode !== "none" ? "1px solid rgba(56,189,248,0.9)" : "1px solid rgba(255,255,255,0.18)", background: aviationModalOpen || avSnap.mode !== "none" ? "rgba(2,132,199,0.88)" : "rgba(10, 16, 26, 0.72)", color: "#f8fafc", fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 14px rgba(0,0,0,0.22)" }}
-            >
-              🚁 飞行·运动
-            </button>
-
             {/* Unified Clean Play Hall Dropdown (consolidates 4 cluttered activity pills into 1 sleek menu!) */}
             <div style={{ position: "relative" }}>
               <button
@@ -15522,6 +15960,12 @@ export function World2App() {
                   }}
                 >
                   {[
+                    {
+                      gate: "aviation" as FeatureGate,
+                      label: "🚁 飞行·运动",
+                      desc: "无人机航拍 / 骑行 / 球类 / 户外",
+                      action: () => setAviationModalOpen(true),
+                    },
                     {
                       gate: "hall_racing" as FeatureGate,
                       label: "♟️ 赛事 · 职业 · 棋牌 · 求生",
@@ -15698,7 +16142,7 @@ export function World2App() {
                           <button type="button" onClick={() => { setMetroDestination(null); setMetroMapOpen(true); setDockExpanded(false); }} style={chip(false)}>🚇 地铁网</button>
                           <button type="button" onClick={() => { setPlacesMapOpen(true); setDockExpanded(false); }} style={chip(false)}>📍 景点图</button>
                           <button type="button" onClick={() => { setNavOpen(true); setDockExpanded(false); }} style={chip(navOpen)}>🧭 导航</button>
-                          <button type="button" onClick={() => { setVehicleMenuOpen(true); setDockExpanded(false); }} style={chip(vehicleMenuOpen)}>🚘 选豪车</button>
+                          <button type="button" onClick={() => { setVehicleMenuOpen(true); setDockExpanded(false); }} style={chip(vehicleMenuOpen)}>🚘 选座驾</button>
                           <button type="button" onClick={onStowVehicle} style={chip(false)}>🅿️ 收起座驾</button>
                           <button type="button" onClick={() => { setDioramaModalOpen(true); setDockExpanded(false); }} style={chip(dioramaConfig.dioramaActive)}>🏝️ 沙盘</button>
                         </div>
@@ -16517,6 +16961,16 @@ export function World2App() {
             gap: 8,
           }}
         >
+          {hud.vehicleName === "推土机" && <div role="group" aria-label="铲刀控制" style={{ display: "flex", gap: 6 }}>
+            <button type="button" style={btnStyle} onClick={() => {
+              const lowered = gameRef.current?.vehicle?.toggleDozerBlade();
+              setHud((h) => ({ ...h, toast: lowered ? "铲刀下降 · 向前推土" : "铲刀抬起" }));
+            }}>升降铲刀 U</button>
+            <button type="button" style={btnStyle} onClick={() => {
+              const placed = gameRef.current?.vehicle?.placeDozerSoil();
+              setHud((h) => ({ ...h, toast: placed ? "前方已布置练习土堆" : "请在开阔平地停车后布置土堆" }));
+            }}>布置练习土堆</button>
+          </div>}
           {hud.vehicleName === ARMORED_RIDE_NAME && (
             <div role="group" aria-label="炮塔控制" style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
               {([
@@ -16970,10 +17424,11 @@ export function World2App() {
                 alignItems: "center",
                 padding: "5px 7px",
                 borderRadius: 18,
-                background: "linear-gradient(180deg, rgba(15,23,42,0.82), rgba(9,13,24,0.88))",
+                // Keep the glass tint without sampling and blurring the moving
+                // WebGL canvas beneath the always-visible walking controls.
+                background: "linear-gradient(180deg, rgba(15,23,42,0.91), rgba(9,13,24,0.95))",
                 border: "1px solid rgba(255,255,255,0.16)",
                 boxShadow: "0 10px 28px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.12)",
-                backdropFilter: "blur(12px)",
               }}
             >
               <button
@@ -17238,18 +17693,31 @@ export function World2App() {
         </div>
       </World2Popup>}
 
-      {passengerPicker && <World2Popup title={passengerPicker === "taxi" ? "打车到附近地点" : "直升机打车"} onClose={() => setPassengerPicker(null)} mobileUi={mobileUi} width={430}>
+      {passengerPicker && <World2Popup title={passengerPicker === "street" ? "选择下车地点" : passengerPicker === "taxi" ? "打车到附近地点" : "直升机打车"} onClose={() => setPassengerPicker(null)} mobileUi={mobileUi} width={430}>
         <div style={{ display: "grid", gap: 7 }}>
-          {mapPlaces.map((place) => ({ place, distance: Math.hypot(place.x - livePose.x, place.z - livePose.z) }))
-            .filter(({ distance }) => distance >= 120 && distance < (passengerPicker === "taxi" ? 1_950 : 20_000))
-            .sort((a, b) => a.distance - b.distance).slice(0, 14).map(({ place, distance }) => (
-              <button key={`${place.name}:${place.x}:${place.z}`} type="button" style={legacyCardStyle} onClick={() => onPassengerDestination(passengerPicker, place)}>
-                {place.name} · {(distance / 1000).toFixed(1)} km
+          {passengerPicker === "street" && <input type="search" value={passengerSearch} onChange={(event) => {
+            setPassengerSearch(event.target.value);
+            setPassengerRouteError(null);
+          }} onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            const first = passengerDestinations.find(({ distance }) => distance >= 15);
+            if (first) onPassengerDestination("street", first.place);
+          }} aria-label="搜索目的地" placeholder="输入地名或道路名" style={legacyInputStyle} />}
+          {passengerRouteError && passengerPicker === "street" && <p role="alert" style={{ margin: "2px 0", color: "#a52d25" }}>{passengerRouteError}</p>}
+          {passengerRoutePlanning && passengerPicker === "street" && <p role="status" style={{ margin: "2px 0" }}>正在规划道路路线…</p>}
+          {!passengerDestinations.length && <p role="status" style={{ margin: "5px 0" }}>{searchingPassenger
+            ? cityNames?.region !== regionId && !cityNamesFailed ? "正在搜索本城地点…" : "没有找到这个地点"
+            : "附近暂无可选的下车地点"}</p>}
+          {passengerDestinations.map(({ place, distance }) => {
+            const unavailable = passengerPicker === "street" && distance < 15;
+            return <button key={`${place.name}:${place.x}:${place.z}`} type="button" style={legacyCardStyle}
+              disabled={unavailable || passengerPicker === "street" && passengerRoutePlanning} onClick={() => void onPassengerDestination(passengerPicker, place)}>
+                {place.name} · {(distance / 1000).toFixed(1)} km{unavailable && " · 已在附近"}
               </button>
-            ))}
+          })}
         </div>
       </World2Popup>}
-      {hijackPicker && <World2Popup title="选择附近车辆" onClose={() => setHijackPicker(null)} mobileUi={mobileUi} width={380}>
+      {hijackPicker && <World2Popup title="选择要抢的车辆" onClose={() => setHijackPicker(null)} mobileUi={mobileUi} width={380}>
         <div style={{ display: "grid", gap: 7 }}>
           {hijackPicker.map((choice) => {
             const dx = choice.x - livePose.x;
@@ -17258,13 +17726,10 @@ export function World2App() {
             return <button key={choice.id} type="button" style={legacyCardStyle} onClick={() => {
               const game = gameRef.current;
               const pos = game?.character?.position();
-              const own = choice.id === "owned-vehicle";
-              const entered = own && game?.vehicle.tryEnter();
-              const hijacked = !own && pos && game?.hijackNearestCar?.(pos, choice.id);
-              if (entered || hijacked) game?.body?.setMounted?.(true);
+              const hijacked = pos && game?.hijackNearestCar?.(pos, choice.id);
+              if (hijacked) game?.body?.setMounted?.(true);
               setHijackPicker(null);
-              setHud((h) => ({ ...h, toast: entered ? `已乘坐【${game?.vehicle.vehicleName}】`
-                : hijacked ? `已夺取【${hijacked.label}】` : "车辆已离开可交互范围" }));
+              setHud((h) => ({ ...h, toast: hijacked ? `已夺取【${hijacked.label}】` : "车辆已离开可交互范围" }));
             }}>{choice.label} · {direction}侧 · {choice.dist.toFixed(1)} 米</button>;
           })}
         </div>
@@ -17316,9 +17781,19 @@ export function World2App() {
         </div>
       </World2Popup>}
 
-      {passengerStatus && <div className="world2-current-street" role="status" style={{ position: "fixed", top: 62, left: "50%", transform: "translateX(-50%)", zIndex: 88, pointerEvents: "auto", display: "flex", gap: 10, alignItems: "center", padding: "7px 14px", borderRadius: 999, background: "rgba(12,18,30,0.88)", border: "1px solid rgba(56,189,248,0.45)", color: "#f8fafc", backdropFilter: "blur(8px)" }}>
-        <span>{TRIP_LABELS[passengerStatus.kind]} · {passengerStatus.destination} · {passengerStatus.progress}%</span>
-        <button type="button" className="pc-btn" onClick={() => gameRef.current?.skipPassenger?.()}>跳过行程</button>
+      {passengerStatus && passengerPicker !== "street" && <div className="world2-current-street" role="status" style={{ position: "fixed", top: 62, left: "50%", transform: "translateX(-50%)", zIndex: 88, pointerEvents: "auto", display: "flex", gap: 10, alignItems: "center", padding: "7px 14px", borderRadius: 999, background: "rgba(12,18,30,0.95)", border: "1px solid rgba(56,189,248,0.45)", color: "#f8fafc" }}>
+        <span>{passengerStatus.street ? `乘客 · ${passengerStatus.destination}` : busRideStatus
+          ? `公交 · 往${passengerStatus.destination}` : `${TRIP_LABELS[passengerStatus.kind]} · ${passengerStatus.destination} · ${passengerStatus.progress}%`}</span>
+        {passengerStatus.street && <button type="button" style={btnStyle} onClick={() => {
+          setPassengerSearch("");
+          setPassengerRouteError(null);
+          setPassengerPicker("street");
+        }}>目的地</button>}
+        {busRideStatus ? <>
+          <span>{busRideStatus.boarding ? "正在上车" : busRideStatus.doorsOpen ? `${busRideStatus.station.name} · 已到站` : `下一站 ${busRideStatus.station.name}`}</span>
+          <button type="button" style={{ ...btnStyle, background: "#f8fafc", color: "#152638" }}
+            aria-label="从公交下车" disabled={!busRideStatus.doorsOpen} onClick={() => gameRef.current?.requestBusExit?.()}>下车</button>
+        </> : <button type="button" style={{ ...btnStyle, background: "#f8fafc", color: "#152638" }} onClick={() => gameRef.current?.skipPassenger?.()}>{passengerStatus.street ? "请求停车 E" : "跳过行程"}</button>}
       </div>}
       {metroQueueDestination && hud.metroBoarding && !mapView && <section className="world2-metro-boarding"
         aria-label={railCopy.boarding} role="status">
@@ -17337,7 +17812,7 @@ export function World2App() {
       </section>}
       {hud.busWaiting && !passengerStatus && !mapView && <section className="world2-metro-boarding" aria-label="公交候车" role="status">
         <strong>公交接驳 · 往{hud.busWaiting.destination}</strong>
-        <span>{hud.busWaiting.open ? "车门已打开 · 到前门上车" : `${hud.busWaiting.queued} 人排队 · 约 ${Math.max(1, hud.busWaiting.seconds)} 秒到站`}</span>
+        <span>{hud.busWaiting.open ? "车门已打开 · 到站台侧前门按 E" : `${hud.busWaiting.queued} 人排队 · 约 ${Math.max(1, hud.busWaiting.seconds)} 秒到站`}</span>
         {hud.busWaiting.canBoard && <button type="button" className="pc-btn" style={{ pointerEvents: "auto" }}
           onClick={() => { const game = gameRef.current; if (game?.character) game.boardBus?.(game.character.position()); }}>上车 · ¥2</button>}
       </section>}
@@ -18816,7 +19291,10 @@ export function World2App() {
           </div>
       </World2Popup>}
 
-      {vehicleMenuOpen && gameRef.current?.vehicle && <World2Popup title="🚘 选择交通工具" onClose={() => setVehicleMenuOpen(false)} mobileUi={mobileUi} width={480}>
+      {vehicleMenuOpen && gameRef.current?.vehicle && <World2Popup title="🚘 选座驾" onClose={() => {
+        ++outdoorStartRequest.current;
+        setVehicleMenuOpen(false);
+      }} mobileUi={mobileUi} width={480}>
 
           <button
             type="button"
@@ -18835,6 +19313,19 @@ export function World2App() {
                 {name}
               </button>
             ))}
+          </div>
+          <h3 style={{ margin: "14px 4px 7px", fontSize: 14 }}>飞行与运动装备</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 7 }}>
+            {GARAGE_ACTIVITIES.map(([mode, label]) => (
+              <button key={mode} type="button" className="menu-item" style={legacyCardStyle} onClick={() => {
+                void startGarageActivity(mode).then((started) => { if (started) setVehicleMenuOpen(false); });
+              }}>{label}</button>
+            ))}
+            <button type="button" className="menu-item" style={legacyCardStyle} onClick={() => {
+              if (passengerActive.current || !alpineHorseRef.current) return;
+              startFreeWingsuit();
+              setVehicleMenuOpen(false);
+            }}>🦅 翼装飞行</button>
           </div>
           <div style={{ margin: "10px 4px 2px", fontSize: 11, color: "var(--dim)" }}>车辆会停在玩家附近最近的可驾驶道路边；按 F / E 上车，WASD 驾驶，P 键开启 L4 自动驾驶，F / E 下车。</div>
       </World2Popup>}
@@ -19504,14 +19995,7 @@ export function World2App() {
           if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
           setHud((h) => ({ ...h, toast: "🦅 翼装飞行极限穿环赛起跳！W 俯冲极速 220km/h · A/D 侧倾压弯！" }));
         }}
-        onStartWingsuitFree={() => {
-          const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
-          const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
-          alpineHorseRef.current?.startWingsuit(p, startYaw, false);
-          if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
-          setHud((h) => ({ ...h, toast: "🦅 翼装自由飞行已启动！俯瞰大湾区天际线！" }));
-        }}
+        onStartWingsuitFree={startFreeWingsuit}
         onStartPlaneSkydive={() => {
           const g = gameRef.current;
           const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
@@ -20788,11 +21272,14 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
   }
   const door = g.interiors.nearDoor(playerPos);
   if (door?.layout || door?.transit) return `E · 进入${door.name}`;
-  if (g.vehicle.nearestDistance(playerPos) <= 4.5) return "E · 上车开车";
-  const nearTraffic = g.nearestStreetVehicle?.(playerPos);
-  if (nearTraffic) return `F · 抢车（${nearTraffic.label}） · E · 拦车乘坐`;
   const stop = g.nearbyBusStop?.();
-  if (stop?.pullIn && Math.hypot(stop.x - playerPos.x, stop.z - playerPos.z) <= 7) return "E · 公交站";
+  if (stop?.pullIn && Math.hypot(stop.x - playerPos.x, stop.z - playerPos.z) <= 7)
+    return g.busWaiting?.() ? "E · 公交前门上车" : "E · 公交站";
+  const nearTraffic = g.nearbyHijackableVehicles?.(playerPos)?.[0];
+  const canRide = g.nearestPassengerVehicle?.(playerPos);
+  if (canRide) return `E · 拦车坐副驾（${canRide.label}） · F · 抢车`;
+  if (g.vehicle.nearestDistance(playerPos) <= 4.5) return "E · 开自己的车";
+  if (nearTraffic) return `F · 抢车（${nearTraffic.label}）`;
   const pet = g.pets?.nearest(playerPos, 2.1);
   if (pet) return `E · 抚摸${pet.name} · ❤️ ${pet.bond}/100`;
   const stall = g.market?.nearest(playerPos, 2.6);

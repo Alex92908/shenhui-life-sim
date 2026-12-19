@@ -10,7 +10,8 @@
 import type { PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
-import type { WorldRegionId } from "../cityData";
+import type { SliceRoad, WorldRegionId } from "../cityData";
+import { isElevatedRoad, roadWidth, sidewalkWidth } from "./roads";
 import type { WidePlace } from "../data/shenzhenWide";
 import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
 import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
@@ -1620,6 +1621,7 @@ export interface LandmarkCollisionMesh {
 const MAX_LANDMARK_COLLISION_TRIS = 180_000;
 
 export interface GbaLandmarksLayer {
+  setRoads(roads: readonly SliceRoad[]): void;
   update(
     focus: { x: number; z: number },
     dt: number,
@@ -2117,6 +2119,16 @@ export function createGbaLandmarks(
   }
   const wowPark = createWindowOfTheWorldPark(root, GBA_LANDMARK_SITES, groundHeightAt, physics);
   const gbaScenicParks = createGbaScenicParks(root, GBA_LANDMARK_SITES, groundHeightAt, physics);
+  const sandMasks = [gizaPatch, karnakPatch].map((mesh) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 512;
+    canvas.getContext("2d")?.drawImage(desertAlphaTex.image as HTMLCanvasElement, 0, 0, canvas.width, canvas.height);
+    const alpha = new THREE.CanvasTexture(canvas);
+    mesh.material = egyptSandMat.clone();
+    mesh.material.alphaMap = alpha;
+    return { mesh, canvas, alpha };
+  });
+  let lastParkRoads = "";
 
   let lastUpdateX = Infinity;
   let lastUpdateZ = Infinity;
@@ -2141,6 +2153,38 @@ export function createGbaLandmarks(
   };
 
   return {
+    setRoads(roads) {
+      const nearby = roads.filter((road) => !isElevatedRoad(road) && !road.tunnel && (road.layer ?? 0) === 0 &&
+        road.points.some(([x, z], i) => {
+          if (i === 0) return false;
+          const [ax, az] = road.points[i - 1]!;
+          return Math.max(ax, x) >= 1450 && Math.min(ax, x) <= 2360 &&
+            Math.max(az, z) >= 1010 && Math.min(az, z) <= 1810;
+        }));
+      const signature = nearby.map((r) => `${r.id}/${r.kind}/${r.widthM}/${r.points.join(";")}`).join("|");
+      if (signature === lastParkRoads) return;
+      lastParkRoads = signature;
+      wowPark.setRoads(nearby);
+      for (const { mesh, canvas, alpha } of sandMasks) {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) continue;
+        ctx.drawImage(desertAlphaTex.image as HTMLCanvasElement, 0, 0, canvas.width, canvas.height);
+        const { width, height } = mesh.geometry.parameters;
+        ctx.save();
+        ctx.scale(canvas.width / width, canvas.height / height);
+        ctx.translate(width / 2 - mesh.position.x, height / 2 - mesh.position.z);
+        ctx.strokeStyle = "#000";
+        ctx.lineJoin = ctx.lineCap = "round";
+        for (const road of nearby) {
+          ctx.lineWidth = roadWidth(road.kind, road.widthM) + sidewalkWidth(road.kind) * 2 + 2.4;
+          ctx.beginPath();
+          road.points.forEach(([x, z], i) => i ? ctx.lineTo(x, z) : ctx.moveTo(x, z));
+          ctx.stroke();
+        }
+        ctx.restore();
+        alpha.needsUpdate = true;
+      }
+    },
     setNightFactor(night: number) {
       const clamped = Math.max(0, Math.min(1, night));
       if (Math.abs(clamped - currentNight) < 0.015) return;
@@ -2303,6 +2347,10 @@ export function createGbaLandmarks(
       desertAlphaTex.dispose();
       desertMat.dispose();
       egyptSandMat.dispose();
+      for (const { mesh, alpha } of sandMasks) {
+        mesh.material.dispose();
+        alpha.dispose();
+      }
       gizaPatchGeo.dispose();
       karnakPatchGeo.dispose();
       calcadaTex.dispose();

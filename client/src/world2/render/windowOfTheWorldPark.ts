@@ -18,6 +18,8 @@ import { addScenicTreeCollider, addScenicWallCollider, type PhysicsWorld } from 
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { GbaLandmarkSite } from "./gbaLandmarks";
+import { createEmptySliceCity, type SliceRoad } from "../cityData";
+import { clearGroundRoadGuardRails } from "../citySceneSnapshot";
 
 const WOW_CENTER_X = 1870;
 const WOW_CENTER_Z = 1320;
@@ -241,7 +243,7 @@ function buildMainEntranceGate(): { group: THREE.Group; dispose: () => void } {
  * Ornamental theme-park perimeter wall enclosing Window of the World (stone plinth + wrought-iron
  * upper grille + lantern piers every 16m), with a clean 38m opening at the North Main Entrance Gate.
  */
-function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number, sites: readonly GbaLandmarkSite[], physics?: PhysicsWorld): { group: THREE.Group; dispose: () => void } {
+function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number, sites: readonly GbaLandmarkSite[], roads: readonly SliceRoad[], physics?: PhysicsWorld): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   group.name = "sz-wow-perimeter-wall";
 
@@ -271,8 +273,19 @@ function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number, si
   const bayMatrices: THREE.Matrix4[] = [];
   const pierMatrices: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
+  const colliders: ReturnType<typeof addScenicWallCollider>[] = [];
+  const clipped = clearGroundRoadGuardRails({
+    ...createEmptySliceCity(),
+    roads: [...roads],
+    streetLines: segments.map(({ ax, az, bx, bz }, i) => ({
+      id: `wow-wall-${i}`, osmId: 0, kind: "wall", points: [[ax, az], [bx, bz]],
+    })),
+  });
 
-  for (const seg of segments) {
+  for (const run of (clipped.streetLines ?? []).flatMap((line) => line.runs ?? [line.points])) {
+    const [ax, az] = run[0]!;
+    const [bx, bz] = run.at(-1)!;
+    const seg = { ax, az, bx, bz };
     const dx = seg.bx - seg.ax;
     const dz = seg.bz - seg.az;
     const totalLen = Math.hypot(dx, dz);
@@ -291,7 +304,7 @@ function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number, si
       dummy.scale.set(stepLen, 1, 1);
       dummy.updateMatrix();
       bayMatrices.push(dummy.matrix.clone());
-      if (physics) addScenicWallCollider(physics, dummy, 2.97, 0.48);
+      if (physics) colliders.push(addScenicWallCollider(physics, dummy, 2.97, 0.48));
 
       const px = seg.ax + dx * t0;
       const pz = seg.az + dz * t0;
@@ -352,6 +365,8 @@ function buildPerimeterWall(groundHeightAt: (x: number, z: number) => number, si
   return {
     group,
     dispose() {
+      for (const collider of colliders) physics?.world.removeCollider(collider, true);
+      group.removeFromParent();
       for (const inst of insts) inst.dispose();
       plinthGeo.dispose();
       topRailGeo.dispose();
@@ -642,10 +657,8 @@ export function createWindowOfTheWorldPark(
   parkGroup.add(gate.group);
 
   const wowSites = allSites.filter((s) => s.id.startsWith("gba-pack-sz-wow-"));
-  const perimeterWall = buildPerimeterWall(groundHeightAt, wowSites, physics);
-  perimeterWall.group.updateMatrixWorld(true);
-  perimeterWall.group.traverse((o) => { o.matrixAutoUpdate = false; });
-  parkGroup.add(perimeterWall.group);
+  let perimeterWall: ReturnType<typeof buildPerimeterWall> | undefined;
+  let wallRoads: readonly SliceRoad[] | null = null;
 
   const parkLighting = buildParkLighting(groundHeightAt);
   parkLighting.group.updateMatrixWorld(true);
@@ -783,6 +796,16 @@ export function createWindowOfTheWorldPark(
   };
 
   return {
+    setRoads(roads: readonly SliceRoad[]) {
+      if (roads === wallRoads) return;
+      wallRoads = roads;
+      const previous = perimeterWall;
+      perimeterWall = buildPerimeterWall(groundHeightAt, wowSites, roads, physics);
+      perimeterWall.group.updateMatrixWorld(true);
+      perimeterWall.group.traverse((o) => { o.matrixAutoUpdate = false; });
+      parkGroup.add(perimeterWall.group);
+      previous?.dispose();
+    },
     setNightFactor(night: number) {
       parkLighting.setNightFactor(night);
     },
@@ -797,7 +820,7 @@ export function createWindowOfTheWorldPark(
     dispose() {
       disposed = true;
       gate.dispose();
-      perimeterWall.dispose();
+      perimeterWall?.dispose();
       parkLighting.dispose();
       fountainInst.dispose();
       dropGeo.dispose();

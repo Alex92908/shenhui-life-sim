@@ -8,7 +8,7 @@ import { registerWetPavement } from "./wetPavement";
 type Point = [number, number];
 type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
 type Approach = { x: number; z: number; dx: number; dz: number; width: number; height: number; grade: number; length: number; stairDown?: boolean };
-type Profile = { road: SliceRoad; heights: number[]; widths: number[]; approaches: Approach[]; stairs: boolean };
+type Profile = { road: SliceRoad; heights: number[]; widths: number[]; approaches: Approach[]; stairs: boolean; miterTurns?: boolean };
 type Support = { x: number; z: number; height: number };
 const nodeKey = ([x, z]: Point) => `${Math.round(x * 4)}:${Math.round(z * 4)}`;
 const layer = (road: SliceRoad) => Math.max(1, road.layer ?? 0);
@@ -322,6 +322,148 @@ function applyBridgeClearanceProfile(profile: Profile) {
   }
 }
 
+// At these Shenzhen interchanges the surveyed at-grade lanes pass the first
+// few metres of the OSM "bridge" way. The adjoining ways carry the abutments.
+// Continue the grade on those aligned approaches instead of starting it over
+// the traffic lanes themselves.
+const SHAHE_APPROACHES: Record<string, readonly [string | null, string | null]> = {
+  r25529163: ["r1466213100", "r1463622147"],
+  r25529187: ["r1463622135", "r25529188"],
+  r220885821: ["r1463622136", "r220885830"],
+  r220885829: ["r1315349880", "r1463622149"],
+  r586124745: ["r96326141", null],
+  r962785757: ["r783215146", "r962785767"],
+  r962785761: ["r783215147", "r962785764"],
+};
+
+function extendShaheClearance(profile: Profile, roads: ReadonlyMap<string, SliceRoad>): void {
+  const approaches = SHAHE_APPROACHES[profile.road.id];
+  if (!approaches) return;
+  const { points } = profile.road;
+  const minDeck = 5.65;
+  const extension = (id: string | null, at: Point): Point[] => {
+    const road = id && roads.get(id);
+    if (!road) return [];
+    const path = nodeKey(road.points[0]!) === nodeKey(at) ? road.points :
+      nodeKey(road.points.at(-1)!) === nodeKey(at) ? [...road.points].reverse() : [];
+    const approach: Point[] = [];
+    let remaining = 72;
+    for (let i = 1; i < path.length && remaining > 0.01; i++) {
+      const [ax, az] = path[i - 1]!, [bx, bz] = path[i]!;
+      const span = Math.hypot(bx - ax, bz - az);
+      const run = Math.min(remaining, span);
+      if (run < 0.01) continue;
+      const count = Math.ceil(run / 1.35);
+      for (let j = 1; j <= count; j++) {
+        const t = j * run / (count * span);
+        approach.push([THREE.MathUtils.lerp(ax, bx, t), THREE.MathUtils.lerp(az, bz, t)]);
+      }
+      remaining -= run;
+    }
+    return approach;
+  };
+  const lead = extension(approaches[0], points[0]!);
+  const tail = extension(approaches[1], points.at(-1)!);
+  if (!lead.length && !tail.length) return;
+  // Repair the lower carriageway clearance; retain any higher deck such as a
+  // connection to a second viaduct and ease into an unchanged joint.
+  const deckLength = horizontalLength(points);
+  let along = 0;
+  for (let i = 0; i < points.length; i++) {
+    if (i > 0) along += Math.hypot(points[i]![0] - points[i - 1]![0], points[i]![1] - points[i - 1]![1]);
+    const entry = lead.length ? 1 : THREE.MathUtils.smoothstep(along, 0, 36);
+    const exit = tail.length ? 1 : THREE.MathUtils.smoothstep(deckLength - along, 0, 36);
+    profile.heights[i] = Math.max(minDeck * Math.min(entry, exit), profile.heights[i]!);
+  }
+  const runHeights = (at: Point, path: Point[], deckY: number) => {
+    const length = horizontalLength([at, ...path]);
+    let travel = 0;
+    return path.map((p, i) => {
+      const prior = path[i - 1] ?? at;
+      travel += Math.hypot(p[0] - prior[0], p[1] - prior[1]);
+      return deckY * (1 - THREE.MathUtils.smoothstep(travel, 0, length));
+    });
+  };
+  const leadY = runHeights(points[0]!, lead, profile.heights[0]!);
+  const tailY = runHeights(points.at(-1)!, tail, profile.heights.at(-1)!);
+  const entryWidth = profile.widths[0]!;
+  const exitWidth = profile.widths.at(-1)!;
+  profile.road = { ...profile.road, points: [...lead.reverse(), ...points, ...tail] };
+  profile.heights = [...leadY.reverse(), ...profile.heights, ...tailY];
+  profile.widths = [...lead.map(() => entryWidth), ...profile.widths, ...tail.map(() => exitWidth)];
+}
+
+const FOOTBRIDGE_LANDINGS: Readonly<Record<string, {
+  span: Point[];
+  entry?: [Point, Point];
+  exit?: [Point, Point];
+  end?: Point | null;
+}>> = {
+  // 后海大道: both flights follow the paths along the boulevard.
+  r238454309: {
+    span: [[-2435.06, 4800.25], [-2477.61, 4806.32]],
+    entry: [[-2435.40, 4798.05], [-2437.87, 4782.02]],
+    exit: [[-2477.16, 4808.48], [-2473.85, 4824.36]],
+  },
+  // 海德二道: the middle node is the connection to the mall walkway.
+  r775709343: {
+    span: [[-2217.76, 3099.62], [-2216.08, 3086.6], [-2215.06, 3076.03]],
+    entry: [[-2215.55, 3099.89], [-2199.46, 3101.90]],
+    exit: [[-2212.87, 3076.30], [-2196.79, 3078.31]],
+  },
+  // 深圳湾大街: the southern walkway is the landing at 天利中央广场.
+  r775735664: {
+    span: [[-2294.87, 3084.57], [-2292.95, 3069.54], [-2292.55, 3066.37]],
+    end: null,
+  },
+  // 海岸城西座: turn the flights in the verge clear of the building face.
+  r775735666: {
+    span: [[-2077.33, 3103.67], [-2075.87, 3092.88]],
+    end: [-2076.21, 3095.36],
+    exit: [[-2077.99, 3095.08], [-2093.98, 3092.54]],
+  },
+  r775735667: {
+    span: [[-2008.07, 3112.61], [-2006.53, 3101.71]],
+    end: [-2006.81, 3103.69],
+    exit: [[-2008.60, 3103.50], [-2024.71, 3101.81]],
+  },
+  r775735668: {
+    span: [[-1777.81, 3147.53], [-1776.30, 3135.66], [-1775.66, 3130.67]],
+    exit: [[-1773.47, 3130.94], [-1757.39, 3132.94]],
+  },
+  r775735669: {
+    span: [[-1913.80, 3124.37], [-1912.35, 3113.43]],
+    exit: [[-1910.16, 3113.70], [-1894.08, 3115.70]],
+  },
+  // The mapped stairway already reaches the south verge. Add the missing north flight.
+  r775735697: {
+    span: [[-2249.56, 3092.53], [-2249.42, 3091.39], [-2248.37, 3082.74], [-2247.08, 3072.13]],
+    entry: [[-2251.18, 3093.71], [-2264.12, 3103.11]],
+  },
+};
+
+function applyFootbridgeLandings(profile: Profile, road: SliceRoad, heightsByRoad: Map<SliceRoad, number[]>): void {
+  const repair = FOOTBRIDGE_LANDINGS[road.id];
+  if (!repair || repair.span.length !== road.points.length || road.points.some(([x, z], i) =>
+    Math.hypot(x - repair.span[i]![0], z - repair.span[i]![1]) > 0.02)) return;
+
+  const spanHeight = crossingHeight(road);
+  const span = repair.end === undefined ? road.points : road.points.slice(0, -1);
+  if (repair.end) span.push(repair.end);
+  const entry = repair.entry ? [...repair.entry].reverse() : [];
+  const exit = repair.exit ?? [];
+  const points = [...entry, ...span, ...exit];
+  const heights = points.map((_, i) =>
+    (i === 0 && entry.length > 0) || (i === points.length - 1 && exit.length > 0) ? 0 : spanHeight);
+  const width = widthOf(road);
+  profile.road = { ...road, points };
+  profile.heights = heights;
+  profile.widths = points.map(() => width);
+  profile.miterTurns = true;
+  const mappedNodes = new Set(span);
+  heightsByRoad.set(road, road.points.map((point) => mappedNodes.has(point) ? spanHeight : 0));
+}
+
 /** Joins require a shared mapped node. An XZ crossing alone never connects
  * upper and lower decks. Stairways can connect to a path with another layer tag. */
 export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
@@ -574,7 +716,12 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     if (length < 0.5) continue;
     const foot = pedestrian(road);
     const tall = deckHeight(road);
+    // The first point of a mapped loop is a seam in the same deck, even if
+    // its only access connects at an interior node on the opposite side.
+    const closedFootDeck = foot && road.points.length >= 4 &&
+      nodeKey(road.points[0]!) === nodeKey(road.points.at(-1)!);
     const endHeight = (point: Point) => {
+      if (closedFootDeck) return tall;
       if (!foot && groundMotorByNode.has(nodeKey(point))) return 0;
       const peers = connectedPeersAt(road, foot, point);
       if (!peers.length) return 0;
@@ -631,7 +778,10 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
         const peers = connectedPeersAt(meta.road, meta.foot, point);
         // A crossing in plan view does not give a ramp an upper landing.
         // Only a shared road node can join decks at a raised height.
-        if (!peers.length) return 0;
+        if (!peers.length) {
+          const points = meta.road.points;
+          return meta.foot && points.length >= 4 && nodeKey(points[0]!) === nodeKey(points.at(-1)!) ? fallback : 0;
+        }
         const interiorHeights: number[] = [];
         const endpointHeights: number[] = [];
         for (const { road: peer, at } of peers) {
@@ -673,9 +823,13 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
 
   separateCrossingMotorDecks(profiles, sourceById);
   for (const meta of deckMetas) {
-    if (meta.foot) continue;
     const profile = profiles[meta.profileIdx]!;
+    if (meta.foot) {
+      applyFootbridgeLandings(profile, meta.road, heightsByRoad);
+      continue;
+    }
     applyBridgeClearanceProfile(profile);
+    extendShaheClearance(profile, sourceById);
     const heightAtNode = new Map(profile.road.points.map((point, i) => [point, profile.heights[i]!]));
     const previous = heightsByRoad.get(meta.road)!;
     heightsByRoad.set(meta.road, meta.road.points.map((point, i) => heightAtNode.get(point) ?? previous[i]!));
@@ -759,6 +913,50 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     const width = Math.max(2.05, widthOf(road));
     heightsByRoad.set(road, heights);
     profiles.push({ road, heights, widths: heights.map(() => width), approaches: [], stairs: road.kind === "steps" });
+  }
+
+  // A retained scrap of elevated footway can give a stair a valid height
+  // anchor even when the rest of its span was rejected. Remove that isolated
+  // fragment with the flight, before generating rails, planters and collision.
+  const footByNode = new Map<string, Profile[]>();
+  const footProfiles = profiles.filter(({ road }) => pedestrian(road));
+  for (const profile of footProfiles) {
+    const original = sourceById.get(profile.road.id)!;
+    for (const key of new Set(original.points.map(nodeKey))) {
+      const connected = footByNode.get(key) ?? [];
+      connected.push(profile);
+      footByNode.set(key, connected);
+    }
+  }
+  const visited = new Set<Profile>();
+  const orphaned = new Set<Profile>();
+  for (const first of footProfiles) {
+    if (visited.has(first)) continue;
+    visited.add(first);
+    const component = [first];
+    let span = 0, stairCount = 0, raised = false, straightFlight = false;
+    for (const profile of component) {
+      const original = sourceById.get(profile.road.id)!;
+      if (profile.stairs) {
+        stairCount++;
+        straightFlight ||= original.points.length === 2;
+      }
+      else span += horizontalLength(profile.road.points);
+      raised ||= profile.heights.some((height) => height > PEDESTRIAN_UNDERPASS_CLEARANCE);
+      for (const point of original.points) for (const peer of footByNode.get(nodeKey(point)) ?? []) {
+        if (visited.has(peer)) continue;
+        visited.add(peer);
+        component.push(peer);
+      }
+    }
+    if (stairCount !== 1 || !straightFlight || span >= 9 || !raised) continue;
+    for (const profile of component) {
+      orphaned.add(profile);
+      heightsByRoad.delete(sourceById.get(profile.road.id)!);
+    }
+  }
+  for (let i = profiles.length - 1; i >= 0; i--) {
+    if (orphaned.has(profiles[i]!)) profiles.splice(i, 1);
   }
 
   for (const profile of profiles) {
@@ -907,7 +1105,15 @@ function quad(out: number[], a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector
 }
 
 function pedestrianPeers(profile: Profile, profiles: readonly Profile[]): Profile[] {
-  return profiles.filter((peer) => peer !== profile && pedestrian(peer.road) && sharesNodeWith(profile, peer));
+  return profiles.filter((peer) => {
+    if (peer === profile || !pedestrian(peer.road)) return false;
+    if (sharesNodeWith(profile, peer)) return true;
+    // A repaired span can meet a parallel walkway at an interior landing,
+    // with stairs leading to street level at both ends of the crossing.
+    if (!profile.miterTurns && !peer.miterTurns) return false;
+    const nodes = new Set(profile.road.points.map(nodeKey));
+    return peer.road.points.some((point) => nodes.has(nodeKey(point)));
+  });
 }
 
 function deckEdges(profile: Profile, connectedDecks: readonly Profile[]) {
@@ -917,7 +1123,21 @@ function deckEdges(profile: Profile, connectedDecks: readonly Profile[]) {
   // End-to-end paths share a single cross-section. Independent end normals
   // leave a triangular opening at a bend, even when the centerlines touch.
   const seams = new Map<number, { center: Point; dx: number; dz: number; width: number; height: number }>();
+  const last = points.length - 1;
+  if (!stairs && last >= 3 && nodeKey(points[0]!) === nodeKey(points[last]!)) {
+    const p = points[0]!, a = points[last - 1]!, b = points[1]!;
+    const incoming = new THREE.Vector2(p[0] - a[0], p[1] - a[1]).normalize();
+    const outgoing = new THREE.Vector2(b[0] - p[0], b[1] - p[1]).normalize();
+    const direction = incoming.clone().add(outgoing).normalize();
+    if (direction.lengthSq() > 0.01) {
+      const seam = { center: p, dx: direction.x, dz: direction.y, height: heights[0]!,
+        width: Math.max(widths[0]!, widths[last]!) / Math.max(0.55, direction.dot(incoming)) };
+      seams.set(0, seam);
+      seams.set(last, seam);
+    }
+  }
   if (connectedDecks.length) for (const i of [0, points.length - 1]) {
+    if (seams.has(i)) continue;
     const point = points[i]!;
     if (heights[i]! < 0.25) continue;
     const key = nodeKey(point);
@@ -950,7 +1170,7 @@ function deckEdges(profile: Profile, connectedDecks: readonly Profile[]) {
     const a = points[Math.max(0, i - 1)]!, b = points[Math.min(points.length - 1, i + 1)]!;
     const direction = new THREE.Vector2(seam?.dx ?? b[0] - a[0], seam?.dz ?? b[1] - a[1]).normalize();
     let halfWidth = (seam?.width ?? widths[i]!) / 2;
-    if ((stairs || !pedestrian(road)) && i > 0 && i < points.length - 1) {
+    if ((stairs || profile.miterTurns || !pedestrian(road)) && i > 0 && i < points.length - 1) {
       const incoming = new THREE.Vector2(p[0] - a[0], p[1] - a[1]).normalize();
       const outgoing = new THREE.Vector2(b[0] - p[0], b[1] - p[1]).normalize();
       // Use the turn bisector to meet both flight edges without folding
@@ -1720,6 +1940,10 @@ export function createElevatedRoads(
         }
       }
       return best;
+    },
+    roadDeckHeightAt(id: string, x: number, z: number): number | null {
+      const item = live.get(id);
+      return item ? deckHeightOnProfile(item.profile, x, z, 1.1) : null;
     },
     /** Returns the centerline point, height & direction of the elevated motor bridge deck containing (x, z). */
     nearestDeckCenter(x: number, z: number, currentFloorY?: number): { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number } | null {
