@@ -4,6 +4,7 @@ import { classifyBuildingForKit, isBespokeLandmarkOccupied } from "./gbaBuilding
 import type { PhysicsWorld } from "../physics";
 import { doorPositionFor } from "./buildings";
 import { isElevatedRoad, roadWidth, sidewalkWidth } from "./roads";
+import { browserFrameCallbacks, type WorldFrameCallbacks } from "./worldFrameQueue";
 
 interface Sign {
   id: string;
@@ -18,6 +19,8 @@ interface Sign {
 interface SignRecord {
   group: THREE.Group;
   board: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  faceKey: string;
+  cancelWarmup?: () => void;
   collider?: ReturnType<PhysicsWorld["world"]["createCollider"]>;
   fall?: { axis: THREE.Vector3; angle: number; velocity: number };
 }
@@ -25,7 +28,14 @@ interface SignRecord {
 const CELL = 72;
 const keyAt = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
 
-export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorld, base: SliceCity, bakedBuildingNames: ReadonlyMap<string, unknown>) {
+export function createMappedStreetSigns(
+  scene: THREE.Scene,
+  physics: PhysicsWorld,
+  base: SliceCity,
+  bakedBuildingNames: ReadonlyMap<string, unknown>,
+  frames: WorldFrameCallbacks = browserFrameCallbacks,
+  warmSign?: (object: THREE.Object3D, ready: () => void) => () => void,
+) {
   const root = new THREE.Group();
   root.name = "mapped-street-name-signs";
   scene.add(root);
@@ -37,6 +47,22 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
   let queue: Sign[] = [];
   let graphRaf = 0;
   let revision = 0;
+  let warmingSign: string | undefined;
+  let faceCacheHits = 0;
+  let maxPlaceMs = 0;
+  const faces = new Map<string, { material: THREE.MeshBasicMaterial; users: number }>();
+  const trimFaces = () => {
+    let unused = 0;
+    for (const face of faces.values()) if (face.users === 0) unused++;
+    if (unused <= 32) return;
+    for (const [key, face] of faces) {
+      if (face.users) continue;
+      face.material.map?.dispose();
+      face.material.dispose();
+      faces.delete(key);
+      if (--unused <= 32) break;
+    }
+  };
   const add = (index: Map<string, Sign[]>, s: Sign) => {
     const k = keyAt(s.x, s.z);
     const list = index.get(k);
@@ -46,42 +72,57 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
   const remove = (id: string) => {
     const record = visible.get(id);
     if (!record) return;
+    record.cancelWarmup?.();
+    if (warmingSign === id) warmingSign = undefined;
     record.group.removeFromParent();
     record.board.geometry.dispose();
-    record.board.material.map?.dispose();
-    record.board.material.dispose();
+    const face = faces.get(record.faceKey)!;
+    face.users--;
+    trimFaces();
     if (record.collider) physics.world.removeCollider(record.collider, true);
     visible.delete(id);
   };
   const place = (sign: Sign) => {
-    const canvas = document.createElement("canvas");
+    const started = performance.now();
     const height = sign.road ? 0.59 : 0.48;
     const width = Math.min(4.5, Math.max(1.35, [...sign.name].length * 0.37));
-    canvas.height = 192;
-    canvas.width = Math.ceil(width / height * canvas.height);
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = sign.road ? "#17628a" : "#25353d";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = sign.road ? "#ecf4fa" : "#ead8b9";
-    ctx.lineWidth = 7;
-    ctx.strokeRect(13, 13, canvas.width - 26, canvas.height - 26);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = '700 118px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(sign.name, canvas.width / 2, canvas.height / 2, canvas.width - 64);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 16;
-    const board = new THREE.Mesh(new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
+    const faceKey = `${sign.road ? "road" : "building"}:${sign.name}`;
+    let face = faces.get(faceKey);
+    if (face) {
+      faceCacheHits++;
+      faces.delete(faceKey);
+      faces.set(faceKey, face);
+    } else {
+      const canvas = document.createElement("canvas");
+      canvas.height = 192;
+      canvas.width = Math.ceil(width / height * canvas.height);
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = sign.road ? "#17628a" : "#25353d";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = sign.road ? "#ecf4fa" : "#ead8b9";
+      ctx.lineWidth = 7;
+      ctx.strokeRect(13, 13, canvas.width - 26, canvas.height - 26);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = '700 118px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(sign.name, canvas.width / 2, canvas.height / 2, canvas.width - 64);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 16;
+      texture.name = sign.name;
+      face = { material: new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }), users: 0 };
+      faces.set(faceKey, face);
+    }
+    face.users++;
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(width, height), face.material);
     const group = new THREE.Group();
     group.name = `mapped-sign:${sign.name}`;
     group.position.set(sign.x, 0, sign.z);
     group.rotation.y = Math.atan2(sign.nx, sign.nz);
     board.position.set(0, sign.road ? 2.65 : 2.95, 0.056);
     group.add(board);
-    const record: SignRecord = { group, board };
+    const record: SignRecord = { group, board, faceKey };
     if (sign.road) {
       const shaft = new THREE.Mesh(pole, metal);
       shaft.position.y = 1.35;
@@ -89,20 +130,33 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
       rear.position.copy(board.position).setZ(-0.056);
       rear.rotation.y = Math.PI;
       group.add(shaft, rear);
-      record.collider = physics.world.createCollider(
-        physics.rapier.ColliderDesc.cylinder(1.25, 0.095).setTranslation(sign.x, 1.25, sign.z),
-      );
-      physics.onVehicleImpact(record.collider, (direction, speed) => {
-        if (!record.fall) record.fall = { axis: new THREE.Vector3(direction.z, 0, -direction.x), angle: 0, velocity: Math.min(5, 1.6 + speed * 0.38) };
-      });
     }
-    root.add(group);
     visible.set(sign.id, record);
+    const publish = () => {
+      if (visible.get(sign.id) !== record) return;
+      warmingSign = undefined;
+      record.cancelWarmup = undefined;
+      if (sign.road) {
+        record.collider = physics.world.createCollider(
+          physics.rapier.ColliderDesc.cylinder(1.25, 0.095).setTranslation(sign.x, 1.25, sign.z),
+        );
+        physics.onVehicleImpact(record.collider, (direction, speed) => {
+          if (!record.fall) record.fall = { axis: new THREE.Vector3(direction.z, 0, -direction.x), angle: 0, velocity: Math.min(5, 1.6 + speed * 0.38) };
+        });
+      }
+      root.add(group);
+    };
+    if (warmSign) {
+      warmingSign = sign.id;
+      const cancel = warmSign(group, publish);
+      if (warmingSign === sign.id) record.cancelWarmup = cancel;
+    } else publish();
+    maxPlaceMs = Math.max(maxPlaceMs, performance.now() - started);
   };
 
   function setCity(city: SliceCity) {
     const generation = ++revision;
-    cancelAnimationFrame(graphRaf);
+    frames.cancel(graphRaf);
     const index = new Map<string, Sign[]>();
     function* signs() {
       // Build spatial grids of elevated bridges/ramps/stairs AND all ground motor roads
@@ -211,16 +265,17 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
       const started = performance.now();
       let result = work.next();
       while (!result.done && performance.now() - started < 2) result = work.next();
-      if (!result.done) { graphRaf = requestAnimationFrame(build); return; }
+      if (!result.done) { graphRaf = frames.request(build); return; }
       regions.clear();
       for (const [key, list] of index) regions.set(key, list);
       previousCell = "";
     };
-    graphRaf = requestAnimationFrame(build);
+    graphRaf = frames.request(build);
   }
   setCity(base);
   return {
     setCity,
+    stats: () => ({ queued: queue.length, warmingSign, retainedFaces: faces.size, faceCacheHits, maxPlaceMs }),
     update(x: number, z: number, enabled: boolean, dt: number) {
       root.visible = enabled;
       if (!enabled) return;
@@ -239,11 +294,11 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
         for (const id of visible.keys()) if (!wanted.has(id)) remove(id);
         queue = kept.filter((s) => !visible.has(s.id));
       }
-      // Upload up to 3 signs per frame so road signs appear smoothly well ahead while driving.
-      for (let k = 0; k < 3; k++) {
+      // Prepare one sign at a time. Publish its pole collider with the
+      // warmed label instead of uploading several canvases in a render frame.
+      if (!warmingSign) {
         const next = queue.shift();
-        if (!next) break;
-        place(next);
+        if (next) place(next);
       }
       for (const record of visible.values()) {
         const fall = record.fall;
@@ -260,8 +315,13 @@ export function createMappedStreetSigns(scene: THREE.Scene, physics: PhysicsWorl
     },
     dispose() {
       revision++;
-      cancelAnimationFrame(graphRaf);
+      frames.cancel(graphRaf);
       for (const id of visible.keys()) remove(id);
+      for (const { material } of faces.values()) {
+        material.map?.dispose();
+        material.dispose();
+      }
+      faces.clear();
       pole.dispose();
       metal.dispose();
       root.removeFromParent();

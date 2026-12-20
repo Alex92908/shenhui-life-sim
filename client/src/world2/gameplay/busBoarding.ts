@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { BusStop } from "../render/streetAmenities";
 import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
 import { alignRideSeat, sampleRideContacts } from "./rideContacts";
+import { attachBusLedDisplays } from "../data/gbaTransitLivery";
 import { createGLTFLoader } from "./modelLoader";
 import { batchVehicleBody, simplifyVehicleGlass } from "./vehicleRig";
 import { createTransportAudio } from "../../sound";
@@ -90,6 +91,7 @@ export async function createCityBus(doorSide = 1, rig?: CharacterRig) {
       return node;
     };
     const wheel = local(steering), pedals = local(footwell), seat = local(hip);
+    seat.y += 0.075;
     const contacts = {
       driver: true, saddle: hip,
       leftGrip: marker(wheel, 0.18, 0.04), rightGrip: marker(wheel, -0.18, 0.04),
@@ -175,7 +177,7 @@ export function createBusCollision(physics: PhysicsWorld, bus: THREE.Object3D) {
 
 export function createBusBoarding(
   scene: THREE.Scene, stop: BusStop, rig: CharacterRig, groundHeight: (x: number, z: number) => number, bus: CityBus,
-  physics: PhysicsWorld,
+  physics: PhysicsWorld, routeLabel?: string,
 ) {
   const pose = stop.pullIn!;
   const group = new THREE.Group();
@@ -183,6 +185,12 @@ export function createBusBoarding(
   scene.add(group);
   const side = bus.doorSide;
   bus.root.name = "靠站公交车";
+  if (routeLabel) {
+    const parts = routeLabel.trim().split(/\s+/);
+    const ref = parts[0] || "公交";
+    const dest = parts.slice(1).join(" ") || stop.name;
+    attachBusLedDisplays(bus.root, ref, dest, "#0ea5e9");
+  }
   group.add(bus.root);
   const dx = Math.sin(pose.yaw), dz = Math.cos(pose.yaw);
   const floor = groundHeight(pose.x, pose.z);
@@ -275,8 +283,12 @@ export function createBusBoarding(
     },
     canBoard(player: Vec3Like) {
       const curbSide = ((player.x - pose.x) * dz - (player.z - pose.z) * dx) * side;
-      return elapsed >= BUS_BOARDING_SECONDS + 0.55 && riders.every(({ seated }) => seated) && curbSide >= 1.15 &&
-        Math.abs(player.y - floor - 0.9) < 1.8 && Math.hypot(player.x - door.x, player.z - door.z) <= 5.8;
+      const along = (player.x - pose.x) * dx + (player.z - pose.z) * dz;
+      // Anywhere on the curb side of the parked bus counts (both doors and the
+      // shelter in between), not just a 5.8 m circle around the front door.
+      const besideBus = curbSide >= 1.15 && curbSide <= 4.8 && along >= -6.8 && along <= FRONT_DOOR_Z + 2.2;
+      return elapsed >= BUS_BOARDING_SECONDS + 0.55 && riders.every(({ seated }) => seated) &&
+        Math.abs(player.y - floor - 0.9) < 1.8 && (besideBus || (curbSide >= 1.15 && Math.hypot(player.x - door.x, player.z - door.z) <= 5.8));
     },
     door,
     waitingPoint,
@@ -295,8 +307,76 @@ export function createBusBoarding(
   };
 }
 
-export type BusStopStatus = { station: BusStop; boarding: boolean; doorsOpen: boolean; terminal: boolean };
+export type BusCabinSpot = {
+  id: string;
+  label: string;
+  kind: "seat" | "stand";
+  row: number;
+  col: "left" | "aisle" | "right";
+  x: number;
+  z: number;
+  occupied: boolean;
+};
+
+export type BusStopStatus = {
+  station: BusStop;
+  boarding: boolean;
+  doorsOpen: boolean;
+  terminal: boolean;
+  spotId: string;
+  spots: readonly BusCabinSpot[];
+};
 export type BusLeg = { stop: BusStop; path: [number, number][] };
+
+const NPC_SEAT_Z = [1.30, -1.78, -0.94] as const;
+
+function buildBusCabinSpots(doorSide: number): BusCabinSpot[] {
+  const occupiedZ = new Set<number>(NPC_SEAT_Z);
+  const rows: ReadonlyArray<{ row: number; label: string; z: number; stand?: string }> = [
+    { row: 0, label: "1排", z: 2.05, stand: "前部扶手" },
+    { row: 1, label: "2排", z: 1.30 },
+    { row: 2, label: "3排", z: 0.50, stand: "中门扶手" },
+    { row: 3, label: "4排", z: -0.94 },
+    { row: 4, label: "5排", z: -1.78, stand: "后部扶手" },
+    { row: 5, label: "6排", z: -2.62 },
+  ];
+  const spots: BusCabinSpot[] = [];
+  for (const r of rows) {
+    spots.push({
+      id: `L${r.row + 1}`,
+      label: `${r.label}左`,
+      kind: "seat",
+      row: r.row,
+      col: "left",
+      x: -doorSide * 0.54,
+      z: r.z,
+      occupied: occupiedZ.has(r.z),
+    });
+    if (r.stand) {
+      spots.push({
+        id: `S${r.row + 1}`,
+        label: r.stand,
+        kind: "stand",
+        row: r.row,
+        col: "aisle",
+        x: 0,
+        z: r.z,
+        occupied: false,
+      });
+    }
+    spots.push({
+      id: `R${r.row + 1}`,
+      label: `${r.label}右`,
+      kind: "seat",
+      row: r.row,
+      col: "right",
+      x: doorSide * 0.52,
+      z: r.z,
+      occupied: false,
+    });
+  }
+  return spots;
+}
 
 export function createScheduledBusTrip(
   { bus, collision }: ReturnType<ReturnType<typeof createBusBoarding>["takeBus"]>,
@@ -304,6 +384,7 @@ export function createScheduledBusTrip(
   groundHeight: (x: number, z: number) => number,
   exitFloor: (x: number, z: number) => number | null,
   onStop: (status: BusStopStatus) => void,
+  origin?: BusStop,
 ) {
   const { root, doorSide } = bus;
   const originalParent = rider.group.parent!;
@@ -312,8 +393,20 @@ export function createScheduledBusTrip(
   const entry = root.worldToLocal(new THREE.Vector3(start.x, floor, start.z));
   const step = new THREE.Vector3(doorSide * 1.02, BUS_FLOOR, FRONT_DOOR_Z);
   const aisle = new THREE.Vector3(0, BUS_FLOOR, FRONT_DOOR_Z);
-  const row = new THREE.Vector3(0, BUS_FLOOR, 2.15);
-  const seat = new THREE.Vector3(doorSide * 0.52, 0.99, 2.05);
+  const spots = buildBusCabinSpots(doorSide);
+  let activeSpot = spots.find((s) => s.id === "R1")!;
+  let cabinMove: {
+    from: BusCabinSpot;
+    to: BusCabinSpot;
+    t: number;
+    standUpDur: number;
+    aisleDur: number;
+    settleDur: number;
+  } | null = null;
+  const row = new THREE.Vector3(0, BUS_FLOOR, activeSpot.z);
+  const seat = new THREE.Vector3(activeSpot.x, 0.99, activeSpot.z);
+  const exitFromAisle = new THREE.Vector3(0, BUS_FLOOR, activeSpot.z);
+  const exitFromSeat = new THREE.Vector3(activeSpot.x, 0.99, activeSpot.z);
   const seatSurface = { seatY: 0.86, floorY: BUS_FLOOR, relativeToParent: true };
   const view = new THREE.Vector3(), target = new THREE.Vector3();
   const audio = createTransportAudio();
@@ -332,8 +425,17 @@ export function createScheduledBusTrip(
   let phase: "boarding" | "moving" | "stopped" | "leaving" = "boarding";
   let exit: Vec3Like | null = null;
   let exitLocal: THREE.Vector3 | null = null;
-  const reportStop = (boarding: boolean, doorsOpen: boolean) => {
-    onStop({ station: legs[leg]!.stop, boarding, doorsOpen, terminal: leg === legs.length - 1 });
+  /** Seconds the bus has been held in place by its clearance check. */
+  let blocked = 0;
+  const reportStop = (boarding: boolean, doorsOpen: boolean, station = legs[leg]!.stop) => {
+    onStop({
+      station,
+      boarding,
+      doorsOpen,
+      terminal: leg === legs.length - 1,
+      spotId: cabinMove ? cabinMove.to.id : activeSpot.id,
+      spots,
+    });
   };
   rider.group.visible = true;
   root.add(rider.group);
@@ -350,24 +452,89 @@ export function createScheduledBusTrip(
     rider.setState("walk");
     rider.update(dt);
   };
-  const sit = (dt: number, amount = 1) => {
+  const sitAt = (spot: BusCabinSpot, dt: number, amount = 1) => {
+    const spotRow = row.set(0, BUS_FLOOR, spot.z);
+    const spotSeat = seat.set(spot.x, 0.99, spot.z);
+    const seatSide = Math.sign(spot.x) || doorSide;
     if (amount >= 0.999) {
-      rider.group.position.set(seat.x, BUS_FLOOR, seat.z);
+      rider.group.position.set(spotSeat.x, BUS_FLOOR, spotSeat.z);
       rider.setFacing(0);
       rider.setState("sit");
       rider.update(dt, undefined, seatSurface);
       return;
     }
-    rider.group.position.copy(row).lerp(seat, amount);
-    rider.setFacing(doorSide * Math.PI / 2 * (1 - amount));
+    rider.group.position.copy(spotRow).lerp(spotSeat, amount);
+    rider.setFacing(seatSide * Math.PI / 2 * (1 - amount));
     rider.setState("sit");
-    target.set(row.x, row.y + 0.72, row.z).lerp(seat, amount);
+    target.set(spotRow.x, spotRow.y + 0.72, spotRow.z).lerp(spotSeat, amount);
     rider.update(dt, () => alignRideSeat(rider.group, target));
   };
+  const sit = (dt: number, amount = 1) => sitAt(activeSpot, dt, amount);
+  const moveAisleFrom = new THREE.Vector3();
+  const moveAisleTo = new THREE.Vector3();
+  const updateCabinOccupant = (dt: number, busSpeedKmh: number) => {
+    if (cabinMove) {
+      cabinMove.t += dt;
+      const { from, to, t, standUpDur, aisleDur, settleDur } = cabinMove;
+      if (t < standUpDur && from.kind === "seat") {
+        sitAt(from, dt, 1 - THREE.MathUtils.smoothstep(t, 0, standUpDur));
+        return;
+      }
+      const walkT = t - standUpDur;
+      if (walkT < aisleDur) {
+        moveAisleFrom.set(0, BUS_FLOOR, from.z);
+        moveAisleTo.set(0, BUS_FLOOR, to.z);
+        walk(moveAisleFrom, moveAisleTo, aisleDur > 0.01 ? walkT / aisleDur : 1, dt);
+        return;
+      }
+      const settleT = walkT - aisleDur;
+      if (to.kind === "seat" && settleT < settleDur) {
+        sitAt(to, dt, THREE.MathUtils.smoothstep(settleT, 0, settleDur));
+        return;
+      }
+      activeSpot = to;
+      cabinMove = null;
+      reportStop(false, phase === "stopped");
+    }
+    if (activeSpot.kind === "seat") {
+      sitAt(activeSpot, dt, 1);
+    } else {
+      const sway = busSpeedKmh > 1 ? Math.sin(performance.now() * 0.0045) * 0.015 : 0;
+      rider.group.position.set(activeSpot.x + sway, BUS_FLOOR, activeSpot.z);
+      rider.setFacing(0);
+      rider.setState("idle");
+      rider.update(dt);
+    }
+  };
   return {
+    moveToSpot(spotId: string) {
+      if (phase === "boarding" || phase === "leaving") return false;
+      const next = spots.find((s) => s.id === spotId && !s.occupied);
+      if (!next) return false;
+      const currentTarget = cabinMove ? cabinMove.to : activeSpot;
+      if (currentTarget.id === next.id) return false;
+      // If already mid-walk, start the new walk smoothly from the current aisle Z.
+      const fromSpot: BusCabinSpot = cabinMove
+        ? { ...activeSpot, kind: "stand", x: 0, z: rider.group.position.z }
+        : activeSpot;
+      const standUpDur = fromSpot.kind === "seat" ? 0.45 : 0;
+      const aisleDist = Math.abs(next.z - fromSpot.z);
+      const aisleDur = aisleDist > 0.05 ? Math.max(0.28, aisleDist / 1.5) : 0;
+      const settleDur = next.kind === "seat" ? 0.48 : 0;
+      cabinMove = { from: fromSpot, to: next, t: 0, standUpDur, aisleDur, settleDur };
+      reportStop(false, phase === "stopped");
+      return true;
+    },
     requestExit() {
-      if (phase !== "stopped") return false;
-      const stop = legs[leg]!.stop;
+      // Doors only open at a platform with the bus standing still: either a
+      // scheduled stop, or still parked at the departure curb (e.g. held by
+      // traffic before pulling out).
+      const [startX, startZ] = legs[leg]!.path[0]!;
+      const heldAtDeparture = phase === "moving" && blocked > 0.6 &&
+        Math.hypot(root.position.x - startX, root.position.z - startZ) < 4;
+      if (phase !== "stopped" && !heldAtDeparture) return false;
+      const stop = phase === "stopped" ? legs[leg]!.stop : leg > 0 ? legs[leg - 1]!.stop : origin;
+      if (!stop) return false;
       const atDoor = root.localToWorld(new THREE.Vector3(doorSide * 2.0, 0, FRONT_DOOR_Z));
       const fromDoor = new THREE.Vector3(atDoor.x, 0, atDoor.z);
       // Step out onto the same sidewalk as the doors. The sign is a
@@ -380,9 +547,14 @@ export function createScheduledBusTrip(
         if (y === null) continue;
         exit = { x: candidate.x, y, z: candidate.z };
         exitLocal = root.worldToLocal(candidate.setY(y));
+        const curSpot = cabinMove ? { ...activeSpot, kind: "stand" as const, x: 0, z: rider.group.position.z } : activeSpot;
+        activeSpot = curSpot;
+        cabinMove = null;
+        exitFromAisle.set(0, BUS_FLOOR, curSpot.z);
+        exitFromSeat.set(curSpot.x, 0.99, curSpot.z);
         phase = "leaving";
         elapsed = 0;
-        reportStop(false, false);
+        reportStop(false, false, stop);
         return true;
       }
       return false;
@@ -394,13 +566,17 @@ export function createScheduledBusTrip(
       const stop = legs[leg]!.stop;
       let speed = 0;
       if (phase === "boarding") {
-        if (elapsed < 0.8) walk(entry, curb, elapsed / 0.8, dt);
-        else if (elapsed < 1.35) walk(curb, step, (elapsed - 0.8) / 0.55, dt);
-        else if (elapsed < 1.8) walk(step, aisle, (elapsed - 1.35) / 0.45, dt);
-        else if (elapsed < 2.95) walk(aisle, row, (elapsed - 1.8) / 1.15, dt);
-        else sit(dt, THREE.MathUtils.smoothstep(elapsed, 2.95, 3.45));
-        bus.setOpen(1 - THREE.MathUtils.smoothstep(elapsed, 3.45, 4.0));
-        if (elapsed >= 4.0) { phase = "moving"; elapsed = 0; reportStop(false, false); }
+        // Walk along the curb to the front door at a natural pace, even when
+        // the player pressed E from beside the rear door.
+        const toDoor = Math.max(0.8, Math.hypot(curb.x - entry.x, curb.z - entry.z) / 1.5);
+        const b = elapsed - (toDoor - 0.8);
+        if (elapsed < toDoor) walk(entry, curb, elapsed / toDoor, dt);
+        else if (b < 1.35) walk(curb, step, (b - 0.8) / 0.55, dt);
+        else if (b < 1.8) walk(step, aisle, (b - 1.35) / 0.45, dt);
+        else if (b < 2.95) walk(aisle, row, (b - 1.8) / 1.15, dt);
+        else sit(dt, THREE.MathUtils.smoothstep(b, 2.95, 3.45));
+        bus.setOpen(1 - THREE.MathUtils.smoothstep(b, 3.45, 4.0));
+        if (b >= 4.0) { phase = "moving"; elapsed = 0; reportStop(false, false); }
       } else if (phase === "moving") {
         const nextElapsed = elapsed + dt * speedFactor;
         const travel = THREE.MathUtils.clamp(nextElapsed / section.duration, 0, 1);
@@ -418,10 +594,16 @@ export function createScheduledBusTrip(
         const y = groundHeight(position.x, position.z);
         const distance = Math.hypot(position.x - root.position.x, position.z - root.position.z);
         const clearance = collision.clearance(position.x, y, position.z, nextYaw, 4);
-        const clear = clearance > distance + 0.14;
-        const targetSpeed = THREE.MathUtils.clamp((clearance - distance - 0.14) / 3.7, 0, 1);
+        const free = clearance > distance + 0.14;
+        blocked = free ? 0 : blocked + dt;
+        // A scheduled bus may wait for traffic, but never forever: if a car,
+        // curb prop or shelter edge keeps the swept box "occupied" for 2.5 s
+        // (mutual yielding or a static overlap at the curb), pull out anyway.
+        const forced = !free && blocked > 2.5;
+        const clear = free || forced;
+        const targetSpeed = forced ? 0.55 : THREE.MathUtils.clamp((clearance - distance - 0.14) / 3.7, 0, 1);
         speedFactor = Math.max(0.12, THREE.MathUtils.damp(speedFactor, targetSpeed, 9, dt));
-        sit(dt);
+        updateCabinOccupant(dt, clear ? (distance / dt) * 3.6 : 0);
         if (clear) {
           elapsed = nextElapsed;
           bus.roll(distance);
@@ -434,24 +616,34 @@ export function createScheduledBusTrip(
           phase = "stopped"; elapsed = 0; reportStop(false, true);
         }
       } else if (phase === "stopped") {
-        sit(dt);
+        updateCabinOccupant(dt, 0);
         const terminal = leg === legs.length - 1;
         bus.setOpen(THREE.MathUtils.smoothstep(elapsed, 0, 0.45) *
           (terminal ? 1 : 1 - THREE.MathUtils.smoothstep(elapsed, 4.7, 5.25)));
         if (!terminal && elapsed >= 5.25) { leg++; elapsed = 0; phase = "moving"; reportStop(false, false); }
       } else {
         bus.setOpen(1);
-        if (elapsed < 0.55) sit(dt, 1 - THREE.MathUtils.smoothstep(elapsed, 0, 0.55));
-        else if (elapsed < 1.65) walk(row, aisle, (elapsed - 0.55) / 1.1, dt);
-        else if (elapsed < 2.1) walk(aisle, step, (elapsed - 1.65) / 0.45, dt);
-        else walk(step, exitLocal!, (elapsed - 2.1) / 0.85, dt);
+        const standDur = activeSpot.kind === "seat" ? 0.55 : 0;
+        const aisleDist = Math.abs(aisle.z - exitFromAisle.z);
+        const aisleDur = Math.max(0.85, aisleDist / 1.8);
+        const t1 = standDur;
+        const t2 = t1 + aisleDur;
+        const t3 = t2 + 0.45;
+        if (elapsed < t1) {
+          row.copy(exitFromAisle);
+          seat.copy(exitFromSeat);
+          sitAt(activeSpot, dt, 1 - THREE.MathUtils.smoothstep(elapsed, 0, t1));
+        } else if (elapsed < t2) walk(exitFromAisle, aisle, (elapsed - t1) / aisleDur, dt);
+        else if (elapsed < t3) walk(aisle, step, (elapsed - t2) / 0.45, dt);
+        else walk(step, exitLocal!, (elapsed - t3) / 0.85, dt);
       }
       audio.update("car", speed, 0.58);
       const { x, y, z } = root.position;
       const yaw = root.rotation.y;
       view.set(x - Math.sin(yaw) * 8.6 + Math.cos(yaw) * 3.6, y + 3.9, z - Math.cos(yaw) * 8.6 - Math.sin(yaw) * 3.6);
       target.set(x, y + 1.28, z);
-      return { position: root.position, view, target, progress: 0, done: phase === "leaving" && elapsed >= 2.95, tunnel: false };
+      const leaveDoneAt = (activeSpot.kind === "seat" ? 0.55 : 0) + Math.max(0.85, Math.abs(aisle.z - exitFromAisle.z) / 1.8) + 1.3;
+      return { position: root.position, view, target, progress: 0, done: phase === "leaving" && elapsed >= leaveDoneAt, tunnel: false };
     },
     dispose() {
       originalParent.add(rider.group);

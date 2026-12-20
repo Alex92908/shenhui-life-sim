@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as THREE from "three";
 import {
   computeHomeFurnitureScale,
   createDefaultHomeBlueprint,
@@ -7,8 +8,11 @@ import {
   updateActiveFloorData,
 } from "../data/homeDesignerBlueprint";
 import { createHome, FURNITURE, HOME_RENT } from "../gameplay/home";
+import { getZhuyahomeShowcase, ZHUYAHOME_CATALOG } from "../data/zhuyahomeShowcases";
+import { connectShowcaseDoors } from "../gameplay/showcaseDoors";
 import { STALLS, payForStall } from "../gameplay/stalls";
 import { createSliceLedger } from "../gameplay/task";
+import { createPhysicsWorld } from "../physics";
 
 let passed = 0;
 const check = (name: string, fn: () => void) => {
@@ -81,5 +85,71 @@ check("home-designer blueprint shares exact architecture spec, multi-floor edits
   const scB = computeHomeFurnitureScale({ x: 0.8, y: 1.0, z: 2.0 }, 2.2, 0.9, 1.0);
   assert.equal(scA, scB);
 });
+
+check("the restaurant keeps two complete booths and clears their aisle", () => {
+  const restaurant = getZhuyahomeShowcase("set_restaurant")!;
+  const living = restaurant.floors[0]!.find((room) => room.id === "living")!;
+  const booths = living.items.filter((item) => item.furnitureId === "seat-diner-booth");
+  assert.equal(booths.length, 2);
+  assert.equal(ZHUYAHOME_CATALOG["seat-diner-booth"]!.fit, "contain");
+  assert.ok(living.items.every((item) => item.x < 2330 || item.z < 530 || booths.includes(item)));
+  assert.ok(restaurant.floors.flat(2).every((room) =>
+    room.items.every((item) => !["proc-chandelier-crystal", "outdoor-patio-set"].includes(item.furnitureId))));
+});
+
+check("moving a showroom table carries its place setting and preserves the default layout", () => {
+  const blueprint = createDefaultHomeBlueprint("set_restaurant");
+  const original = getZhuyahomeShowcase(blueprint.floorplanId)!.floors[0]!;
+  const room = original.find((entry) => entry.items.some((item) => item.supportId))!;
+  const plate = room.items.find((item) => item.supportId)!;
+  const table = room.items.find((item) => item.placementId === plate.supportId)!;
+  const edited = getZhuyahomeShowcase(blueprint.floorplanId, {
+    ...blueprint,
+    showcaseMoves: { [table.placementId!]: { x: table.x + 20, z: table.z + 10 } },
+  })!.floors[0]!.find((entry) => entry.id === room.id)!;
+  const moved = edited.items.find((item) => item.placementId === plate.placementId)!;
+  assert.equal(moved.x, plate.x + 20);
+  assert.equal(moved.z, plate.z + 10);
+  assert.equal(original.find((entry) => entry.id === room.id)!.items.find((item) => item.placementId === table.placementId)!.x, table.x);
+});
+
+const physics = await createPhysicsWorld();
+try {
+  check("the door collider follows the hinge and the closing leaf waits for the player", () => {
+    const frame = new THREE.Group();
+    frame.position.set(4, 0, 6);
+    const leaf = new THREE.Group();
+    leaf.position.x = -0.5;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(1, 2.1, 0.04));
+    panel.position.set(0.5, 1.05, 0);
+    frame.add(leaf);
+    leaf.add(panel);
+    const door = { kind: "swing_single" as const, x: 0, y: 0, z: 0, doorW: 1, doorH: 2.1, leafA: leaf, progress: 0 };
+    const colliders: Parameters<typeof connectShowcaseDoors>[2] = [];
+    const { update, blocksWalkAt } = connectShowcaseDoors(physics, [door], colliders);
+    const collider = colliders[0]!;
+    const checkCenter = () => {
+      const center = panel.getWorldPosition(new THREE.Vector3());
+      const position = collider.translation();
+      assert.ok(center.distanceTo(new THREE.Vector3(position.x, position.y, position.z)) < 0.0001);
+    };
+    checkCenter();
+    assert.ok(blocksWalkAt(4, 0.9, 6, 0.28));
+    update(0.125, undefined, () => ({ x: 4, y: 0.9, z: 7.8 }));
+    assert.equal(door.progress, 1);
+    assert.ok(!blocksWalkAt(4, 0.9, 6, 0.28));
+    assert.ok(panel.getWorldPosition(new THREE.Vector3()).z < 6);
+    checkCenter();
+    update(0.125, { x: 4, y: 0.9, z: 6 });
+    assert.equal(door.progress, 1);
+    update(0.125);
+    assert.equal(door.progress, 0);
+    checkCenter();
+    panel.geometry.dispose();
+    panel.material.dispose();
+  });
+} finally {
+  physics.world.free();
+}
 
 console.log(`${passed} checks passed`);

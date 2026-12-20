@@ -748,8 +748,16 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     }
     // Check if this elevated bridge crosses any NON-connected ground-level motor road
     const crossesMotorRoad = road.points.some(([px, pz]) => isOverMotorRoad(px, pz, foot ? undefined : connectedGroundIds));
-    // Any bridge crossing a motor road reaches full >= 5.3m bus/truck clearance at mid-span
-    const clearance = start > 0 || end > 0 || crossesMotorRoad ? tall : Math.min(tall, length * (foot ? 0.14 : 0.19));
+    // Any bridge crossing a motor road reaches full >= 5.3m clearance when long enough,
+    // but short ground-to-ground road bridges (start === 0 && end === 0) must cap crest
+    // height so smoothstep ramps never turn into unclimbable 35–45° arches.
+    const clearance = start > 0 || end > 0
+      ? tall
+      : foot
+        ? (crossesMotorRoad ? tall : Math.min(tall, length * 0.14))
+        : crossesMotorRoad
+          ? Math.min(tall, Math.max(0.6, length * 0.095))
+          : Math.min(tall, length * 0.055);
     // Never allow a free, unconnected bridge endpoint (`start === 0` or `end === 0`) to float
     // in mid-air as a 5.3m cliff! Free endpoints always ramp cleanly down to ground level (y = 0);
     // skip short dangling orphan footbridge stubs whose unconnected ends terminate over a road.
@@ -995,6 +1003,54 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
   }
   return profiles;
 }
+
+const supportCellSize = 64;
+type GroundSegment = { ax: number; az: number; bx: number; bz: number; clearance: number; motor: boolean };
+type ProfileBounds = { minX: number; minZ: number; maxX: number; maxZ: number };
+
+/** Pure data shared by the worker and the synchronous fallback. */
+export function prepareElevatedRoadPlan(roads: readonly SliceRoad[]) {
+  const profiles = planElevatedRoads(roads);
+  const profileBounds = new Map<Profile, ProfileBounds>();
+  for (const profile of profiles) {
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (const [x, z] of profile.road.points) {
+      minX = Math.min(minX, x); minZ = Math.min(minZ, z);
+      maxX = Math.max(maxX, x); maxZ = Math.max(maxZ, z);
+    }
+    const pad = profile.widths.reduce((max, width) => Math.max(max, width), 0) / 2 + 2.4;
+    profileBounds.set(profile, { minX: minX - pad, minZ: minZ - pad, maxX: maxX + pad, maxZ: maxZ + pad });
+  }
+  const groundSegments = new Map<string, GroundSegment[]>();
+  for (const road of profiles.length ? roads : []) {
+    if ((road.layer ?? 0) !== 0 || isElevatedRoad(road)) continue;
+    const clearance = widthOf(road) / 2 + sidewalkWidth(road.kind) + 1.05;
+    for (let i = 1; i < road.points.length; i++) {
+      const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
+      if (!Number.isFinite(ax + az + bx + bz)) continue;
+      const segment = { ax, az, bx, bz, clearance, motor: !pedestrian(road) };
+      const minX = Math.floor((Math.min(ax, bx) - clearance) / supportCellSize);
+      const maxX = Math.floor((Math.max(ax, bx) + clearance) / supportCellSize);
+      const minZ = Math.floor((Math.min(az, bz) - clearance) / supportCellSize);
+      const maxZ = Math.floor((Math.max(az, bz) + clearance) / supportCellSize);
+      for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+        const key = `${gx},${gz}`;
+        const bucket = groundSegments.get(key);
+        if (bucket) bucket.push(segment);
+        else groundSegments.set(key, [segment]);
+      }
+    }
+  }
+  return { profiles, profileBounds, groundSegments };
+}
+
+type ElevatedRoadPlan = ReturnType<typeof prepareElevatedRoadPlan>;
+export type ElevatedRoadPlanRequest = { roads: SliceRoad[]; revision: number };
+export type ElevatedRoadPlanResponse = {
+  revision: number;
+  plan: ElevatedRoadPlan | null;
+  computeMs: number;
+};
 
 function insideApproach(approaches: Approach[], p: THREE.Vector3): boolean {
   const minAlong = -1.35;
@@ -1452,6 +1508,7 @@ export function createElevatedRoads(
   initial: SliceRoad[],
   warmMaterials?: (object: THREE.Object3D) => () => void,
   frameBudgetMs?: number,
+  createPlanner?: () => Worker,
 ) {
   const root = new THREE.Group();
   root.name = "OSM elevated roads";
@@ -1587,12 +1644,56 @@ export function createElevatedRoads(
   let mergedObjects: THREE.Object3D[] = [];
   let meshDirty = false;
   let profiles: Profile[] = [];
-  const supportCellSize = 64;
-  type GroundSegment = { ax: number; az: number; bx: number; bz: number; clearance: number; motor: boolean };
-  const groundSegments = new Map<string, GroundSegment[]>();
-  const profileBounds = new Map<Profile, THREE.Box2>();
+  let groundSegments = new Map<string, GroundSegment[]>();
+  let profileBounds = new Map<Profile, ProfileBounds>();
   const supportCell = (x: number, z: number) => `${Math.floor(x / supportCellSize)},${Math.floor(z / supportCellSize)}`;
-  let incoming: SliceRoad[] | null = initial;
+  let planRevision = 0;
+  let incoming: ElevatedRoadPlanRequest | null = { roads: initial, revision: planRevision };
+  let planning: ElevatedRoadPlanRequest | null = null;
+  let readyPlan: ElevatedRoadPlan | null = null;
+  let worker: Worker | undefined;
+  let forceSyncPlan = !createPlanner;
+  let lastPlanComputeMs = 0;
+  let lastPlanEnqueueMs = 0;
+  let lastPlanApplyMs = 0;
+  let plansPublished = 0;
+  const recoverPlan = () => {
+    worker?.terminate();
+    worker = undefined;
+    forceSyncPlan = true;
+    if (planning?.revision === planRevision) incoming = planning;
+    planning = null;
+  };
+  const queuePlan = (request: ElevatedRoadPlanRequest) => {
+    if (forceSyncPlan || !createPlanner) {
+      const started = performance.now();
+      readyPlan = prepareElevatedRoadPlan(request.roads);
+      lastPlanComputeMs = performance.now() - started;
+      return;
+    }
+    try {
+      if (!worker) {
+        worker = createPlanner();
+        worker.onmessage = ({ data }: MessageEvent<ElevatedRoadPlanResponse>) => {
+          if (!data.plan) { recoverPlan(); return; }
+          if (planning?.revision !== data.revision) return;
+          planning = null;
+          if (data.revision !== planRevision) return;
+          readyPlan = data.plan;
+          lastPlanComputeMs = data.computeMs;
+        };
+        worker.onerror = recoverPlan;
+        worker.onmessageerror = recoverPlan;
+      }
+      planning = request;
+      const started = performance.now();
+      worker.postMessage(request);
+      lastPlanEnqueueMs = performance.now() - started;
+    } catch {
+      planning = request;
+      recoverPlan();
+    }
+  };
   let queued: Profile[] = [];
   let pendingSpan: { profile: Profile; work: Generator<void, void> } | undefined;
   let last = "";
@@ -1756,7 +1857,11 @@ export function createElevatedRoads(
   function* place(profile: Profile): Generator<void, void> {
     const { road } = profile;
     const bounds = profileBounds.get(profile)!;
-    const peers = profiles.filter((other) => other !== profile && bounds.intersectsBox(profileBounds.get(other)!));
+    const peers = profiles.filter((other) => {
+      if (other === profile) return false;
+      const peer = profileBounds.get(other)!;
+      return bounds.maxX >= peer.minX && bounds.minX <= peer.maxX && bounds.maxZ >= peer.minZ && bounds.minZ <= peer.maxZ;
+    });
     const buffers = yield* buildElevatedRoadGeometrySteps(profile, peers, isOnGroundMotorRoad);
     const foot = pedestrian(road);
     const asphaltPos = foot ? buffers.ramp : buffers.deck;
@@ -1881,7 +1986,12 @@ export function createElevatedRoads(
     meshDirty = true;
   }
   return {
-    setRoads(next: SliceRoad[]) { incoming = next; },
+    setRoads(next: SliceRoad[]) {
+      incoming = { roads: next, revision: ++planRevision };
+      readyPlan = null;
+    },
+    planningStats: () => ({ mode: forceSyncPlan ? "main" : "worker", pending: Boolean(incoming || planning || readyPlan),
+      plansPublished, lastPlanComputeMs, lastPlanEnqueueMs, lastPlanApplyMs }),
     get count() { return live.size; },
     isPierBlocked(x: number, z: number, radius = 1.25): boolean {
       const lim = radius + 0.85;
@@ -1980,38 +2090,22 @@ export function createElevatedRoads(
     update(x: number, z: number, visible: boolean) {
       root.visible = visible;
       if (!visible) return;
-      if (incoming) {
-        pendingSpan = undefined;
-        profiles = planElevatedRoads(incoming);
-        profileBounds.clear();
-        const point = new THREE.Vector2();
-        for (const profile of profiles) {
-          const bounds = new THREE.Box2();
-          for (const [px, pz] of profile.road.points) bounds.expandByPoint(point.set(px, pz));
-          profileBounds.set(profile, bounds.expandByScalar(profile.widths.reduce((max, width) => Math.max(max, width), 0) / 2 + 2.4));
-        }
-        groundSegments.clear();
-        for (const road of profiles.length ? incoming : []) {
-          if ((road.layer ?? 0) !== 0 || isElevatedRoad(road)) continue;
-          const clearance = widthOf(road) / 2 + sidewalkWidth(road.kind) + 1.05;
-          for (let i = 1; i < road.points.length; i++) {
-            const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
-            if (!Number.isFinite(ax + az + bx + bz)) continue;
-            const segment = { ax, az, bx, bz, clearance, motor: !pedestrian(road) };
-            const minX = Math.floor((Math.min(ax, bx) - clearance) / supportCellSize);
-            const maxX = Math.floor((Math.max(ax, bx) + clearance) / supportCellSize);
-            const minZ = Math.floor((Math.min(az, bz) - clearance) / supportCellSize);
-            const maxZ = Math.floor((Math.max(az, bz) + clearance) / supportCellSize);
-            for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
-              const key = `${gx},${gz}`;
-              const bucket = groundSegments.get(key);
-              if (bucket) bucket.push(segment);
-              else groundSegments.set(key, [segment]);
-            }
-          }
-        }
+      if (incoming && !planning) {
+        const request = incoming;
         incoming = null;
+        queuePlan(request);
+      }
+      if (readyPlan) {
+        const started = performance.now();
+        const plan = readyPlan;
+        readyPlan = null;
+        pendingSpan = undefined;
+        profiles = plan.profiles;
+        groundSegments = plan.groundSegments;
+        profileBounds = plan.profileBounds;
         last = "";
+        lastPlanApplyMs = performance.now() - started;
+        plansPublished++;
       }
       const cell = `${Math.floor(x / 28)},${Math.floor(z / 28)}`;
       let cellChanged = false;
@@ -2022,8 +2116,8 @@ export function createElevatedRoads(
         const nearby = profiles.flatMap((profile) => {
           const maxR = pedestrian(profile.road) ? 240 : 320;
           const bounds = profileBounds.get(profile)!;
-          if (x < bounds.min.x - maxR || x > bounds.max.x + maxR ||
-              z < bounds.min.y - maxR || z > bounds.max.y + maxR) return [];
+          if (x < bounds.minX - maxR || x > bounds.maxX + maxR ||
+              z < bounds.minZ - maxR || z > bounds.maxZ + maxR) return [];
           const pts = profile.road.points;
           let near = Infinity;
           for (let i = 1; i < pts.length; i++) {
@@ -2064,6 +2158,7 @@ export function createElevatedRoads(
       else if (cellChanged) syncPlanters(x, z);
     },
     dispose() {
+      worker?.terminate();
       cancelWarmup?.();
       warmGeometry.dispose();
       for (const id of live.keys()) release(id);

@@ -5,7 +5,8 @@ import * as THREE from "three";
 import { createEmptySliceCity, type SliceRoad } from "../cityData";
 import { clearGroundRoadGuardRails } from "../citySceneSnapshot";
 import { addGroundPlane, addStreetLineColliders, createPhysicsWorld, createPlayerCapsule, createVehicle } from "../physics";
-import { buildElevatedRoadGeometry, createElevatedRoads, planElevatedRoads } from "../render/elevatedRoads";
+import { buildElevatedRoadGeometry, createElevatedRoads, planElevatedRoads, prepareElevatedRoadPlan,
+  type ElevatedRoadPlanRequest, type ElevatedRoadPlanResponse } from "../render/elevatedRoads";
 import { ROAD_Y } from "../render/roads";
 
 const way = (id: string, kind: string, points: [number, number][], bridge: string | null, layer: number): SliceRoad =>
@@ -83,6 +84,38 @@ for (const [direction, goal] of [[-1, -0.8], [1, 12.3]] as const) {
 widePlayer.dispose?.();
 wideBridges.dispose();
 wideWorld.dispose();
+
+const streamedBridgeWorld = await createPhysicsWorld();
+const requests: ElevatedRoadPlanRequest[] = [];
+let workerTerminated = false;
+const worker = {
+  postMessage(request: ElevatedRoadPlanRequest) { requests.push(request); },
+  onmessage: undefined as ((event: { data: ElevatedRoadPlanResponse }) => void) | undefined,
+  terminate() { workerTerminated = true; },
+};
+const reply = (request: ElevatedRoadPlanRequest) => worker.onmessage?.({ data: structuredClone({
+  revision: request.revision, computeMs: 0, plan: prepareElevatedRoadPlan(request.roads),
+}) });
+const streamedBridges = createElevatedRoads(new THREE.Scene(), streamedBridgeWorld, roads,
+  undefined, undefined, () => worker as unknown as Worker);
+streamedBridges.update(0, 0, true);
+streamedBridges.setRoads([wideDeck, stairs, street]);
+reply(requests[0]!);
+streamedBridges.update(0, 0, true);
+assert.equal(streamedBridges.count, 0, "a superseded worker result must not publish old bridge geometry or collision");
+reply(requests[1]!);
+for (let frame = 0; frame < 12; frame++) streamedBridges.update(0, 0, true);
+const visibleSpanCount = streamedBridges.count;
+assert.ok(visibleSpanCount >= 2, "the transferred plan builds both the deck and its stairs");
+streamedBridges.setRoads([]);
+streamedBridges.update(0, 0, true);
+assert.equal(streamedBridges.count, visibleSpanCount, "keep existing bridge collision while a replacement is being planned");
+reply(requests[2]!);
+streamedBridges.update(0, 0, true);
+assert.equal(streamedBridges.count, 0);
+streamedBridges.dispose();
+assert.ok(workerTerminated);
+streamedBridgeWorld.dispose();
 
 const bendA = way("bend approach", "footway", [[-18, 45], [0.04, 45.01], [0, 45]], "yes", 1);
 const bendB = way("bend exit", "footway", [[0, 45], [0, 62]], "yes", 1);

@@ -562,18 +562,26 @@ export function createPlayerCapsule(
         const t = body.translation();
         if (body.isEnabled() && jumpGrace === 0) {
           const velocity = body.linvel();
-          if (velocity.y > 1.8 || t.y - previousRenderPosition.y > 0.12) {
+          const horizontal = Math.hypot(velocity.x, velocity.z);
+          const dx = t.x - previousRenderPosition.x, dz = t.z - previousRenderPosition.z;
+          if (velocity.y > 1.8 || t.y - previousRenderPosition.y > 0.12 || horizontal > 8.5 || dx * dx + dz * dz > 0.2 * 0.2) {
             let touchesVehicle = false;
             w.world.contactPairsWith(collider, (other) => {
               if (w.isVehicleCollider(other)) touchesVehicle = true;
             });
             if (touchesVehicle) {
-              // A kinematic vehicle can clip the bottom hemisphere and
-              // turn horizontal movement into a large upward impulse.
+              // A kinematic vehicle (e.g. a bus pulling into its bay or a
+              // car brushing past) can clip the capsule and convert into a
+              // large upward OR sideways impulse that flings the player far
+              // away. Keep the contact as a gentle shove instead.
               const y = Math.min(t.y, previousRenderPosition.y + 0.05);
-              body.setTranslation({ x: t.x, y, z: t.z }, true);
-              body.setLinvel({ x: velocity.x, y: Math.min(0, velocity.y), z: velocity.z }, true);
-              currentRenderPosition = { x: t.x, y, z: t.z };
+              const step = Math.hypot(dx, dz);
+              const k = step > 0.12 ? 0.12 / step : 1;
+              const x = previousRenderPosition.x + dx * k, z = previousRenderPosition.z + dz * k;
+              const cap = horizontal > 6 ? 6 / horizontal : 1;
+              body.setTranslation({ x, y, z }, true);
+              body.setLinvel({ x: velocity.x * cap, y: Math.min(0, velocity.y), z: velocity.z * cap }, true);
+              currentRenderPosition = { x, y, z };
               return;
             }
           }

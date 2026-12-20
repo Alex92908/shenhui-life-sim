@@ -4,11 +4,22 @@ export type HomeFloorplanId = "apartment_2bed" | "villa_pbr" | "villa_glass" | "
 export type HomeFloorLevel = "1F" | "2F" | "rooftop";
 export type HomeFacadeStyle = "stucco" | "glass";
 
+export interface HomeYardRect {
+  x: number;
+  y: number;
+  w: number;
+  d: number;
+}
+
 export interface HomeYardConfig {
   pool: boolean;
   garage: boolean;
   pergola: boolean;
   gardenTrees: boolean;
+  /** Custom courtyard pool rect in showcase cm coordinates (draggable & 4-way resizable on 2D plan). */
+  poolRect?: HomeYardRect;
+  /** Custom courtyard pergola rect in showcase cm coordinates (draggable & 4-way resizable on 2D plan). */
+  pergolaRect?: HomeYardRect;
 }
 
 export interface HomeCatalogItem {
@@ -97,6 +108,16 @@ export interface HomeBlueprint {
   items: HomePlacedItem[];
   /** Per-floor edits for 2F / rooftop (1F stays synced with top-level partitions/items). */
   floorOverrides?: Partial<Record<HomeFloorLevel, HomeFloorOverride>>;
+  /** Positions (and optional yaw rotation deg) in the sample room's local centimeter coordinates. */
+  showcaseMoves?: Record<string, { x: number; z: number; rotation?: number }>;
+  /** Deleted furniture placementIds in showcase floorplans. */
+  showcaseDeleted?: string[];
+  /** Optional overall room width (x) and depth (z) scale multipliers (0.75..1.45) for showcase floorplans. */
+  showcaseScale?: { x: number; z: number };
+  /** Optional per-room width (w) and depth (d) scale multipliers (0.65..1.60) keyed by room.id. */
+  showcaseRoomScales?: Record<string, { w: number; d: number }>;
+  /** Optional per-room directional wall edits in cm (dx, dy, dw, dd) keyed by room.id. */
+  showcaseRoomEdits?: Record<string, { dx: number; dy: number; dw: number; dd: number }>;
 }
 
 export interface HomeArchitectureSpec {
@@ -996,6 +1017,21 @@ export function loadHomeBlueprint(): HomeBlueprint {
       partitions: Array.isArray(parsed.partitions) ? parsed.partitions : HOME_FLOORPLANS[mappedId].defaultPartitions.map((p) => ({ ...p })),
       items: Array.isArray(parsed.items) ? parsed.items : createDefaultHomeBlueprint(mappedId, styleId).items,
       ...(parsed.floorOverrides && typeof parsed.floorOverrides === "object" ? { floorOverrides: parsed.floorOverrides } : {}),
+      ...(parsed.showcaseMoves && typeof parsed.showcaseMoves === "object" ? { showcaseMoves: parsed.showcaseMoves } : {}),
+      ...(Array.isArray(parsed.showcaseDeleted) ? { showcaseDeleted: parsed.showcaseDeleted.filter((x): x is string => typeof x === "string") } : {}),
+      ...(parsed.showcaseRoomScales && typeof parsed.showcaseRoomScales === "object" ? { showcaseRoomScales: parsed.showcaseRoomScales } : {}),
+      ...(parsed.showcaseRoomEdits && typeof parsed.showcaseRoomEdits === "object" ? { showcaseRoomEdits: parsed.showcaseRoomEdits } : {}),
+      ...(parsed.showcaseScale &&
+      typeof parsed.showcaseScale === "object" &&
+      Number.isFinite(parsed.showcaseScale.x) &&
+      Number.isFinite(parsed.showcaseScale.z)
+        ? {
+            showcaseScale: {
+              x: Math.max(0.75, Math.min(1.45, parsed.showcaseScale.x)),
+              z: Math.max(0.75, Math.min(1.45, parsed.showcaseScale.z)),
+            },
+          }
+        : {}),
     };
   } catch {
     return createDefaultHomeBlueprint();

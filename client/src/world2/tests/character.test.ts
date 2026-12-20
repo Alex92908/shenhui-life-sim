@@ -11,6 +11,9 @@
 // Run with: node client/src/world2/tests/run-tests.mjs
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { closeMixamoCycle } from "../gameplay/locomotionCycle";
 import * as THREE from "three";
 import {
   CHARACTER_GLB_URL,
@@ -61,6 +64,35 @@ test("core clip map: locomotion and seated idle use the staged filenames", () =>
     jump: "Jump.glb",
     sit: "Sitting_Idle.glb",
   });
+});
+
+test("Mixamo walk and run loop without a pose snap or changing the source", async () => {
+  for (const state of ["walk", "run"] as const) {
+    const file = await readFile(new URL(`../../../public/models/characters/anims/${MIXAMO_CORE_CLIPS[state]}`, import.meta.url));
+    const gltf = await new GLTFLoader().parseAsync(new Uint8Array(file).buffer, "");
+    const source = gltf.animations[0]!;
+    const clip = closeMixamoCycle(source, state);
+    assert.ok(state === "walk" ? clip.duration < source.duration : clip.duration > source.duration);
+    const original = source.tracks.find((track) => track.name.endsWith("LeftFoot.quaternion"))!;
+    assert.notDeepEqual(original.values.slice(0, 4), original.values.slice(-4));
+
+    for (const track of clip.tracks) {
+      const width = track.getValueSize();
+      assert.equal(track.times[0], 0);
+      assert.ok(Math.abs(track.times.at(-1)! - clip.duration) < 1e-6);
+      assert.deepEqual(track.values.slice(0, width), track.values.slice(-width));
+    }
+  }
+});
+
+test("the street helmet visor stays transparent without a refraction pass", async () => {
+  const file = await readFile(new URL("../../../public/models/accessories/helmet-courier-street.glb", import.meta.url));
+  const length = file.readUInt32LE(12);
+  const gltf = JSON.parse(file.toString("utf8", 20, 20 + length));
+  const visor = gltf.materials.find((material: { name: string }) => material.name === "HelmetVisor");
+  assert.equal(visor.alphaMode, "BLEND");
+  assert.ok(visor.pbrMetallicRoughness.baseColorFactor[3] < 1);
+  assert.ok(!gltf.extensionsUsed.includes("KHR_materials_transmission"));
 });
 
 test("fallback chain: no GLBs present -> primitive rig, actor is not a GLB", async () => {

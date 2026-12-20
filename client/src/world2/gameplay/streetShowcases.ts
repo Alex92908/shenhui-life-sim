@@ -1,8 +1,10 @@
 import * as THREE from "three";
-import type { PhysicsWorld } from "../physics";
+import { PLAYER_HEIGHT, PLAYER_RADIUS, type PhysicsWorld } from "../physics";
 import type { Vec3Like } from "./character";
 import type { HomeBlueprint, HomeFloorLevel } from "../data/homeDesignerBlueprint";
 import {
+  cmToWorldXZ,
+  getShowcaseBounds,
   getShowcaseSpawnPoint,
   getZhuyahomeShowcase,
   ZHUYAHOME_FLOOR_H,
@@ -15,8 +17,9 @@ import {
 } from "../render/zhuyahomeBuilder";
 import { createGLTFLoader } from "./modelLoader";
 import type { HomeFixtureMatch } from "./interiors";
+import { connectShowcaseDoors } from "./showcaseDoors";
 
-const VILLA_EXTERIOR_URL = "./models/world/villa-luxury-exterior.glb?v=2";
+const VILLA_EXTERIOR_URL = "./models/world/villa-luxury-envelope.glb";
 let villaExteriorPromise: Promise<THREE.Group | null> | null = null;
 function loadVillaExteriorTemplate(): Promise<THREE.Group | null> {
   if (!villaExteriorPromise) {
@@ -53,6 +56,7 @@ interface ActiveStreetShowcase {
   furnitureMounted: boolean;
   furnitureBuilt: BuildZhuyahomeResult | null;
   colliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[];
+  doors: ReturnType<typeof connectShowcaseDoors>;
   boundsWorld: { minX: number; maxX: number; minZ: number; maxZ: number; maxY: number };
   lastStreamedFloor: number | null;
   cancelWarmup: (() => void)[];
@@ -63,6 +67,9 @@ export interface StreetShowcasesOpts {
   scene: THREE.Scene;
   physics: PhysicsWorld;
   groundHeightAt: (x: number, z: number) => number;
+  isWater: (x: number, z: number) => boolean;
+  alternateLotCenters: (x: number, z: number) => Array<{ x: number; z: number }>;
+  nearestPedestrian?: (at: Vec3Like) => Vec3Like | undefined;
   isBlocked?: (x: number, z: number, radius: number) => boolean;
   warmExterior?: (object: THREE.Object3D) => () => void;
 }
@@ -75,6 +82,7 @@ export interface StreetShowcases {
     preferredX: number;
     preferredZ: number;
     facadeOverride?: "stucco" | "glass";
+    blueprint?: HomeBlueprint;
     label?: string;
   }): { spawn: Vec3Like; lot: StreetShowcasePlacement } | null;
   /** Place or update the player's home/custom blueprint on the street (villas -> villa district, sets -> rental lot). */
@@ -83,6 +91,8 @@ export interface StreetShowcases {
   update(dt: number, playerPos: Vec3Like): void;
   /** True when player is physically inside any street-level 1:1 showcase (triggers tight indoor camera whiskers). */
   isPlayerInside(playerPos: Vec3Like): boolean;
+  blocksVegetation(x: number, z: number, radius: number): boolean;
+  blocksPedestrian(x: number, z: number, radius: number, movingDoors?: boolean): boolean;
   /** Nearest interactive furniture fixture inside a street-level showcase for [E] sit/lie/cook/work actions. */
   nearFixture(playerPos: Vec3Like): HomeFixtureMatch | null;
   /** Get spawn point inside an existing slot (if placed). */
@@ -93,44 +103,60 @@ export interface StreetShowcases {
 }
 
 const STREAM_FURNITURE_RADIUS_M = 34;
-/** #world2's third-person hero is ~2.20m tall (vs 1.72m real human). Scaling the 1:1 metric showcase by 1.28x matches door height (2.8m), ceiling (3.6m), sofas, beds, and desks proportionally to the hero! */
-const SHOWCASE_WORLD_SCALE = 1.28;
+/** Use the authored meter dimensions with the game's 1.80 m player capsule. */
+const SHOWCASE_WORLD_SCALE = 1;
 
 export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcases {
-  const { scene, physics, groundHeightAt, isBlocked } = opts;
+  const { scene, physics, groundHeightAt, isWater, isBlocked } = opts;
   const root = new THREE.Group();
   root.name = "world2-street-showcases";
   scene.add(root);
 
   const slots = new Map<string, ActiveStreetShowcase>();
 
-  function findClearLot(prefX: number, prefZ: number, clearanceR: number): { x: number; y: number; z: number } {
-    // Try preferred position first, then expanding spiral rings until clear of buildings & water
+  function findClearLot(prefX: number, prefZ: number, slotId: string, halfW: number, halfD: number) {
+    const clearanceR = Math.hypot(halfW, halfD);
+    const columns = Math.ceil(halfW / 4) * 2;
+    const rows = Math.ceil(halfD / 4) * 2;
     const tryPos = (x: number, z: number) => {
-      if (isBlocked && isBlocked(x, z, clearanceR)) return null;
-      // Avoid overlapping or crowding another already-placed street showcase's entrance
+      if (isWater(x, z)) return null;
       for (const existing of slots.values()) {
-        const dx = x - existing.placement.x;
-        const dz = z - existing.placement.z;
-        if (Math.hypot(dx, dz) < clearanceR + 36) return null;
+        if (existing.placement.slotId === slotId) continue;
+        const bounds = existing.boundsWorld;
+        if (x + halfW + 6 >= bounds.minX && x - halfW - 6 <= bounds.maxX &&
+            z + halfD + 6 >= bounds.minZ && z - halfD - 6 <= bounds.maxZ) return null;
       }
-      const y = groundHeightAt(x, z);
-      if (!Number.isFinite(y) || y < -0.5 || y > 24) return null;
-      return { x, y, z };
+      let high = -Infinity;
+      let low = Infinity;
+      for (let iz = 0; iz <= rows; iz++) for (let ix = 0; ix <= columns; ix++) {
+        const sx = x - halfW + ix / columns * halfW * 2;
+        const sz = z - halfD + iz / rows * halfD * 2;
+        if (isWater(sx, sz)) return null;
+        const height = groundHeightAt(sx, sz);
+        if (!Number.isFinite(height) || height < -0.5 || height > 24) return null;
+        high = Math.max(high, height);
+        low = Math.min(low, height);
+        if (high - low > 0.65) return null;
+      }
+      for (const offset of [-1.25, 0, 1.25]) {
+        const exitZ = z + halfD + 2.0;
+        if (isWater(x + offset, exitZ) || Math.abs(high - groundHeightAt(x + offset, exitZ)) > 0.27) return null;
+      }
+      if (isBlocked?.(x, z, clearanceR)) return null;
+      return { x, y: high + 0.08, z };
     };
-
-    const direct = tryPos(prefX, prefZ);
-    if (direct) return direct;
-
-    for (let r = 14; r <= 360; r += 14) {
-      const steps = 16;
-      for (let i = 0; i < steps; i++) {
-        const ang = (i / steps) * Math.PI * 2;
-        const hit = tryPos(prefX + Math.cos(ang) * r, prefZ + Math.sin(ang) * r);
-        if (hit) return hit;
+    for (const center of [{ x: prefX, z: prefZ }, ...opts.alternateLotCenters(prefX, prefZ)]) {
+      const direct = tryPos(center.x, center.z);
+      if (direct) return direct;
+      for (let r = 14; r <= 406; r += 14) {
+        for (let i = 0; i < 16; i++) {
+          const ang = (i / 16) * Math.PI * 2;
+          const hit = tryPos(center.x + Math.cos(ang) * r, center.z + Math.sin(ang) * r);
+          if (hit) return hit;
+        }
       }
     }
-    return { x: prefX, y: Math.max(0, groundHeightAt(prefX, prefZ)), z: prefZ };
+    return null;
   }
 
   function removeSlot(slotId: string) {
@@ -151,23 +177,57 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
     existing.built.dispose();
   }
 
+  function findEntryPoint(sc: NonNullable<ReturnType<typeof getZhuyahomeShowcase>>, built: BuildZhuyahomeResult) {
+    const start = getShowcaseSpawnPoint(sc);
+    const firstFloor = sc.floors[0] ?? [];
+    const clearance = PLAYER_RADIUS / SHOWCASE_WORLD_SCALE + 0.12;
+    const free = (x: number, z: number) => {
+      const inRoom = firstFloor.some((room) => {
+        if (room.id === "stair") return false;
+        const [minX, minZ] = cmToWorldXZ(room.x, room.y, built.bounds);
+        const [maxX, maxZ] = cmToWorldXZ(room.x + room.w, room.y + room.d, built.bounds);
+        return x > minX + clearance && x < maxX - clearance && z > minZ + clearance && z < maxZ - clearance;
+      });
+      return inRoom && !built.colliders.some((box) => {
+        if (box.cy + box.hy < 0.07 || box.cy - box.hy > PLAYER_HEIGHT / SHOWCASE_WORLD_SCALE + 0.04) return false;
+        const dx = x - box.cx;
+        const dz = z - box.cz;
+        const angle = box.yaw ?? 0;
+        const along = dx * Math.cos(angle) - dz * Math.sin(angle);
+        const across = dx * Math.sin(angle) + dz * Math.cos(angle);
+        return Math.abs(along) < box.hx + clearance && Math.abs(across) < box.hz + clearance;
+      });
+    };
+    const hasExit = (x: number, z: number) => free(x, z) &&
+      [[0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]].some(([dx, dz]) => free(x + dx!, z + dz!));
+    if (hasExit(start.x, start.z)) return start;
+    for (let radius = 0.4; radius <= 5; radius += 0.4) {
+      for (let i = 0; i < 16; i++) {
+        const angle = i * Math.PI / 8;
+        const x = start.x + radius * Math.cos(angle);
+        const z = start.z + radius * Math.sin(angle);
+        if (hasExit(x, z)) return { x, z };
+      }
+    }
+    return null;
+  }
+
   function placeShowcase(p: {
     slotId: string;
     showcaseId: ZhuyahomeShowcaseId;
     preferredX: number;
     preferredZ: number;
     facadeOverride?: "stucco" | "glass";
+    blueprint?: HomeBlueprint;
     label?: string;
   }) {
-    const rawSc = getZhuyahomeShowcase(p.showcaseId);
+    const rawSc = getZhuyahomeShowcase(p.showcaseId, p.blueprint);
     if (!rawSc) return null;
 
-    // Remove previous occupant of this slot before finding/reusing lot
     const prev = slots.get(p.slotId);
     const keepCoords = prev && prev.placement.showcaseId === p.showcaseId
       ? { x: prev.placement.x, y: prev.placement.y, z: prev.placement.z }
       : null;
-    removeSlot(p.slotId);
 
     const sc =
       (p.showcaseId === "villa_pbr" || p.showcaseId === "villa_glass") && p.facadeOverride
@@ -181,19 +241,11 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
         : rawSc;
 
     const S = SHOWCASE_WORLD_SCALE;
-    const clearanceR = (p.showcaseId === "set_restaurant" ? 16 : p.showcaseId === "set_office" ? 13 : 10) * S;
-    const lotPos = keepCoords ?? findClearLot(p.preferredX, p.preferredZ, clearanceR);
-
-    // Sample center + 4 footprint corners so sloped park grass/asphalt NEVER pokes through the 1F floor!
-    const probeR = Math.max(8, clearanceR * 0.7);
-    const maxGroundY = Math.max(
-      lotPos.y,
-      groundHeightAt(lotPos.x - probeR, lotPos.z - probeR),
-      groundHeightAt(lotPos.x + probeR, lotPos.z - probeR),
-      groundHeightAt(lotPos.x - probeR, lotPos.z + probeR),
-      groundHeightAt(lotPos.x + probeR, lotPos.z + probeR),
-    );
-    lotPos.y = maxGroundY + 0.24;
+    const bounds = getShowcaseBounds(sc);
+    const halfW = Math.max(bounds.centerXCm - bounds.minXCm, bounds.maxXCm - bounds.centerXCm) * S / 100 + 1.2;
+    const halfD = Math.max(bounds.centerYCm - bounds.minYCm, bounds.maxYCm - bounds.centerYCm) * S / 100 + 1.2;
+    const lotPos = findClearLot(keepCoords?.x ?? p.preferredX, keepCoords?.z ?? p.preferredZ, p.slotId, halfW, halfD);
+    if (!lotPos) return null;
 
     // Build lightweight outdoor architectural shell ONLY (includeFurniture: false -> ZERO 2M+ interior GLB triangles
     // or textures loaded while the player is outdoors! Interior furniture lazily mounts on entry and disposes on exit.)
@@ -204,6 +256,12 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       collectPhysics: true,
       includeFurniture: false,
     });
+    const entry = findEntryPoint(sc, built);
+    if (!entry) {
+      built.dispose();
+      return null;
+    }
+    removeSlot(p.slotId);
     built.group.position.set(lotPos.x, lotPos.y, lotPos.z);
     built.group.scale.setScalar(S);
 
@@ -269,10 +327,10 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       ),
     );
     for (const c of built.colliders) {
-      const col = physics.world.createCollider(
-        physics.rapier.ColliderDesc.cuboid(Math.max(0.03, c.hx * S), Math.max(0.03, c.hy * S), Math.max(0.03, c.hz * S))
-          .setTranslation(lotPos.x + c.cx * S, lotPos.y + c.cy * S, lotPos.z + c.cz * S),
-      );
+      const shape = physics.rapier.ColliderDesc.cuboid(Math.max(0.03, c.hx * S), Math.max(0.03, c.hy * S), Math.max(0.03, c.hz * S))
+        .setTranslation(lotPos.x + c.cx * S, lotPos.y + c.cy * S, lotPos.z + c.cz * S);
+      if (c.yaw) shape.setRotation({ x: 0, y: Math.sin(c.yaw / 2), z: 0, w: Math.cos(c.yaw / 2) });
+      const col = physics.world.createCollider(shape);
       if (c.label === "stair_landing") {
         physics.markWalkableSlope(col);
       } else if (
@@ -300,6 +358,7 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       physics.markWalkableSlope(rampCol);
       colliders.push(rampCol);
     }
+    const doors = connectShowcaseDoors(physics, built.doors, colliders);
 
     const placement: StreetShowcasePlacement = {
       slotId: p.slotId,
@@ -324,15 +383,15 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       furnitureMounted: false,
       furnitureBuilt: null,
       colliders,
+      doors,
       boundsWorld: { minX, maxX, minZ, maxZ, maxY },
       lastStreamedFloor: null,
       cancelWarmup,
       shellWarmQueued: warmAtStartup,
     });
 
-    const sp = getShowcaseSpawnPoint(sc);
     return {
-      spawn: { x: lotPos.x + sp.x * S, y: lotPos.y + 0.05, z: lotPos.z + sp.z * S },
+      spawn: { x: lotPos.x + entry.x * S, y: lotPos.y + 0.05, z: lotPos.z + entry.z * S },
       lot: placement,
     };
   }
@@ -351,6 +410,7 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       preferredX: preferredPlot.x,
       preferredZ: preferredPlot.z,
       facadeOverride: isVilla ? bp.facadeStyle : undefined,
+      blueprint: bp,
     });
     if (!res) return null;
     const S = SHOWCASE_WORLD_SCALE;
@@ -399,6 +459,8 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
           collectPhysics: false,
           includeFurniture: true,
           onlyFurniture: true,
+          placementDoors: built.doors,
+          seatFixtures: built.fixtures,
         });
         furnBuilt.group.position.copy(built.group.position);
         furnBuilt.group.scale.copy(built.group.scale);
@@ -453,32 +515,7 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
           }
         }
       }
-      const py = playerPos.y - placement.y;
-
-      // Animate doors only when player is near this building
-      if (near && built.doors.length) {
-        const px = (playerPos.x - placement.x) / S;
-        const pyLocal = py / S;
-        const pz = (playerPos.z - placement.z) / S;
-        for (const zd of built.doors) {
-          const sameFloor = Math.abs(pyLocal - zd.y) < 1.8;
-          const dDist = Math.hypot(px - zd.x, pz - zd.z);
-          const target = sameFloor && dDist < 3.1 ? 1 : 0;
-          if (Math.abs(target - zd.progress) < 0.002) continue;
-          zd.progress += (target - zd.progress) * Math.min(1, dt * 6.5);
-          if (zd.kind === "swing_single") {
-            zd.leafA.rotation.y = zd.progress * (Math.PI * 0.48);
-          } else if (zd.kind === "swing_double") {
-            zd.leafA.rotation.y = zd.progress * (Math.PI * 0.48);
-            if (zd.leafB) zd.leafB.rotation.y = -zd.progress * (Math.PI * 0.48);
-          } else if (zd.kind === "slide_x") {
-            zd.leafA.position.x = zd.progress * (zd.doorW * 0.92);
-          } else if (zd.kind === "roll_y") {
-            zd.leafA.position.y = zd.progress * (zd.doorH * 0.88);
-            zd.leafA.scale.y = Math.max(0.08, 1 - zd.progress * 0.88);
-          }
-        }
-      }
+      active.doors.update(dt, near ? playerPos : undefined, dist < 42 ? opts.nearestPedestrian : undefined);
     }
   }
 
@@ -499,6 +536,35 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
     return false;
   }
 
+  function blocksVegetation(x: number, z: number, radius: number): boolean {
+    for (const { boundsWorld: b } of slots.values()) {
+      const dx = Math.max(b.minX - x, 0, x - b.maxX);
+      const dz = Math.max(b.minZ - z, 0, z - b.maxZ);
+      if (dx * dx + dz * dz <= (radius + 0.8) ** 2) return true;
+    }
+    return false;
+  }
+
+  function blocksPedestrian(x: number, z: number, radius: number, movingDoors = true): boolean {
+    const pad = Math.min(radius, 0.29);
+    for (const { placement, boundsWorld, built, doors } of slots.values()) {
+      if (x < boundsWorld.minX - pad || x > boundsWorld.maxX + pad || z < boundsWorld.minZ - pad || z > boundsWorld.maxZ + pad) continue;
+      const lx = (x - placement.x) / SHOWCASE_WORLD_SCALE;
+      const lz = (z - placement.z) / SHOWCASE_WORLD_SCALE;
+      const dy = pad / SHOWCASE_WORLD_SCALE;
+      for (const shape of built.colliders) {
+        if (shape.cy - shape.hy > 1.5 || shape.cy + shape.hy < 0.25) continue;
+        const dx = lx - shape.cx;
+        const dz = lz - shape.cz;
+        const cos = Math.cos(shape.yaw ?? 0);
+        const sin = Math.sin(shape.yaw ?? 0);
+        if (Math.abs(dx * cos - dz * sin) < shape.hx + dy && Math.abs(dx * sin + dz * cos) < shape.hz + dy) return true;
+      }
+      if (movingDoors && doors.blocksWalkAt(x, placement.y + 0.9, z, pad)) return true;
+    }
+    return false;
+  }
+
   function nearFixture(playerPos: Vec3Like): HomeFixtureMatch | null {
     const S = SHOWCASE_WORLD_SCALE;
     let bestDist = Infinity;
@@ -511,6 +577,7 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       const lz = (playerPos.z - placement.z) / S;
       for (const fx of built.fixtures) {
         if (Math.abs(ly - fx.y) > 1.6) continue;
+        if ((fx.id === "sofa" || fx.id === "chair") && (!fx.seat || !active.furnitureMounted)) continue;
         const d = Math.hypot(lx - fx.x, lz - fx.z);
         if (d > fx.radius + 1.15 || d >= bestDist) continue;
         bestDist = d;
@@ -519,11 +586,19 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
         const fy = placement.y + fx.y * S;
         const exitX = wx + Math.sin(fx.seatYaw) * 1.35;
         const exitZ = wz + Math.cos(fx.seatYaw) * 1.35;
+        const measured = fx.seat;
+        const seat = measured && {
+          x: placement.x + measured.x * S, z: placement.z + measured.z * S, floorY: fy,
+          seatY: placement.y + measured.y * S, yaw: measured.yaw,
+          footTarget: { x: placement.x + measured.footX * S, z: placement.z + measured.footZ * S },
+          exitX: placement.x + measured.footX * S + Math.sin(measured.yaw) * 0.42,
+          exitZ: placement.z + measured.footZ * S + Math.cos(measured.yaw) * 0.42,
+        };
         if (fx.id === "sofa") {
           // Seat deeply back against sofa backrest/pillows (-0.22m backward from center, height 0.48m) to compensate for sitAtSeat forward hip offset!
           bestMatch = {
             id: "sofa", label: fx.label, emoji: "🛋️", actionLabel: "坐下休息",
-            seat: { x: wx - Math.sin(fx.seatYaw) * 0.22, z: wz - Math.cos(fx.seatYaw) * 0.22, floorY: fy, seatY: fy + 0.48, yaw: fx.seatYaw, exitX, exitZ },
+            seat,
           };
         } else if (fx.id === "bed") {
           bestMatch = {
@@ -533,7 +608,7 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
         } else if (fx.id === "chair") {
           bestMatch = {
             id: "chair", label: fx.label, emoji: "🪑", actionLabel: "落座",
-            seat: { x: wx, z: wz, floorY: fy, seatY: fy + 0.54, yaw: fx.seatYaw, exitX, exitZ },
+            seat,
           };
         } else if (fx.id === "desk") {
           bestMatch = {
@@ -556,12 +631,12 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
     const S = SHOWCASE_WORLD_SCALE;
     const active = slots.get(slotId);
     if (!active) return null;
-    const sc = getZhuyahomeShowcase(active.placement.showcaseId);
+    const sc = active.showcaseData;
     if (!sc) return null;
     if (floor === "2F") return { x: active.placement.x, y: active.placement.y + ZHUYAHOME_FLOOR_H * S + 0.05, z: active.placement.z - 0.1 };
     if (floor === "rooftop") return { x: active.placement.x, y: active.placement.y + ZHUYAHOME_FLOOR_H * 2 * S + 0.05, z: active.placement.z - 0.1 };
-    const sp = getShowcaseSpawnPoint(sc);
-    return { x: active.placement.x + sp.x * S, y: active.placement.y + 0.05, z: active.placement.z + sp.z * S };
+    const entry = findEntryPoint(sc, active.built);
+    return entry ? { x: active.placement.x + entry.x * S, y: active.placement.y + 0.05, z: active.placement.z + entry.z * S } : null;
   }
 
   return {
@@ -569,6 +644,8 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
     applyHomeBlueprint,
     update,
     isPlayerInside,
+    blocksVegetation,
+    blocksPedestrian,
     nearFixture,
     getSlotSpawn,
     listSlots: () => [...slots.values()].map((s) => s.placement),

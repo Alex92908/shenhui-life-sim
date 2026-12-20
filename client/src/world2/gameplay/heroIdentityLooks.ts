@@ -1,18 +1,21 @@
 import * as THREE from "three";
+import { mixamoBone } from "./character";
+import { attachWearableToActor, removeWearable } from "./wearableAccessories";
 
 export interface HeroIdentityLook {
-  /** Protagonist exclusively uses photorealistic Avaturn / Ara 3D Gen rigs (hero_exec, npc_boss, athletic_man) — never remy (reserved for NPCs). */
-  variant: "hero_exec" | "npc_boss" | "athletic_man";
+  /** Protagonist exclusively uses photorealistic high-craft rigs (never cartoon placeholders). */
+  variant: "hero_exec" | "hero_hoodie" | "asian_male_street" | "npc_boss" | "asian_woman_coat" | "asian_woman_sweater" | "carla_street" | "athletic_man";
   gender: "male" | "female";
   shirt: number;
   /** When true, replace clothing textures with the flat shirt/pants colours so a custom outfit is clearly visible. */
   flatTint?: boolean;
   pants: number;
+  shoes?: number;
   hairColor: number;
   skinTone: number;
   height: number;
   build: "slim" | "average" | "broad" | "heavy";
-  hairStyle: "cropped" | "long" | "ponytail" | "bun" | "curls";
+  hairStyle: "default" | "cropped" | "long" | "ponytail" | "bun" | "curls";
   headgear:
     | "police_cap"
     | "helmet_yellow"
@@ -47,8 +50,8 @@ export function heroLookForLifePath(lifePathId: string): HeroIdentityLook {
       height: 1.05,
       build: "broad",
       hairStyle: "cropped",
-      headgear: "headphones",
-      eyewear: "aviator",
+      headgear: "none",
+      eyewear: "none",
       gear: "backpack",
       faceSeed: "hero-drone-pilot",
     };
@@ -275,100 +278,235 @@ export function heroLookForLifePath(lifePathId: string): HeroIdentityLook {
   };
 }
 
+const dyedFabricCache = new Map<string, THREE.CanvasTexture>();
+
 /**
- * Applies identity-specific outfit tinting, hairstyle silhouettes, eyewear & career gear
- * onto the protagonist's GLB rig (cleanly replacing any previous identity accessories).
+ * Luminance-preserving PBR fabric dyeing: keeps 100% of real leather creases, denim weave,
+ * zippers & seams while shifting albedo into the chosen color with ZERO fake emissive glow!
  */
+function getDyedFabricTexture(origMap: THREE.Texture, targetHex: number): THREE.Texture {
+  const key = `${origMap.uuid}_${targetHex.toString(16)}`;
+  const cached = dyedFabricCache.get(key);
+  if (cached) return cached;
+  const img = origMap.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap | undefined;
+  if (!img || typeof document === "undefined") return origMap;
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return origMap;
+  try {
+    ctx.drawImage(img as CanvasImageSource, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size);
+    const px = data.data;
+    // Compute average luminance so dark leather & light cotton normalize cleanly into natural PBR dye range
+    let lumSum = 0;
+    let count = 0;
+    for (let i = 0; i < px.length; i += 16) {
+      if (px[i + 3]! > 20) {
+        lumSum += 0.299 * px[i]! + 0.587 * px[i + 1]! + 0.114 * px[i + 2]!;
+        count++;
+      }
+    }
+    const meanLum = Math.max(18, count > 0 ? lumSum / count : 110);
+    const tr = (targetHex >> 16) & 255;
+    const tg = (targetHex >> 8) & 255;
+    const tb = targetHex & 255;
+    const targetBright = (0.299 * tr + 0.587 * tg + 0.114 * tb) / 255;
+    for (let i = 0; i < px.length; i += 4) {
+      const lum = 0.299 * px[i]! + 0.587 * px[i + 1]! + 0.114 * px[i + 2]!;
+      // Preserve micro-contrast (creases, stitching, folds) around the target dye color;
+      // gently lift dark-shoe/leather shadows when dyeing to bright/white colors so white shoes read cleanly white.
+      const baseRel = (lum / meanLum) * 0.72 + 0.28 + targetBright * 0.14;
+      const rel = Math.max(0.36, Math.min(1.45, baseRel));
+      px[i] = Math.min(255, Math.round(tr * rel));
+      px[i + 1] = Math.min(255, Math.round(tg * rel));
+      px[i + 2] = Math.min(255, Math.round(tb * rel));
+    }
+    ctx.putImageData(data, 0, 0);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.flipY = origMap.flipY;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = origMap.wrapS;
+    tex.wrapT = origMap.wrapT;
+    tex.needsUpdate = true;
+    dyedFabricCache.set(key, tex);
+    return tex;
+  } catch {
+    return origMap;
+  }
+}
+
 export function applyHeroIdentityProps(actorGroup: THREE.Object3D, look: HeroIdentityLook): void {
   const prev = actorGroup.getObjectByName("hero-identity-props");
   if (prev) prev.removeFromParent();
 
-  // Tint clothing materials smoothly toward the career palette
+  // Tint clothing, hair & skin materials smoothly (preserving authentic studio PBR textures!)
   const shirtCol = new THREE.Color(look.shirt);
   const pantsCol = new THREE.Color(look.pants);
+  const shoeCol = look.shoes !== undefined ? new THREE.Color(look.shoes) : null;
+  const hairCol = new THREE.Color(look.hairColor);
+  const skinCol = new THREE.Color(look.skinTone);
+  const isCustomHairColor = look.hairColor !== 0x18181b && look.hairColor !== 0x141416;
+  const isCustomSkinTone = look.skinTone !== 0xeac09f;
+  const hairStyleSwap =
+    look.hairStyle === "curls"
+      ? "hair_short_textured"
+      : look.hairStyle === "ponytail"
+        ? "hair_medium_layered"
+        : look.hairStyle === "bun"
+          ? "hair_bun_updo"
+          : look.hairStyle === "long"
+            ? "hair_long_straight"
+            : null;
+
   actorGroup.traverse((child) => {
     if (!(child instanceof THREE.Mesh)) return;
+    // Toggle separable native hair meshes when user swaps to a custom sculpted 3D hairstyle
+    const meshMatNames = (Array.isArray(child.material) ? child.material : [child.material])
+      .map((m) => (m as THREE.Material)?.name || "")
+      .join(" ");
+    const fullTag = `${child.name} ${meshMatNames}`.toLowerCase();
+    const isSeparableNativeHair =
+      !child.name.startsWith("wearable-") &&
+      /(avaturn_hair|hair_tex|boudin_tex|front_tex|hair_transparency|scalp_transparency|front_transparency|red_transparency)/i.test(fullTag);
+    if (isSeparableNativeHair) {
+      child.visible = !hairStyleSwap;
+    }
+
     const mats = Array.isArray(child.material) ? child.material : [child.material];
     for (const m of mats) {
       const std = m as THREE.MeshStandardMaterial;
       if (!std || !("color" in std)) continue;
-      const n = (std.name || child.name || "").toLowerCase();
-      if (/(skin|head|face|eye|teeth|hair|body)/i.test(n)) continue;
-      const isTop = /(outfit_top|top|shirt|torso|jacket|hoodie|vest|cloth|^outfit$|camisole|dress)/i.test(n);
-      const isBottom = !isTop && /(outfit_bottom|bottom|pant|leg|trouser|short)/i.test(n);
-      if (!isTop && !isBottom) continue;
-      const ud = std.userData as { __origMap?: THREE.Texture | null; __origColor?: THREE.Color };
+      const n = `${std.name || ""} ${child.name || ""}`.toLowerCase();
+      const ud = std.userData as {
+        __origMap?: THREE.Texture | null;
+        __origColor?: THREE.Color;
+        __origEmissive?: THREE.Color;
+        __origEmissiveIntensity?: number;
+      };
       if (ud.__origColor === undefined) {
         ud.__origColor = std.color.clone();
         ud.__origMap = std.map ?? null;
+        ud.__origEmissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
+        ud.__origEmissiveIntensity = std.emissiveIntensity ?? 0;
       }
-      const target = isTop ? shirtCol : pantsCol;
+
+      // 1. Hair color tinting (works on native hair meshes across Avaturn / CC4 / Ara rigs)
+      if (/(^hair$|avaturn_hair|hair_tex|boudin_tex|front_tex|hair_transparency|scalp_transparency)/i.test(n)) {
+        if (isCustomHairColor) {
+          std.color.copy(ud.__origColor).lerp(hairCol, 0.55);
+        } else {
+          std.color.copy(ud.__origColor);
+        }
+        std.needsUpdate = true;
+        continue;
+      }
+
+      // 2. Skin tone tinting (subtle natural shift preserving photorealistic facial texture!)
+      if (/(avatarhead|avatarbody|std_skin_|^skin$|skin details|avaturn_body)/i.test(n)) {
+        if (isCustomSkinTone) {
+          std.color.copy(ud.__origColor).lerp(skinCol, 0.24);
+        } else {
+          std.color.copy(ud.__origColor);
+        }
+        std.needsUpdate = true;
+        continue;
+      }
+
+      // Preserve full-body single-atlas scan textures (Renderpeople rp_*, Avaturn head/body/hair)
+      // while allowing separate outfit_top / outfit_bottom / outfit_shoes / coat / jeans / heels meshes to be styled!
+      if (
+        child.name === "Hero_Winter_Realistic" ||
+        /^rp_.*_mesh$/i.test(child.name) ||
+        /^avaturn_(body|hair|glasses)/i.test(child.name) ||
+        /^Avatar(Head|Body|Eye|Teeth)/i.test(child.name)
+      ) continue;
+
+      if (/(skin|head|face|eye|teeth|hair|body|cornea|lash)/i.test(n)) continue;
+      const isShoes = /(outfit_shoes|footwear|shoe|heel|sneaker|boot)/i.test(n);
+      const isTop = !isShoes && /(outfit_top|topcloth|long_slim_coat|rolled_sleeves|top|shirt|torso|jacket|hoodie|vest|cloth|^outfit$|camisole|dress|avaturn_look)/i.test(n);
+      const isBottom = !isShoes && !isTop && /(outfit_bottom|rocker_jeans|pantsgeo|bottom|pant|leg|trouser|short|jeans)/i.test(n);
+      if (!isTop && !isBottom && !isShoes) continue;
+      if (isShoes && !shoeCol) continue;
+      const target = isShoes ? shoeCol! : isTop ? shirtCol : pantsCol;
+      const targetHex = isShoes ? (look.shoes ?? 0x18181b) : isTop ? look.shirt : look.pants;
+      // Preserve finished studio outfits 100% untouched (pure original PBR textures) unless
+      // the user explicitly picks a custom color swatch (look.flatTint === true).
+      // When dyeing, NEVER use fake emissive glow — re-dye the albedo texture while preserving
+      // 100% of real leather creases, stitching, normal maps & physical PBR lighting!
+      if (std.emissive && ud.__origEmissive) {
+        std.emissive.copy(ud.__origEmissive);
+        std.emissiveIntensity = ud.__origEmissiveIntensity ?? 0;
+      }
       if (look.flatTint) {
-        std.map = null;
-        std.color.copy(target);
+        if (ud.__origMap) {
+          std.map = getDyedFabricTexture(ud.__origMap, targetHex);
+          std.color.setHex(0xffffff);
+        } else {
+          std.map = null;
+          std.color.copy(ud.__origColor).lerp(target, 0.8);
+        }
       } else {
         std.map = ud.__origMap ?? null;
-        std.color.copy(ud.__origColor).lerp(target, 0.52);
+        std.color.copy(ud.__origColor);
       }
       std.needsUpdate = true;
     }
   });
 
-  const head = actorGroup.getObjectByName("mixamorig:Head") ?? actorGroup.getObjectByName("Head");
-  const spine = actorGroup.getObjectByName("mixamorig:Spine2") ?? actorGroup.getObjectByName("Spine2");
+  const head = mixamoBone(actorGroup, "Head");
+  const spine = mixamoBone(actorGroup, "Spine2");
 
   const headProps = new THREE.Group();
   headProps.name = "hero-identity-props";
+  // Remove any previously mounted Blender wearable so switching career/wardrobe stays clean.
+  for (const oldTag of [
+    "wearable-helmet",
+    "wearable-hard_hat",
+    "wearable-cap",
+    "wearable-bucket_hat",
+    "wearable-backpack",
+    "wearable-hi_vis_vest",
+    "wearable-hair",
+    "wearable-eyewear",
+    "wearable-headphones",
+    "wearable-tote",
+  ]) {
+    const oldWearable = actorGroup.getObjectByName(oldTag);
+    if (oldWearable) removeWearable(oldWearable);
+  }
+  // Attach real Blender-extracted sculpted 3D hairstyle when the user selects a non-default hairstyle
+  if (head && hairStyleSwap && look.headgear === "none") {
+    attachWearableToActor(actorGroup, hairStyleSwap, isCustomHairColor ? look.hairColor : undefined);
+  }
+  // Control built-in sculpted glasses (Wolf3D_Glasses, avaturn_glasses_*) AND attach real Blender glasses
+  // on any rig that doesn't have built-in glasses (zero double-glasses stacking!).
+  const builtInGlasses = actorGroup.getObjectByName("Wolf3D_Glasses");
+  const avaturnGlasses0 = actorGroup.getObjectByName("avaturn_glasses_0");
+  const avaturnGlasses1 = actorGroup.getObjectByName("avaturn_glasses_1");
+  const hasBuiltInGlasses = Boolean(builtInGlasses || avaturnGlasses0);
+  if (builtInGlasses) {
+    builtInGlasses.visible = look.eyewear === "smart_glasses";
+  }
+  if (avaturnGlasses0) avaturnGlasses0.visible = look.eyewear === "smart_glasses";
+  if (avaturnGlasses1) avaturnGlasses1.visible = look.eyewear === "smart_glasses";
+
   if (head) {
-    // Hairstyle silhouette accent
-    const hairMat = new THREE.MeshStandardMaterial({ color: look.hairColor, roughness: 0.78 });
-    if (look.hairStyle === "ponytail") {
-      const pony = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.22, 6, 10), hairMat);
-      pony.position.set(0, 0.04, -0.14);
-      pony.rotation.x = 0.28;
-      headProps.add(pony);
-    } else if (look.hairStyle === "bun") {
-      const bun = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), hairMat);
-      bun.position.set(0, 0.16, -0.09);
-      headProps.add(bun);
-    }
-
-    // Eyewear
     if (look.eyewear === "aviator") {
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x11161d, metalness: 0.75, roughness: 0.22 });
-      const lensMat = new THREE.MeshPhysicalMaterial({ color: 0x060b12, roughness: 0.08, metalness: 0.55, clearcoat: 1.0 });
-      for (const sx of [-0.036, 0.036]) {
-        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.014), lensMat);
-        lens.position.set(sx, 0.085, 0.098);
-        headProps.add(lens);
-      }
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.012), frameMat);
-      bridge.position.set(0, 0.092, 0.102);
-      headProps.add(bridge);
-    } else if (look.eyewear === "smart_glasses") {
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.25 });
-      const lensMat = new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, roughness: 0.06, transparent: true, opacity: 0.35 });
-      for (const sx of [-0.034, 0.034]) {
-        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.024, 0.01), lensMat);
-        lens.position.set(sx, 0.085, 0.096);
-        headProps.add(lens);
-      }
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.006, 0.01), frameMat);
-      bridge.position.set(0, 0.09, 0.098);
-      headProps.add(bridge);
+      attachWearableToActor(actorGroup, "glasses_aviator");
+    } else if (look.eyewear === "smart_glasses" && !hasBuiltInGlasses) {
+      attachWearableToActor(actorGroup, "glasses_smart");
     }
 
-    // Career headgear
+    // Keep each character's real sculpted hair and face clean — NEVER attach primitive
+    // SphereGeometry hair buns, CapsuleGeometry ponytails, or BoxGeometry brick glasses!
+    // Career headgear uses sculpted Blender wearables only.
     if (look.headgear === "police_cap") {
-      const navyMat = new THREE.MeshStandardMaterial({ color: 0x0f223d, roughness: 0.5 });
-      const badgeMat = new THREE.MeshStandardMaterial({ color: 0xf4c430, metalness: 0.88, roughness: 0.22 });
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.102, 0.068, 14), navyMat);
-      top.position.set(0, 0.155, 0);
-      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.152, 0.012, 0.096), new THREE.MeshStandardMaterial({ color: 0x090d12, roughness: 0.18 }));
-      brim.position.set(0, 0.125, 0.096);
-      const badge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.014), badgeMat);
-      badge.position.set(0, 0.158, 0.106);
-      headProps.add(top, brim, badge);
+      attachWearableToActor(actorGroup, "cap", 0x0f223d);
+    } else if (look.headgear === "headphones") {
+      attachWearableToActor(actorGroup, "headphones", 0x181c24);
     } else if (look.headgear.startsWith("helmet_")) {
       const colorMap: Record<string, number> = {
         helmet_yellow: 0xfacc15,
@@ -376,82 +514,28 @@ export function applyHeroIdentityProps(actorGroup: THREE.Object3D, look: HeroIde
         helmet_red: 0xdc2626,
         helmet_black: 0x18181b,
       };
-      const shellMat = new THREE.MeshPhysicalMaterial({ color: colorMap[look.headgear] ?? 0xfacc15, roughness: 0.22, metalness: 0.25, clearcoat: 0.9 });
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.124, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), shellMat);
-      dome.position.set(0, 0.108, -0.005);
-      const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.126, 0.126, 0.055, 14, 1, true, -Math.PI * 0.36, Math.PI * 0.72), new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.08, transparent: true, opacity: 0.7 }));
-      visor.position.set(0, 0.088, 0.015);
-      headProps.add(dome, visor);
+      attachWearableToActor(actorGroup, "helmet", colorMap[look.headgear] ?? 0xfacc15);
     } else if (look.headgear === "hard_hat") {
-      const hatMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.28, metalness: 0.12 });
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.122, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hatMat);
-      dome.position.set(0, 0.115, 0);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.014, 16), hatMat);
-      brim.position.set(0, 0.118, 0.015);
-      headProps.add(dome, brim);
+      attachWearableToActor(actorGroup, "hard_hat", 0xfacc15);
     } else if (look.headgear === "bucket_hat") {
-      const bucketMat = new THREE.MeshStandardMaterial({ color: 0xd6c7ae, roughness: 0.8 });
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.112, 0.08, 14), bucketMat);
-      crown.position.set(0, 0.145, 0);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.172, 0.012, 16), bucketMat);
-      brim.position.set(0, 0.115, 0);
-      headProps.add(crown, brim);
+      attachWearableToActor(actorGroup, "bucket_hat", 0xd4cbb8);
     } else if (look.headgear === "baseball_cap") {
-      const capMat = new THREE.MeshStandardMaterial({ color: look.shirt, roughness: 0.6 });
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
-      crown.position.set(0, 0.118, -0.006);
-      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.012, 0.095), capMat);
-      brim.position.set(0, 0.128, 0.092);
-      headProps.add(crown, brim);
-    } else if (look.headgear === "headphones") {
-      const hpMat = new THREE.MeshStandardMaterial({ color: 0x181c24, roughness: 0.3, metalness: 0.65 });
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.012, 8, 18, Math.PI), hpMat);
-      band.position.set(0, 0.095, 0);
-      headProps.add(band);
-      for (const sx of [-0.105, 0.105]) {
-        const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.024, 12), hpMat);
-        cup.rotation.z = Math.PI / 2;
-        cup.position.set(sx, 0.068, 0);
-        headProps.add(cup);
-      }
+      attachWearableToActor(actorGroup, "cap", 0x1e2e46);
     }
-    head.add(headProps);
+    if (headProps.children.length > 0) head.add(headProps);
   }
 
   const prevGear = actorGroup.getObjectByName("hero-identity-gear");
   if (prevGear) prevGear.removeFromParent();
   if (spine && look.gear !== "none") {
-    const gearGrp = new THREE.Group();
-    gearGrp.name = "hero-identity-gear";
     if (look.gear === "backpack") {
-      const pack = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.34, 0.13),
-        new THREE.MeshStandardMaterial({ color: 0x1e2530, roughness: 0.72, metalness: 0.08 }),
-      );
-      pack.position.set(0, 0.04, -0.155);
-      gearGrp.add(pack);
+      // Sculpted Blender commuter backpack (zero BoxGeometry cube slabs!)
+      attachWearableToActor(actorGroup, "backpack", 0x1e2530);
     } else if (look.gear === "tote") {
-      const tote = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 0.26, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.45, metalness: 0.18 }),
-      );
-      tote.position.set(0.21, -0.14, 0.02);
-      gearGrp.add(tote);
+      // Sculpted Blender luxury leather tote bag
+      attachWearableToActor(actorGroup, "tote", 0x6b3e26);
     } else if (look.gear === "hi_vis_vest") {
-      // Form-fitting tapered safety vest + horizontal silver reflective bands (never a boxy slab)
-      const vestMat = new THREE.MeshStandardMaterial({ color: 0xa3e635, emissive: new THREE.Color(0x4d7c0f), emissiveIntensity: 0.18, roughness: 0.62 });
-      const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22, emissive: new THREE.Color(0x94a3b8), emissiveIntensity: 0.25 });
-      const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.145, 0.34, 14, 1, true), vestMat);
-      shell.scale.set(1.08, 1, 0.72);
-      shell.position.set(0, 0.01, 0);
-      const bandTop = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.156, 0.032, 14, 1, true), stripeMat);
-      bandTop.scale.set(1.09, 1, 0.73);
-      bandTop.position.set(0, 0.08, 0);
-      const bandBot = new THREE.Mesh(new THREE.CylinderGeometry(0.152, 0.150, 0.032, 14, 1, true), stripeMat);
-      bandBot.scale.set(1.09, 1, 0.73);
-      bandBot.position.set(0, -0.05, 0);
-      gearGrp.add(shell, bandTop, bandBot);
+      attachWearableToActor(actorGroup, "hi_vis_vest");
     }
-    spine.add(gearGrp);
   }
 }

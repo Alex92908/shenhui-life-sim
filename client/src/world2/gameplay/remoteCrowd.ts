@@ -225,7 +225,6 @@ function hashStr(s: string): number {
 export function createRemoteCrowdManager(
   scene: THREE.Scene,
   rig: CharacterRig,
-  renderer?: THREE.WebGLRenderer,
   extraRigs?: readonly CharacterRig[],
 ): RemoteCrowdManager {
   const availableRigs: CharacterRig[] = [rig];
@@ -311,74 +310,6 @@ export function createRemoteCrowdManager(
   vehMesh.frustumCulled = false;
   root.add(vehMesh);
 
-  // Runtime GPU 16-angle (4×4) Impostor Atlas InstancedMesh (2 triangles per car!)
-  let impostorTarget: THREE.WebGLRenderTarget | null = null;
-  const impostorGeo = new THREE.PlaneGeometry(4.65, 2.55);
-  impostorGeo.translate(0, 1.18, 0); // bottom rests on ground y=0
-  const impostorYawArray = new Float32Array(MAX_GPU_VEHICLES);
-  const impostorYawAttr = new THREE.InstancedBufferAttribute(impostorYawArray, 1);
-  impostorYawAttr.setUsage(THREE.DynamicDrawUsage);
-  impostorGeo.setAttribute("aCarYaw", impostorYawAttr);
-
-  const impostorMat = new THREE.ShaderMaterial({
-    transparent: true,
-    alphaTest: 0.25,
-    depthWrite: true,
-    side: THREE.DoubleSide,
-    uniforms: {
-      uAtlas: { value: null as THREE.Texture | null },
-    },
-    vertexShader: `
-      attribute float aCarYaw;
-      varying vec2 vUv;
-      varying vec3 vTint;
-      varying float vFrame;
-      void main() {
-        vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-        // Cylindrical billboard facing camera horizontally
-        vec3 toCam = cameraPosition - instPos;
-        float viewAz = atan(toCam.x, toCam.z);
-        vec3 right = vec3(cos(viewAz), 0.0, -sin(viewAz));
-        vec3 up = vec3(0.0, 1.0, 0.0);
-        vec3 worldPos = instPos + right * position.x + up * position.y;
-        // Relative viewing angle around car (0..2PI -> 16 frames)
-        float rel = mod(viewAz - aCarYaw + 6.2831853, 6.2831853);
-        vFrame = floor(mod(rel / 6.2831853 * 16.0 + 0.5, 16.0));
-        vUv = uv;
-        #ifdef USE_INSTANCING_COLOR
-          vTint = instanceColor;
-        #else
-          vTint = vec3(1.0);
-        #endif
-        gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uAtlas;
-      varying vec2 vUv;
-      varying vec3 vTint;
-      varying float vFrame;
-      void main() {
-        float col = mod(vFrame, 4.0);
-        float row = floor(vFrame / 4.0);
-        vec2 tileUv = (vec2(col, 3.0 - row) + vUv) / 4.0;
-        vec4 tex = texture2D(uAtlas, tileUv);
-        if (tex.a < 0.25) discard;
-        // Subtle per-player paint tint while preserving real specular highlights & lights
-        float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-        vec3 tinted = mix(tex.rgb, tex.rgb * mix(vec3(1.0), vTint * 1.45, 0.55), smoothstep(0.12, 0.65, lum));
-        gl_FragColor = vec4(tinted, tex.a);
-      }
-    `,
-  });
-  const impostorMesh = new THREE.InstancedMesh(impostorGeo, impostorMat, MAX_GPU_VEHICLES);
-  impostorMesh.name = "world2-real-glb-car-impostor-atlas";
-  setDrawCount(impostorMesh, 0);
-  impostorMesh.castShadow = false;
-  impostorMesh.receiveShadow = false;
-  impostorMesh.frustumCulled = false;
-  root.add(impostorMesh);
-
   interface RealGlbInstancedPart {
     mesh: THREE.InstancedMesh;
     geo: THREE.BufferGeometry;
@@ -387,79 +318,6 @@ export function createRemoteCrowdManager(
   }
   const realGlbCarParts: RealGlbInstancedPart[] = [];
   let disposed = false;
-
-  const bakeRealCarImpostorAtlas = (normalizedGroup: THREE.Group) => {
-    if (!renderer) return;
-    const atlasSize = 1024;
-    const tile = atlasSize / 4; // 4×4 = 16 azimuth angles, 256×256 each
-    const rt = new THREE.WebGLRenderTarget(atlasSize, atlasSize, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      generateMipmaps: false,
-    });
-    const bakeScene = new THREE.Scene();
-    const hemi = new THREE.HemisphereLight(0xf0f6ff, 0x3b4450, 1.9);
-    const sun = new THREE.DirectionalLight(0xfff7ea, 2.5);
-    sun.position.set(6, 10, 8);
-    const fill = new THREE.DirectionalLight(0xc2dcff, 1.2);
-    fill.position.set(-7, 5, -6);
-    bakeScene.add(hemi, sun, fill, normalizedGroup);
-
-    const ortho = new THREE.OrthographicCamera(-2.325, 2.325, 1.275, -1.275, 0.5, 30);
-    const prevTarget = renderer.getRenderTarget();
-    const prevClearAlpha = renderer.getClearAlpha();
-    const prevClearColor = new THREE.Color();
-    renderer.getClearColor(prevClearColor);
-    const prevAutoClear = renderer.autoClear;
-    const prevPixelRatio = renderer.getPixelRatio();
-
-    renderer.setPixelRatio(1);
-    renderer.autoClear = false;
-    rt.scissorTest = false;
-    rt.viewport.set(0, 0, atlasSize, atlasSize);
-    renderer.setRenderTarget(rt);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, true);
-
-    const radius = 8.5;
-    const elev = 0.24; // ~14 deg street viewing elevation
-    for (let f = 0; f < 16; f++) {
-      const az = (f / 16) * Math.PI * 2;
-      ortho.position.set(
-        Math.sin(az) * Math.cos(elev) * radius,
-        1.18 + Math.sin(elev) * radius,
-        Math.cos(az) * Math.cos(elev) * radius,
-      );
-      ortho.lookAt(0, 1.05, 0);
-      ortho.updateMatrixWorld();
-
-      const col = f % 4;
-      const row = Math.floor(f / 4);
-      const vx = col * tile;
-      const vy = (3 - row) * tile;
-      // Re-bind rt so WebGLRenderer applies the updated rt.viewport & rt.scissor cleanly
-      renderer.setRenderTarget(null);
-      rt.viewport.set(vx, vy, tile, tile);
-      rt.scissor.set(vx, vy, tile, tile);
-      rt.scissorTest = true;
-      renderer.setRenderTarget(rt);
-      renderer.clearDepth();
-      renderer.render(bakeScene, ortho);
-    }
-
-    renderer.setRenderTarget(null);
-    rt.scissorTest = false;
-    rt.viewport.set(0, 0, atlasSize, atlasSize);
-    renderer.setPixelRatio(prevPixelRatio);
-    renderer.autoClear = prevAutoClear;
-    renderer.setClearColor(prevClearColor, prevClearAlpha);
-    renderer.setRenderTarget(prevTarget);
-    bakeScene.remove(normalizedGroup);
-
-    impostorTarget = rt;
-    impostorMat.uniforms.uAtlas!.value = rt.texture;
-  };
 
   // Load REAL graphite-sedan-street.glb (51k street-optimized instead of 134k raw studio mesh)
   const glbLoader = createGLTFLoader();
@@ -484,8 +342,6 @@ export function createRemoteCrowdManager(
       const mTrans = new THREE.Matrix4().makeTranslation(-center.x, -box.min.y, -center.z);
       rootOffset.multiply(mRot).multiply(mScale).multiply(mTrans);
 
-      // Build normalized copy for 10ms GPU 16-angle Impostor Atlas bake
-      const bakeGroup = new THREE.Group();
       const MAX_NEAR_REAL_CARS = 48;
 
       model.traverse((node) => {
@@ -514,9 +370,6 @@ export function createRemoteCrowdManager(
         };
         const fastMat = Array.isArray(m.material) ? m.material.map(simplifyMat) : simplifyMat(m.material);
 
-        // Add to impostor bake scene
-        bakeGroup.add(new THREE.Mesh(baked, fastMat));
-
         const tintable = nameLower.includes("body") || nameLower.includes("paint") || nameLower.includes("car") || (!nameLower.includes("glass") && !nameLower.includes("wheel") && !nameLower.includes("tire") && !nameLower.includes("light") && !nameLower.includes("window"));
         const im = new THREE.InstancedMesh(baked, fastMat, MAX_NEAR_REAL_CARS);
         im.name = `world2-real-glb-car-${m.name || realGlbCarParts.length}`;
@@ -528,7 +381,6 @@ export function createRemoteCrowdManager(
         realGlbCarParts.push({ mesh: im, geo: baked, mat: fastMat, tintable });
       });
 
-      bakeRealCarImpostorAtlas(bakeGroup);
     },
     undefined,
     (err) => {
@@ -726,7 +578,6 @@ export function createRemoteCrowdManager(
       if (peers.size === 0) {
         setDrawCount(crowdMesh, 0);
         setDrawCount(vehMesh, 0);
-        setDrawCount(impostorMesh, 0);
         for (const part of realGlbCarParts) setDrawCount(part.mesh, 0);
         nearRiggedCount = 0;
         gpuInstancedCount = 0;
@@ -861,7 +712,6 @@ export function createRemoteCrowdManager(
       let gpuIdx = 0;
       let vehIdx = 0;
       let realCarIdx = 0;
-      let impostorIdx = 0;
       let riggedActive = 0;
       let farCulled = 0;
       // Keep visible cars within 58m (a full city block!) as real HD graphite-sedan-street.glb
@@ -961,7 +811,7 @@ export function createRemoteCrowdManager(
           }
         }
 
-        // Tier 2: Driving peer — Per-car Sphere Frustum Culling + Hybrid Real GLB (<34m) + 16-Angle Real-Car Impostor Atlas (34–115m)!
+        // Tier 2: Driving peer — Per-car Sphere Frustum Culling + real GLB nearby, instanced sedan at mid-range.
         if (peer.vehicle) {
           testSphere.center.set(peer.x, gy + 1.1, peer.z);
           if (!frustum.intersectsSphere(testSphere)) {
@@ -1024,13 +874,6 @@ export function createRemoteCrowdManager(
         }
       }
 
-      setDrawCount(impostorMesh, impostorIdx);
-      if (impostorIdx > 0) {
-        impostorMesh.instanceMatrix.needsUpdate = true;
-        if (impostorMesh.instanceColor) impostorMesh.instanceColor.needsUpdate = true;
-        impostorYawAttr.needsUpdate = true;
-      }
-
       setDrawCount(vehMesh, vehIdx);
       if (vehIdx > 0) {
         vehMesh.instanceMatrix.needsUpdate = true;
@@ -1039,7 +882,7 @@ export function createRemoteCrowdManager(
 
       nearRiggedCount = riggedActive;
       gpuInstancedCount = gpuIdx;
-      gpuVehicleCount = realCarIdx + impostorIdx + vehIdx;
+      gpuVehicleCount = realCarIdx + vehIdx;
       culledFarCount = farCulled;
       return playerHitCount > 0 ? { pushX: playerPushX, pushZ: playerPushZ, hitCount: playerHitCount } : null;
     },
@@ -1106,9 +949,6 @@ export function createRemoteCrowdManager(
       realGlbCarParts.length = 0;
       peers.clear();
       simPeers = [];
-      impostorTarget?.dispose();
-      impostorGeo.dispose();
-      impostorMat.dispose();
       crowdGeo.dispose();
       crowdMat.dispose();
       vehGeo.dispose();

@@ -13,6 +13,12 @@ export interface Needs {
   snapshot(): { hunger: number; energy: number; mood: number };
 }
 
+export function getWalkingCondition(hunger: number, energy: number) {
+  const hungry = hunger < 15;
+  const tired = energy < 20;
+  return { hungry, tired, speedMultiplier: 1 };
+}
+
 export function createNeeds(saved: Partial<{ hunger: number; energy: number; mood: number }> = {}): Needs {
   let hunger = clamp(saved.hunger, 76);
   let energy = clamp(saved.energy, 82);
@@ -22,9 +28,7 @@ export function createNeeds(saved: Partial<{ hunger: number; energy: number; moo
     get energy() { return energy; },
     get mood() { return mood; },
     get speedMultiplier() {
-      const fatigue = energy < 20 ? (20 - energy) / 20 : 0;
-      const hungerPenalty = hunger < 15 ? (15 - hunger) / 15 : 0;
-      return Math.max(0.62, 1 - Math.max(fatigue, hungerPenalty) * 0.38);
+      return getWalkingCondition(hunger, energy).speedMultiplier;
     },
     tick(gameHours, moving, indoors) {
       if (!Number.isFinite(gameHours) || gameHours <= 0) return;

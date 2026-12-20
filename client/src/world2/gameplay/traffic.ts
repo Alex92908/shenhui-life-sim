@@ -1,11 +1,14 @@
 import { browserFrameCallbacks, type WorldFrameCallbacks } from "../render/worldFrameQueue";
 import * as THREE from "three";
+import { BusRouteSpatialIndex, type BusRouteAssignment, type MappedBusRoute } from "../data/busRoutes";
+import { attachBusLedDisplays } from "../data/gbaTransitLivery";
 import { createGLTFLoader } from "./modelLoader";
 import type { SliceRoad } from "../cityData";
 import type { PhysicsWorld } from "../physics";
 import type { NpcCombatTarget } from "./npcs";
 import type { CharacterActor, CharacterRig } from "./character";
-import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideContacts";
+import { alignRideSeat, buildRideContacts, fitCabinRiderScale, sampleRideContacts } from "./rideContacts";
+import { attachWearableToActor } from "./wearableAccessories";
 import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from "./vehicleRig";
 import { DETAILED_SEDAN_URL, finishSedan, fitSedanSteering } from "./sedanFinish";
 import { isElevatedRoad, roadLaneCount, roadWidth } from "../render/roads";
@@ -307,6 +310,7 @@ export function createTraffic(
     "🤬 司机气冲冲下车敲窗：「靓仔你搞乜嘢啊？成条大路畀你顶死晒，快啲移车！」",
   ];
   let activeSignals = signals;
+  let busRouteIndex: BusRouteSpatialIndex | null = null;
   let { directions, nextRoute, outgoingByRoute } = createRouteGraph(roads);
   const count = Math.min(24, Math.max(4, directions.length));
   const actors = Array.from({ length: count }, (_, index) => {
@@ -362,6 +366,10 @@ export function createTraffic(
       lastHonkAt: -10,
       bypassAnnounced: false,
       confronting: false,
+      busRoute: null as BusRouteAssignment | null,
+      busStopDwell: 0,
+      lastBusStopIdx: -1,
+      busSeed: index * 17 + 3,
       confrontAnnounced: false,
       driverExit: null as THREE.Vector3 | null,
       driverStep: 0,
@@ -392,6 +400,7 @@ export function createTraffic(
   });
 
   let riderRig: CharacterRig | null = null;
+  let riderRigs: CharacterRig[] = [];
   const lampLensGeo = new THREE.BoxGeometry(0.22, 0.11, 0.05);
   const headLampMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
   const tailLampMat = new THREE.MeshBasicMaterial({ color: 0x9e160d, toneMapped: false });
@@ -518,12 +527,25 @@ export function createTraffic(
     rider.setWeaponPosture?.("none");
     const scale = actor.cabinDriver === "driver" ? 0.75 * MODEL_LENGTHS[actor.modelId] / 4.2
       : contacts.compactCabin ? 0.76 : 0.90;
-    rider.group.scale.setScalar(scale);
     rider.group.rotation.set(0, 0, 0);
-    rider.group.position.copy(seat);
+    // Commercial cabs (van, delivery, truck, heavytruck) already ship an authored Driver_Hip
+    // socket at exact pelvis height — never add +14cm on top of it (which launches heads through
+    // the roof and stretches legs straight!). Only sedan/taxi (cushion-level seat) and bus need lift.
+    const seatLift = actor.modelId === "bus"
+      ? 0.075
+      : (actor.modelId === "sedan" || actor.modelId === "taxi" || actor.modelId === "robotaxi")
+        ? 0.055
+        : 0.0;
+    fitCabinRiderScale(rider.group, scale, scale, scale, contacts.headroom, seatLift);
+    const poseSeat = seat.clone().add(new THREE.Vector3(0, seatLift, 0.02));
+    rider.group.position.copy(poseSeat);
+    actor.group.updateMatrixWorld(true);
     rider.setState("sit");
     rider.setBikePedaling(1, "轿车", sampleRideContacts(contacts, true));
-    rider.update(0.24, () => alignRideSeat(rider.group, seat));
+    // Run two update steps (> 0.20s crossfade) so Sitting_Idle finishes blending 100% before
+    // the traffic driver's seated pose & leg/hand IK settle.
+    rider.update(0.25, () => alignRideSeat(rider.group, poseSeat));
+    rider.update(0.05, () => alignRideSeat(rider.group, poseSeat));
   };
   const driverWorldPosition = (actor: TrafficActor) => actor.rider!.group.getWorldPosition(new THREE.Vector3());
   const findDriverExit = (actor: TrafficActor) => {
@@ -542,11 +564,51 @@ export function createTraffic(
     }
     return null;
   };
+  const RIDER_SHIRTS = [0x1e3a5f, 0x2563eb, 0x0f766e, 0x374151, 0x7c2d12, 0xb45309, 0x4338ca, 0x15803d, 0x9f1239, 0xe2e8f0, 0xd97706, 0x475569] as const;
+  const RIDER_PANTS = [0x1e293b, 0x27272a, 0x334155, 0x1f2937, 0x3f3f46, 0x44403c, 0x1e3a5f] as const;
+  const RIDER_HAIR = [0x171412, 0x221c18, 0x2f231b, 0x3c2c20, 0x1a1a22, 0x4a3728, 0x55504b] as const;
+  const RIDER_SKIN = [0xf1c79d, 0xe8b88a, 0xdfa97b, 0xd49a6a, 0xc98d5f] as const;
+  const RIDER_BUILDS = ["slim", "average", "average", "broad"] as const;
+  const hashRiderSeed = (s: string) => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return Math.abs(h);
+  };
   const attachTrafficRider = (actor: (typeof actors)[number]) => {
     const seat = actor.bindings?.seat;
     const contacts = actor.bindings?.contacts;
     if (!riderRig || !actor.visual || !seat || !contacts || actor.rider) return;
-    const rider = riderRig.createActor({ faceSeed: actor.group.name, gender: "male" });
+    const seed = hashRiderSeed(actor.group.name);
+    const fullPool = riderRigs.length > 0 ? riderRigs : [riderRig];
+    const isCommercialCab = actor.modelId === "bus" || actor.modelId === "truck" || actor.modelId === "heavytruck";
+    const commercialPool = isCommercialCab
+      ? fullPool.filter((r) => r.variant === "eric_street" || r.variant === "remy")
+      : fullPool;
+    const pool = commercialPool.length > 0 ? commercialPool : fullPool;
+    const pickedRig = pool[seed % pool.length]!;
+    const isFemale = pickedRig.variant === "athletic_woman_street" || pickedRig.variant === "athletic_man" ||
+      pickedRig.variant === "asian_girl_street" || pickedRig.variant === "band_kana" ||
+      pickedRig.variant === "senior_auntie" || pickedRig.variant === "michelle" ||
+      pickedRig.variant === "carla_street" || pickedRig.variant === "claudia_street";
+    const rider = pickedRig.createActor({
+      faceSeed: actor.group.name,
+      gender: isFemale ? "female" : "male",
+      shirt: RIDER_SHIRTS[seed % RIDER_SHIRTS.length],
+      pants: RIDER_PANTS[(seed >> 3) % RIDER_PANTS.length],
+      hairColor: RIDER_HAIR[(seed >> 6) % RIDER_HAIR.length],
+      skinTone: RIDER_SKIN[(seed >> 9) % RIDER_SKIN.length],
+      build: RIDER_BUILDS[(seed >> 12) % RIDER_BUILDS.length],
+      height: isFemale ? 0.92 + ((seed >> 14) % 10) * 0.01 : 0.94 + ((seed >> 14) % 13) * 0.01,
+    });
+    if (actor.modelId === "ebike") {
+      // Delivery rider helmets: Meituan yellow, Eleme blue, or crisp pearl white (never green headgear!)
+      const helmetColors = [0xfacc15, 0x0284c7, 0xf1f5f9] as const;
+      const idx = Math.max(0, actors.indexOf(actor));
+      attachWearableToActor(rider.group, "helmet", helmetColors[idx % helmetColors.length]);
+    } else if (actor.modelId === "motorcycle") {
+      const motoHelmets = [0x181c24, 0xf1f5f9, 0x991b1b, 0x1e3a5f] as const;
+      attachWearableToActor(rider.group, "helmet", motoHelmets[seed % motoHelmets.length]);
+    }
     rider.group.traverse((object) => {
       const mesh = object as THREE.Mesh;
       if (mesh.isMesh) mesh.castShadow = false;
@@ -723,6 +785,7 @@ export function createTraffic(
           actor.lidar = lidar;
         }
         actor.loaded = true;
+        if (modelId === "bus") assignRealBusRoute(actor);
         if (!actor.cabinDriver) attachTrafficRider(actor);
       }
       };
@@ -750,13 +813,40 @@ export function createTraffic(
       if (passengerOnly && (!actor.route || !actor.bindings?.seat || actor.driverExit || !passengerDoor(actor))) return [];
       const { x, z } = actor.group.position;
       const dist = Math.hypot(x - pos.x, z - pos.z);
-      return dist < maxDist ? [{ id: actor.group.uuid, modelId: actor.modelId, label: LABEL_MAP[actor.modelId], dist, x, z }] : [];
+      return dist < maxDist ? [{
+        id: actor.group.uuid,
+        modelId: actor.modelId,
+        label: actor.modelId === "bus" && actor.busRoute
+          ? `${actor.busRoute.ref}路公交 (→${actor.busRoute.terminus.replace(/(?:公交站|巴士站|总站|總站)$/u, "")})`
+          : LABEL_MAP[actor.modelId],
+        dist,
+        x,
+        z,
+      }] : [];
     }).sort((a, b) => a.dist - b.dist);
   };
 
+  const assignRealBusRoute = (actor: (typeof actors)[number]) => {
+    if (actor.modelId !== "bus" || !busRouteIndex || !actor.visual) return;
+    const px = actor.route ? routePoint(actor.route, actor.distance, 0)[0] : actor.group.position.x;
+    const pz = actor.route ? routePoint(actor.route, actor.distance, 0)[1] : actor.group.position.z;
+    const assigned = busRouteIndex.pickNear(px, pz, actor.busSeed, 1600);
+    if (!assigned) return;
+    if (actor.busRoute?.ref === assigned.ref && actor.busRoute?.terminus === assigned.terminus) return;
+    actor.busRoute = assigned;
+    actor.lastBusStopIdx = -1;
+    attachBusLedDisplays(actor.visual, assigned.ref, assigned.terminus, "#0ea5e9");
+  };
+
   return {
-    setRiderRig(rig: CharacterRig) {
-      riderRig = rig;
+    setBusRoutes(routes: readonly MappedBusRoute[]) {
+      busRouteIndex = routes.length ? new BusRouteSpatialIndex(routes) : null;
+      for (const actor of actors) if (actor.modelId === "bus") assignRealBusRoute(actor);
+    },
+    setRiderRig(rig: CharacterRig | CharacterRig[]) {
+      const list = Array.isArray(rig) ? rig.filter((r) => r.kind === "glb") : [rig];
+      riderRigs = list.length > 0 ? list : Array.isArray(rig) ? rig : [rig];
+      riderRig = riderRigs[0] ?? null;
       for (const actor of actors) if (!actor.cabinDriver) attachTrafficRider(actor);
     },
     get stats() { return { vehicles: actors.length, routeDirections: directions.length, routeBuilding, routeBuildElapsedMs: routeBuilding ? performance.now() - routeBuildStartedAt : routeBuildElapsedMs, routeBuildMaxBatchMs, types: [...new Set(actors.map((actor) => actor.modelId))] }; },
@@ -1047,6 +1137,7 @@ export function createTraffic(
                 actor.distance = best.distance;
                 actor.connector.set(0, 0);
                 actor.turnFromYaw = null;
+                if (actor.modelId === "bus") assignRealBusRoute(actor);
               }
               actor.stoppedAtEnd = 0;
             }
@@ -1070,6 +1161,27 @@ export function createTraffic(
             clearDistance = Math.min(clearDistance, Math.max(0, forward - stopOffset));
           }
         }
+        // Street buses assigned to a real 11-city OSM route briefly pause at mapped bus stops along their path.
+        if (actor.modelId === "bus" && actor.busRoute && streetRide?.actor !== actor) {
+          if (actor.busStopDwell > 0) {
+            actor.busStopDwell = Math.max(0, actor.busStopDwell - dt);
+            targetSpeed = 0;
+            waitingForSignal = true;
+          } else {
+            const stops = actor.busRoute.stops;
+            for (let si = 0; si < stops.length; si++) {
+              if (si === actor.lastBusStopIdx) continue;
+              const [, sx, sz] = stops[si]!;
+              if (Math.hypot(sx - pose.x, sz - pose.z) < 11) {
+                actor.lastBusStopIdx = si;
+                actor.busStopDwell = 2.6;
+                targetSpeed = 0;
+                waitingForSignal = true;
+                break;
+              }
+            }
+          }
+        }
         // Yield to pedestrians occupying the vehicle's path. This covers
         // the player on foot plus the nearby simulated crowd. A mounted
         // passenger is inside the car and must not stop it as a pedestrian.
@@ -1090,8 +1202,10 @@ export function createTraffic(
           if (forward >= -0.8 && forward < 12.5 && lateral < safeLat) {
             yieldingToPerson = true;
             if (pedestrianIndex < 0 && forward <= safeStop + 0.35 && lateral < actor.width / 2 + 0.6) yieldingToPlayer = true;
-            // Anti-standoff: if stuck waiting for a curb-edge NPC > 2.5s, creep slowly instead of permanent gridlock
-            const curbCreep = pedestrianIndex >= 0 && actor.blockedSec > 2.5 && lateral > actor.width * 0.36 ? 1.5 : 0;
+            // Anti-standoff: if stuck waiting for a pedestrian > 2.2s (or any crosswalk pedestrian
+            // blocking the player's passenger ride), creep smoothly instead of permanent gridlock.
+            const isPlayerRideHere = streetRide?.actor === actor && streetRide.phase === "riding";
+            const curbCreep = pedestrianIndex >= 0 && actor.blockedSec > 2.2 && (isPlayerRideHere || lateral > actor.width * 0.36) ? 2.0 : 0;
             const desired = forward <= safeStop ? curbCreep : Math.max(curbCreep, (forward - safeStop) * 1.15);
             targetSpeed = Math.min(targetSpeed, desired);
           }
@@ -1149,6 +1263,17 @@ export function createTraffic(
         const yawDelta = actor.turnFromYaw === null ? 0 : Math.atan2(Math.sin(actor.turnFromYaw - p.yaw), Math.cos(actor.turnFromYaw - p.yaw));
         const bypassYaw = THREE.MathUtils.clamp((actor.targetBypassOffset - actor.bypassOffset) * 0.14, -0.32, 0.32);
         actor.group.rotation.y = p.yaw + yawDelta * blend + bypassYaw;
+        let targetPitch = 0;
+        if (route.elevated && deck != null && options.deckHeightAt) {
+          const halfSpan = Math.min(1.8, Math.max(0.6, MODEL_LENGTHS[actor.modelId] * 0.35));
+          const pAhead = pointOnRoute(route, Math.min(route.length, actor.distance + halfSpan), laneFor(route, actor.cycle) + actor.bypassOffset);
+          const pBehind = pointOnRoute(route, Math.max(0, actor.distance - halfSpan), laneFor(route, actor.cycle) + actor.bypassOffset);
+          const dAhead = options.deckHeightAt(route.roadId, pAhead.x, pAhead.z) ?? deck;
+          const dBehind = options.deckHeightAt(route.roadId, pBehind.x, pBehind.z) ?? deck;
+          const span = Math.hypot(pAhead.x - pBehind.x, pAhead.z - pBehind.z);
+          if (span > 0.2) targetPitch = THREE.MathUtils.clamp(Math.atan2(dBehind - dAhead, span), -0.34, 0.34);
+        }
+        actor.group.rotation.x = THREE.MathUtils.damp(actor.group.rotation.x, targetPitch, 10, dt);
         const distanceSquared = focus
           ? (actor.group.position.x - focus.x) ** 2 + (actor.group.position.z - focus.z) ** 2 : 0;
         const requiresRider = Boolean(TWO_WHEEL_NAMES[actor.modelId]);
@@ -1170,13 +1295,22 @@ export function createTraffic(
           distanceSquared <= 22 * 22 ||
           (isHeavyVehicle ? (trafficFrameSeq + actorIdx) % 2 === 0 : (trafficFrameSeq + actorIdx) % 6 === 0);
         let blockedByPlayerVehicle = false;
-        if (actor.collisionBody && options.physics && actor.blocker && show && shouldCheckPhysics) {
+        const approachingElevated = route.elevated ||
+          ((journey ? journey.next.get(route) : nextRoute.get(route))?.elevated === true && route.length - actor.distance < MODEL_LENGTHS[actor.modelId] + 4);
+        const isPlayerRide = streetRide?.actor === actor && streetRide.phase === "riding";
+        // If the player's passenger ride has been deadlocked behind a stalled scooter/NPC for > 3.2s,
+        // let it squeeze past the stalled ambient vehicle instead of freezing the trip forever.
+        const squeezePastTraffic = isPlayerRide && actor.blockedSec > 3.2;
+        if (actor.collisionBody && options.physics && actor.blocker && show && shouldCheckPhysics && !squeezePastTraffic) {
           const yaw = actor.group.rotation.y;
           const position = { x: actor.group.position.x, y: actor.group.position.y + actor.height / 2 + 0.066, z: actor.group.position.z };
           const rotation = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
           const moveX = position.x - previousX, moveZ = position.z - previousZ;
           const blocked = options.physics.world.intersectionWithShape(position, rotation, actor.blocker,
             undefined, undefined, undefined, actor.collisionBody, (collider) => {
+              // On or entering an elevated bridge ramp, ignore static deck geometry so a
+              // level bounding box never catches on the ascending road surface and stalls.
+              if (approachingElevated && !options.physics!.isVehicleCollider(collider) && collider.parent()?.isFixed()) return false;
               // A following car can touch the expanded rear safety box.
               // Allow separation from it, while keeping the forward and
               // lateral clearances and all static obstacles active.
@@ -1208,14 +1342,18 @@ export function createTraffic(
         // Stage 1 (1.2s): Honk horn & shout Cantonese/Bay Area complaint
         // Stage 2 (2.2s): Probe left/right lane & smoothly steer around the blocking obstacle
         // Stage 3 (5.2s still pinned): Driver exits car door & stands outside arguing/gesturing!
-        const stalledByBlocker = show && streetRide?.actor !== actor && !waitingForSignal &&
-          (blockedByPlayerVehicle || (yieldingToPlayer && actor.currentSpeed < 0.25));
+        // Also allow the player's active passenger ride to detect stalls behind NPCs/scooters and detour!
+        const stalledByBlocker = show && !waitingForSignal && (
+          isPlayerRide
+            ? actor.currentSpeed < 0.35 && (yieldingToPerson || clearDistance < 4.5)
+            : streetRide?.actor !== actor && (blockedByPlayerVehicle || (yieldingToPlayer && actor.currentSpeed < 0.25))
+        );
         if (stalledByBlocker) {
           actor.blockedSec += dt;
           actor.bypassClearSec = 0;
           const nearPlayer = Boolean(focus) && distanceSquared <= 28 * 28;
           // Stage 1: Honk & shout
-          if (actor.blockedSec >= 1.2 && nearPlayer && elapsed - actor.lastHonkAt > 6.5 && elapsed - lastGlobalBlockMsgAt > 3.2) {
+          if (!isPlayerRide && actor.blockedSec >= 1.2 && nearPlayer && elapsed - actor.lastHonkAt > 6.5 && elapsed - lastGlobalBlockMsgAt > 3.2) {
             actor.lastHonkAt = elapsed;
             lastGlobalBlockMsgAt = elapsed;
             const pool = TWO_WHEEL_NAMES[actor.modelId] ? TWO_WHEEL_HONK_LINES : HONK_LINES;
@@ -1229,7 +1367,7 @@ export function createTraffic(
             });
           }
           // Stage 2: Intelligent lane-change detour around the blocking vehicle
-          if (!actor.driverExit && actor.blockedSec >= 2.2 && Math.abs(actor.targetBypassOffset) < 0.5 && options.physics && actor.blocker) {
+          if (!actor.driverExit && actor.blockedSec >= (isPlayerRide ? 1.6 : 2.2) && Math.abs(actor.targetBypassOffset) < 0.5 && options.physics && actor.blocker) {
             const bypassStep = TWO_WHEEL_NAMES[actor.modelId] ? 1.9 : 2.9;
             for (const dir of [1, -1] as const) {
               const testOff = dir * bypassStep;
@@ -1264,7 +1402,7 @@ export function createTraffic(
             }
           }
           // Stage 3: Completely pinned (> 5.2s) -> driver steps out beside the door to confront!
-          if (actor.blockedSec >= 5.2 && nearPlayer && actor.cabinDriver && riderRig && actor.bindings?.contacts &&
+          if (!isPlayerRide && actor.blockedSec >= 5.2 && nearPlayer && actor.cabinDriver && riderRig && actor.bindings?.contacts &&
               Math.abs(actor.targetBypassOffset) < 0.5 && (actor.driverExit || (actor.driverExit = findDriverExit(actor)))) {
             actor.confronting = true;
             if (!actor.confrontAnnounced && elapsed - lastGlobalBlockMsgAt > 2.5) {
@@ -1563,6 +1701,21 @@ export function createTraffic(
       const seat = driverSeat.clone();
       const side = -(Math.sign(driverSeat.x) || (options.rightHandDrive ? -1 : 1));
       seat.x = side * Math.max(0.29, Math.abs(driverSeat.x));
+      // Commercial cabs (van/delivery/truck/heavytruck) already derive driverSeat from authored
+      // Driver_Hip at exact pelvis height, so keep passenger lift minimal (+0.02m) so heads never
+      // poke through the van roof and knees bend naturally into the footwell!
+      const compactCabin = Boolean(actor.bindings?.contacts?.compactCabin);
+      const isCommercialCab = actor.modelId === "van" || actor.modelId === "delivery" || actor.modelId === "truck" || actor.modelId === "heavytruck";
+      seat.y += isCommercialCab ? 0.02 : compactCabin ? 0.045 : 0.045;
+      seat.z += isCommercialCab ? 0.02 : 0.015;
+      const pedalLocal = actor.bindings?.contacts?.leftPedal
+        ? actor.visual.worldToLocal(actor.bindings.contacts.leftPedal.getWorldPosition(new THREE.Vector3()))
+        : null;
+      const footwellY = pedalLocal ? pedalLocal.y + 0.04 : seat.y - 0.48;
+      const footwellZ = pedalLocal ? pedalLocal.z : seat.z + 0.48;
+      const passengerScale = actor.cabinDriver === "driver"
+        ? 0.75 * MODEL_LENGTHS[actor.modelId] / 4.2
+        : compactCabin ? 0.76 : 0.90;
       const restAngle = door.rotation.y;
       const entry = new THREE.Vector3(side * (actor.width / 2 + 0.7), 0, seat.z);
       return {
@@ -1570,10 +1723,12 @@ export function createTraffic(
         fare: 12,
         cabin: actor.visual,
         seat,
+        footwellY,
+        footwellZ,
         entry,
         side,
         halfLength: MODEL_LENGTHS[actor.modelId] / 2,
-        scale: 0.75 * MODEL_LENGTHS[actor.modelId] / 4.2,
+        scale: passengerScale,
         position: actor.group.position,
         yaw: () => actor.group.rotation.y,
         stopped: () => actor.currentSpeed < 0.25,

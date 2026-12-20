@@ -98,6 +98,15 @@ export function isWorldRaining(): boolean {
   return _worldRaining;
 }
 
+const _initMonth = new Date().getMonth() + 1;
+let _worldTempC = _initMonth === 12 || _initMonth <= 2 ? 15 : _initMonth === 3 || _initMonth === 11 ? 20 : 26;
+export function setWorldTemperatureC(tempC: number): void {
+  if (Number.isFinite(tempC)) _worldTempC = tempC;
+}
+export function getWorldTemperatureC(): number {
+  return _worldTempC;
+}
+
 const _raincoatCache = new Map<string, THREE.Group>();
 const raincoatModels = new Map<string, Promise<THREE.Group>>();
 

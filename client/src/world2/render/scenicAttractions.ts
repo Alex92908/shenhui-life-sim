@@ -16,6 +16,7 @@ import { attachPropToHandSocket, mountActorToSocket } from "../gameplay/motionBi
 import { addScenicWallCollider, addTerrainCollider, type PhysicsWorld } from "../physics";
 import { WOW_MAIN_GATE } from "./windowOfTheWorldPark";
 import { createRealSrtmMountain } from "./realMountainTerrain";
+import { createScenicWaterfall } from "./scenicWaterfall";
 import {
   createBobberAndHook,
   createFishingCoolerBox,
@@ -1307,14 +1308,37 @@ export function createScenicAttractionsSystem(
   root.add(mountainGroup);
 
   const rockMat = new THREE.MeshStandardMaterial({ color: 0x525b66, roughness: 0.9, metalness: 0.05 });
-  const lushMat = new THREE.MeshStandardMaterial({ color: 0x2d6a3e, roughness: 0.86 });
-  const pineMat = new THREE.MeshStandardMaterial({ color: 0x1e4d2b, roughness: 0.88 });
   const deckWoodMat = new THREE.MeshStandardMaterial({ color: 0x9a6332, roughness: 0.68 });
   const railMat = new THREE.MeshStandardMaterial({ color: 0xd6b083, roughness: 0.65 });
 
-  // Natural terraced Lingnan green mountain (flat summit plateau at y=34m — ZERO rock behind camera!)
-  const mBase = new THREE.Mesh(new THREE.CylinderGeometry(10.5, 44, 34, 16), lushMat);
-  mBase.position.y = 17;
+  // Blender-sculpted Lingnan granite-and-emerald mountain massif (replaces old green CylinderGeometry cone!)
+  // Features organic multi-ridge relief, multi-lobe canopy foliage, a carved cableway valley along +Z (zero clipping!),
+  // and a right-flank waterfall cliff gorge.
+  const sculptedMtnHolder = new THREE.Group();
+  sculptedMtnHolder.name = "gba-lingnan-mountain-glb";
+  mountainGroup.add(sculptedMtnHolder);
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/scenic/gba-lingnan-mountain.glb?v=1",
+      (gltf) => {
+        gltf.scene.traverse((c) => {
+          if ((c as THREE.Mesh).isMesh) {
+            c.castShadow = false;
+            c.receiveShadow = true;
+          }
+        });
+        sculptedMtnHolder.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-lingnan-mountain.glb:", err),
+    );
+  }
+  // Animated 3D Scenic Cliffside Waterfall + Turquoise Plunge Pool + Flowing Stream in the right-flank gorge
+  const scenicWaterfall = createScenicWaterfall(21.5, 5.6);
+  scenicWaterfall.group.position.set(16.5, 0.0, 20.5);
+  scenicWaterfall.group.rotation.y = 0.28;
+  mountainGroup.add(scenicWaterfall.group);
+
   // Wooden panoramic summit sunrise viewing deck with safety railings
   const summitDeck = new THREE.Mesh(new THREE.CylinderGeometry(10.2, 10.6, 0.55, 24), deckWoodMat);
   summitDeck.position.set(0, 34.2, 0);
@@ -1325,13 +1349,6 @@ export function createScenicAttractionsSystem(
   const peakBoulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1.65, 1), rockMat);
   peakBoulder.scale.set(1.1, 1.35, 0.75);
   peakBoulder.position.set(-5.8, 35.6, -5.2);
-  // Lush mountain pines encircling the slope below the viewing deck
-  for (let i = 0; i < 12; i++) {
-    const ang = (i / 12) * Math.PI * 2;
-    const pine = new THREE.Mesh(new THREE.ConeGeometry(2.4, 6.2, 7), pineMat);
-    pine.position.set(Math.cos(ang) * 14.5, 31.5 + (i % 3) * 0.8, Math.sin(ang) * 14.5);
-    mountainGroup.add(pine);
-  }
   // Multi-layered glowing Golden Sunrise Cloud Sea (云海) floating below the summit
   const cloudSea1 = new THREE.Mesh(
     new THREE.RingGeometry(13, 68, 36),
@@ -1355,7 +1372,7 @@ export function createScenicAttractionsSystem(
     new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.34, depthWrite: false }),
   );
   sunriseHalo.position.copy(sunriseOrb.position);
-  mountainGroup.add(mBase, summitDeck, deckRail, peakBoulder, cloudSea1, cloudSea2, sunriseOrb, sunriseHalo);
+  mountainGroup.add(summitDeck, deckRail, peakBoulder, cloudSea1, cloudSea2, sunriseOrb, sunriseHalo);
 
   // Winding hiking trail spline from mountain base up to summit viewing deck
   const mountainTrail = new THREE.CatmullRomCurve3([
@@ -1374,51 +1391,64 @@ export function createScenicAttractionsSystem(
   const hikeSurfaceRay = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, 2);
   const hikeSurfaces = [trailRibbon, summitDeck];
 
-  // 3c. 🚠 Aerial Cable Car / Peak Tram Line (twin cables + steel pylon + summit/base anchors)
-  const cableStart = new THREE.Vector3(0, 2.2, 42);
-  const cableEnd = new THREE.Vector3(0, 35.6, 4.5);
-  const cableCurve = new THREE.LineCurve3(cableStart, cableEnd);
+  // 3c. 🚠 High-Clearance Catenary Aerial Cable Car (zero terrain/pylon clipping + wide-portal Blender tower + return cabin!)
+  const cableStart = new THREE.Vector3(0, 4.6, 48.0);
+  const cableEnd = new THREE.Vector3(0, 36.2, 8.8);
+  const cableCurve = new THREE.CatmullRomCurve3([
+    cableStart,
+    new THREE.Vector3(0, 14.8, 36.0),
+    new THREE.Vector3(0, 26.2, 23.0),
+    cableEnd,
+  ], false, "centripetal", 0.5);
   const cableMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.85, roughness: 0.25 });
-  // Extend visible wire past both stations so the overhead cabin grip never floats off the wire!
-  const cableVisualCurve = new THREE.LineCurve3(
-    new THREE.Vector3(0, 0.8, 44.0),
-    new THREE.Vector3(0, 37.2, 2.5),
-  );
-  const cableLine = new THREE.Mesh(
-    new THREE.TubeGeometry(cableVisualCurve, 16, 0.085, 8, false),
-    cableMat,
-  );
-  const cableHaulLine = new THREE.Mesh(
-    new THREE.TubeGeometry(
-      new THREE.LineCurve3(new THREE.Vector3(0.45, 0.9, 44.0), new THREE.Vector3(0.45, 37.3, 2.5)),
-      16, 0.045, 6, false,
-    ),
-    cableMat,
-  );
-  // Steel cableway support pylon mid-span + summit pulley gantry
+  // Overhead track & haul wires suspended +1.95m above cabin center (aligned with hanger grip, never slicing the cabin!)
+  const liftCurve = (xOff: number, yOff: number) =>
+    new THREE.CatmullRomCurve3(
+      cableCurve.getPoints(16).map((p) => new THREE.Vector3(p.x + xOff, p.y + yOff, p.z)),
+    );
+  const cableLine = new THREE.Mesh(new THREE.TubeGeometry(liftCurve(0, 1.95), 32, 0.08, 8, false), cableMat);
+  const cableHaulLine = new THREE.Mesh(new THREE.TubeGeometry(liftCurve(-2.6, 1.95), 32, 0.065, 8, false), cableMat);
+  // Wide-portal Blender steel cableway support tower (legs at X=±4.2m — cabin glides cleanly through center portal!)
   const pylonGroup = new THREE.Group();
-  const pylonMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.72, roughness: 0.35 });
-  const midPt = cableCurve.getPointAt(0.52);
-  const midPylon = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.52, midPt.y + 1.4, 8), pylonMat);
-  midPylon.position.set(midPt.x, (midPt.y + 1.4) * 0.5, midPt.z);
-  const midCrossbar = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.32, 0.42), pylonMat);
-  midCrossbar.position.set(midPt.x, midPt.y + 1.0, midPt.z);
-  const topGantry = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.45, 0.55), pylonMat);
-  topGantry.position.set(0, 36.8, 3.0);
-  pylonGroup.add(midPylon, midCrossbar, topGantry);
+  const midPt = cableCurve.getPointAt(0.50);
+  pylonGroup.position.set(0, 0, midPt.z);
+  const pylonScaleY = (midPt.y + 2.15) / 22.0;
+  pylonGroup.scale.set(1, pylonScaleY, 1);
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/scenic/gba-cable-pylon.glb?v=1",
+      (gltf) => {
+        gltf.scene.traverse((c) => {
+          if ((c as THREE.Mesh).isMesh) {
+            c.castShadow = false;
+            c.receiveShadow = true;
+          }
+        });
+        pylonGroup.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-cable-pylon.glb:", err),
+    );
+  }
   mountainGroup.add(cableHaulLine, pylonGroup);
-  // Summit Hexagonal Lingnan Viewing Pavilion (鹏城第一峰 · 观景亭)
+  // Blender Double-Eave Hexagonal Lingnan Viewing Pavilion (岭南重檐六角观景亭)
   const pavGroup = new THREE.Group();
-  pavGroup.position.set(5.2, 34.5, -4.8);
-  const pavRoof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 1.8, 6), new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.52 }));
-  pavRoof.position.y = 3.8;
-  pavGroup.add(pavRoof);
-  const pavPillarMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.65 });
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.0, 8), pavPillarMat);
-    pil.position.set(Math.cos(a) * 2.3, 1.5, Math.sin(a) * 2.3);
-    pavGroup.add(pil);
+  pavGroup.position.set(5.4, 34.35, -4.8);
+  if (typeof window !== "undefined") {
+    createGLTFLoader().load(
+      "./models/world/scenic/gba-lingnan-pavilion.glb?v=1",
+      (gltf) => {
+        gltf.scene.traverse((c) => {
+          if ((c as THREE.Mesh).isMesh) {
+            c.castShadow = false;
+            c.receiveShadow = true;
+          }
+        });
+        pavGroup.add(gltf.scene);
+      },
+      undefined,
+      (err) => console.warn("[world2] Failed to load gba-lingnan-pavilion.glb:", err),
+    );
   }
   mountainGroup.add(pavGroup);
 
@@ -1476,13 +1506,18 @@ export function createScenicAttractionsSystem(
           }
         });
         cableCabin.add(gltf.scene);
+        // Counter-moving ambient return cabin on the parallel -2.6m haul lane
+        const returnClone = gltf.scene.clone(true);
+        cableReturnCabin.add(returnClone);
       },
       undefined,
       (err) => console.warn("[world2] Failed to load gba-panoramic-cable-car.glb:", err),
     );
   }
+  const cableReturnCabin = new THREE.Group();
+  cableReturnCabin.position.copy(cableEnd).add(new THREE.Vector3(-2.6, 0, 0));
   cableCabin.position.copy(cableStart);
-  mountainGroup.add(cableLine, cableCabin);
+  mountainGroup.add(cableLine, cableCabin, cableReturnCabin);
 
   // 3d. 🪂 62m Sculpted High-Altitude Bungee & Drop Tower (Blender Draco GLB + Real Elastic Bungee Cord!)
   const bungeeTowerGroup = new THREE.Group();
@@ -2200,6 +2235,14 @@ export function createScenicAttractionsSystem(
       syncMountainCollider(realLianhua);
       syncMountainCollider(realWutong);
       mountainGroup.visible = rideMode === "cable_car" || isRegionalHike;
+      if (mountainGroup.visible) {
+        scenicWaterfall.update(dt);
+        // Smoothly glide the counter-moving return cable car on the parallel -2.6m lane
+        const retT = 1 - ((elapsed * 0.052) % 1);
+        const rp = cableCurve.getPointAt(retT);
+        cableReturnCabin.position.set(rp.x - 2.6, rp.y, rp.z);
+        cableReturnCabin.rotation.z = Math.sin(elapsed * 1.2 + 1.4) * 0.028;
+      }
       buddhaSummitGroup.visible =
         mountainGroup.visible && (hikePeakName.includes("大佛") || hikePeakName.includes("昂坪"));
       bungeeTowerGroup.visible =
@@ -2616,12 +2659,11 @@ export function createScenicAttractionsSystem(
         cableT = Math.min(1, cableT + dt * 0.16 * stationEase * rideSpeedScale);
         const cp = cableCurve.getPointAt(cableT);
         cableCabin.position.copy(cp);
-        cableCabin.rotation.z = Math.sin(elapsed * 1.35) * 0.045 * (0.4 + stationEase * 0.6);
-        cableCabin.rotation.x = Math.cos(elapsed * 0.95) * 0.028 * stationEase;
-        const wx = activeCableOrigin.x + cp.x;
-        const wy = activeCableBaseY + cp.y + 0.4;
-        const wz = activeCableOrigin.z + cp.z;
-        overridePlayerPos = { x: wx, y: wy, z: wz, yaw: Math.PI };
+        cableCabin.rotation.z = Math.sin(elapsed * 1.35) * 0.036 * (0.4 + stationEase * 0.6);
+        cableCabin.rotation.x = Math.cos(elapsed * 0.95) * 0.022 * stationEase;
+        mountainGroup.updateMatrixWorld(true);
+        cableSeatSocket.getWorldPosition(_tmpWp);
+        overridePlayerPos = { x: _tmpWp.x, y: _tmpWp.y + 0.85, z: _tmpWp.z, yaw: Math.PI };
         if (cableT >= 1 && !hikeSummitAnnounced) {
           hikeSummitAnnounced = true;
           setSkyHour = hikeIsNightView ? 20.5 : 6.08;
@@ -3775,6 +3817,7 @@ export function createScenicAttractionsSystem(
       scene.remove(swimRippleGroup);
       for (const coaster of coasters) coaster.dispose();
       for (const wheel of ferrisWheels) wheel.dispose();
+      scenicWaterfall.dispose();
       wowViewSocket.removeFromParent();
     },
   };

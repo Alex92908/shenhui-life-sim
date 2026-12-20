@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { configureGLTFRenderer, createGLTFLoader } from "../gameplay/modelLoader";
 import { simplifyVehicleGlass } from "../gameplay/vehicleRig";
 import { DETAILED_SEDAN_URL } from "../gameplay/sedanFinish";
@@ -7,7 +8,6 @@ import {
   computeHomeFurnitureScale,
   getEffectiveFloorData,
   getHomeArchitectureSpec,
-  HOME_FLOORPLANS,
   HOME_FURNITURE_CATALOG,
   HOME_STYLE_PRESETS,
   type HomeBlueprint,
@@ -15,16 +15,19 @@ import {
 import { getZhuyahomeShowcase, ZHUYAHOME_FLOOR_H } from "../data/zhuyahomeShowcases";
 import { buildZhuyahomeShowcaseScene } from "../render/zhuyahomeBuilder";
 
-export type Studio3DViewMode = "full3d" | "yard" | "exterior";
+export type Studio3DViewMode = "room" | "full3d" | "yard" | "exterior";
 
 export interface HomeStudio3DViewerProps {
   blueprint: HomeBlueprint;
   mode: Studio3DViewMode;
+  /** Optional single-room ID to isolate & zoom into when mode === "room" (zhuyahome single-room decor view). */
+  focusRoomId?: string | null;
 }
 
-export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprint, mode }) => {
+export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprint, mode, focusRoomId }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const roomLightRef = useRef<THREE.WebGLRenderTarget | null>(null);
   const orbitRef = useRef({
     yaw: mode === "yard" ? -0.58 : mode === "exterior" ? 0.55 : 0.0,
     pitch: mode === "full3d" ? 0.88 : mode === "yard" ? 0.56 : 0.34,
@@ -38,6 +41,8 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
   useEffect(() => {
     return () => {
       if (rendererRef.current) {
+        roomLightRef.current?.dispose();
+        roomLightRef.current = null;
         rendererRef.current.dispose();
         rendererRef.current.forceContextLoss();
         rendererRef.current = null;
@@ -45,12 +50,12 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     };
   }, []);
 
-  // Reset ideal camera preset when switching between 全屋3D / 院子景观 / 整体外观
+  // Reset ideal camera preset when switching between 单间装修 / 全屋3D / 院子景观 / 整体外观
   useEffect(() => {
-    orbitRef.current.yaw = mode === "yard" ? -0.52 : mode === "exterior" ? 0.62 : 0.05;
-    orbitRef.current.pitch = mode === "full3d" ? 0.86 : mode === "yard" ? 0.54 : 0.32;
-    orbitRef.current.dist = mode === "full3d" ? 23 : mode === "yard" ? 34 : 30;
-  }, [mode, blueprint.floor]);
+    orbitRef.current.yaw = mode === "room" ? 0.58 : mode === "yard" ? -0.52 : mode === "exterior" ? 0.62 : 0.05;
+    orbitRef.current.pitch = mode === "room" ? 0.62 : mode === "full3d" ? 0.86 : mode === "yard" ? 0.54 : 0.32;
+    orbitRef.current.dist = mode === "room" ? 8.2 : mode === "full3d" ? 23 : mode === "yard" ? 34 : 30;
+  }, [mode, blueprint.floor, focusRoomId]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -65,12 +70,14 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       configureGLTFRenderer(renderer);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.shadowMap.enabled = true;
+      renderer.shadowMap.autoUpdate = false;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.08;
       rendererRef.current = renderer;
     }
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
+    renderer.domElement.style.cssText = "display:block;width:100%;height:100%;touch-action:none";
     if (renderer.domElement.parentElement !== el) {
       el.innerHTML = "";
       el.appendChild(renderer.domElement);
@@ -78,17 +85,24 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
 
     const scene = new THREE.Scene();
     const isCinema = blueprint.lightingMood === "cinema";
-    scene.background = new THREE.Color(mode === "full3d" ? 0xe5e7eb : isCinema ? 0x0f172a : 0xdbeafe);
-    if (mode !== "full3d") {
+    if (!roomLightRef.current) {
+      const room = new RoomEnvironment();
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      roomLightRef.current = pmrem.fromScene(room, 0.06);
+      pmrem.dispose();
+      room.dispose();
+    }
+    scene.background = new THREE.Color(mode === "full3d" || mode === "room" ? 0xe5e7eb : isCinema ? 0x0f172a : 0xdbeafe);
+    if (mode !== "full3d" && mode !== "room") {
       scene.fog = new THREE.FogExp2(isCinema ? 0x0f172a : 0xdbeafe, 0.0085);
     }
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 220);
 
     // Studio & Sunlight Rig
-    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x94a3b8, isCinema ? 0.65 : 1.15);
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0xb9a995, isCinema ? 0.44 : 0.76);
     scene.add(hemi);
-    const sun = new THREE.DirectionalLight(isCinema ? 0x93c5fd : 0xfff8eb, isCinema ? 0.95 : 1.65);
+    const sun = new THREE.DirectionalLight(isCinema ? 0xb0c8ec : 0xfff5e8, isCinema ? 0.9 : 1.55);
     sun.position.set(18, 28, 16);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
@@ -97,15 +111,87 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     sun.shadow.camera.top = 28;
     sun.shadow.camera.bottom = -28;
     scene.add(sun);
-    const fill = new THREE.DirectionalLight(0xe0f2fe, 0.45);
-    fill.position.set(-16, 14, -12);
-    scene.add(fill);
-
     const root = new THREE.Group();
     scene.add(root);
 
+    const dom = renderer.domElement;
+    let disposed = false;
+    let raf = 0;
+    let draw: (() => void) | null = null;
+    const invalidate = (refreshShadows = false) => {
+      if (disposed) return;
+      if (refreshShadows) renderer.shadowMap.needsUpdate = true;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        draw?.();
+      });
+    };
+    const view = (target: THREE.Vector3, minDist: number, maxDist: number) => {
+      draw = () => {
+        const { yaw, pitch, dist } = orbitRef.current;
+        camera.position.set(
+          target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+          target.y + Math.sin(pitch) * dist,
+          target.z + Math.cos(yaw) * Math.cos(pitch) * dist,
+        );
+        camera.lookAt(target);
+        renderer.render(scene, camera);
+      };
+      const onDown = (event: PointerEvent) => {
+        orbitRef.current.dragging = true;
+        orbitRef.current.lastX = event.clientX;
+        orbitRef.current.lastY = event.clientY;
+        if (event.isTrusted) dom.setPointerCapture(event.pointerId);
+      };
+      const onMove = (event: PointerEvent) => {
+        const orbit = orbitRef.current;
+        if (!orbit.dragging) return;
+        orbit.yaw -= (event.clientX - orbit.lastX) * 0.007;
+        orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + (event.clientY - orbit.lastY) * 0.006, 0.14, 1.42);
+        orbit.lastX = event.clientX;
+        orbit.lastY = event.clientY;
+        invalidate();
+      };
+      const onUp = (event: PointerEvent) => {
+        orbitRef.current.dragging = false;
+        if (dom.hasPointerCapture(event.pointerId)) dom.releasePointerCapture(event.pointerId);
+      };
+      const onWheel = (event: WheelEvent) => {
+        event.preventDefault();
+        orbitRef.current.dist = THREE.MathUtils.clamp(orbitRef.current.dist + event.deltaY * 0.028, minDist, maxDist);
+        invalidate();
+      };
+      const resize = new ResizeObserver(() => {
+        const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
+        renderer.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        invalidate();
+      });
+      resize.observe(el);
+      dom.addEventListener("pointerdown", onDown);
+      dom.addEventListener("pointermove", onMove);
+      dom.addEventListener("pointerup", onUp);
+      dom.addEventListener("pointercancel", onUp);
+      dom.addEventListener("wheel", onWheel, { passive: false });
+      invalidate(true);
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(raf);
+        resize.disconnect();
+        orbitRef.current.dragging = false;
+        dom.removeEventListener("pointerdown", onDown);
+        dom.removeEventListener("pointermove", onMove);
+        dom.removeEventListener("pointerup", onUp);
+        dom.removeEventListener("pointercancel", onUp);
+        dom.removeEventListener("wheel", onWheel);
+        sun.shadow.map?.dispose();
+      };
+    };
+
     // ── 1:1 Zhuyahome Showcase fast-path (shared with walkable in-game interior) ──
-    const zhShowcaseRaw = getZhuyahomeShowcase(blueprint.floorplanId);
+    const zhShowcaseRaw = getZhuyahomeShowcase(blueprint.floorplanId, blueprint);
     if (zhShowcaseRaw) {
       const zhShowcase =
         (blueprint.floorplanId === "villa_pbr" || blueprint.floorplanId === "villa_glass") && blueprint.facadeStyle
@@ -119,16 +205,42 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           : zhShowcaseRaw;
       const floorIdx = blueprint.floor === "2F" ? 1 : blueprint.floor === "rooftop" ? 2 : 0;
       const clampedFloor = Math.min(floorIdx, zhShowcase.floors.length - 1);
+      // In single-room decor mode ("room"), isolate ONLY the chosen room so it fills the 3D viewport large & crisp!
+      let renderShowcase = zhShowcase;
+      if (mode === "room") {
+        const floorRooms = zhShowcase.floors[clampedFloor] ?? [];
+        const targetRoom = (focusRoomId ? floorRooms.find((r) => r.id === focusRoomId) : null) ?? floorRooms[0];
+        if (targetRoom) {
+          renderShowcase = {
+            ...zhShowcase,
+            floors: zhShowcase.floors.map((fl, idx) => (idx === clampedFloor ? [targetRoom] : [])),
+          };
+          const maxSpanM = Math.max(targetRoom.w, targetRoom.d) / 100;
+          orbitRef.current.dist = Math.max(5.8, Math.min(13.5, maxSpanM * 1.48));
+        }
+      }
       const built = buildZhuyahomeShowcaseScene({
-        showcase: zhShowcase,
-        onlyFloor: mode === "full3d" ? clampedFloor : undefined,
-        includeRoof: mode !== "full3d",
-        includeGround: mode !== "full3d",
+        showcase: renderShowcase,
+        onlyFloor: mode === "full3d" || mode === "room" ? clampedFloor : undefined,
+        includeRoof: mode !== "full3d" && mode !== "room",
+        includeGround: mode !== "full3d" && mode !== "room",
         collectPhysics: false,
+        studioReflectionMap: roomLightRef.current.texture,
+        yard: blueprint.yard,
+        onAssetLoaded: () => invalidate(true),
       });
       root.add(built.group);
 
       const span = Math.max(built.bounds.widthM, built.bounds.depthM);
+      if (mode === "room") {
+        // Zoom directly into the isolated single room (zhuyahome single-room decor view)
+        orbitRef.current.yaw = 0.52;
+        orbitRef.current.pitch = 0.62;
+        orbitRef.current.dist = Math.max(4.8, Math.min(13.5, span * 1.48));
+        const target = new THREE.Vector3(0, clampedFloor * ZHUYAHOME_FLOOR_H + 1.0, 0);
+        const stopView = view(target, 2.8, 28);
+        return () => { stopView(); built.dispose(); };
+      }
       // Frame South front facade cleanly so garages, storefronts, arcades, and signboards are immediately visible
       orbitRef.current.yaw = mode === "full3d" ? 0.08 : 0.28;
       orbitRef.current.pitch = mode === "full3d" ? 0.88 : 0.30;
@@ -136,63 +248,13 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       const targetY = mode === "full3d" ? clampedFloor * ZHUYAHOME_FLOOR_H + 0.9 : Math.min(2.6, zhShowcase.floors.length * 1.15);
       const target = new THREE.Vector3(0, targetY, 0);
 
-      let disposed = false;
-      const dom = renderer.domElement;
-      const onDown = (e: PointerEvent) => {
-        orbitRef.current.dragging = true;
-        orbitRef.current.lastX = e.clientX;
-        orbitRef.current.lastY = e.clientY;
-        dom.setPointerCapture(e.pointerId);
-      };
-      const onMove = (e: PointerEvent) => {
-        if (!orbitRef.current.dragging) return;
-        const dx = e.clientX - orbitRef.current.lastX;
-        const dy = e.clientY - orbitRef.current.lastY;
-        orbitRef.current.lastX = e.clientX;
-        orbitRef.current.lastY = e.clientY;
-        orbitRef.current.yaw -= dx * 0.007;
-        orbitRef.current.pitch = Math.max(0.14, Math.min(1.42, orbitRef.current.pitch + dy * 0.006));
-      };
-      const onUp = (e: PointerEvent) => {
-        orbitRef.current.dragging = false;
-        try { dom.releasePointerCapture(e.pointerId); } catch {}
-      };
-      const onWheel = (e: WheelEvent) => {
-        e.preventDefault();
-        orbitRef.current.dist = Math.max(8, Math.min(68, orbitRef.current.dist + e.deltaY * 0.028));
-      };
-      dom.addEventListener("pointerdown", onDown);
-      dom.addEventListener("pointermove", onMove);
-      dom.addEventListener("pointerup", onUp);
-      dom.addEventListener("wheel", onWheel, { passive: false });
-
-      let raf = 0;
-      const animate = () => {
-        if (disposed) return;
-        raf = requestAnimationFrame(animate);
-        const { yaw, pitch, dist } = orbitRef.current;
-        camera.position.set(
-          target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
-          target.y + Math.sin(pitch) * dist,
-          target.z + Math.cos(yaw) * Math.cos(pitch) * dist,
-        );
-        camera.lookAt(target);
-        renderer.render(scene, camera);
-      };
-      animate();
-
-      return () => {
-        disposed = true;
-        cancelAnimationFrame(raf);
-        built.dispose();
-        dom.removeEventListener("pointerdown", onDown);
-        dom.removeEventListener("pointermove", onMove);
-        dom.removeEventListener("pointerup", onUp);
-        dom.removeEventListener("wheel", onWheel);
-      };
+      const stopView = view(target, 8, 68);
+      return () => { stopView(); built.dispose(); };
     }
 
     const style = HOME_STYLE_PRESETS[blueprint.styleId] ?? HOME_STYLE_PRESETS.nordic;
+    scene.environment = roomLightRef.current.texture;
+    scene.environmentIntensity = isCinema ? 0.22 : 0.5;
     const floorData = getEffectiveFloorData(blueprint);
     const arch = getHomeArchitectureSpec(blueprint);
     const yard = blueprint.yard ?? { pool: true, garage: true, pergola: true, gardenTrees: true };
@@ -228,7 +290,6 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     };
 
     const loader = createGLTFLoader();
-    let disposed = false;
     const loadPreviewGlb = (url: string, x: number, y: number, z: number, tw: number, td: number, th: number, yawDeg = 0) => {
       loader.load(
         url,
@@ -248,6 +309,7 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           wrap.position.set(x, y, z);
           wrap.rotation.y = (yawDeg * Math.PI) / 180;
           root.add(wrap);
+          invalidate(true);
         },
         undefined,
         () => {},
@@ -521,60 +583,19 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     }
 
     // Orbit Pointer Controls
-    const dom = renderer.domElement;
-    const onDown = (e: PointerEvent) => {
-      orbitRef.current.dragging = true;
-      orbitRef.current.lastX = e.clientX;
-      orbitRef.current.lastY = e.clientY;
-      dom.setPointerCapture(e.pointerId);
-    };
-    const onMove = (e: PointerEvent) => {
-      if (!orbitRef.current.dragging) return;
-      const dx = e.clientX - orbitRef.current.lastX;
-      const dy = e.clientY - orbitRef.current.lastY;
-      orbitRef.current.lastX = e.clientX;
-      orbitRef.current.lastY = e.clientY;
-      orbitRef.current.yaw -= dx * 0.007;
-      orbitRef.current.pitch = Math.max(0.16, Math.min(1.42, orbitRef.current.pitch + dy * 0.006));
-    };
-    const onUp = (e: PointerEvent) => {
-      orbitRef.current.dragging = false;
-      try { dom.releasePointerCapture(e.pointerId); } catch {}
-    };
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      orbitRef.current.dist = Math.max(12, Math.min(56, orbitRef.current.dist + e.deltaY * 0.025));
-    };
-    dom.addEventListener("pointerdown", onDown);
-    dom.addEventListener("pointermove", onMove);
-    dom.addEventListener("pointerup", onUp);
-    dom.addEventListener("wheel", onWheel, { passive: false });
-
-    let raf = 0;
     const target = new THREE.Vector3(isVilla && yard.garage && mode === "full3d" ? -2.2 : 0, mode === "exterior" ? 3.2 : 0.8, 0);
-    const animate = () => {
-      if (disposed) return;
-      raf = requestAnimationFrame(animate);
-      const { yaw, pitch, dist } = orbitRef.current;
-      camera.position.set(
-        target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
-        target.y + Math.sin(pitch) * dist,
-        target.z + Math.cos(yaw) * Math.cos(pitch) * dist,
-      );
-      camera.lookAt(target);
-      renderer.render(scene, camera);
-    };
-    animate();
-
+    const stopView = view(target, 12, 56);
     return () => {
-      disposed = true;
-      cancelAnimationFrame(raf);
-      dom.removeEventListener("pointerdown", onDown);
-      dom.removeEventListener("pointermove", onMove);
-      dom.removeEventListener("pointerup", onUp);
-      dom.removeEventListener("wheel", onWheel);
+      stopView();
+      const materials = new Set<THREE.Material>();
+      root.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        object.geometry.dispose();
+        for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material);
+      });
+      for (const material of materials) material.dispose();
     };
-  }, [blueprint, mode]);
+  }, [blueprint, mode, focusRoomId]);
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100%", minHeight: 390, borderRadius: 14, overflow: "hidden", border: "1px solid rgba(148,163,184,0.22)" }}>
@@ -585,8 +606,7 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           top: 10,
           left: "50%",
           transform: "translateX(-50%)",
-          background: "rgba(15,23,42,0.78)",
-          backdropFilter: "blur(6px)",
+          background: "rgba(15,23,42,0.88)",
           color: "#f8fafc",
           padding: "5px 14px",
           borderRadius: 999,
@@ -596,11 +616,13 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           border: "1px solid rgba(255,255,255,0.16)",
         }}
       >
-        {mode === "full3d"
-          ? `🏠 全屋 3D (${blueprint.floor ?? "1F"}) · 鼠标左键拖拽旋转 · 滚轮缩放`
-          : mode === "yard"
-            ? "🌳 院子景观 3D · 泳池 / 独立双车库 / 凉亭 / 景观树 · 拖拽旋转"
-            : `🏛️ 整体外观 3D (${blueprint.facadeStyle === "glass" ? "通透玻璃幕墙" : "实墙开窗立面"}) · 拖拽环视`}
+        {mode === "room"
+          ? `🛋️ 单间 3D 精装放大视图 (${blueprint.floor ?? "1F"}) · 拖拽旋转 · 滚轮拉近查看细节`
+          : mode === "full3d"
+            ? `🏠 全屋 3D (${blueprint.floor ?? "1F"}) · 鼠标左键拖拽旋转 · 滚轮缩放`
+            : mode === "yard"
+              ? "🌳 院子景观 3D · 泳池 / 独立双车库 / 凉亭 / 景观树 · 拖拽旋转"
+              : `🏛️ 整体外观 3D (${blueprint.facadeStyle === "glass" ? "通透玻璃幕墙" : "实墙开窗立面"}) · 拖拽环视`}
       </div>
     </div>
   );

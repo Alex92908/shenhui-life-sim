@@ -30,9 +30,10 @@ import {
 } from "../data/zhuyahomeShowcases";
 import {
   buildZhuyahomeShowcaseScene,
-  type ShowcaseAnimatedDoor,
   type ShowcaseFixturePoint,
 } from "../render/zhuyahomeBuilder";
+import { connectShowcaseDoors } from "./showcaseDoors";
+import type { BenchSeat } from "../render/streetAmenities";
 import type { MetroBoardingStatus } from "./metroBoarding";
 
 const ROOM_MODELS = {
@@ -90,7 +91,7 @@ export interface HomeFixtureMatch {
   label: string;
   emoji: string;
   actionLabel: string;
-  seat?: { x: number; z: number; floorY: number; seatY: number; yaw: number; exitX: number; exitZ: number };
+  seat?: BenchSeat;
 }
 
 export interface EnterableDef {
@@ -524,7 +525,7 @@ interface ActiveRoom {
     openYaw: number;
   }>;
   zhuyahomeFixtures?: ShowcaseFixturePoint[];
-  zhuyahomeDoors?: ShowcaseAnimatedDoor[];
+  zhuyahomeDoors?: ReturnType<typeof connectShowcaseDoors>;
   zhuyahomeFloorFurniture?: THREE.Group[];
   zhuyahomeSpawn?: { x: number; y: number; z: number };
   zhuyahomeExit?: { x: number; z: number };
@@ -589,6 +590,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
   const definitions = new Map<string, EnterableDef>();
   const homeSigns = new Map<string, THREE.Mesh>();
   let active: ActiveRoom | null = null;
+  let lastKnownPlayerPos: Vec3Like | null = null;
   let assetQueue = Promise.resolve();
   let airportStage: AirportStage = "ticket";
   let peopleElapsed = 0;
@@ -650,9 +652,9 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       def.customHomeBlueprint?.floorplanId
       ?? (def.layout ? LAYOUT_TO_ZHUYAHOME[def.layout] : undefined)
       ?? (def.role === "home" ? loadHomeBlueprint().floorplanId : undefined);
-    const zhShowcaseRaw = getZhuyahomeShowcase(resolvedShowcaseId);
+    const bp = def.customHomeBlueprint ?? (def.role === "home" ? loadHomeBlueprint() : undefined);
+    const zhShowcaseRaw = getZhuyahomeShowcase(resolvedShowcaseId, bp);
     if (zhShowcaseRaw) {
-      const bp = def.customHomeBlueprint ?? (def.role === "home" ? loadHomeBlueprint() : undefined);
       const zhShowcase =
         bp && (bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && bp.facadeStyle
           ? {
@@ -668,6 +670,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         includeRoof: true,
         includeGround: true,
         collectPhysics: true,
+        yard: bp?.yard,
       });
       group.add(built.group);
 
@@ -684,10 +687,10 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       );
       // Wall, upper-floor slab, stair landing, and furniture colliders
       for (const c of built.colliders) {
-        const col = opts.physics.world.createCollider(
-          opts.physics.rapier.ColliderDesc.cuboid(Math.max(0.03, c.hx), Math.max(0.03, c.hy), Math.max(0.03, c.hz))
-            .setTranslation(origin.x + c.cx, origin.y + c.cy, origin.z + c.cz),
-        );
+        const shape = opts.physics.rapier.ColliderDesc.cuboid(Math.max(0.03, c.hx), Math.max(0.03, c.hy), Math.max(0.03, c.hz))
+          .setTranslation(origin.x + c.cx, origin.y + c.cy, origin.z + c.cz);
+        if (c.yaw) shape.setRotation({ x: 0, y: Math.sin(c.yaw / 2), z: 0, w: Math.cos(c.yaw / 2) });
+        const col = opts.physics.world.createCollider(shape);
         if (c.label === "stair_landing") {
           opts.physics.markWalkableSlope(col);
         } else if (
@@ -734,6 +737,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       const maxZM = (built.bounds.maxYCm - built.bounds.centerYCm) / 100;
 
       opts.scene.add(group);
+      const zhuyahomeDoors = connectShowcaseDoors(opts.physics, built.doors, colliders);
       return {
         def,
         group,
@@ -749,7 +753,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         roleActors: [],
         swingDoors: [],
         zhuyahomeFixtures: built.fixtures,
-        zhuyahomeDoors: built.doors,
+        zhuyahomeDoors,
         zhuyahomeFloorFurniture: built.floorFurnitureGroups,
         zhuyahomeSpawn,
         zhuyahomeExit: { x: sp.x, z: maxZM },
@@ -2461,28 +2465,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           if (fg) fg.visible = fi === curFloor;
         }
       }
-      if (active?.zhuyahomeDoors?.length) {
-        const px = player ? player.x - active.group.position.x : 999;
-        const py = player ? player.y - active.group.position.y : 0;
-        const pz = player ? player.z - active.group.position.z : 999;
-        for (const zd of active.zhuyahomeDoors) {
-          const sameFloor = Math.abs(py - zd.y) < 1.6;
-          const dist = Math.hypot(px - zd.x, pz - zd.z);
-          const target = sameFloor && dist < 2.3 ? 1 : 0;
-          zd.progress += (target - zd.progress) * Math.min(1, dt * 6.5);
-          if (zd.kind === "swing_single") {
-            zd.leafA.rotation.y = zd.progress * (Math.PI * 0.48);
-          } else if (zd.kind === "swing_double") {
-            zd.leafA.rotation.y = zd.progress * (Math.PI * 0.48);
-            if (zd.leafB) zd.leafB.rotation.y = -zd.progress * (Math.PI * 0.48);
-          } else if (zd.kind === "slide_x") {
-            zd.leafA.position.x = zd.progress * (zd.doorW * 0.92);
-          } else if (zd.kind === "roll_y") {
-            zd.leafA.position.y = zd.progress * (zd.doorH * 0.88);
-            zd.leafA.scale.y = Math.max(0.08, 1 - zd.progress * 0.88);
-          }
-        }
-      }
+      active?.zhuyahomeDoors?.update(dt, player);
       if (active?.roleActors.length) {
         const t = performance.now() * 0.001;
         for (const ra of active.roleActors) {
@@ -2654,6 +2637,10 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         : { x: origin.x, y: origin.y, z: origin.z + def.size.d / 2 - 3.3 };
     },
     toggleWindow() {
+      if (active?.zhuyahomeDoors) {
+        const res = active.zhuyahomeDoors.toggleNearestWindow(lastKnownPlayerPos ?? undefined);
+        if (res !== null) return res;
+      }
       if (!active?.casementWindow) return null;
       active.casementWindow.open = !active.casementWindow.open;
       return active.casementWindow.open;
@@ -2681,6 +2668,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       return null;
     },
     nearFixture(playerPos) {
+      lastKnownPlayerPos = playerPos;
       if (!active) return null;
       const bp = active.def.customHomeBlueprint;
       if (active.def.role !== "home" && !bp) return null;
@@ -2697,6 +2685,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         let bestFx: ShowcaseFixturePoint | null = null;
         for (const fx of active.zhuyahomeFixtures) {
           if (Math.abs(ly - fx.y) > 1.6) continue;
+          if ((fx.id === "sofa" || fx.id === "chair") && !fx.seat) continue;
           const dist = Math.hypot(lx - fx.x, lz - fx.z);
           if (dist <= fx.radius + 0.85 && dist < bestDist) {
             bestDist = dist;
@@ -2709,10 +2698,17 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           const fy = origin.y + bestFx.y;
           const exitX = wx + Math.sin(bestFx.seatYaw) * 1.15;
           const exitZ = wz + Math.cos(bestFx.seatYaw) * 1.15;
+          const measured = bestFx.seat;
+          const seat = measured && {
+            x: origin.x + measured.x, z: origin.z + measured.z, floorY: fy, seatY: origin.y + measured.y, yaw: measured.yaw,
+            footTarget: { x: origin.x + measured.footX, z: origin.z + measured.footZ },
+            exitX: origin.x + measured.footX + Math.sin(measured.yaw) * 0.42,
+            exitZ: origin.z + measured.footZ + Math.cos(measured.yaw) * 0.42,
+          };
           if (bestFx.id === "sofa") {
             return {
               id: "sofa", label: bestFx.label, emoji: "🛋️", actionLabel: "坐下休息",
-              seat: { x: wx + Math.sin(bestFx.seatYaw) * 0.35, z: wz + Math.cos(bestFx.seatYaw) * 0.35, floorY: fy, seatY: fy + 0.52, yaw: bestFx.seatYaw, exitX, exitZ },
+              seat,
             };
           }
           if (bestFx.id === "bed") {
@@ -2724,7 +2720,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           if (bestFx.id === "chair") {
             return {
               id: "chair", label: bestFx.label, emoji: "🪑", actionLabel: "落座",
-              seat: { x: wx, z: wz, floorY: fy, seatY: fy + 0.48, yaw: bestFx.seatYaw, exitX, exitZ },
+              seat,
             };
           }
           if (bestFx.id === "desk") {

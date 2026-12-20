@@ -27,10 +27,10 @@ import type { WorldFrameCallbacks } from "./worldFrameQueue";
 //     SRTM mesh. The plane stays at the street datum so the rest of the city
 //     is not left over a pit.
 import * as THREE from "three";
+import type { AssetWarmupLog, TimedGpuSample } from "./frameDiagnostics";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { createBloomOutputPass, WorldBloomPass } from "./worldBloom";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { type SliceCity } from "../cityData";
 import { HONGKONG_COAST, HONGKONG_PLACES } from "../data/hongkongWide";
@@ -115,7 +115,7 @@ export interface World2Scene {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   isHighRefresh(): boolean;
-  update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs?: number, indoors?: boolean, moving?: boolean, aircraftDistance?: number, allowWarmup?: boolean): void;
+  update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs?: number, indoors?: boolean, moving?: boolean, aircraftDistance?: number, allowWarmup?: boolean, indoorAvatar?: THREE.Object3D, gpuSampleRafAt?: number): void;
   /** Prepare textures and shader programs in separate idle jobs. */
   warmObject(object: THREE.Object3D, onReady: () => void, priority?: boolean | "street" | "ground", prepareMorphs?: boolean): () => void;
   /** Upload a large layer's textures in small batches before making it visible. */
@@ -176,6 +176,8 @@ export interface World2Scene {
   /** Feed chunk numbers into stats() (harness-owned streamer). */
   attachChunkStreamer(streamer: ChunkStreamer | null): void;
   stats(includeGpuBreakdown?: boolean): PerfStats;
+  recentAssetWork(): readonly AssetWarmupLog[];
+  recentGpuWork(): readonly TimedGpuSample[];
   dispose(): void;
 }
 
@@ -236,23 +238,25 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     STREET_CAMERA_FAR,
   );
 
-  // PC / Console Next-Gen Post-Processing Pipeline (4x MSAA HalfFloat HDR UnrealBloom + OutputPass)
-  // Bridges the gap between browser WebGL and native PS5/PC rendering with zero aliasing/bloom firefly flicker!
+  // Allocate the HDR post-processing targets only when bloom is enabled.
   let consoleUltraMode = false;
   let bloomStrength = 0;
   let composer: EffectComposer | null = null;
-  let bloomPass: UnrealBloomPass | null = null;
+  let bloomPass: WorldBloomPass | null = null;
   let lastBloomSceneCalls = 0;
   let lastBloomSceneTris = 0;
   const ensureComposer = () => {
     if (composer) return composer;
+    // The canvas is opaque. Store the HDR scene at 32 bits/pixel on GPUs
+    // that expose a renderable packed float format, with RGBA16F as fallback.
+    const packedHDR = renderer.extensions.has("EXT_color_buffer_float");
     const rt = new THREE.WebGLRenderTarget(
       Math.max(1, container.clientWidth),
       Math.max(1, container.clientHeight),
       {
         type: THREE.HalfFloatType,
-        // At 1.5x Retina DPR, supersampling already smooths edges; skipping offscreen MSAA blit
-        // eliminates the ~10ms/frame WebGL2 resolve stall and restores 90-120 FPS on Ultra!
+        ...(packedHDR ? { format: THREE.RGBFormat, internalFormat: "R11F_G11F_B10F" } : {}),
+        // The main pass stays at the chosen pixel ratio. Skip an extra MSAA resolve.
         samples: 0,
       },
     );
@@ -265,7 +269,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       lastBloomSceneTris = r.info.render.triangles;
     };
     composer.addPass(mainRenderPass);
-    bloomPass = new UnrealBloomPass(
+    bloomPass = new WorldBloomPass(
       new THREE.Vector2(
         Math.max(1, Math.round(container.clientWidth * 0.5)),
         Math.max(1, Math.round(container.clientHeight * 0.5)),
@@ -275,8 +279,21 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       1.05,
     );
     composer.addPass(bloomPass);
-    composer.addPass(new OutputPass());
+    for (const target of [bloomPass.renderTargetBright, ...bloomPass.renderTargetsHorizontal, ...bloomPass.renderTargetsVertical]) {
+      target.depthBuffer = false;
+    }
+    composer.addPass(createBloomOutputPass(bloomPass));
+    resizeComposer();
     return composer;
+  };
+
+  const resizeComposer = () => {
+    if (!composer || !bloomPass) return;
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(width, height);
+    bloomPass.setSize(Math.max(64, Math.round(width * 0.5)), Math.max(64, Math.round(height * 0.5)));
   };
 
   // ---- sky: gradient dome + sun disc + moon disc + starfield ----
@@ -888,8 +905,16 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     | { kind: "batch"; textureBatch: THREE.Texture[]; textureIndex: number; ready: () => void }
     | { kind: "mesh"; material: THREE.Material; key: string; geometry: THREE.BufferGeometry; castShadow: boolean; receiveShadow: boolean; instanced: boolean; instanceColor: boolean; skinned: boolean; programs: Set<WarmupProgram> }
     | { kind: "ready"; name: string; ready: () => void; programs: Set<WarmupProgram> }
-  ) & { priority?: boolean | "street" | "ground"; owner?: object };
+  ) & { priority?: boolean | "street" | "ground"; owner?: object; label?: string };
   const warmupQueue: WarmupJob[] = [];
+  const assetWork: AssetWarmupLog[] = [];
+  const gpuWork: TimedGpuSample[] = [];
+  const gl = renderer.getContext();
+  const gpuTimer = gl.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
+  const gpuQueries: { query: WebGLQuery; rafAt: number }[] = [];
+  let warmupPauseUntil = 0;
+  let nextWarmupStatusAt = 0;
+  let gpuSampleCounter = 0;
   let warmupDeadline = 0;
   let foregroundWarmupStreak = 0;
   let nextStreetPriority: "ground" | "street" = "ground";
@@ -907,7 +932,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const scheduleWarmupDrain = () => {
     if (disposed || warmupQueue.length === 0) return;
     const priority = warmupQueue[nextWarmupIndex()]?.priority;
-    const deadlineAt = performance.now() + (priority === "ground" ? 16 : priority === "street" ? 24 : priority ? 40 : 220);
+    const deadlineAt = Math.max(priority === true ? 0 : warmupPauseUntil,
+      performance.now() + (priority === "ground" ? 16 : priority === "street" ? 24 : priority ? 40 : 220));
     if (warmupIdleHandle) {
       if (warmupDeadline <= deadlineAt || !("cancelIdleCallback" in window)) return;
       window.cancelIdleCallback(warmupIdleHandle);
@@ -920,7 +946,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       // At 120 Hz the entire frame is only 8.3 ms. Prefer an idle gap,
       // but let one job through when that gap never arrives.
       const timedOut = deadline?.didTimeout || performance.now() >= warmupDeadline;
-      if (deadline && !timedOut && deadline.timeRemaining() < 2) {
+      if ((warmupQueue[nextWarmupIndex()]?.priority !== true && performance.now() < warmupPauseUntil) ||
+          (deadline && !timedOut && deadline.timeRemaining() < 2)) {
         scheduleWarmupDrain();
         return;
       }
@@ -940,9 +967,13 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         lastWarmupKind = warmup.kind;
         foregroundWarmupStreak = warmup.priority === true ? Math.min(foregroundWarmupStreak + 1, 3) : 0;
         if (isStreetWork) nextStreetPriority = priority === "ground" ? "street" : "ground";
+        const jobStart = performance.now();
+        const jobProgramsBefore = renderer.info.programs?.length ?? 0;
+        const texture = warmup.kind === "texture" ? warmup.texture
+          : warmup.kind === "batch" ? warmup.textureBatch[warmup.textureIndex] : undefined;
         try {
           if (warmup.kind === "batch") {
-            const texture = warmup.textureBatch[warmup.textureIndex++];
+            warmup.textureIndex++;
             if (texture) uploadTexture(texture);
             if (warmup.textureIndex < warmup.textureBatch.length) warmupQueue.unshift(warmup);
             else warmup.ready();
@@ -1008,17 +1039,37 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           errors.push(String(error));
           if (errors.length > 20) errors.shift();
         }
+        const jobEnd = performance.now();
+        const jobMs = jobEnd - jobStart;
+        if (jobMs >= 1) {
+          const image = texture?.image as { width?: number; height?: number } | undefined;
+          const objectLabel = warmup.label ?? (warmup.kind === "mesh" ? warmup.material.name || warmup.material.type : warmup.kind);
+          const label = texture?.name ? `${objectLabel} / ${texture.name}` : objectLabel;
+          assetWork.push({ kind: texture ? "texture" : warmup.kind, label, start: jobStart, end: jobEnd,
+            priority: warmup.priority, width: image?.width, height: image?.height,
+            programsAdded: (renderer.info.programs?.length ?? 0) - jobProgramsBefore });
+          if (assetWork.length > 80) assetWork.shift();
+        }
+        if (jobMs >= 8 && priority !== true) {
+          // Avoid consecutive forced GPU uploads after an upload has already missed a refresh.
+          warmupPauseUntil = jobEnd + Math.min(40, jobMs);
+          break;
+        }
         if (warmup.kind === "ready" || warmup.kind === "morph") break;
       } while (isStreetWork && jobsRun < 8 && performance.now() - started < 1.5 &&
         (renderer.info.programs?.length ?? 0) === programsBefore);
       warmupJobsRun += jobsRun;
       warmupMs = performance.now() - started;
-      container.setAttribute("data-gpu-warmup", JSON.stringify({
-        jobsRun: warmupJobsRun, queued: warmupQueue.length,
-        textures: warmupTextures, materials: warmupMaterials, errors: warmupFailures,
-        objectsReady: warmupObjectsReady, recentObjects: recentWarmupObjects,
-        kind: lastWarmupKind, ms: Math.round(warmupMs * 10) / 10,
-      }));
+      const statusAt = performance.now();
+      if (warmupQueue.length === 0 || statusAt >= nextWarmupStatusAt) {
+        nextWarmupStatusAt = statusAt + 250;
+        container.setAttribute("data-gpu-warmup", JSON.stringify({
+          jobsRun: warmupJobsRun, queued: warmupQueue.length,
+          textures: warmupTextures, materials: warmupMaterials, errors: warmupFailures,
+          objectsReady: warmupObjectsReady, recentObjects: recentWarmupObjects,
+          kind: lastWarmupKind, ms: Math.round(warmupMs * 10) / 10,
+        }));
+      }
       if (warmupQueue.length > 0) scheduleWarmupDrain();
     };
     if ("requestIdleCallback" in window) {
@@ -1080,9 +1131,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const cameraRayDirection = new THREE.Vector3();
   const cameraSweepOrigin = new THREE.Vector3();
   const cameraAimDirection = new THREE.Vector3();
+  const cameraAlternateTarget = new THREE.Vector3();
+  const cameraBestTarget = new THREE.Vector3();
   let buildingCameraCast: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number, radius: number) => number | null) | null = null;
 
-  const cameraClearance = (origin: THREE.Vector3, target: THREE.Vector3): number => {
+  const cameraClearance = (origin: THREE.Vector3, target: THREE.Vector3, near = 0.24): number => {
     cameraRayDirection.subVectors(target, origin);
     const length = cameraRayDirection.length();
     if (length <= 0.001) return length;
@@ -1091,8 +1144,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     const started = performance.now();
     // Enclose the near plane, including its diagonal corners on wide displays.
     // A small additional margin allows camera shake without exposing the shell.
-    const halfHeight = 0.24 * Math.tan(THREE.MathUtils.degToRad(Math.max(camera.fov, 68) / 2));
-    const radius = Math.hypot(0.24, halfHeight, halfHeight * camera.aspect) + 0.10;
+    const halfHeight = near * Math.tan(THREE.MathUtils.degToRad(Math.max(camera.fov, 68) / 2));
+    const radius = Math.hypot(near, halfHeight, halfHeight * camera.aspect) + 0.10;
     const hit = buildingCameraCast(origin, cameraRayDirection, length, radius);
     cameraRayMs += performance.now() - started;
     return hit === null ? length : Math.max(0, hit - 0.04);
@@ -1352,14 +1405,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     camera.aspect = container.clientWidth / Math.max(1, container.clientHeight);
     camera.updateProjectionMatrix();
     renderer.setSize(container.clientWidth, container.clientHeight);
-    if (composer) {
-      composer.setPixelRatio(renderer.getPixelRatio());
-      composer.setSize(container.clientWidth, container.clientHeight);
-      bloomPass?.setSize(
-        Math.max(1, Math.round(container.clientWidth * 0.5)),
-        Math.max(1, Math.round(container.clientHeight * 0.5)),
-      );
-    }
+    resizeComposer();
   };
   const resizeObserver = new ResizeObserver(onResize);
   resizeObserver.observe(container);
@@ -1370,7 +1416,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     scene,
     camera,
     isHighRefresh: () => highRefresh,
-    update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs = dt * 1000, indoors = false, moving = false, aircraftDistance?: number, allowWarmup = true): void {
+    update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs = dt * 1000, indoors = false, moving = false, aircraftDistance?: number, allowWarmup = true, indoorAvatar?: THREE.Object3D, gpuSampleRafAt?: number): void {
       if (disposed) return;
       const clampedDt = Math.min(0.1, Math.max(0.001, dt));
       const updateStart = performance.now();
@@ -1412,14 +1458,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           if (Math.abs(renderer.getPixelRatio() - targetPr) > 0.01) {
             renderer.setPixelRatio(targetPr);
             renderer.setSize(container.clientWidth, container.clientHeight);
-            if (composer) {
-              composer.setPixelRatio(targetPr);
-              composer.setSize(container.clientWidth, container.clientHeight);
-              bloomPass?.setSize(
-                Math.max(1, Math.round(container.clientWidth * 0.5)),
-                Math.max(1, Math.round(container.clientHeight * 0.5)),
-              );
-            }
+            resizeComposer();
           }
         }
       } else if (qualityPreset === "balanced" && !consoleUltraMode && ++prCheckFrames >= 72 && frameMs.length >= 48 && prCooldown === 0) {
@@ -1580,7 +1619,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         // Widen the near plane in flight for depth precision while keeping
         // the street ground above the coarse terrain backdrop.
         const highFlight = !indoors && ((aircraftDistance !== undefined && aircraftDistance >= 14) || fy > 22);
-        const desiredNear = cameraPreset === "fpp" ? 0.14 : highFlight ? 2.5 : 0.24;
+        const desiredNear = cameraPreset === "fpp" ? 0.14 : highFlight ? 2.5 : indoors ? 0.12 : 0.24;
         if (cameraRecoilPitch > 0.0005) {
           cameraRecoilPitch *= Math.exp(-11 * Math.min(0.05, dt));
         } else {
@@ -1593,7 +1632,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
             camera.near = desiredNear;
             camera.updateProjectionMatrix();
           }
-          const eyeY = fy + 1.62;
+          const eyeY = fy + (indoors ? 0.70 : 1.62);
           const fwdX = -Math.sin(yaw);
           const fwdZ = -Math.cos(yaw);
           const cosP = Math.cos(pitch);
@@ -1611,7 +1650,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         const upwardLookLift = pitch < 0 ? -Math.sin(pitch) * distance * 1.45 : 0;
         const camRightX = Math.cos(yaw) * smoothShoulderOffset;
         const camRightZ = -Math.sin(yaw) * smoothShoulderOffset;
-        const eyeAnchorY = fy + (indoors ? 0.22 : THREE.MathUtils.lerp(1.48, 1.56, smoothAimBlend));
+        const eyeAnchorY = fy + (indoors ? 0.42 : THREE.MathUtils.lerp(1.48, 1.56, smoothAimBlend));
         lookTarget.set(focus.x + camRightX, eyeAnchorY + upwardLookLift, focus.z + camRightZ);
         const cameraHorizontal = distance * Math.cos(pitch);
         camTarget.set(
@@ -1646,9 +1685,23 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           );
           camTarget.y = Math.max(camTarget.y, terrainAtCam + 1.25);
         }
+        let desiredDist = cameraClearance(cameraSweepOrigin, camTarget, indoors ? desiredNear : 0.24);
+        if (indoors && desiredDist < 0.95) {
+          cameraBestTarget.copy(camTarget);
+          for (const turn of [0.58, -0.58, 1.08, -1.08]) {
+            cameraAlternateTarget.copy(camTarget).sub(cameraSweepOrigin).applyAxisAngle(THREE.Object3D.DEFAULT_UP, turn).add(cameraSweepOrigin);
+            const clearance = cameraClearance(cameraSweepOrigin, cameraAlternateTarget, desiredNear);
+            if (clearance > desiredDist + 0.12) {
+              desiredDist = clearance;
+              cameraBestTarget.copy(cameraAlternateTarget);
+            }
+            if (desiredDist >= 1.35) break;
+          }
+          camTarget.copy(cameraBestTarget);
+          cameraRayDirection.subVectors(camTarget, cameraSweepOrigin).normalize();
+        }
         const rayLength = camTarget.distanceTo(cameraSweepOrigin);
         cameraAimDirection.subVectors(smoothLookTarget, camTarget);
-        const desiredDist = cameraClearance(cameraSweepOrigin, camTarget);
         const obstructed = desiredDist < rayLength - 0.001;
         if (snapStreetCamera || desiredDist < smoothCamDist) {
           smoothCamDist = desiredDist;
@@ -1767,10 +1820,44 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       updateVisibleWorldMatrices(scene);
       const autoUpdateWorld = scene.matrixWorldAutoUpdate;
       scene.matrixWorldAutoUpdate = false;
+      // The wall sweep can force the camera into the player's capsule at a
+      // doorway. Suppress the entire avatar for that render while inside it.
+      const avatarPosition = indoorAvatar?.matrixWorld.elements;
+      const hideAvatar = Boolean(indoors && indoorAvatar?.visible && avatarPosition &&
+        Math.hypot(camera.position.x - avatarPosition[12]!,
+          camera.position.z - avatarPosition[14]!,
+          camera.position.y - THREE.MathUtils.clamp(camera.position.y, avatarPosition[13]! + 0.20, avatarPosition[13]! + 1.62)) <
+          0.46 + camera.near);
+      if (hideAvatar && indoorAvatar) indoorAvatar.visible = false;
+      let gpuQuery: WebGLQuery | null = null;
+      if (gpuTimer && gl instanceof WebGL2RenderingContext && gpuSampleRafAt !== undefined) {
+        if (gl.getParameter(gpuTimer.GPU_DISJOINT_EXT)) {
+          for (const { query } of gpuQueries) gl.deleteQuery(query);
+          gpuQueries.length = 0;
+          gpuWork.length = 0;
+        } else {
+          while (gpuQueries.length && gl.getQueryParameter(gpuQueries[0]!.query, gl.QUERY_RESULT_AVAILABLE)) {
+            const { query, rafAt } = gpuQueries.shift()!;
+            gpuWork.push({ rafAt, ms: Number(gl.getQueryParameter(query, gl.QUERY_RESULT)) / 1e6 });
+            gl.deleteQuery(query);
+            if (gpuWork.length > 60) gpuWork.shift();
+          }
+          if (++gpuSampleCounter % 8 === 0 && gpuQueries.length < 4 &&
+              !gl.getQuery(gpuTimer.TIME_ELAPSED_EXT, gl.CURRENT_QUERY)) {
+            gpuQuery = gl.createQuery();
+            if (gpuQuery) gl.beginQuery(gpuTimer.TIME_ELAPSED_EXT, gpuQuery);
+          }
+        }
+      }
       try {
         if (runBloomNow) ensureComposer().render();
         else renderer.render(scene, camera);
       } finally {
+        if (gpuQuery && gpuTimer && gl instanceof WebGL2RenderingContext && gpuSampleRafAt !== undefined) {
+          gl.endQuery(gpuTimer.TIME_ELAPSED_EXT);
+          gpuQueries.push({ query: gpuQuery, rafAt: gpuSampleRafAt });
+        }
+        if (hideAvatar && indoorAvatar) indoorAvatar.visible = true;
         scene.matrixWorldAutoUpdate = autoUpdateWorld;
       }
       if (nextPhoto) {
@@ -1904,7 +1991,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         onReady();
       }, programs, priority });
-      for (const job of jobs) job.owner = owner;
+      for (const job of jobs) {
+        job.owner = owner;
+        job.label = job.kind === "mesh" ? `${object.name || object.type} / ${job.material.name || job.material.type}`
+          : object.name || object.type;
+      }
       if (priority === true) warmupQueue.unshift(...jobs);
       else if (priority === "street" || priority === "ground") {
         const background = warmupQueue.findIndex((job) => !job.priority || (priority === "ground" && job.priority === "street"));
@@ -1938,7 +2029,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         return { id: texture.id, width: image?.width ?? 0, height: image?.height ?? 0, format: texture.format, type: texture.type };
       }) });
       if (warmupObjects.length > 80) warmupObjects.splice(0, warmupObjects.length - 80);
-      warmupQueue.unshift({ kind: "batch", textureBatch: ordered, textureIndex: 0, ready: onReady });
+      warmupQueue.unshift({ kind: "batch", textureBatch: ordered, textureIndex: 0, ready: onReady, label: object.name || object.type });
       scheduleWarmupDrain();
     },
     getMapZoom: () => mapZoom,
@@ -2003,16 +2094,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         // already delivers punchy contrast & saturation at zero extra fill-rate cost.
         renderer.domElement.style.filter = "";
         applyTimeOfDay();
-        if (consoleUltraMode) {
-          const comp = ensureComposer();
-          comp.setPixelRatio(renderer.getPixelRatio());
-          comp.setSize(container.clientWidth, container.clientHeight);
-          bloomPass?.setSize(
-            Math.max(1, Math.round(container.clientWidth * 0.5)),
-            Math.max(1, Math.round(container.clientHeight * 0.5)),
-          );
-          if (bloomPass) bloomPass.strength = bloomStrength;
-        }
       } else {
         consoleUltraMode = true;
         prIndex = PR_LADDER.length - 1;
@@ -2020,19 +2101,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         prCooldown = 90;
         renderer.shadowMap.enabled = true;
         renderer.shadowMap.needsUpdate = true;
-        // 1.5x Retina DPR + half-res Bloom keeps razor-sharp cinema visuals at 90-120 FPS
-        // instead of bottlenecking Apple/WebGL2 fill-rate at 53 FPS on 2560x1600 full-res Bloom!
+        // Keep the main pass sharp and run the glow at lower resolution.
         renderer.setPixelRatio(Math.min(dpr, 1.5));
         renderer.setSize(container.clientWidth, container.clientHeight);
         renderer.toneMappingExposure = 1.16;
-        const comp = ensureComposer();
-        comp.setPixelRatio(renderer.getPixelRatio());
-        comp.setSize(container.clientWidth, container.clientHeight);
-        bloomPass?.setSize(
-          Math.max(1, Math.round(container.clientWidth * 0.5)),
-          Math.max(1, Math.round(container.clientHeight * 0.5)),
-        );
-        if (bloomPass) bloomPass.strength = bloomStrength;
       }
       if (preset !== "supreme") {
         renderer.domElement.style.filter = "";
@@ -2042,14 +2114,12 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           sun.shadow.map = null;
         }
       }
-      if (composer && !consoleUltraMode) {
-        composer.setPixelRatio(renderer.getPixelRatio());
-        composer.setSize(container.clientWidth, container.clientHeight);
-      }
+      resizeComposer();
     },
     getQualityPreset: () => qualityPreset,
     setBloomStrength(strength: number): void {
       bloomStrength = THREE.MathUtils.clamp(strength, 0, 1.8);
+      if (qualityPreset === "supreme") consoleUltraMode = bloomStrength > 0;
       if (bloomPass) bloomPass.strength = bloomStrength;
     },
     getBloomStrength: () => bloomStrength,
@@ -2223,6 +2293,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     attachChunkStreamer(s: ChunkStreamer | null): void {
       streamer = s;
     },
+    recentAssetWork: () => assetWork,
+    recentGpuWork: () => gpuWork,
     stats(includeGpuBreakdown = false): PerfStats {
       const sorted = [...frameMs].sort((a, b) => a - b);
       const p95 = sorted.length > 0 ? sorted[Math.floor(sorted.length * 0.95)] ?? 0 : 0;
@@ -2284,6 +2356,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       const usingBloom = Boolean(composer && bloomPass && consoleUltraMode && bloomStrength > 0);
       return {
         fps,
+        observedFps: frameMs.length ? 1000 * frameMs.length / frameMs.reduce((total, ms) => total + ms, 0) : 0,
         frameMsP95: p95,
         drawCalls: usingBloom && lastBloomSceneCalls > 0 ? lastBloomSceneCalls : renderer.info.render.calls,
         renderWidth: renderer.domElement.width,
@@ -2309,6 +2382,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     dispose(): void {
       disposed = true;
       warmupQueue.length = 0;
+      if (gl instanceof WebGL2RenderingContext) for (const { query } of gpuQueries) gl.deleteQuery(query);
       if (warmupIdleHandle) {
         if ("cancelIdleCallback" in window) {
           (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(warmupIdleHandle);
@@ -2361,6 +2435,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       moonHaloTex?.dispose();
       beamConeGeo.dispose();
       for (const sl of searchlights) sl.mat.dispose();
+      for (const pass of composer?.passes ?? []) pass.dispose();
       composer?.dispose();
       renderer.dispose();
       groundTexture?.dispose();

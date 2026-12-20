@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { PhysicsWorld } from "../physics";
 import type { CharacterRig, Vec3Like } from "./character";
+import { alignRideSeat } from "./rideContacts";
 
 type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
 export type MetroBoardingStage = "waiting" | "boarding" | "closing" | "departed";
@@ -98,8 +99,13 @@ export function createMetroBoarding(
   };
   moveDoors(0);
 
-  type Rider = { actor: ReturnType<CharacterRig["createActor"]>; x: number; z: number };
+  type Rider = { actor: ReturnType<CharacterRig["createActor"]>; x: number; z: number; seatX: number };
+  type Alighter = { actor: ReturnType<CharacterRig["createActor"]>; startX: number; exitSide: number };
   const riders: Rider[] = [];
+  const alighters: Alighter[] = [];
+  const _seatHipTarget = new THREE.Vector3();
+  const BENCH_Z = -22.56;
+  const BENCH_SEAT_Y = floor + 0.545;
   let stage: MetroBoardingStage | null = null;
   let elapsed = 0;
   let animationStep = 0;
@@ -109,6 +115,11 @@ export function createMetroBoarding(
       actor.dispose();
     }
     riders.length = 0;
+    for (const { actor } of alighters) {
+      actor.group.removeFromParent();
+      actor.dispose();
+    }
+    alighters.length = 0;
   };
 
   return {
@@ -118,16 +129,38 @@ export function createMetroBoarding(
       elapsed = 0;
       train.visible = true;
       train.position.x = -23;
-      if (rig) for (let i = 0; i < QUEUE_SIZE; i++) {
-        const actor = rig.createActor({ faceSeed: `地铁乘客${i + 1}` });
-        actor.group.name = `排队乘客 ${i + 1}`;
-        const x = i < 2 ? -1.18 : 1.18;
-        const z = -17.83 + (i % 2) * 0.94;
-        actor.group.position.set(x, floor, z);
-        actor.setFacing(Math.PI);
-        actor.setState("idle");
-        station.add(actor.group);
-        riders.push({ actor, x, z });
+      if (rig) {
+        // 2 arriving passengers seated inside the train who will stand up and exit FIRST ("先下后上")
+        const alightSeats = [-2.4, 2.4];
+        for (let a = 0; a < alightSeats.length; a++) {
+          const sx = alightSeats[a]!;
+          const actor = rig.createActor({ faceSeed: `下车乘客${a + 1}`, shirt: a === 0 ? 0x3b5978 : 0x7c4a58 });
+          actor.group.name = `车内下车乘客 ${a + 1}`;
+          actor.group.position.set(sx, floor, BENCH_Z);
+          actor.setFacing(0);
+          actor.setState("sit");
+          train.add(actor.group);
+          actor.update(0.16, () => {
+            train.updateMatrixWorld(true);
+            _seatHipTarget.set(sx, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
+            train.localToWorld(_seatHipTarget);
+            alignRideSeat(actor.group, _seatHipTarget);
+          });
+          alighters.push({ actor, startX: sx, exitSide: a === 0 ? -1 : 1 });
+        }
+        // 4 platform passengers queueing on both sides who board and sit down after alighters exit
+        const boardSeats = [-4.4, -2.55, 2.55, 4.4];
+        for (let i = 0; i < QUEUE_SIZE; i++) {
+          const actor = rig.createActor({ faceSeed: `地铁乘客${i + 1}` });
+          actor.group.name = `排队乘客 ${i + 1}`;
+          const x = i < 2 ? -1.18 : 1.18;
+          const z = -17.83 + (i % 2) * 0.94;
+          actor.group.position.set(x, floor, z);
+          actor.setFacing(Math.PI);
+          actor.setState("idle");
+          station.add(actor.group);
+          riders.push({ actor, x, z, seatX: boardSeats[i]! });
+        }
       }
       return true;
     },
@@ -143,7 +176,7 @@ export function createMetroBoarding(
         if (elapsed >= DOOR_SECONDS) {
           unblockPlatformExit();
           if (player && player.z - origin.z < -20.8 && Math.abs(player.x - origin.x) < 6.7 &&
-            (!riders.length || elapsed >= DOOR_SECONDS + QUEUE_SIZE * QUEUE_INTERVAL + 1.1)) {
+            (!riders.length || elapsed >= DOOR_SECONDS + 1.35 + QUEUE_SIZE * QUEUE_INTERVAL + 1.2)) {
             blockPlatformExit();
             stage = "closing";
             elapsed = 0;
@@ -156,21 +189,94 @@ export function createMetroBoarding(
 
       animationStep += dt;
       if (animationStep < 1 / 24) return;
-      riders.forEach(({ actor, x, z }, i) => {
+      // 1) Arriving passengers sit during approach, then stand up & exit onto the platform first ("先下后上")
+      alighters.forEach(({ actor, startX, exitSide }, a) => {
+        if (stage === "waiting") {
+          actor.group.position.set(startX, floor, BENCH_Z);
+          actor.setFacing(0);
+          actor.setState("sit");
+          actor.update(animationStep, () => {
+            train.updateMatrixWorld(true);
+            _seatHipTarget.set(startX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
+            train.localToWorld(_seatHipTarget);
+            alignRideSeat(actor.group, _seatHipTarget);
+          });
+        } else if (stage === "boarding") {
+          const t = elapsed - DOOR_SECONDS - a * 0.45;
+          if (t <= 0) {
+            actor.setState("sit");
+            actor.update(animationStep, () => {
+              train.updateMatrixWorld(true);
+              _seatHipTarget.set(startX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
+              train.localToWorld(_seatHipTarget);
+              alignRideSeat(actor.group, _seatHipTarget);
+            });
+          } else {
+            // Re-parent from train to station once stepping onto platform
+            if (actor.group.parent === train) {
+              station.add(actor.group);
+              actor.group.position.x += train.position.x;
+            }
+            const toAisle = THREE.MathUtils.clamp(t * 1.7, 0, 1);
+            const outDoor = THREE.MathUtils.clamp((t - 0.55) * 0.95, 0, 1);
+            const disperse = THREE.MathUtils.clamp((t - 1.65) * 0.85, 0, 1);
+            const ax = THREE.MathUtils.lerp(startX, exitSide * 0.25, toAisle) + exitSide * 3.4 * disperse;
+            const az = THREE.MathUtils.lerp(BENCH_Z, -17.1, outDoor) + 1.4 * disperse;
+            actor.group.position.set(ax, floor, az);
+            actor.setFacing(disperse > 0.15 ? exitSide * Math.PI * 0.45 : 0);
+            actor.setState(disperse >= 1 ? "idle" : "walk");
+            actor.group.name = outDoor >= 0.8 ? `已下车乘客 ${a + 1}` : `车内下车乘客 ${a + 1}`;
+            actor.update(animationStep);
+          }
+        } else {
+          actor.setState("idle");
+          actor.update(animationStep);
+        }
+      });
+
+      // 2) Platform passengers wait for alighters, then walk inside and sit down on the cabin benches!
+      riders.forEach(({ actor, x, z, seatX }, i) => {
         if (stage === "boarding") {
-          const t = elapsed - DOOR_SECONDS - QUEUE_INTERVAL * i;
+          const t = elapsed - DOOR_SECONDS - 1.25 - QUEUE_INTERVAL * i;
           if (t > 0) {
             const toward = THREE.MathUtils.clamp(t * 1.6, 0, 1);
-            const through = THREE.MathUtils.clamp((t - 0.55) * 0.92, 0, 1);
-            const seat = THREE.MathUtils.clamp((t - 1.65) * 1.2, 0, 1);
-            actor.group.position.x = THREE.MathUtils.lerp(x, Math.sign(x) * 0.33, toward) + Math.sign(x) * (1.4 + (i % 2) * 0.67) * seat;
-            actor.group.position.z = THREE.MathUtils.lerp(z, -21.52, through);
-            actor.setFacing(seat > 0.12 ? Math.sign(x) * Math.PI / 2 : Math.PI);
-            actor.setState(seat === 1 ? "idle" : "walk");
-            actor.group.name = through === 1 ? `车内乘客 ${i + 1}` : `排队乘客 ${i + 1}`;
+            const through = THREE.MathUtils.clamp((t - 0.50) * 0.95, 0, 1);
+            const toSeat = THREE.MathUtils.clamp((t - 1.50) * 1.15, 0, 1);
+            const sitDown = THREE.MathUtils.clamp((t - 2.35) * 2.2, 0, 1);
+            const curX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(x, Math.sign(x) * 0.33, toward), seatX, toSeat);
+            const curZ = THREE.MathUtils.lerp(THREE.MathUtils.lerp(z, -21.52, through), BENCH_Z, sitDown);
+            actor.group.position.set(curX, floor, curZ);
+            if (sitDown >= 0.95) {
+              actor.setFacing(0);
+              actor.setState("sit");
+              actor.group.name = `车内就座乘客 ${i + 1}`;
+              actor.update(animationStep, () => {
+                station.updateMatrixWorld(true);
+                _seatHipTarget.set(seatX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
+                station.localToWorld(_seatHipTarget);
+                alignRideSeat(actor.group, _seatHipTarget);
+              });
+              return;
+            }
+            actor.setFacing(toSeat > 0.1 && toSeat < 0.95 ? (seatX > 0 ? Math.PI / 2 : -Math.PI / 2) : sitDown > 0.1 ? 0 : Math.PI);
+            actor.setState("walk");
+            actor.group.name = through >= 0.9 ? `车内乘客 ${i + 1}` : `排队乘客 ${i + 1}`;
           }
-        } else if (stage === "closing") actor.setState("idle");
-        actor.update(animationStep);
+          actor.update(animationStep);
+        } else if (stage === "closing") {
+          // Keep boarded passengers cleanly seated on the bench as doors close!
+          actor.group.position.set(seatX, floor, BENCH_Z);
+          actor.setFacing(0);
+          actor.setState("sit");
+          actor.update(animationStep, () => {
+            station.updateMatrixWorld(true);
+            _seatHipTarget.set(seatX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
+            station.localToWorld(_seatHipTarget);
+            alignRideSeat(actor.group, _seatHipTarget);
+          });
+        } else {
+          actor.update(animationStep);
+        }
       });
       animationStep = 0;
     },

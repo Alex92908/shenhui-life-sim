@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { CharacterRig } from "../gameplay/character";
+import { alignRideSeat } from "../gameplay/rideContacts";
 
 function makeCanvasTexture(
   w: number,
@@ -382,6 +383,7 @@ export function createMetroRideScenes(
   }
 
   const offset = new THREE.Vector3();
+  const _riderSeatTarget = new THREE.Vector3();
   const inspector = rig?.createActor({ faceSeed: isHsr ? "高铁乘务员" : "地铁巡检员", shirt: isHsr ? 0x1e3a8a : 0x254955 });
   let inspectorClock = 0;
   if (inspector) {
@@ -389,6 +391,35 @@ export function createMetroRideScenes(
     inspector.setState("walk");
     cabin.add(inspector.group);
   }
+  // Seated fellow passengers inside the moving metro/HSR cabin, aligned cleanly to real seat cushions
+  const seatedSpecs: Array<{ x: number; z: number; seatY: number; yaw: number; shirt: number }> = isHsr
+    ? [
+        { x: -1.12, z: -2.70, seatY: 1.24, yaw: 0, shirt: 0x334155 },
+        { x: 0.64, z: -1.35, seatY: 1.24, yaw: 0, shirt: 0x1d4ed8 },
+        { x: -0.64, z: 0.0, seatY: 1.24, yaw: 0, shirt: 0x7c3aed },
+        { x: 1.12, z: 1.35, seatY: 1.24, yaw: 0, shirt: 0x0f766e },
+        { x: -1.12, z: 2.70, seatY: 1.24, yaw: 0, shirt: 0x9a3412 },
+        { x: 0.64, z: 4.05, seatY: 1.24, yaw: 0, shirt: 0x374151 },
+      ]
+    : [
+        { x: -1.04, z: -2.65, seatY: 1.295, yaw: Math.PI / 2, shirt: 0x334155 },
+        { x: 1.04, z: -1.55, seatY: 1.295, yaw: -Math.PI / 2, shirt: 0x0f766e },
+        { x: -1.04, z: 1.45, seatY: 1.295, yaw: Math.PI / 2, shirt: 0x1d4ed8 },
+        { x: 1.04, z: 2.55, seatY: 1.295, yaw: -Math.PI / 2, shirt: 0x7c2d12 },
+        { x: -1.04, z: 5.55, seatY: 1.295, yaw: Math.PI / 2, shirt: 0x4c1d95 },
+        { x: 1.04, z: -2.45, seatY: 1.295, yaw: -Math.PI / 2, shirt: 0x374151 },
+      ];
+  const seatedRiders = rig
+    ? seatedSpecs.map((spec, idx) => {
+        const actor = rig.createActor({ faceSeed: `${isHsr ? "高铁" : "地铁"}乘客${idx + 1}`, shirt: spec.shirt });
+        actor.group.name = `${isHsr ? "高铁" : "地铁"}就座乘客 ${idx + 1}`;
+        actor.group.position.set(spec.x, 0.87, spec.z);
+        actor.setFacing(spec.yaw);
+        actor.setState("sit");
+        cabin.add(actor.group);
+        return { actor, spec };
+      })
+    : [];
   return {
     stage(position: THREE.Vector3, yaw: number, station: number, covered: boolean, descent: number, view: THREE.Vector3, target: THREE.Vector3) {
       local.visible = true;
@@ -421,6 +452,20 @@ export function createMetroRideScenes(
         inspector.setFacing(cycle < 5 ? 0 : Math.PI);
         inspector.update(dt);
       }
+      if (seatedRiders.length) {
+        cabin.updateMatrixWorld(true);
+        for (let i = 0; i < seatedRiders.length; i++) {
+          const { actor, spec } = seatedRiders[i]!;
+          actor.group.position.set(spec.x, 0.87, spec.z);
+          actor.setFacing(spec.yaw);
+          actor.setState("sit");
+          actor.update(dt, () => {
+            _riderSeatTarget.set(spec.x, spec.seatY + 0.13 * actor.group.scale.y, spec.z);
+            cabin.localToWorld(_riderSeatTarget);
+            alignRideSeat(actor.group, _riderSeatTarget);
+          });
+        }
+      }
       train.updateMatrixWorld(true);
       view.copy(train.localToWorld(offset.set(isHsr ? 0.18 : 0.48, 2.22, -6.35)));
       target.copy(train.localToWorld(offset.set(isHsr ? -0.08 : -0.22, 1.95, 5.6)));
@@ -435,6 +480,7 @@ export function createMetroRideScenes(
     },
     dispose() {
       if (inspector) { inspector.group.removeFromParent(); inspector.dispose(); }
+      for (const { actor } of seatedRiders) { actor.group.removeFromParent(); actor.dispose(); }
       local.removeFromParent();
       cabin.removeFromParent();
       for (const item of disposables) item.dispose();

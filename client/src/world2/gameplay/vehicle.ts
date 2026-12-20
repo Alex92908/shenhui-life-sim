@@ -18,7 +18,7 @@ import { createTransportAudio, playVehicleImpact, wakeSound } from "../../sound"
 import { createGLTFLoader } from "./modelLoader";
 import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from "./vehicleRig";
 import type { BikeRiderContactPoints, Vec3Like } from "./character";
-import { alignRideSeat, buildRideContacts, sampleRideContacts, UTILITY_STEERING, type VehicleContacts } from "./rideContacts";
+import { alignRideSeat, buildRideContacts, fitCabinRiderScale, sampleRideContacts, UTILITY_STEERING, type VehicleContacts } from "./rideContacts";
 import { computeOpenPilotLateral, LongitudinalPidController, planLocalRoadChain, sampleRouteLookahead, type AvPoint2D, type RouteProjection } from "./openPilotL4";
 import { DETAILED_SEDAN_URL, fitSedanSteering, fitSedanWipers, finishSedan, SEDAN_WIPER_PIVOT, SEDAN_WIPER_ORIENTATION } from "./sedanFinish";
 import { matchesKeyAction } from "./keybindings";
@@ -130,8 +130,8 @@ const RIDE_TYPES: RideDef[] = [
   { name: "大型货车", url: "./models/vehicles/tipper-8x4-street.glb", length: 8.08, spec: carSpec(2.54, 3.21, 8.08, 28, 3.4, 0.65) },
   { name: "城市公交", url: "./models/vehicles/city-bus-street.glb", length: 12.17, spec: carSpec(2.6, 3.19, 12.17, 32, 3.8, 0.7) },
   { name: "双层观光巴士", url: "./models/vehicles/double-decker-bus-street.glb", length: 11.13, spec: carSpec(2.6, 4.35, 11.13, 36, 4.2, 0.72) },
-  { name: "地铁列车", url: "./models/train/train-electric-subway-a.glb", length: 10, spec: carSpec(3, 3.2, 10, 80, 5, 0.32), railModel: true },
-  { name: "高铁列车", url: "./models/train/train-electric-bullet-a.glb", length: 12, spec: carSpec(3.2, 3.4, 12, 120, 7, 0.28), railModel: true },
+  { name: "地铁列车", url: "./models/train/gba-metro-car.glb?v=2", length: 14.8, spec: carSpec(3.0, 3.8, 14.8, 80, 5, 0.32), railModel: true },
+  { name: "高铁列车", url: "./models/train/gba-hsr-cr400af.glb?v=2", length: 16.8, spec: carSpec(3.32, 4.0, 16.8, 160, 7, 0.28), railModel: true },
   { name: "摩托车", url: "./models/vehicles/sport-touring-motorcycle-street.glb", length: 2.1, spec: carSpec(0.85, 1.45, 2.1, 55, 7, 1.7) },
   { name: "重机街跑摩托", url: "./models/world/vehicles/sport-motorcycle.glb", length: 2.15, spec: carSpec(0.86, 1.42, 2.15, 62, 8.2, 1.75) },
   { name: "踏板摩托", url: "./models/vehicles/vino-scooter-street.glb", length: 1.8, spec: carSpec(0.75, 1.25, 1.8, 48, 5.5, 1.6) },
@@ -1046,6 +1046,8 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           modelCache.delete(oldest);
         }
         meshKind = "glb";
+        // Boarding can precede the arrival of the real model and its cabin.
+        if (riderMounted && driving) applyMountedRiderFit(ride);
       };
       if (opts.warmObject) opts.warmObject(fitted, attach);
       else attach();
@@ -1144,7 +1146,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       activeRider.scale.set(base.x * safeXZ, base.y * safeY, base.z * safeXZ);
     } else if (bikeContacts?.driver) {
       const scale = bikeContacts.compactCabin ? 0.75 : 0.82;
-      activeRider.scale.copy(base).multiplyScalar(scale);
+      fitCabinRiderScale(activeRider, base.x * scale, base.y * scale, base.z * scale, bikeContacts.headroom, 0.015);
     } else if (isTwoWheeler) {
       // Keep helmet/headwear & backpack visible on open 2-wheelers, while clamping extreme
       // height/build so knees & hands lock cleanly onto handlebars, saddle, and pedals.
@@ -1172,8 +1174,19 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     }
     activeRider.rotation.set(0, 0, 0);
     activeRider.visible = true;
-    if (mountPoint && !isStandingDeck) {
-      alignRideSeat(activeRider, mountPoint);
+    const driverSeatTarget = () => {
+      if (!mountPoint) return null;
+      if (!isStandingDeck && isHighResSedanRide(ride)) {
+        return mountPoint.clone().add(new THREE.Vector3(0, 0.10, 0.085));
+      }
+      if (!isStandingDeck && bikeContacts?.driver) {
+        return mountPoint.clone().add(new THREE.Vector3(0, 0.015, 0.02));
+      }
+      return mountPoint;
+    };
+    const alignedTarget = driverSeatTarget();
+    if (alignedTarget && !isStandingDeck) {
+      alignRideSeat(activeRider, alignedTarget);
     } else if (!isStandingDeck && ride.spec.height < 1.38) {
       activeRider.position.y -= 0.26;
     }
@@ -1462,7 +1475,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     },
     alignRiderToSeat() {
       if (riderMounted && mountPoint && activeRider) {
-        alignRideSeat(activeRider, mountPoint);
+        const ride = currentRide();
+        const isStanding = ride.name === "游艇" || ride.name === "快艇";
+        const target = !isStanding && isHighResSedanRide(ride)
+          ? mountPoint.clone().add(new THREE.Vector3(0, 0.10, 0.085))
+          : !isStanding && bikeContacts?.driver
+            ? mountPoint.clone().add(new THREE.Vector3(0, 0.015, 0.02))
+            : mountPoint;
+        alignRideSeat(activeRider, target);
       }
     },
     syncRiderFit() {
@@ -2900,13 +2920,13 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       }
       if (steeringWheel) {
         const axis = steeringWheel.name === UTILITY_STEERING ? "z" : "x";
-        steeringWheel.rotation[axis] = THREE.MathUtils.damp(steeringWheel.rotation[axis], -steer * 0.95, 11, dt);
+        steeringWheel.rotation[axis] = THREE.MathUtils.damp(steeringWheel.rotation[axis], -steer * 0.65, 11, dt);
       }
       if (bikeContacts?.accelerator) {
         const pedal = bikeContacts.accelerator;
         pedal.rotation.x = THREE.MathUtils.damp(pedal.rotation.x, Math.max(0, throttle) * 0.24, 12, dt);
       }
-      if (bicycleFork) bicycleFork.rotation.y = THREE.MathUtils.damp(bicycleFork.rotation.y, -steer * 0.42, 12, dt);
+      if (bicycleFork) bicycleFork.rotation.y = THREE.MathUtils.damp(bicycleFork.rotation.y, -steer * 0.27, 12, dt);
       if (crankPivot) {
         const cadence = throttle > 0.03 && displacement > 0.0002
           ? THREE.MathUtils.clamp(body.speedKmh() / 12, 0.25, 1.65) : 0;

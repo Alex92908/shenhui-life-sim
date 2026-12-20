@@ -19,6 +19,9 @@ import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { WorldRegionId } from "../cityData";
 import type { GbaLandmarkSite } from "./gbaLandmarks";
+import { ALL_GBA_SCENIC_SPOTS, type ScenicTicketSpec } from "../data/gba11ScenicCatalog";
+import { gbaLatLonToEnu, SCENIC_SPOT_GPS } from "./scenicPhysicalWorld";
+import { createScenicWaterfall } from "./scenicWaterfall";
 
 type GateStyle = "lingnan-paifang" | "coastal-modern" | "macau-portuguese" | "european-town";
 type EnclosureStyle = "open" | "lingnan-wall" | "iron-wall" | "stone-rail";
@@ -35,6 +38,8 @@ interface ScenicParkSpec {
   enclosureStyle?: EnclosureStyle;
   /** Add an animated 3D parabolic water fountain in front of the scenic plaza (1 GPU InstancedMesh draw call). */
   hasFountain?: boolean;
+  /** Add an animated 3D cliffside waterfall + turquoise plunge pool beside mountain/lake/waterfall scenic spots. */
+  hasWaterfall?: boolean;
   /** Direction vector from landmark center toward the main entrance plaza (unit XZ). */
   frontDir: [number, number];
   /** Override distance from landmark center to entrance gate (defaults to span * 0.55 + 14). */
@@ -1253,7 +1258,7 @@ export function createGbaScenicParks(
 
   interface LivePark {
     spec: ScenicParkSpec;
-    site: GbaLandmarkSite;
+    site: { x: number; z: number; span?: number };
     group: THREE.Group;
     built: boolean;
     gateDispose: (() => void) | null;
@@ -1277,6 +1282,86 @@ export function createGbaScenicParks(
     group.visible = false;
     root.add(group);
     parks.push({ spec, site, group, built: false, gateDispose: null, setLightingNight: null, tickFountain: null, instancedMeshes: [] });
+  }
+
+  // Auto-generate Window-of-the-World-grade scenic parks for every remaining spot in ALL_GBA_SCENIC_SPOTS
+  // that does not already have a bespoke park within 140m (skipping open public piers/airports/narrow historic steps).
+  const SKIP_AUTO_GATE_RE = /大三巴|钟楼|鐘樓|中环海滨摩天轮|宝安国际机场|无边际泳池|世界之窗/;
+  const WATERFALL_SPOT_RE = /山|瀑|潭|湖|峡|岩|岭|溪|林|植物园|大佛|昂坪|生态/;
+  const EURO_SPOT_RE = /迪士尼|长隆|威尼斯|巴黎人|欧|茵特拉根|玛雅|海洋王国|欢乐谷/;
+  const LINGNAN_SPOT_RE = /古城|古镇|古村|祠|寺|庙|书院|园林|园|山|岭|碉楼|祖庙|清晖|可园|牌坊|故居|大佛|昂坪|塔|院/;
+
+  // Also upgrade existing hand-authored mountain/waterfall/lake parks with animated cliffside waterfalls
+  for (const p of parks) {
+    if (!p.spec.hasFountain && !p.spec.hasWaterfall && WATERFALL_SPOT_RE.test(p.spec.titleZh.replace(/\s+/g, ""))) {
+      p.spec = { ...p.spec, hasWaterfall: true };
+    }
+  }
+
+  const pickAutoGateStyle = (spot: ScenicTicketSpec): GateStyle => {
+    if (spot.cityId === "mo") return "macau-portuguese";
+    if (EURO_SPOT_RE.test(spot.name)) return "european-town";
+    if (LINGNAN_SPOT_RE.test(spot.name) || spot.actionKind === "hiking_sunrise" || spot.actionKind === "hiking_nightview" || spot.actionKind === "cable_car") {
+      return "lingnan-paifang";
+    }
+    return "coastal-modern";
+  };
+
+  const pickAutoWeights = (spot: ScenicTicketSpec): Partial<Record<SpeciesKey, number>> => {
+    if (spot.actionKind === "swimming" || spot.actionKind === "fishing" || spot.actionKind === "yacht" || spot.actionKind === "speedboat") {
+      return { palm: 0.52, flamboyant: 0.20, kapok: 0.16, terminalia: 0.12 };
+    }
+    if (LINGNAN_SPOT_RE.test(spot.name)) {
+      return { banyan: 0.42, kapok: 0.24, jacaranda: 0.18, terminalia: 0.16 };
+    }
+    return { palm: 0.30, banyan: 0.28, flamboyant: 0.22, jacaranda: 0.20 };
+  };
+
+  const existingCenters: Array<{ x: number; z: number }> = [
+    { x: 1876, z: 1114 }, // Window of the World (handled by windowOfTheWorldPark.ts)
+  ];
+  for (const p of parks) existingCenters.push({ x: p.site.x, z: p.site.z });
+
+  for (const spot of ALL_GBA_SCENIC_SPOTS) {
+    if (spot.cityId === "all" || SKIP_AUTO_GATE_RE.test(spot.name)) continue;
+    const gps = SCENIC_SPOT_GPS[spot.id];
+    if (!gps) continue;
+    const enu = gbaLatLonToEnu(gps.lat, gps.lon);
+    if (existingCenters.some((c) => Math.hypot(c.x - enu.x, c.z - enu.z) < 140)) continue;
+    existingCenters.push({ x: enu.x, z: enu.z });
+
+    const shortTitle = spot.name.split(/[·&（(]/)[0]!.trim();
+    const spacedZh = shortTitle.length <= 7 ? shortTitle.split("").join(" ") : shortTitle;
+    const isWaterfall = WATERFALL_SPOT_RE.test(spot.name) || spot.actionKind === "hiking_sunrise" || spot.actionKind === "cable_car";
+    const isFountain = !isWaterfall && (spot.actionKind === "coaster" || spot.actionKind === "ferris" || spot.actionKind === "disneyland" || spot.actionKind === "city_tour_ferris" || /广场|湾|塔|乐园|港/.test(spot.name));
+
+    const autoSpec: ScenicParkSpec = {
+      siteId: `auto-scenic-${spot.id}`,
+      region: spot.cityId,
+      titleZh: spacedZh,
+      titleEn: `${spot.cityName} · GBA SCENIC PARK`,
+      gateStyle: pickAutoGateStyle(spot),
+      hasFountain: isFountain,
+      hasWaterfall: isWaterfall,
+      frontDir: [0, 1],
+      gateDistM: 28,
+      treeCount: 48,
+      speciesWeights: pickAutoWeights(spot),
+    };
+    const group = new THREE.Group();
+    group.name = `gba-scenic-park-${autoSpec.siteId}`;
+    group.visible = false;
+    root.add(group);
+    parks.push({
+      spec: autoSpec,
+      site: { x: enu.x, z: enu.z, span: 34 },
+      group,
+      built: false,
+      gateDispose: null,
+      setLightingNight: null,
+      tickFountain: null,
+      instancedMeshes: [],
+    });
   }
 
   let disposed = false;
@@ -1396,11 +1481,30 @@ export function createGbaScenicParks(
       };
     }
 
+    // 1e. Optional animated 3D Lingnan rockery waterfall + stone-rimmed turquoise pond for mountain/lake/garden parks
+    let waterfallDispose: (() => void) | null = null;
+    if (spec.hasWaterfall) {
+      const wf = createScenicWaterfall(6.4, 3.2, true);
+      const wfX = site.x + rx * 28 - fx * 12;
+      const wfZ = site.z + rz * 28 - fz * 12;
+      const wfY = groundHeightAt(wfX, wfZ);
+      wf.group.position.set(wfX, Number.isFinite(wfY) ? wfY : 0, wfZ);
+      wf.group.rotation.y = gateYaw - 0.35;
+      group.add(wf.group);
+      const prevTick = park.tickFountain;
+      park.tickFountain = (dt: number) => {
+        prevTick?.(dt);
+        wf.update(dt);
+      };
+      waterfallDispose = () => wf.dispose();
+    }
+
     park.gateDispose = () => {
       gate.dispose();
       wallDispose?.();
       lighting.dispose();
       fountainDispose?.();
+      waterfallDispose?.();
     };
 
     // 2. Plan landscaped Entrance Boulevard + Scenic Perimeter Grove trees

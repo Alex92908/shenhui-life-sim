@@ -45,7 +45,7 @@ export function fitSedanSteering(model: THREE.Object3D, rightHandDrive = false):
   for (const [name, side] of [["steering-left", 1], ["steering-right", -1]] as const) {
     const grip = new THREE.Object3D();
     grip.name = `vehicle-contact-${name}`;
-    grip.position.set(0.014, 0.031, side * 0.141);
+    grip.position.set(0, 0.071, side * 0.126);
     steering.add(grip);
   }
   return steering;

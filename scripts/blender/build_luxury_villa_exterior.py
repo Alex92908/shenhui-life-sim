@@ -17,7 +17,7 @@ import bpy
 import bmesh
 
 OUT_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "../../client/public/models/world/villa-luxury-exterior.glb")
+    os.path.join(os.path.dirname(__file__), "../../client/public/models/world/villa-luxury-envelope.glb")
 )
 os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
 
@@ -143,8 +143,17 @@ D = 11.6
 H1 = 3.25
 H2 = 6.55
 
-# 1. Architectural Slate Entry Plinth & Perimeter Base Trim (grounded cleanly on street)
-add_box(bm, uv, (0.0, 0.0, 0.14), (W + 1.2, D + 1.2, 0.28), 4)
+def add_perimeter_band(outer_w, outer_d, z, height, mat_idx):
+    """Keep the building core hollow. In-game floors own the stair opening."""
+    bx = (outer_w - W) / 2
+    by = (outer_d - D) / 2
+    for side in (-1, 1):
+        add_box(bm, uv, (0, side * (D + by) / 2, z), (outer_w, by, height), mat_idx)
+        add_box(bm, uv, (side * (W + bx) / 2, 0, z), (bx, D, height), mat_idx)
+
+
+# The playable floor is at the origin; the plinth does not rise into rooms.
+add_perimeter_band(W + 1.2, D + 1.2, -0.14, 0.28, 4)
 
 # 2. Ground-Floor Architectural Concrete Structural Piers & Corner Pilasters (hollow interior!)
 for sx in (-1, 1):
@@ -154,8 +163,8 @@ for sx in (-1, 1):
     add_box(bm, uv, (sx * (W * 0.5 + 0.16), 0.0, H1 * 0.5), (0.48, 0.72, H1), 1)
 
 # 3. Sleek Cantilevered 2nd-Floor Slab Band + Dark Anodized Gunmetal Drip Fascia + Walnut Soffit
-add_box(bm, uv, (0.0, 0.0, H1 + 0.14), (W + 1.85, D + 1.85, 0.28), 0)
-add_box(bm, uv, (0.0, 0.0, H1 + 0.29), (W + 1.92, D + 1.92, 0.07), 3)  # gunmetal fascia trim
+add_perimeter_band(W + 1.85, D + 1.85, H1 + 0.14, 0.28, 0)
+add_perimeter_band(W + 1.92, D + 1.92, H1 + 0.29, 0.07, 3)
 # Recessed warm linear LED cove along front/rear cantilevered eave
 for sy in (-1, 1):
     add_box(bm, uv, (0.0, sy * (D * 0.5 + 0.72), H1 - 0.01), (W * 0.78, 0.06, 0.03), 7)
@@ -181,8 +190,8 @@ for sy in (-1, 1):
     add_box(bm, uv, (0.0, sy * (D * 0.5 + 0.84), H1 + 1.31), (W + 1.46, 0.07, 0.05), 3)
 
 # 7. Flat Parapet Roof Coping + Architectural Pergola Beams + Realistic Rooftop HVAC / Solar Array
-add_box(bm, uv, (0.0, 0.0, H2 + 0.16), (W + 1.65, D + 1.65, 0.32), 0)
-add_box(bm, uv, (0.0, 0.0, H2 + 0.34), (W + 1.72, D + 1.72, 0.08), 3)
+add_perimeter_band(W + 1.65, D + 1.65, H2 + 0.16, 0.32, 0)
+add_perimeter_band(W + 1.72, D + 1.72, H2 + 0.34, 0.08, 3)
 # Parapet walls around roof edge
 for sy in (-1, 1):
     add_box(bm, uv, (0.0, sy * (D * 0.5 + 0.65), H2 + 0.68), (W + 1.4, 0.22, 0.62), 1)

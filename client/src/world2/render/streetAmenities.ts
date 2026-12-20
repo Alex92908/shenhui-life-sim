@@ -21,6 +21,7 @@ export interface BenchSeat {
   floorY: number;
   seatY: number;
   yaw: number;
+  footTarget?: { x: number; z: number };
   exitX: number;
   exitZ: number;
 }

@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 import {
+  BASE_FACE_PRESETS,
+  BASE_HEAD_PRESETS,
   DEFAULT_CHARACTER_CUSTOMIZATION,
   GBA_COSTUME_PRESETS,
   GBA_HOMETOWNS,
@@ -27,11 +29,11 @@ const CLOTH_SWATCHES = [
 ];
 
 const HAIR_STYLES: { id: CharacterCustomization["hairStyle"]; label: string }[] = [
-  { id: "cropped", label: "都市短发" },
-  { id: "long", label: "气质长发" },
-  { id: "ponytail", label: "活力高马尾" },
-  { id: "bun", label: "潮酷丸子头" },
-  { id: "curls", label: "微卷港风" },
+  { id: "default", label: "原生发型" },
+  { id: "curls", label: "韩系碎发" },
+  { id: "ponytail", label: "微卷中长" },
+  { id: "bun", label: "优雅盘发" },
+  { id: "long", label: "气质长直发" },
 ];
 
 const HEADGEAR_OPTS: { id: HeroIdentityLook["headgear"]; label: string }[] = [
@@ -74,7 +76,7 @@ export interface CharacterStudioModalProps {
   onClose: () => void;
 }
 
-export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
+export const CharacterStudioModal = React.memo<CharacterStudioModalProps>(({
   value,
   onChange,
   profile,
@@ -138,7 +140,9 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     onChange({
       ...value,
       gender,
-      variant: gender === "female" ? "athletic_man" : Math.random() > 0.45 ? "hero_exec" : "npc_boss",
+      variant: gender === "female"
+        ? pick(["asian_woman_coat", "asian_woman_sweater", "carla_street", "athletic_man"] as const)
+        : pick(["hero_exec", "hero_hoodie", "npc_boss"] as const),
       height: Number((0.92 + Math.random() * 0.18).toFixed(2)),
       shoulderWidth: Number((0.92 + Math.random() * 0.18).toFixed(2)),
       bodyBuild: Number((0.9 + Math.random() * 0.2).toFixed(2)),
@@ -172,10 +176,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
         zIndex: 96,
         width: "min(395px, 92vw)",
         borderRadius: 18,
-        background: "linear-gradient(180deg, rgba(14,20,32,0.93), rgba(10,14,24,0.96))",
+        background: "linear-gradient(180deg, rgba(12,18,30,0.97), rgba(9,13,22,0.98))",
         border: "1px solid rgba(56,189,248,0.38)",
-        boxShadow: "0 20px 56px rgba(0,0,0,0.52)",
-        backdropFilter: "blur(14px)",
+        boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+        contain: "layout paint style",
         color: "#f1f5f9",
         display: "flex",
         flexDirection: "column",
@@ -397,7 +401,20 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => patch(preset.patch)}
+                onClick={() =>
+                  // Preserve the user's sculpted face & body proportions (Peacekeeper Elite style)
+                  // while switching cleanly to the untouched finished 3D outfit!
+                  patch({
+                    gender: preset.patch.gender ?? value.gender,
+                    variant: preset.patch.variant ?? value.variant,
+                    headgear: preset.patch.headgear ?? "none",
+                    eyewear: preset.patch.eyewear ?? "none",
+                    gear: preset.patch.gear ?? "none",
+                    shirtColor: DEFAULT_CHARACTER_CUSTOMIZATION.shirtColor,
+                    pantsColor: DEFAULT_CHARACTER_CUSTOMIZATION.pantsColor,
+                    shoeColor: DEFAULT_CHARACTER_CUSTOMIZATION.shoeColor,
+                  })
+                }
                 style={{
                   textAlign: "left",
                   padding: "10px 12px",
@@ -423,15 +440,106 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
 
         {tab === "face" && (
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", marginBottom: 8 }}>👁️ 眼部与瞳色</div>
+            {/* Step 1: Base Face / Character Head */}
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", marginBottom: 6 }}>① 选择基础脸模（性别与底模）</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6, marginBottom: 14 }}>
+              {BASE_HEAD_PRESETS.map((headOpt) => {
+                const isSameChineseHero =
+                  headOpt.id === "cn_hero" &&
+                  (value.variant === "hero_exec" || value.variant === "hero_hoodie" || value.variant === "npc_boss");
+                const active = isSameChineseHero || value.variant === headOpt.variant;
+                return (
+                  <button
+                    key={headOpt.id}
+                    type="button"
+                    onClick={() =>
+                      patch({
+                        gender: headOpt.gender,
+                        // If user already wears a Chinese hero outfit (hoodie/suit/moto), keep their outfit!
+                        variant: isSameChineseHero ? value.variant : headOpt.variant,
+                        hairStyle: "default",
+                      })
+                    }
+                    style={{
+                      padding: "7px 5px",
+                      borderRadius: 9,
+                      border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.24)",
+                      background: active ? "rgba(14,165,233,0.26)" : "rgba(30,41,59,0.65)",
+                      color: "#fff",
+                      cursor: "pointer",
+                      textAlign: "center",
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 700 }}>{headOpt.emoji} {headOpt.label}</div>
+                    <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 2 }}>{headOpt.sub}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Step 2: Base Face Shape Presets */}
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", marginBottom: 6 }}>② 选择基础脸型（选好后再微调五官）</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6, marginBottom: 14 }}>
+              {BASE_FACE_PRESETS.map((fp) => {
+                const active = (value.facePresetId ?? "balanced") === fp.id;
+                return (
+                  <button
+                    key={fp.id}
+                    type="button"
+                    onClick={() => patch({ facePresetId: fp.id, ...fp.patch })}
+                    style={{
+                      padding: "7px 5px",
+                      borderRadius: 9,
+                      border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.24)",
+                      background: active ? "rgba(14,165,233,0.26)" : "rgba(30,41,59,0.65)",
+                      color: "#f8fafc",
+                      cursor: "pointer",
+                      textAlign: "center",
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, fontWeight: 700 }}>{fp.label}</div>
+                    <div style={{ fontSize: 9.5, color: "#94a3b8", marginTop: 2 }}>{fp.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Step 3: Hairstyle, Hair Color & Skin Tone */}
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", marginBottom: 6 }}>③ 发型、发色与肤色</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+              {HAIR_STYLES.map((h) => {
+                const active = (value.hairStyle === "cropped" ? "default" : value.hairStyle) === h.id;
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => patch({ hairStyle: h.id })}
+                    style={{
+                      padding: "5px 10px",
+                      borderRadius: 8,
+                      border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.25)",
+                      background: active ? "rgba(14,165,233,0.25)" : "rgba(30,41,59,0.65)",
+                      color: "#f1f5f9",
+                      fontSize: 12,
+                      fontWeight: active ? 700 : 500,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {h.label}
+                  </button>
+                );
+              })}
+            </div>
+            {renderSwatches("发色", HAIR_SWATCHES, value.hairColor, (c) => patch({ hairColor: c }))}
+            {renderSwatches("肤色", SKIN_SWATCHES, value.skinTone, (c) => patch({ skinTone: c }))}
+
+            {/* Step 4: Fine Facial Sculpting */}
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", margin: "12px 0 8px" }}>④ 五官精细微调（实时叠加）</div>
             {renderSlider("眼睛大小（睁大/微眯）", value.eyeSize, 0, 1, 0.02, (v) => patch({ eyeSize: v }))}
             {renderSlider("眼距比例", value.eyeSpacing, 0, 1, 0.02, (v) => patch({ eyeSpacing: v }))}
             {renderSwatches("虹膜颜色", EYE_SWATCHES, value.eyeColor, (c) => patch({ eyeColor: c }))}
-
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", margin: "12px 0 8px" }}>👃 鼻部、耳朵与口颌</div>
             {renderSlider("鼻梁纵深/长度", value.noseLength, 0, 1, 0.02, (v) => patch({ noseLength: v }))}
             {renderSlider("鼻翼宽度", value.noseWidth, 0, 1, 0.02, (v) => patch({ noseWidth: v }))}
-            {renderSlider("耳朵大小", value.earSize, 0, 1, 0.02, (v) => patch({ earSize: v }))}
             {renderSlider("嘴唇宽度", value.mouthWidth, 0, 1, 0.02, (v) => patch({ mouthWidth: v }))}
             {renderSlider("嘴角微笑度（ARKit 表情驱动）", value.mouthSmile, 0, 1, 0.02, (v) => patch({ mouthSmile: v }))}
             {renderSlider("下颌/脸型宽度", value.jawWidth, 0, 1, 0.02, (v) => patch({ jawWidth: v }))}
@@ -440,12 +548,24 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
 
         {tab === "body" && (
           <div>
-            <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6 }}>性别与基础高精 3D 骨架</div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6, marginBottom: 14 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7dd3fc", marginBottom: 10 }}>🧍 身高与体态比例（换装永久保留）</div>
+            {renderSlider("身高", value.height, 0.88, 1.16, 0.01, (v) => patch({ height: v }), `${Math.round(vToCm(value.height))} cm`)}
+            {renderSlider("肩宽比例", value.shoulderWidth, 0.86, 1.18, 0.01, (v) => patch({ shoulderWidth: v }))}
+            {renderSlider("体型（清瘦 ↔ 健硕）", value.bodyBuild, 0.85, 1.2, 0.01, (v) => patch({ bodyBuild: v }))}
+          </div>
+        )}
+
+        {tab === "wardrobe" && (
+          <div>
+            <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6 }}>季节服装与款式（秋冬 / 商务 / 夏装一键切换）</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6, marginBottom: 12 }}>
               {([
-                ["male", "hero_exec", "🧑‍💻 都市男主"],
-                ["male", "npc_boss", "🤵 精英男主"],
-                ["female", "athletic_man", "🏃‍♀️ 活力女主"],
+                ["male", "hero_exec", "❄️ 秋冬机车皮衣（男）"],
+                ["male", "hero_hoodie", "🧥 春秋卫衣夹克（男）"],
+                ["male", "npc_boss", "🤵 商务西装马甲（男）"],
+                ["female", "asian_woman_coat", "❄️ 秋冬驼色风衣（女）"],
+                ["female", "asian_woman_sweater", "🧶 秋冬高领毛衣（女）"],
+                ["female", "athletic_man", "☀️ 夏装运动短袖（女）"],
               ] as const).map(([g, v, label]) => {
                 const active = value.variant === v;
                 return (
@@ -454,14 +574,15 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     type="button"
                     onClick={() => patch({ gender: g, variant: v })}
                     style={{
-                      padding: "7px 4px",
+                      padding: "7px 8px",
                       borderRadius: 9,
-                      border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.24)",
-                      background: active ? "rgba(14,165,233,0.28)" : "rgba(30,41,59,0.65)",
-                      color: "#fff",
+                      border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.25)",
+                      background: active ? "rgba(14,165,233,0.22)" : "rgba(30,41,59,0.65)",
+                      color: "#f8fafc",
                       fontSize: 11.5,
                       fontWeight: 700,
                       cursor: "pointer",
+                      textAlign: "left",
                     }}
                   >
                     {label}
@@ -470,40 +591,33 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
               })}
             </div>
 
-            {renderSlider("身高", value.height, 0.88, 1.16, 0.01, (v) => patch({ height: v }), `${Math.round(vToCm(value.height))} cm`)}
-            {renderSlider("肩宽比例", value.shoulderWidth, 0.86, 1.18, 0.01, (v) => patch({ shoulderWidth: v }))}
-            {renderSlider("体型（清瘦 ↔ 健硕）", value.bodyBuild, 0.85, 1.2, 0.01, (v) => patch({ bodyBuild: v }))}
-            {renderSwatches("肤色", SKIN_SWATCHES, value.skinTone, (c) => patch({ skinTone: c }))}
-
-            <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6 }}>发型款式</div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
-              {HAIR_STYLES.map((h) => (
-                <button
-                  key={h.id}
-                  type="button"
-                  onClick={() => patch({ hairStyle: h.id })}
-                  style={{
-                    padding: "5px 10px",
-                    borderRadius: 8,
-                    border: value.hairStyle === h.id ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.25)",
-                    background: value.hairStyle === h.id ? "rgba(14,165,233,0.25)" : "rgba(30,41,59,0.65)",
-                    color: "#f1f5f9",
-                    fontSize: 12,
-                    cursor: "pointer",
-                  }}
-                >
-                  {h.label}
-                </button>
-              ))}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <span style={{ fontSize: 12, color: "#cbd5e1", fontWeight: 700 }}>🎨 局部配色微调</span>
+              <button
+                type="button"
+                onClick={() =>
+                  patch({
+                    shirtColor: DEFAULT_CHARACTER_CUSTOMIZATION.shirtColor,
+                    pantsColor: DEFAULT_CHARACTER_CUSTOMIZATION.pantsColor,
+                    shoeColor: DEFAULT_CHARACTER_CUSTOMIZATION.shoeColor,
+                  })
+                }
+                style={{
+                  fontSize: 11,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(56,189,248,0.4)",
+                  background: "rgba(14,165,233,0.16)",
+                  color: "#7dd3fc",
+                  cursor: "pointer",
+                }}
+              >
+                ↺ 恢复原厂色
+              </button>
             </div>
-            {renderSwatches("发色", HAIR_SWATCHES, value.hairColor, (c) => patch({ hairColor: c }))}
-          </div>
-        )}
-
-        {tab === "wardrobe" && (
-          <div>
-            {renderSwatches("上衣主色调", CLOTH_SWATCHES, value.shirtColor, (c) => patch({ shirtColor: c }))}
-            {renderSwatches("裤装/下装色调", CLOTH_SWATCHES, value.pantsColor, (c) => patch({ pantsColor: c }))}
+            {renderSwatches("上衣 / 外套配色", CLOTH_SWATCHES, value.shirtColor, (c) => patch({ shirtColor: c }))}
+            {renderSwatches("裤装 / 下装配色", CLOTH_SWATCHES, value.pantsColor, (c) => patch({ pantsColor: c }))}
+            {renderSwatches("鞋履配色", CLOTH_SWATCHES, value.shoeColor ?? 0x18181b, (c) => patch({ shoeColor: c }))}
 
             <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6 }}>头饰 / 帽饰 / 头盔</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
@@ -653,7 +767,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
       </div>
     </div>
   );
-};
+});
 
 function vToCm(scale: number): number {
   return 175 * scale;

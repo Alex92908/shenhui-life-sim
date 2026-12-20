@@ -22,6 +22,7 @@ export interface World2Save {
   shopTill: number;
   shopSales: number;
   x?: number;
+  y?: number;
   z?: number;
   yaw?: number;
   timeOfDay?: number;
@@ -65,6 +66,7 @@ export function loadWorld2Save(): World2Save {
       shopTill: Math.max(0, Math.floor(v.shopTill!)),
       shopSales: Math.max(0, Math.floor(v.shopSales!)),
       ...(hasPosition ? { x: v.x!, z: v.z! } : {}),
+      ...(hasPosition && Number.isFinite(v.y) && v.y! >= -10 && v.y! <= 800 ? { y: v.y! } : {}),
       ...(Number.isFinite(v.yaw) ? { yaw: v.yaw! } : {}),
       ...(Number.isFinite(v.timeOfDay) ? { timeOfDay: ((v.timeOfDay! % 24) + 24) % 24 } : {}),
       ...(Number.isFinite(v.gameDay) && v.gameDay! >= 1 ? { gameDay: Math.floor(v.gameDay!) } : {}),

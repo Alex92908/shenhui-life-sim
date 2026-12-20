@@ -1,3 +1,7 @@
+import { closeMixamoCycle } from "./locomotionCycle";
+import { measureSoles } from "./soleContact";
+import { prepareStreetMorphs } from "./streetMorphs";
+import { disposeWearableTints, prepareToteGrip, updateToteGrip } from "./wearableAccessories";
 import { createRaincoatFit } from "./raincoatFit";
 import { attachFishingRod, disposeFishingRod, updateFishingRod } from "./fishingRod";
 import { fitScubaUnderlayer } from "./scubaSuit";
@@ -32,6 +36,7 @@ import { createPlayerShadow } from "./playerShadow";
 import {
   buildRaincoatMesh,
   buildUmbrellaMesh,
+  getWorldTemperatureC,
   isWorldRaining,
   RAINCOAT_CATALOG,
   NPC_RAINCOAT_CATALOG,
@@ -39,7 +44,7 @@ import {
 } from "../render/umbrellas";
 import { createGLTFLoader } from "./modelLoader";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { addAccessory, disposeGroup, faceSpecFor, makeFigure } from "../../figure";
+import { disposeGroup, faceSpecFor, makeFigure } from "../../figure";
 import { matchesKeyAction } from "./keybindings";
 import { JumpFeelState, type UpperGestureId } from "./animationLayers";
 export type { UpperGestureId } from "./animationLayers";
@@ -60,12 +65,14 @@ export const MIXAMO_SCALE = 1.22;
  *  to `remy` (lightweight 20k-vert urban male) and lets the player switch live
  *  to `athletic_man` (Ara 3D Gen female athletic model, note: filename/node is
  *  named `Athletic_man` in the source GLB). */
-export type CharacterVariant = "michelle" | "remy" | "hero_exec" | "npc_boss" | "athletic_man" | "band_man" | "band_asian_girl" | "quaternius";
+export type CharacterVariant = "michelle" | "remy" | "hero_exec" | "hero_hoodie" | "asian_male_street" | "eric_street" | "npc_boss" | "asian_commuter" | "senior_uncle" | "athletic_man" | "athletic_woman_street" | "senior_auntie" | "asian_woman_coat" | "asian_woman_sweater" | "carla_street" | "claudia_street" | "band_man" | "band_man_street" | "band_asian_girl" | "asian_girl_street" | "band_kana" | "quaternius";
 export const CHARACTER_VARIANT: CharacterVariant = "michelle";
 export const PLAYER_HERO_VARIANT: CharacterVariant = "hero_exec";
 
 interface VariantDef {
   url: string;
+  /** Optional skinned winter/cool-weather GLB (auto-selected when temperature <= 18°C). */
+  winterUrl?: string;
   scale: number;
   /** Mixamo variants load clips from separate anim GLBs; Quaternius and
    *  Athletic Man embed their clips in the character GLB (and Athletic Man
@@ -80,11 +87,25 @@ interface VariantDef {
 export const VARIANT_DEFS: Record<CharacterVariant, VariantDef> = {
   michelle: { url: `${CHARACTER_DIR}/michelle.glb`, scale: MIXAMO_SCALE, mixamo: true },
   remy: { url: `${CHARACTER_DIR}/remy.glb`, scale: MIXAMO_SCALE, mixamo: true },
-  hero_exec: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
-  npc_boss: { url: `${CHARACTER_DIR}/hero_exec.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
-  athletic_man: { url: `${CHARACTER_DIR}/athletic_man.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
+  hero_exec: { url: `${CHARACTER_DIR}/hero-chinese-handsome.glb?v=5`, scale: 0.86, mixamo: true },
+  hero_hoodie: { url: `${CHARACTER_DIR}/hero-chinese-hoodie.glb`, scale: 0.86, mixamo: true },
+  asian_male_street: { url: `${CHARACTER_DIR}/hero-asian-male.glb`, scale: 0.88, mixamo: true },
+  eric_street: { url: `${CHARACTER_DIR}/hero-eric-realistic.glb`, scale: 0.88, mixamo: true },
+  npc_boss: { url: `${CHARACTER_DIR}/hero-chinese-suit.glb`, scale: 0.86, mixamo: true },
+  asian_commuter: { url: `${CHARACTER_DIR}/asian-commuter-street.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  senior_uncle: { url: `${CHARACTER_DIR}/senior-uncle-street.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  athletic_man: { url: `${CHARACTER_DIR}/athletic-woman-street.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
+  athletic_woman_street: { url: `${CHARACTER_DIR}/athletic-woman-street.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
+  senior_auntie: { url: `${CHARACTER_DIR}/senior-auntie-street.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
+  asian_woman_coat: { url: `${CHARACTER_DIR}/hero-asian-female-coat.glb`, scale: 1, mixamo: true },
+  asian_woman_sweater: { url: `${CHARACTER_DIR}/npc-asian-female-sweater.glb`, scale: 1, mixamo: true },
+  carla_street: { url: `${CHARACTER_DIR}/npc-carla-realistic.glb`, scale: 1, mixamo: true },
+  claudia_street: { url: `${CHARACTER_DIR}/npc-claudia-realistic.glb`, scale: 1, mixamo: true },
   band_man: { url: `${CHARACTER_DIR}/band_man.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
+  band_man_street: { url: `${CHARACTER_DIR}/band-man-street.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
   band_asian_girl: { url: `${CHARACTER_DIR}/band_asian_girl.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
+  asian_girl_street: { url: `${CHARACTER_DIR}/asian-girl-street.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
+  band_kana: { url: `${CHARACTER_DIR}/band_kana.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
   quaternius: {
     url: `${CHARACTER_DIR}/quaternius-casual-female-locomotion.glb`,
     scale: QUATERNIUS_SCALE,
@@ -139,6 +160,8 @@ export type AnimState = "idle" | "walk" | "run" | "jump" | "sit";
 
 export interface CharacterActorOpts {
   playerShadow?: boolean;
+  /** A street pedestrian with pose updates scheduled by the crowd. */
+  streetPedestrian?: boolean;
   shirt?: number;
   pants?: number;
   faceSeed?: string;
@@ -160,6 +183,7 @@ export interface CharacterActor {
   group: THREE.Group;
   readonly isGlb: boolean;
   setState(state: AnimState): void;
+  setLocomotionSpeed?(metresPerSecond: number, grounded: boolean): void;
   /** One-shot jump: plays the Jump clip (GLB) or a leg tuck (primitive),
    *  then returns to the locomotion state. */
   playJump(): void;
@@ -205,7 +229,7 @@ export interface CharacterActor {
   /** Bicycle cadence in revolutions per second; 0 restores the seated pose. */
   setBikePedaling(cadence: number, vehicleName?: string, contacts?: BikeRiderContactPoints | null): void;
   gripHand?(side: "Left" | "Right"): void;
-  update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number; relativeToParent?: boolean }): void;
+  update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number; footZ?: number; footTarget?: { x: number; z: number }; relativeToParent?: boolean }): void;
   dispose(): void;
 }
 
@@ -213,6 +237,8 @@ export interface BikeRiderContactPoints {
   posture?: "driver";
   leftGrip: THREE.Vector3;
   rightGrip: THREE.Vector3;
+  leftGripUp?: THREE.Vector3;
+  rightGripUp?: THREE.Vector3;
   leftPedal: THREE.Vector3;
   rightPedal: THREE.Vector3;
   /** Horizontal direction from the handlebar back toward the saddle. */
@@ -272,15 +298,17 @@ export function rotateBoneToward(
   root.updateMatrixWorld(true);
 }
 
+const aimStart = new THREE.Vector3(), aimEnd = new THREE.Vector3(), aimDirection = new THREE.Vector3();
+const aimAlignment = new THREE.Quaternion(), aimWorld = new THREE.Quaternion(), aimParent = new THREE.Quaternion();
 function aimBoneAt(bone: THREE.Object3D, child: THREE.Object3D, targetWorld: THREE.Vector3): void {
-  const start = bone.getWorldPosition(new THREE.Vector3());
-  const currentEnd = child.getWorldPosition(new THREE.Vector3());
+  const start = bone.getWorldPosition(aimStart);
+  const currentEnd = child.getWorldPosition(aimEnd);
   const from = currentEnd.sub(start).normalize();
-  const to = targetWorld.clone().sub(start).normalize();
+  const to = aimDirection.copy(targetWorld).sub(start).normalize();
   if (from.lengthSq() < 1e-8 || to.lengthSq() < 1e-8 || !bone.parent) return;
-  const align = new THREE.Quaternion().setFromUnitVectors(from, to);
-  const desiredWorld = align.multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
-  const local = bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(desiredWorld);
+  const align = aimAlignment.setFromUnitVectors(from, to);
+  const desiredWorld = align.multiply(bone.getWorldQuaternion(aimWorld));
+  const local = bone.parent.getWorldQuaternion(aimParent).invert().multiply(desiredWorld);
   bone.quaternion.copy(local);
 }
 
@@ -624,36 +652,49 @@ export function bindRideHand(
   rearward: THREE.Vector3,
   driver: boolean,
   gripAtPalm = false,
+  rimTangent?: THREE.Vector3,
 ) {
   const hand = mixamoBone(root, `${side}Hand`);
   const knuckle = mixamoBone(root, `${side}HandMiddle1`);
   const palmLength = hand && knuckle
     ? THREE.MathUtils.clamp(hand.getWorldPosition(new THREE.Vector3()).distanceTo(knuckle.getWorldPosition(new THREE.Vector3())), 0.034, 0.105)
     : 0.06;
-  const palmTarget = grip.clone().add(new THREE.Vector3(0, gripAtPalm ? 0.023 : driver ? 0 : 0.020, 0));
-  const wrist = palmTarget.clone().addScaledVector(rearward, palmLength * (gripAtPalm ? 0.56 : 1));
+  const sideOutward = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), rearward)
+    .normalize()
+    .multiplyScalar(side === "Left" ? -1 : 1);
+  const rimGrip = driver && !gripAtPalm;
+  const palmNormal = rimGrip ? sideOutward : new THREE.Vector3(0, 1, 0);
+  const surface = grip.clone().addScaledVector(palmNormal, gripAtPalm ? 0.023 : 0.017);
+  const wrist = surface.clone().addScaledVector(rearward, palmLength * (gripAtPalm ? 0.56 : 0.48));
+  const knuckleTarget = surface.addScaledVector(rearward, -palmLength * 0.52);
+  const armPole = gripAtPalm
+    ? new THREE.Vector3(0.43, 0.76, -0.10)
+    : driver
+      ? new THREE.Vector3(0.22, 0.34, -0.18)
+      : new THREE.Vector3(0.33, 0.70, 0.29);
   applyCyclingLimbIK(root, side, "Arm", "ForeArm", "Hand", side === "Left" ? 1 : -1,
-    root.worldToLocal(wrist), gripAtPalm ? new THREE.Vector3(0.43, 0.76, -0.10) : new THREE.Vector3(0.33, 0.70, 0.29));
+    root.worldToLocal(wrist), armPole, false);
   // The grip is already in world space, including the moving vehicle's pose.
   if (!hand || !knuckle) return;
-  rotateBoneToward(root, hand, knuckle, palmTarget);
-  if (!gripAtPalm || !hand.parent) return;
+  aimBoneAt(hand, knuckle, knuckleTarget);
+  if (!hand.parent) return;
   const index = mixamoBone(root, `${side}HandIndex1`);
   const pinky = mixamoBone(root, `${side}HandPinky1`);
   if (!index || !pinky) return;
-  // Keep the palm down and the thumb on the inside of the joystick. Solving
-  // the wrist position alone leaves the original clip's random wrist roll.
+  // Match the hand's roll to the rim or bar before wrapping the fingers.
   const axis = knuckle.getWorldPosition(new THREE.Vector3()).sub(hand.getWorldPosition(new THREE.Vector3())).normalize();
   const across = index.getWorldPosition(new THREE.Vector3()).sub(pinky.getWorldPosition(new THREE.Vector3()));
-  const inward = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), rearward)
-    .multiplyScalar(side === "Left" ? 1 : -1);
+  const inward = sideOutward.clone().negate();
+  const desiredAcross = rimGrip
+    ? rimTangent?.clone() ?? new THREE.Vector3(0, 1, 0)
+    : inward.clone();
   across.addScaledVector(axis, -across.dot(axis)).normalize();
-  inward.addScaledVector(axis, -inward.dot(axis)).normalize();
-  const twist = Math.atan2(axis.dot(new THREE.Vector3().crossVectors(across, inward)), across.dot(inward));
+  desiredAcross.addScaledVector(axis, -desiredAcross.dot(axis)).normalize();
+  const twist = Math.atan2(axis.dot(new THREE.Vector3().crossVectors(across, desiredAcross)), across.dot(desiredAcross));
   const desired = new THREE.Quaternion().setFromAxisAngle(axis, twist)
     .multiply(hand.getWorldQuaternion(new THREE.Quaternion()));
   hand.quaternion.copy(hand.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(desired));
-  hand.updateWorldMatrix(false, true);
+  hand.updateWorldMatrix(false, false);
   const target = new THREE.Vector3();
   const forward = rearward.clone().negate();
   for (const [digit, lane] of [["Index", 0.019], ["Middle", 0.006], ["Ring", -0.007], ["Pinky", -0.019]] as const) {
@@ -661,17 +702,18 @@ export function bindRideHand(
     const second = mixamoBone(root, `${side}Hand${digit}2`);
     const third = mixamoBone(root, `${side}Hand${digit}3`);
     if (!first || !second || !third) continue;
-    target.copy(grip).addScaledVector(inward, lane).addScaledVector(forward, 0.025);
-    target.y += 0.008;
+    target.copy(grip).addScaledVector(desiredAcross, lane).addScaledVector(forward, 0.027)
+      .addScaledVector(palmNormal, 0.007);
     aimBoneAt(first, second, target);
-    target.copy(grip).addScaledVector(inward, lane).addScaledVector(forward, 0.018);
-    target.y -= 0.013;
+    target.copy(grip).addScaledVector(desiredAcross, lane).addScaledVector(forward, 0.017)
+      .addScaledVector(palmNormal, -0.017);
     aimBoneAt(second, third, target);
   }
   const thumb = mixamoBone(root, `${side}HandThumb1`);
   const thumbJoint = mixamoBone(root, `${side}HandThumb2`);
   if (thumb && thumbJoint) {
-    target.copy(grip).addScaledVector(inward, 0.021).addScaledVector(forward, -0.014);
+    target.copy(grip).addScaledVector(desiredAcross, 0.026).addScaledVector(forward, -0.014)
+      .addScaledVector(palmNormal, -0.007);
     aimBoneAt(thumb, thumbJoint, target);
   }
   hand.updateWorldMatrix(false, true);
@@ -701,8 +743,10 @@ function createGlbActor(
   clips: ResolvedClips,
   scale: number,
   opts: CharacterActorOpts = {},
+  applyStreetMorphs?: (model: THREE.Object3D) => void,
 ): CharacterActor {
   const model = skeletonClone(source) as THREE.Group;
+  applyStreetMorphs?.(model);
   const group = new THREE.Group();
   group.name = `actor:${opts.faceSeed ?? "anonymous"}`;
   const identityScale = Math.max(0.9, Math.min(1.1, opts.height ?? (opts.faceSeed ? 0.96 + (hashString(opts.faceSeed) % 9) * 0.01 : 1)));
@@ -714,10 +758,14 @@ function createGlbActor(
   // share the same foot-on-ground origin regardless of source model.
   model.updateMatrixWorld(true);
   const modelBounds = new THREE.Box3().setFromObject(model);
-  // Walking clips swing one foot a little below the static bind-pose bound;
-  // keep a small ground clearance so the planted shoe isn't sliced by road
-  // surfaces while the opposite leg is in its stride phase.
-  if (Number.isFinite(modelBounds.min.y)) model.position.y += -modelBounds.min.y + 0.075;
+  group.userData.heightPreference = identityScale;
+  const hips = mixamoBone(model, "Hips");
+  if (hips) group.userData.headroomAboveHips = modelBounds.max.y - hips.getWorldPosition(new THREE.Vector3()).y;
+  const isPlayerActor = Boolean(opts.playerShadow) || opts.faceSeed === "slice-player";
+  const sampleSoles = (isPlayerActor || opts.streetPedestrian) && Number.isFinite(modelBounds.min.y)
+    ? measureSoles(group, modelBounds.min.y, source)
+    : undefined;
+  if (Number.isFinite(modelBounds.min.y)) model.position.y += -modelBounds.min.y + (sampleSoles ? 0 : 0.075);
   const modelBaseY = model.position.y;
   const footBones = ["LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"]
     .map((name) => mixamoBone(model, name)).filter((bone): bone is THREE.Object3D => !!bone);
@@ -828,9 +876,9 @@ function createGlbActor(
         } else {
           clone.emissive.set(isSkin ? 0x1c110d : 0x100c09);
           clone.emissiveIntensity = isSkin ? 0.14 : 0.10;
-          clone.envMapIntensity = Math.max(clone.envMapIntensity, isHair ? 0.92 : isSkin ? 0.78 : 0.65);
-          clone.roughness = isHair ? 0.42 : isSkin ? 0.54 : THREE.MathUtils.clamp(clone.roughness, 0.58, 0.88);
-          if (isHair) clone.metalness = Math.max(clone.metalness, 0.12);
+          clone.envMapIntensity = Math.max(clone.envMapIntensity, isHair ? 0.35 : isSkin ? 0.78 : 0.65);
+          clone.roughness = isHair ? 0.78 : isSkin ? 0.54 : THREE.MathUtils.clamp(clone.roughness, 0.58, 0.88);
+          if (isHair) clone.metalness = 0.0;
         }
         // Modular Base Model + Parametric Multi-Attribute Variation:
         // Works on both Ara 3D Gen (11-material Athletic_man) and Mixamo (15-material Remy)
@@ -853,8 +901,14 @@ function createGlbActor(
           // For street NPCs (not the player protagonist), clear dark base albedo maps on shirt/pants
           // while preserving fabric normalMap & roughnessMap so every citizen wears genuinely distinct
           // crisp PBR clothing colors instead of dark-navy clones!
-          const isStreetNpc = Boolean(opts.faceSeed && opts.faceSeed !== "slice-player");
-          if (isOutfit && opts.shirt) {
+          // Never wipe baked photorealistic textures on Renderpeople / Avaturn / CC4 / MetaPerson scan characters.
+          const isPhotorealScan = /avaturn_|cc_base_|avatarhead|avatarbody|outfit_top|outfit_bottom|outfit_shoes|long_slim_coat|rocker_jeans|topcloth_|pantsgeo_|rolled_sleeves|high_heels|^rp_|_800_/i.test(
+            `${meshName} ${matName}`,
+          );
+          const isStreetNpc = !isPhotorealScan && Boolean(opts.faceSeed && opts.faceSeed !== "slice-player");
+          if (isPhotorealScan) {
+            // Preserve authentic photorealistic PBR albedo/normal/roughness untouched
+          } else if (isOutfit && opts.shirt) {
             if (isStreetNpc) clone.map = null;
             clone.color.set(opts.shirt);
             clone.needsUpdate = true;
@@ -871,161 +925,14 @@ function createGlbActor(
     m.material = Array.isArray(m.material) ? m.material.map(recolor) : recolor(m.material);
   });
   // The source Mixamo models have no facial morphs. Stable head-bone
-  // proportions plus individually tinted skin/hair, eye material and
-  // identity wear create visible differences without changing animation.
+  // proportions plus individually tinted skin/hair create visible differences
+  // without gluing primitive Torus/Sphere prosthetics (which clip cheeks/hair).
   const head = mixamoBone(group, "Head") ?? group.getObjectByName("Head");
   const isAthleticHero = Boolean(group.getObjectByName("Athletic_man"));
-  if (head) {
-    if (!isAthleticHero) {
-      const h = hashString(opts.faceSeed ?? "person");
-      const width = 0.9 + (h % 12) * 0.02;
-      head.scale.set(width, 0.94 + ((h >>> 4) % 7) * 0.02, 0.92 + ((h >>> 8) % 10) * 0.02);
-    }
-    const face = new THREE.Group();
-    face.name = "npc-face-identity";
-    const metal = new THREE.MeshStandardMaterial({ color: opts.faceStyle === "glasses" ? 0x25252a : 0x4b3028, metalness: 0.55, roughness: 0.38 });
-    if (opts.faceStyle === "glasses") {
-      // Thin frames sit on the face instead of replacing the textured eyes.
-      for (const x of [-0.047, 0.047]) {
-        const lens = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.006, 5, 16), metal);
-        lens.position.set(x, 0.015, 0.087);
-        face.add(lens);
-      }
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.007, 0.008), metal);
-      bridge.position.set(0, 0.015, 0.087);
-      face.add(bridge);
-    } else if (opts.faceStyle === "beard") {
-      metal.dispose();
-      const beard = new THREE.Mesh(new THREE.SphereGeometry(0.061, 10, 7), new THREE.MeshStandardMaterial({ color: opts.hairColor ?? 0x30241e, roughness: 0.95 }));
-      beard.scale.set(1.1, 0.48, 0.38);
-      beard.position.set(0, -0.047, 0.064);
-      face.add(beard);
-    } else if (opts.faceStyle === "freckles") {
-      metal.dispose();
-      const freckleMat = new THREE.MeshStandardMaterial({ color: 0x87563f, roughness: 1 });
-      for (const x of [-0.032, -0.018, 0.018, 0.032]) {
-        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 5, 4), freckleMat);
-        dot.position.set(x, -0.005 + (Math.abs(x) % 0.01), 0.084);
-        face.add(dot);
-      }
-    }
-    if (opts.faceStyle !== "glasses" && opts.faceStyle !== "beard" && opts.faceStyle !== "freckles") metal.dispose();
-    if (face.children.length) head.add(face);
-  }
-  const accessories = new THREE.Group();
-  accessories.name = "npc-identity-accessories";
-  if (opts.accessory && opts.accessory !== "none") {
-    group.add(accessories);
-    const attachTo = /^(cap|helmet)$/.test(opts.accessory) ? head : mixamoBone(group, "Spine1");
-    if ((opts.accessory === "helmet" || opts.accessory === "cap") && head) {
-      const crown = modelBounds.max.y + modelBaseY;
-      const headPosition = group.worldToLocal(head.getWorldPosition(new THREE.Vector3()));
-      if (opts.accessory === "helmet") {
-        // Sleek glossy clearcoat delivery/scooter helmet with rubber gasket, dark curved flip-visor & ear guards
-        const helmetGroup = new THREE.Group();
-        const shellMat = new THREE.MeshPhysicalMaterial({
-          color: 0xf0b429,
-          roughness: 0.22,
-          metalness: 0.06,
-          clearcoat: 0.92,
-          clearcoatRoughness: 0.12,
-        });
-        const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.78, metalness: 0.08 });
-        const visorMat = new THREE.MeshPhysicalMaterial({
-          color: 0x162230,
-          roughness: 0.08,
-          metalness: 0.28,
-          clearcoat: 1.0,
-          transparent: true,
-          opacity: 0.84,
-        });
-        const r = 0.124 * identityScale;
-        const shell = new THREE.Mesh(
-          new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
-          shellMat,
-        );
-        shell.scale.set(1.0, 1.02, 1.12);
-        helmetGroup.add(shell);
-        // Dark matte rubber edge gasket around helmet rim
-        const rim = new THREE.Mesh(new THREE.TorusGeometry(r * 0.98, 0.0085 * identityScale, 8, 28), trimMat);
-        rim.rotation.x = Math.PI / 2;
-        rim.position.y = -r * 0.16;
-        rim.scale.set(1.0, 1.12, 1.0);
-        helmetGroup.add(rim);
-        // Curved tinted polycarbonate front flip-visor
-        const visor = new THREE.Mesh(
-          new THREE.SphereGeometry(r * 1.045, 20, 10, -Math.PI * 0.34, Math.PI * 0.68, Math.PI * 0.36, Math.PI * 0.28),
-          visorMat,
-        );
-        visor.rotation.y = Math.PI / 2;
-        visor.scale.set(1.12, 1.0, 1.0);
-        helmetGroup.add(visor);
-        // Side cheek/ear pads
-        for (const sx of [-1, 1]) {
-          const pad = new THREE.Mesh(new THREE.BoxGeometry(0.022 * identityScale, 0.062 * identityScale, 0.075 * identityScale), trimMat);
-          pad.position.set(sx * r * 0.94, -r * 0.36, -0.01 * identityScale);
-          helmetGroup.add(pad);
-        }
-        helmetGroup.position.set(headPosition.x, crown - 0.092 * identityScale, headPosition.z - 0.004 * identityScale);
-        accessories.add(helmetGroup);
-      } else {
-        // Fitted sculpted 6-panel cotton-twill baseball cap bound cleanly to the head crown
-        const capGroup = new THREE.Group();
-        const fabricColors = [0x1f2a44, 0x2a313a, 0x3b352c, 0x233d36, 0x4a2c2a];
-        const colorIdx = Math.abs((opts.seed ?? "cap").split("").reduce((a, c) => a * 31 + c.charCodeAt(0), 0)) % fabricColors.length;
-        const capMat = new THREE.MeshStandardMaterial({
-          color: fabricColors[colorIdx] ?? 0x1f2a44,
-          roughness: 0.88,
-          metalness: 0.02,
-        });
-        const underBrimMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.92, metalness: 0.0 });
-        const r = 0.114 * identityScale;
-        // Soft curved 6-panel crown dome
-        const dome = new THREE.Mesh(
-          new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
-          capMat,
-        );
-        dome.scale.set(1.0, 0.94, 1.10);
-        capGroup.add(dome);
-        // Top crown button
-        const button = new THREE.Mesh(new THREE.SphereGeometry(0.011 * identityScale, 10, 6), capMat);
-        button.position.set(0, r * 0.93, 0);
-        capGroup.add(button);
-        // Curved downward-sloping visor peak (tapered curved cylinder segment, NOT a flat Lego box!)
-        const brimGeo = new THREE.CylinderGeometry(
-          r * 1.02,
-          r * 1.10,
-          0.010 * identityScale,
-          20,
-          1,
-          false,
-          -Math.PI * 0.34,
-          Math.PI * 0.68,
-        );
-        const brim = new THREE.Mesh(brimGeo, capMat);
-        brim.position.set(0, r * 0.02, r * 0.54);
-        brim.scale.set(0.92, 1.0, 1.22);
-        brim.rotation.x = 0.14;
-        capGroup.add(brim);
-        const underBrim = new THREE.Mesh(brimGeo, underBrimMat);
-        underBrim.position.set(0, r * 0.012, r * 0.54);
-        underBrim.scale.set(0.91, 0.85, 1.21);
-        underBrim.rotation.x = 0.14;
-        capGroup.add(underBrim);
-        // Fitted browband seam
-        const band = new THREE.Mesh(new THREE.TorusGeometry(r * 0.99, 0.006 * identityScale, 8, 24), underBrimMat);
-        band.rotation.x = Math.PI / 2;
-        band.position.y = r * 0.01;
-        band.scale.set(1.0, 1.10, 1.0);
-        capGroup.add(band);
-        capGroup.position.set(headPosition.x, crown - 0.088 * identityScale, headPosition.z - 0.004 * identityScale);
-        accessories.add(capGroup);
-      }
-    } else {
-      addAccessory(accessories, opts.accessory);
-      accessories.scale.setScalar(0.8 * identityScale);
-    }
-    attachTo?.attach(accessories);
+  if (head && !isAthleticHero) {
+    const h = hashString(opts.faceSeed ?? "person");
+    const width = 0.94 + (h % 9) * 0.015;
+    head.scale.set(width, 0.96 + ((h >>> 4) % 6) * 0.015, 0.94 + ((h >>> 8) % 8) * 0.015);
   }
   const mixer = new THREE.AnimationMixer(model);
   const actions = new Map<AnimState, THREE.AnimationAction>();
@@ -1038,7 +945,7 @@ function createGlbActor(
   };
   const walkCadenceSeed = Math.abs((opts.seed ?? "npc").split("").reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
   const walkCadenceScale = 0.94 + (walkCadenceSeed % 13) * 0.01; // 0.94..1.06 subtle per-NPC cadence
-  const walkPhaseOffset = ((walkCadenceSeed % 97) / 97) * 1.0;
+  const walkPhaseOffset = isPlayerActor ? 0 : (walkCadenceSeed % 97) / 97;
   for (const s of ["idle", "walk", "run", "jump", "sit"] as const) {
     const clip = byState[s];
     if (clip) {
@@ -1310,6 +1217,45 @@ function createGlbActor(
       }
     }
   }
+  // Capture each foot & toe bone's rest-pose sole-up vector (in pure flat-floor T-pose)
+  // so Standing_Idle plants BOTH heels & toes 100% flat on the ground (zero tiptoe/heel-lift!).
+  group.updateMatrixWorld(true);
+  const _footUpWorld = new THREE.Vector3(0, 1, 0);
+  const _footCurUp = new THREE.Vector3();
+  const _footWorldQ = new THREE.Quaternion();
+  const _footParentQ = new THREE.Quaternion();
+  const _footLevelQ = new THREE.Quaternion();
+  const _legDeltaQ = new THREE.Quaternion();
+  const _legEuler = new THREE.Euler(0, 0, 0, "XYZ");
+  const locoLegStabilizers = (["Left", "Right"] as const).flatMap((side) => {
+    const upLeg = mixamoBone(group, `${side}UpLeg`);
+    const leg = mixamoBone(group, `${side}Leg`);
+    const foot = mixamoBone(group, `${side}Foot`);
+    if (!upLeg || !leg || Math.abs(upLeg.quaternion.z) < 0.85 || leg.position.y < 0.05) return [];
+    const upRestQ = upLeg.quaternion.clone();
+    const upRestInvQ = upRestQ.clone().invert();
+    const upSlant = Math.atan2(leg.position.x, leg.position.y);
+    const lgSlant = foot && foot.position.y > 0.05 ? Math.atan2(foot.position.x, foot.position.y) : 0;
+    return [{ upLeg, leg, upRestQ, upRestInvQ, upSlant, lgSlant }];
+  });
+  const idleFootLevelers = (["Left", "Right"] as const).flatMap((side) => {
+    const foot = mixamoBone(group, `${side}Foot`);
+    if (!foot) return [];
+    const toe = mixamoBone(group, `${side}ToeBase`);
+    const invQ = new THREE.Quaternion();
+    foot.getWorldQuaternion(invQ).invert();
+    const soleUpLocal = new THREE.Vector3(0, 1, 0).applyQuaternion(invQ).normalize();
+    const toeRestQ = toe ? toe.quaternion.clone() : null;
+    return [{ foot, toe, soleUpLocal, toeRestQ }];
+  });
+  const stanceLegs = opts.gender === "female" && (isPlayerActor || opts.streetPedestrian)
+    ? (["Left", "Right"] as const).flatMap((side) => {
+      const hip = mixamoBone(group, `${side}UpLeg`);
+      const foot = mixamoBone(group, `${side}Foot`);
+      return hip?.parent && foot?.parent ? [{ hip, foot, hipParent: hip.parent, footParent: foot.parent }] : [];
+    }) : [];
+  const stanceHip = new THREE.Vector3(), stanceFoot = new THREE.Vector3(), stanceAxis = new THREE.Vector3();
+  const stanceRotation = new THREE.Quaternion(), stanceFootRotation = new THREE.Quaternion();
   // Set an actual opposing thumb plus curled fingers after limb IK. Keeping
   // these references cached avoids a skeleton lookup on every animation frame.
   const poseGrip = (side: "Left" | "Right", style: "wrap" | "trigger" | "pinch" | "light" = "wrap") => {
@@ -1335,10 +1281,6 @@ function createGlbActor(
   }
   const bikePoseEulers: THREE.Euler[] = [];
   const bikeAngles = new Map<string, number>();
-  const spineBone = isAthleticHero ? mixamoBone(model, "Spine") : undefined;
-  const runUprightQuat = new THREE.Quaternion();
-  const runUprightAxis = new THREE.Vector3(1, 0, 0);
-  let runUprightBlend = 0;
   let smoothedFootLift = 0;
   let idleMixerAccum = 0;
   let footGroundAccum = 0;
@@ -1359,8 +1301,14 @@ function createGlbActor(
   const sitTmpD = new THREE.Vector3();
   const sitPoleLLeg = new THREE.Vector3(0.18, 0.56, 0.72);
   const sitPoleRLeg = new THREE.Vector3(-0.18, 0.56, 0.72);
-  const sitPoleLArm = new THREE.Vector3(0.48, 0.72, -0.32);
-  const sitPoleRArm = new THREE.Vector3(-0.48, 0.72, -0.32);
+  const sitPoleLArm = new THREE.Vector3(0.56, 0.54, -0.18);
+  const sitPoleRArm = new THREE.Vector3(-0.56, 0.54, -0.18);
+  if (isPlayerActor) prepareToteGrip(group);
+  let locomotionSpeed: number | undefined;
+  let hasFloorContact = false;
+  let floorAdjustment = 0;
+  let standingAdjustment = 0;
+  let flatFootBlend = 0;
   const first = actions.get("idle") ?? actions.values().next().value;
   if (first) first.play();
 
@@ -1377,13 +1325,16 @@ function createGlbActor(
         action.time = ((prev.time % prevDur) / prevDur) * nextDur;
         action.setEffectiveTimeScale(next === "walk" ? walkCadenceScale : 1).setEffectiveWeight(1);
       } else {
-        action.reset().setEffectiveTimeScale(next === "walk" ? walkCadenceScale : 1).setEffectiveWeight(1);
+        const speed = locomotionSpeed === undefined || (next !== "walk" && next !== "run")
+          ? (next === "walk" ? walkCadenceScale : 1)
+          : THREE.MathUtils.clamp(locomotionSpeed / ((next === "walk" ? 2.8 : 8.6) * identityScale), 0.92, next === "walk" ? 1.22 : 1.36);
+        action.reset().setEffectiveTimeScale(speed).setEffectiveWeight(1);
         if (next === "walk") {
           action.time = walkPhaseOffset * (action.getClip().duration || 1);
         }
       }
-      // Crossfade 0.2s — inside the 0.15–0.25s band from the loader plan.
-      prev.crossFadeTo(action, 0.2, false);
+      const gaitTransition = [current, next].every((state) => state === "idle" || state === "walk" || state === "run");
+      prev.crossFadeTo(action, gaitTransition ? 0.25 : 0.2, false);
     }
     action.play();
     current = next;
@@ -1393,6 +1344,10 @@ function createGlbActor(
     gripHand: poseGrip,
     group,
     isGlb: true,
+    setLocomotionSpeed(speed, grounded) {
+      locomotionSpeed = speed;
+      hasFloorContact = grounded;
+    },
     setState(state: AnimState) {
       if (state === "jump") {
         this.playJump();
@@ -2368,11 +2323,9 @@ function createGlbActor(
       bikeVehicleName = vehicleName;
       bikeContacts = contacts;
     },
-    update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number; relativeToParent?: boolean }) {
-      // On 120Hz displays, cap AnimationMixer + procedural bone/IK evaluation to smooth 60Hz
-      // for ALL unmounted on-foot states (camera & world position still run at full 120Hz!),
-      // eliminating the 120 -> 50 FPS drop during jumps, rolls, gestures, and weapon actions!
-      if (!alignSeat && bikeCadence === 0) {
+    update(dt: number, alignSeat?: () => void, bench?: { seatY: number; floorY: number; footZ?: number; footTarget?: { x: number; z: number }; relativeToParent?: boolean }) {
+      // The crowd scheduler already supplies each pedestrian's elapsed time.
+      if (!isPlayerActor && !opts.streetPedestrian && !alignSeat && bikeCadence === 0) {
         idleMixerAccum += dt;
         const stepInterval = 1 / 60;
         if (idleMixerAccum < stepInterval) return;
@@ -2382,16 +2335,16 @@ function createGlbActor(
         dt += idleMixerAccum;
         idleMixerAccum = 0;
       }
-      mixer.update(dt);
-      // Keep running and walking posture naturally upright instead of hunched forward.
-      if (spineBone) {
-        const targetBlend = !alignSeat && current === "run" ? 1 : (!alignSeat && !isAthleticHero && current === "walk" ? 0.36 : 0);
-        runUprightBlend += (targetBlend - runUprightBlend) * Math.min(1, dt * 10);
-        if (runUprightBlend > 0.005) {
-          runUprightQuat.setFromAxisAngle(runUprightAxis, THREE.MathUtils.degToRad(-15) * runUprightBlend);
-          spineBone.quaternion.multiply(runUprightQuat);
+      if (locomotionSpeed !== undefined && (current === "walk" || current === "run")) {
+        const action = actions.get(current);
+        if (action) {
+          const referenceSpeed = current === "walk" ? 2.8 : 8.6;
+          const maxRate = current === "walk" ? 1.22 : 1.36;
+          const rate = THREE.MathUtils.clamp(locomotionSpeed / (referenceSpeed * identityScale), 0.92, maxRate);
+          action.setEffectiveTimeScale(THREE.MathUtils.damp(action.timeScale, rate, 8, dt));
         }
       }
+      mixer.update(Math.min(0.05, dt));
       model.position.y = modelBaseY;
       const sitActionActive = current === "sit" || (activeMocapAction !== null && activeMocapAction === actions.get("sit"));
       // Only apply foot-lift compensation during sitting clips (Mixamo Sitting_Idle drops hips below y=0);
@@ -2412,7 +2365,7 @@ function createGlbActor(
         cachedFootLiftTarget = null;
       }
       alignSeat?.();
-      if (bench && sitActionActive) {
+      if (bench && sitActionActive && !alignSeat) {
         const hips = mixamoBone(model, "Hips");
         if (hips) {
           hips.getWorldPosition(sitTmpA);
@@ -2425,25 +2378,43 @@ function createGlbActor(
       // Natural seated feet-on-ground + hand placement on benches (when not riding a custom vehicle/coaster seat):
       // Plant both feet flat on the ground in front of the bench via 2-bone leg IK, then rest hands on top of mid-thighs!
       if (sitActionActive && bikeCadence === 0) {
-        if (!alignSeat) {
+        if (!alignSeat || bench) {
           group.updateMatrixWorld(true);
           if (sitLFoot && sitRFoot) {
-            const floor = bench ? bench.floorY - group.position.y : 0;
+            const scaleY = Math.max(0.2, group.scale.y);
+            const scaleZ = Math.max(0.2, group.scale.z);
+            const floor = bench ? (bench.floorY - group.position.y) / scaleY : 0;
             group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
             group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
-            sitTmpC.set(sitTmpA.x, floor + 0.09, Math.max(0.32, sitTmpA.z + 0.04));
-            sitTmpD.set(sitTmpB.x, floor + 0.09, Math.max(0.32, sitTmpB.z + 0.04));
-            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, sitTmpC, sitPoleLLeg);
-            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, sitTmpD, sitPoleRLeg);
+            if (bench?.footTarget) {
+              group.worldToLocal(sitTmpC.set(bench.footTarget.x, bench.floorY, bench.footTarget.z));
+              const fz = THREE.MathUtils.clamp(sitTmpC.z, 0.42, 0.78);
+              sitTmpC.set(0.12, floor + 0.08, fz);
+              sitTmpD.set(-0.12, floor + 0.08, fz);
+            } else if (bench?.footZ !== undefined) {
+              // Vehicle footwell: tuck both feet cleanly inside the cabin footwell (forward + narrow stance)
+              // so shoes never poke through the floor pan or side door sill.
+              const fz = THREE.MathUtils.clamp((bench.footZ - group.position.z) / scaleZ, 0.28, 0.72);
+              sitTmpC.set(0.11, floor + 0.08, fz);
+              sitTmpD.set(-0.11, floor + 0.08, fz);
+            } else {
+              sitTmpC.set(sitTmpA.x, floor + 0.09, Math.max(0.32, sitTmpA.z + 0.04));
+              sitTmpD.set(sitTmpB.x, floor + 0.09, Math.max(0.32, sitTmpB.z + 0.04));
+            }
+            const isVehicleCabin = bench?.footZ !== undefined;
+            const legPoleL = isVehicleCabin ? new THREE.Vector3(0.09, 0.58, 0.78) : sitPoleLLeg;
+            const legPoleR = isVehicleCabin ? new THREE.Vector3(-0.09, 0.58, 0.78) : sitPoleRLeg;
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, sitTmpC, legPoleL);
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, sitTmpD, legPoleR);
             group.updateMatrixWorld(true);
             if (sitLToe) {
               group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
-              sitTmpC.set(sitTmpA.x, floor + 0.03, sitTmpA.z + 0.14);
+              sitTmpC.set(sitTmpA.x, floor + 0.03, sitTmpA.z + 0.12);
               rotateBoneToward(group, sitLFoot, sitLToe, group.localToWorld(sitTmpC));
             }
             if (sitRToe) {
               group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
-              sitTmpD.set(sitTmpB.x, floor + 0.03, sitTmpB.z + 0.14);
+              sitTmpD.set(sitTmpB.x, floor + 0.03, sitTmpB.z + 0.12);
               rotateBoneToward(group, sitRFoot, sitRToe, group.localToWorld(sitTmpD));
             }
           }
@@ -2455,14 +2426,21 @@ function createGlbActor(
             group.worldToLocal(sitLKnee.getWorldPosition(sitTmpB));
             group.worldToLocal(sitRHip.getWorldPosition(sitTmpC));
             group.worldToLocal(sitRKnee.getWorldPosition(sitTmpD));
-            sitTmpA.lerp(sitTmpB, 0.56);
-            sitTmpA.x += 0.02;
-            sitTmpA.y += 0.11;
-            sitTmpC.lerp(sitTmpD, 0.56);
-            sitTmpC.x -= 0.02;
-            sitTmpC.y += 0.11;
+            sitTmpA.lerp(sitTmpB, 0.62);
+            sitTmpA.x += 0.055;
+            sitTmpA.y += 0.125;
+            sitTmpC.lerp(sitTmpD, 0.62);
+            sitTmpC.x -= 0.055;
+            sitTmpC.y += 0.125;
             applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, sitTmpA, sitPoleLArm);
             applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, sitTmpC, sitPoleRArm);
+            // Relaxed seated hands resting cleanly on top of outer thighs (leave Thumb at natural rest)
+            for (let fi = 0; fi < gripFingerBones.length; fi++) {
+              const entry = gripFingerBones[fi]!;
+              if (entry.digit === "Thumb") continue;
+              entry.bone.rotation.x = entry.joint === 1 ? 0.16 : entry.joint === 2 ? 0.22 : 0.14;
+              entry.bone.rotation.z = 0;
+            }
           }
         }
       }
@@ -2479,13 +2457,14 @@ function createGlbActor(
           // straight ahead down the road (0° eye level), never staring down at the front wheel!
           const driver = bikeContacts?.posture === "driver";
           const horseback = bikeVehicleName === "马匹";
+          const bicycle = bikeVehicleName === "自行车";
           const uprightScooter = bikeVehicleName === "电动车" || bikeVehicleName === "踏板摩托";
-          bikeAngles.set("mixamorig:Hips", THREE.MathUtils.degToRad(driver ? 4 : horseback ? 6 : uprightScooter ? 4 : 8));
-          bikeAngles.set("mixamorig:Spine", THREE.MathUtils.degToRad(driver ? 1 : horseback ? 14 : uprightScooter ? 11 : 20));
-          bikeAngles.set("mixamorig:Spine1", THREE.MathUtils.degToRad(driver ? 1 : horseback ? 9 : uprightScooter ? 7 : 12));
-          bikeAngles.set("mixamorig:Spine2", THREE.MathUtils.degToRad(driver ? 0 : horseback ? 4 : uprightScooter ? 4 : 6));
-          bikeAngles.set("mixamorig:Neck", THREE.MathUtils.degToRad(driver ? -4 : horseback ? -14 : uprightScooter ? -13 : -22));
-          bikeAngles.set("mixamorig:Head", THREE.MathUtils.degToRad(driver ? -6 : horseback ? -15 : uprightScooter ? -15 : -24));
+          bikeAngles.set("mixamorig:Hips", THREE.MathUtils.degToRad(driver ? 0 : horseback ? 6 : uprightScooter ? 4 : bicycle ? 14 : 8));
+          bikeAngles.set("mixamorig:Spine", THREE.MathUtils.degToRad(driver ? -1 : horseback ? 14 : uprightScooter ? 11 : bicycle ? 29 : 20));
+          bikeAngles.set("mixamorig:Spine1", THREE.MathUtils.degToRad(driver ? -1 : horseback ? 9 : uprightScooter ? 7 : bicycle ? 17 : 12));
+          bikeAngles.set("mixamorig:Spine2", THREE.MathUtils.degToRad(driver ? 1 : horseback ? 4 : uprightScooter ? 4 : 6));
+          bikeAngles.set("mixamorig:Neck", THREE.MathUtils.degToRad(driver ? 1 : horseback ? -14 : uprightScooter ? -13 : -22));
+          bikeAngles.set("mixamorig:Head", THREE.MathUtils.degToRad(driver ? 0 : horseback ? -15 : uprightScooter ? -15 : bicycle ? -38 : -24));
           bikePoseBones.forEach((bone, index) => {
             if (!bone) return;
             const base = bikePoseEulers[index]!;
@@ -2511,8 +2490,8 @@ function createGlbActor(
           } else {
             if (bikeContacts) {
               const isDozer = bikeVehicleName === "推土机";
-              bindRideHand(group, "Left", bikeContacts.leftGrip, bikeContacts.rearward, driver, isDozer);
-              bindRideHand(group, "Right", bikeContacts.rightGrip, bikeContacts.rearward, driver, isDozer);
+              bindRideHand(group, "Left", bikeContacts.leftGrip, bikeContacts.rearward, driver, isDozer, bikeContacts.leftGripUp);
+              bindRideHand(group, "Right", bikeContacts.rightGrip, bikeContacts.rearward, driver, isDozer, bikeContacts.rightGripUp);
             } else {
               applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
                 bikePointInActorSpace(group, layout.grips[0], layout.scale), new THREE.Vector3(0.42, 0.76, 0.38));
@@ -2529,15 +2508,19 @@ function createGlbActor(
               // sole, rather than the ankle, makes contact with the pedal face.
               ? group.worldToLocal(bikeContacts[side].clone().add(new THREE.Vector3(0, 0.105, 0)))
               : pedalTarget(sideSign, phase);
-            const kneePole = bikeVehicleName === "推土机" ? new THREE.Vector3(0.16, 0.48, 0.71) : uprightScooter
-              ? new THREE.Vector3(0.13, 0.56, 0.72)
-              : new THREE.Vector3(0.32, 0.48, 0.65);
+            const kneePole = bikeVehicleName === "推土机"
+              ? new THREE.Vector3(0.16, 0.48, 0.71)
+              : driver
+                ? new THREE.Vector3(0.08, 0.54, 0.78)
+                : uprightScooter
+                  ? new THREE.Vector3(0.13, 0.56, 0.72)
+                  : new THREE.Vector3(0.32, 0.48, 0.65);
             applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
               footTarget("leftPedal", 1, pedalPhase - 0.52), kneePole);
             applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
               footTarget("rightPedal", -1, pedalPhase + Math.PI - 0.52), kneePole);
           }
-          if (bikeVehicleName !== "推土机") {
+          if (!bikeContacts) {
             poseGrip("Left");
             poseGrip("Right");
           }
@@ -3736,8 +3719,15 @@ function createGlbActor(
       const blinkCycle = expressionClock % 4.3;
       const blinkVal = blinkCycle > 4.12 ? Math.sin(((blinkCycle - 4.12) / 0.18) * Math.PI) : 0;
       const chewVal = facialExpression === "eating" ? Math.max(0, Math.sin(expressionClock * 11.5)) * 0.42 : 0;
-      const smileVal = facialExpression === "happy" ? 0.65 : facialExpression === "eating" ? 0.25 : 0;
+      const studioSculpt = group.userData.__studioSculpt as
+        | { smile: number; eyeWide: number; eyeSquint: number; noseSneer: number; mouthStretch: number; mouthPucker: number; jawOpen: number; jawScaleX: number; noseDepthZ: number; shoulderWidth: number }
+        | undefined;
+      const studioSmile = studioSculpt?.smile ?? (typeof group.userData.__studioSmile === "number" ? group.userData.__studioSmile : 0.07);
+      const smileVal = facialExpression === "happy" ? Math.max(0.65, studioSmile) : facialExpression === "eating" ? Math.max(0.25, studioSmile) : studioSmile;
       const frownVal = facialExpression === "angry" || facialExpression === "hurt" ? 0.6 : facialExpression === "tired" ? 0.28 : 0;
+      const glanceWave = Math.sin(expressionClock * 0.44 + actorSeed) * 0.55 + Math.sin(expressionClock * 0.19 + actorSeed * 1.3) * 0.45;
+      const eyeLookL = current === "idle" && facialExpression === "neutral" ? Math.max(0, glanceWave) * 0.24 : 0;
+      const eyeLookR = current === "idle" && facialExpression === "neutral" ? Math.max(0, -glanceWave) * 0.24 : 0;
       for (let mi = 0; mi < cachedFaceMorphMeshes.length; mi++) {
         const mesh = cachedFaceMorphMeshes[mi]!;
         const dict = mesh.morphTargetDictionary!;
@@ -3752,12 +3742,123 @@ function createGlbActor(
         };
         setMorph(["eyeBlinkLeft", "eyeBlinkRight", "blink", "eyesClosed"], facialExpression === "tired" ? Math.max(blinkVal, 0.35) : blinkVal);
         setMorph(["mouthSmile", "mouthSmileLeft", "mouthSmileRight", "smile"], smileVal);
-        setMorph(["jawOpen", "mouthOpen"], facialExpression === "hurt" ? 0.35 : chewVal);
+        setMorph(["jawOpen", "mouthOpen"], Math.max(studioSculpt?.jawOpen ?? 0, facialExpression === "hurt" ? 0.35 : chewVal));
         setMorph(["browDownLeft", "browDownRight", "mouthFrownLeft", "mouthFrownRight"], frownVal);
+        setMorph(["eyeLookOutLeft", "eyeLookInRight"], eyeLookL);
+        setMorph(["eyeLookInLeft", "eyeLookOutRight"], eyeLookR);
+        if (studioSculpt) {
+          setMorph(["eyeWideLeft", "eyeWideRight", "surprised"], studioSculpt.eyeWide);
+          setMorph(["eyeSquintLeft", "eyeSquintRight"], studioSculpt.eyeSquint);
+          setMorph(["noseSneerLeft", "noseSneerRight"], studioSculpt.noseSneer);
+          setMorph(["mouthStretchLeft", "mouthStretchRight"], studioSculpt.mouthStretch);
+          setMorph(["mouthPucker", "mouthFunnel"], studioSculpt.mouthPucker);
+        }
+      }
+      if (studioSculpt) {
+        const shBone = mixamoBone(group, "Spine2");
+        if (shBone) shBone.scale.set(studioSculpt.shoulderWidth, 1, 1);
+        const hdBone = mixamoBone(group, "Head");
+        if (hdBone) hdBone.scale.set(studioSculpt.jawScaleX, 1, studioSculpt.noseDepthZ);
       }
       const exprHead = mixamoBone(group, "Head");
       const exprSpine2 = mixamoBone(group, "Spine2");
-      if (exprSpine2 && !alignSeat) {
+      const freeStanding = !alignSeat && bikeCadence === 0 && sportsPoseMode === "none" && weaponPosture === "none" && gestureTimer <= 0 && !lyingDown && !selfieHold;
+      if (freeStanding && (current === "walk" || current === "run")) {
+        // Stabilize Running.glb's exaggerated 40° Spine.y waist twist & 20° Hips side-roll
+        // while keeping natural athletic forward lean and full arm/leg stride.
+        const isRun = current === "run";
+        const hipsB = mixamoBone(group, "Hips");
+        const spineB = mixamoBone(group, "Spine");
+        const spine1B = mixamoBone(group, "Spine1");
+        const spine2B = mixamoBone(group, "Spine2");
+        const neckB = mixamoBone(group, "Neck");
+        const headB = mixamoBone(group, "Head");
+        if (hipsB) {
+          hipsB.rotation.z *= isRun ? 0.22 : 0.35;
+          hipsB.rotation.y *= isRun ? 0.35 : 0.55;
+        }
+        if (spineB) {
+          spineB.rotation.y *= isRun ? 0.26 : 0.50;
+          spineB.rotation.z *= isRun ? 0.18 : 0.35;
+        }
+        if (spine1B) {
+          spine1B.rotation.y *= isRun ? 0.45 : 0.65;
+          spine1B.rotation.z *= isRun ? 0.30 : 0.45;
+        }
+        if (spine2B) {
+          spine2B.rotation.y *= isRun ? 0.62 : 0.72;
+          spine2B.rotation.z *= isRun ? 0.38 : 0.55;
+        }
+        // Keep neck & head steady looking straight ahead during walk/run instead of
+        // inheriting Running.glb's counter-twist or torso yaw wobble.
+        const torsoYaw = (hipsB?.rotation.y ?? 0) + (spineB?.rotation.y ?? 0) + (spine1B?.rotation.y ?? 0) + (spine2B?.rotation.y ?? 0);
+        if (neckB) {
+          neckB.rotation.y = neckB.rotation.y * (isRun ? 0.10 : 0.22) - torsoYaw * 0.35;
+          neckB.rotation.z *= isRun ? 0.12 : 0.25;
+        }
+        if (headB) {
+          headB.rotation.y = headB.rotation.y * (isRun ? 0.08 : 0.20) - torsoYaw * 0.45;
+          headB.rotation.z *= isRun ? 0.10 : 0.22;
+        }
+        // Prevent Running.glb's asymmetric left-arm limp drop on back-swing:
+        // keep both elbows in a clean athletic running bend while arms pump forward/back!
+        if (isRun && !umbrellaActive) {
+          const lFore = mixamoBone(group, "LeftForeArm");
+          const rFore = mixamoBone(group, "RightForeArm");
+          if (lFore && lFore.rotation.z < 1.12) lFore.rotation.z = THREE.MathUtils.lerp(lFore.rotation.z, 1.22, 0.7);
+          if (rFore && rFore.rotation.z > -1.12) rFore.rotation.z = THREE.MathUtils.lerp(rFore.rotation.z, -1.22, 0.7);
+        }
+        // Eliminate bow-legged ("罗圈腿") outward knee flare & inward ankle crossing during walk/run:
+        // decompose UpLeg relative to its rest quaternion (zero ±π gimbal flip), keep 100% sagittal
+        // stride pitch, damp thigh twist/abduction, and enforce a true 1-DOF sagittal knee hinge.
+        for (let li = 0; li < locoLegStabilizers.length; li++) {
+          const { upLeg, leg, upRestQ, upRestInvQ, upSlant, lgSlant } = locoLegStabilizers[li]!;
+          _legDeltaQ.copy(upRestInvQ).multiply(upLeg.quaternion);
+          _legEuler.setFromQuaternion(_legDeltaQ, "XYZ");
+          _legEuler.y *= 0.12;
+          _legEuler.z = upSlant + (_legEuler.z - upSlant) * 0.12;
+          _legDeltaQ.setFromEuler(_legEuler);
+          upLeg.quaternion.copy(upRestQ).multiply(_legDeltaQ);
+
+          _legEuler.setFromQuaternion(leg.quaternion, "XYZ");
+          _legEuler.y = 0;
+          _legEuler.z = lgSlant;
+          leg.quaternion.setFromEuler(_legEuler);
+        }
+      }
+      if (freeStanding && current === "idle") {
+        // Keep both shoe soles planted 100% flat on the floor (eliminates Standing_Idle heel-lift / tiptoe!)
+        for (let fi = 0; fi < idleFootLevelers.length; fi++) {
+          const { foot, toe, soleUpLocal, toeRestQ } = idleFootLevelers[fi]!;
+          if (!foot.parent) continue;
+          foot.getWorldQuaternion(_footWorldQ);
+          _footCurUp.copy(soleUpLocal).applyQuaternion(_footWorldQ).normalize();
+          if (_footCurUp.y > 0.35 && _footCurUp.y < 0.9999) {
+            _footLevelQ.setFromUnitVectors(_footCurUp, _footUpWorld);
+            foot.parent.getWorldQuaternion(_footParentQ).invert();
+            foot.quaternion.copy(_footParentQ.multiply(_footLevelQ).multiply(_footWorldQ));
+          }
+          if (toe && toeRestQ) {
+            toe.quaternion.copy(toeRestQ);
+          }
+        }
+        // Keep arms ~4 cm clear of the thighs at idle so fingers never clip into jeans,
+        // and apply gentle relaxed finger curl (= absolute assignment, zero drift).
+        const lArm = mixamoBone(group, "LeftArm");
+        const rArm = mixamoBone(group, "RightArm");
+        if (lArm) lArm.rotation.x -= 0.075;
+        if (rArm && !umbrellaActive) rArm.rotation.x -= 0.075;
+        for (let fi = 0; fi < gripFingerBones.length; fi++) {
+          const entry = gripFingerBones[fi]!;
+          if (entry.side === "Right" && umbrellaActive) continue;
+          const { digit, joint, bone } = entry;
+          if (digit === "Thumb") continue;
+          const pinkyBias = digit === "Pinky" ? 0.08 : digit === "Ring" ? 0.05 : 0;
+          bone.rotation.x = (joint === 1 ? 0.14 : joint === 2 ? 0.20 : 0.14) + pinkyBias;
+          bone.rotation.z = 0;
+        }
+      }
+      if (exprSpine2 && !alignSeat && current === "idle") {
         exprSpine2.rotation.x += Math.sin(expressionClock * 2.1) * (facialExpression === "tired" ? 0.028 : 0.012);
       }
       if (exprHead && !alignSeat && sportsPoseMode === "none") {
@@ -3769,6 +3870,9 @@ function createGlbActor(
           exprHead.rotation.x -= 0.09;
         } else if (facialExpression === "focused" || facialExpression === "angry") {
           exprHead.rotation.x += 0.06;
+        } else if (freeStanding && current === "idle") {
+          exprHead.rotation.x -= 0.06;
+          exprHead.rotation.y += glanceWave * 0.09;
         }
       }
       // Auto-equip diverse umbrellas (~70%) or waterproof hooded raincoats (~30%, and 100% for bike/scooter riders!)
@@ -3803,6 +3907,7 @@ function createGlbActor(
           raincoatActive = false;
         }
       }
+      if (isPlayerActor) updateToteGrip(group, freeStanding && !umbrellaActive && umbrellaOpenProgress <= 0.012);
       if (raincoatMesh) {
         raincoatMesh.visible = raincoatActive && sportsPoseMode === "none";
         if (raincoatMesh.visible) fitRaincoat?.(Boolean(alignSeat) || bikeCadence > 0, expressionClock);
@@ -3957,15 +4062,13 @@ function createGlbActor(
         const isCombat = weaponAiming || weaponActionTimer > 0 || (weaponPosture !== "none" && weaponPosture !== "cuffed");
         const isRelaxed = current === "sit" || lyingDown;
 
-        const smileTarget = isEating || isDrinking ? 0.42 : isRelaxed ? 0.36 : isCombat ? 0.0 : 0.18;
+        const smileTarget = isEating || isDrinking ? 0.16 : isRelaxed ? 0.10 : 0.0;
         const jawTarget = isEating
-          ? Math.max(0, Math.sin(nowS * 9.5)) * 0.32
+          ? Math.max(0, Math.sin(nowS * 9.5)) * 0.24
           : isDrinking
-            ? 0.16
-            : current === "run"
-              ? 0.08 + Math.max(0, Math.sin(nowS * 5.2)) * 0.06
-              : 0.0;
-        const browDownTarget = isCombat ? 0.48 : current === "run" ? 0.20 : 0.0;
+            ? 0.10
+            : 0.0;
+        const browDownTarget = isCombat ? 0.35 : current === "run" ? 0.12 : 0.0;
 
         for (let mi = 0; mi < morphMeshes.length; mi++) {
           const mesh = morphMeshes[mi]!;
@@ -4080,8 +4183,8 @@ function createGlbActor(
       } else if (model.position.z !== 0 && !scubaGearActive) {
         model.position.z = 0;
       }
-      // When sitting on the ground (no chair/bench), lower hips onto the floor instead of hovering at chair height!
-      const isGroundSitting = !bench && !lyingDown && activeMocapAction !== null && activeMocapAction === actions.get("sit");
+      // When sitting on the ground (no chair/bench/vehicle seat), lower hips onto the floor instead of hovering at chair height!
+      const isGroundSitting = !alignSeat && !bench && bikeCadence === 0 && !lyingDown && activeMocapAction !== null && activeMocapAction === actions.get("sit");
       groundSitBlend = THREE.MathUtils.damp(groundSitBlend, isGroundSitting ? 1 : 0, 10, dt);
       if (groundSitBlend > 0.005 && lieBlend <= 0.005) {
         model.position.y = modelBaseY - 0.38 * groundSitBlend;
@@ -4098,6 +4201,48 @@ function createGlbActor(
           mesh.scale.y = sleeveEnd.length() + 0.025;
           mesh.quaternion.setFromUnitVectors(sleeveAxis, sleeveEnd.normalize());
         }
+      }
+      if (sampleSoles && hasFloorContact && freeStanding && !bench && !scubaGearActive &&
+          jumpTimer <= 0 && dodgeRollTimer <= 0 && lieBlend <= 0.005 &&
+          (current === "idle" || current === "walk" || current === "run")) {
+        // Reduce only excessive sideways spread. Keep stride length, knee
+        // bend and the shoe's authored pitch (including high heels).
+        const stanceLimit = (current === "run" ? 0.148 : 0.108) * identityScale * buildScale[0];
+        for (const { hip, foot, hipParent, footParent } of stanceLegs) {
+          group.worldToLocal(foot.getWorldPosition(stanceFoot));
+          const excess = stanceFoot.x - THREE.MathUtils.clamp(stanceFoot.x, -stanceLimit, stanceLimit);
+          if (Math.abs(excess) < 0.003) continue;
+          group.worldToLocal(hip.getWorldPosition(stanceHip));
+          const drop = Math.max(0.36, stanceHip.y - stanceFoot.y);
+          const angle = THREE.MathUtils.clamp(-Math.atan2(excess * 0.78, drop), -0.20, 0.20);
+          foot.getWorldQuaternion(stanceFootRotation);
+          stanceAxis.set(0, 0, 1).transformDirection(group.matrixWorld)
+            .applyQuaternion(hipParent.getWorldQuaternion(stanceRotation).invert());
+          hip.quaternion.premultiply(stanceRotation.setFromAxisAngle(stanceAxis, angle));
+          foot.quaternion.copy(footParent.getWorldQuaternion(stanceRotation).invert().multiply(stanceFootRotation));
+        }
+        if (isPlayerActor) {
+          flatFootBlend = THREE.MathUtils.damp(flatFootBlend, current === "idle" ? 1 : 0, current === "idle" ? 13 : 24, dt);
+          if (flatFootBlend > 0.01) sampleSoles.levelFeet(flatFootBlend);
+        }
+        const [left, right] = sampleSoles();
+        const lowest = Math.min(left, right);
+        // Keep the running flight phase around the calibrated standing origin.
+        // In a walk cycle at least one sole always supports the body.
+        const correction = 0.003 - lowest;
+        const support = THREE.MathUtils.clamp(correction, -0.22, 0.18);
+        const target = current === "run" ? Math.max(standingAdjustment, support) : support;
+        floorAdjustment = THREE.MathUtils.damp(floorAdjustment, target, 27, dt);
+        floorAdjustment = Math.max(floorAdjustment, support - 0.004);
+        if (current !== "run") floorAdjustment = Math.min(floorAdjustment, support + 0.008);
+        if (current === "idle") standingAdjustment = floorAdjustment;
+        model.position.y += floorAdjustment;
+      } else if (opts.streetPedestrian && freeStanding) {
+        floorAdjustment = THREE.MathUtils.damp(floorAdjustment, 0, 10, dt);
+        model.position.y += floorAdjustment;
+      } else {
+        floorAdjustment = 0;
+        flatFootBlend = 0;
       }
       selfieHold?.update(dt);
       if (landSquashTimer > 0 && !alignSeat && bikeCadence === 0) {
@@ -4129,13 +4274,13 @@ function createGlbActor(
       if (sportsHandProp && sportsHandPropKind === "rod") disposeFishingRod(sportsHandProp);
       selfieHold?.dispose();
       mixer.stopAllAction();
+      disposeWearableTints(group);
       // Source GLTF geometry/materials are cached across actors. Dispose
       // only per-person material clones and accessory meshes here.
       for (const { suit } of scubaLinings) suit.dispose();
       scubaNeoprene?.dispose();
       for (const material of materialClones.values()) material.dispose();
       for (const texture of textureClones) texture.dispose();
-      disposeGroup(accessories);
       if (head) {
         const face = head.getObjectByName("npc-face-identity");
         if (face) disposeGroup(face as THREE.Group);
@@ -4314,10 +4459,58 @@ export function loadMixamoClipFile(relPath: string): Promise<THREE.AnimationClip
   return p;
 }
 
+const locomotionAxes = {
+  LeftArm: "LeftForeArm", LeftForeArm: "LeftHand", LeftHand: "LeftHandMiddle1",
+  RightArm: "RightForeArm", RightForeArm: "RightHand", RightHand: "RightHandMiddle1",
+  LeftUpLeg: "LeftLeg", LeftLeg: "LeftFoot", LeftFoot: "LeftToeBase",
+  RightUpLeg: "RightLeg", RightLeg: "RightFoot", RightFoot: "RightToeBase",
+} as const;
+let walkingSource: Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] } | undefined> | undefined;
+
+function loadWalkingSource() {
+  return walkingSource ??= gltfLoader.loadAsync(`${CHARACTER_DIR}/anims/${MIXAMO_CORE_CLIPS.walk}`)
+    .catch(() => undefined);
+}
+
+/**
+ * Keep the clip's limb directions while expressing its rotations in the new
+ * joint frames. Same-name Mixamo joints can have different local child axes.
+ * Cancel the parent's basis change so it doesn't accumulate down the limb.
+ */
+function remapLocomotionAxes(clip: THREE.AnimationClip, source: THREE.Object3D, target: THREE.Object3D) {
+  const adjustments = new Map<THREE.Object3D, THREE.Quaternion>();
+  for (const [joint, endpoint] of Object.entries(locomotionAxes)) {
+    const bone = mixamoBone(target, joint);
+    const targetChild = mixamoBone(target, endpoint);
+    const sourceChild = mixamoBone(source, endpoint);
+    if (!bone || targetChild?.parent !== bone || !sourceChild ||
+        targetChild.position.lengthSq() < 1e-8 || sourceChild.position.lengthSq() < 1e-8) continue;
+    adjustments.set(bone, new THREE.Quaternion().setFromUnitVectors(
+      targetChild.position.clone().normalize(), sourceChild.position.clone().normalize(),
+    ));
+  }
+  const rotation = new THREE.Quaternion();
+  for (const track of clip.tracks) {
+    if (!track.name.endsWith(".quaternion") || track.getValueSize() !== 4) continue;
+    const joint = track.name.slice(0, -".quaternion".length);
+    const bone = target.getObjectByName(joint);
+    if (!bone) continue;
+    const correction = adjustments.get(bone);
+    const parent = bone.parent ? adjustments.get(bone.parent)?.clone().invert() : undefined;
+    if (!correction && !parent) continue;
+    for (let i = 0; i < track.values.length; i += 4) {
+      rotation.fromArray(track.values, i);
+      if (correction) rotation.multiply(correction);
+      if (parent) rotation.premultiply(parent);
+      rotation.normalize().toArray(track.values, i);
+    }
+  }
+}
+
 async function loadMixamoCoreClips(): Promise<ResolvedClips> {
   const [idle, walk, run, jump, sit] = await Promise.all([
     loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.idle}`),
-    loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.walk}`),
+    loadWalkingSource().then((gltf) => gltf?.animations[0]),
     loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.run}`),
     loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.jump}`),
     loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.sit}`),
@@ -4343,16 +4536,14 @@ export function loadCharacterRig(variant: CharacterVariant = CHARACTER_VARIANT):
   return p;
 }
 
-let streetFemaleRig: Promise<CharacterRig> | undefined;
-
 /** Same skeleton and PBR appearance, with unused vertices removed per material. */
 export function loadStreetFemaleRig(): Promise<CharacterRig> {
-  return streetFemaleRig ??= loadRig("athletic_man", `${CHARACTER_DIR}/athletic-woman-street.glb`);
+  return loadCharacterRig("athletic_man");
 }
 
-async function loadRig(variant: CharacterVariant, asset?: string): Promise<CharacterRig> {
+async function loadRig(variant: CharacterVariant): Promise<CharacterRig> {
   const def = VARIANT_DEFS[variant];
-  const url = asset ?? def.url;
+  const url = def.winterUrl && getWorldTemperatureC() <= 18 ? def.winterUrl : def.url;
   try {
     const gltf = await gltfLoader.loadAsync(url);
     // NOTE: the character GLBs each embed one "mixamo.com" clip of their
@@ -4364,9 +4555,9 @@ async function loadRig(variant: CharacterVariant, asset?: string): Promise<Chara
       return fallbackRig(variant);
     }
     let scale = def.scale;
-    if (variant === "athletic_man") {
+    if (variant === "athletic_man" || variant === "athletic_woman_street" || variant === "senior_auntie") {
       const height = new THREE.Box3().setFromObject(gltf.scene, true).getSize(new THREE.Vector3()).y;
-      scale = 1.76 / Math.max(0.1, height);
+      scale = 1.56 / Math.max(0.1, height);
       // Supplement Jump and Sit from the Mixamo core clips, retargeting track names ("mixamorigHips" -> "Hips")
       const [jumpClip, sitClip] = await Promise.all([
         loadMixamoClipFile(`anims/${MIXAMO_CORE_CLIPS.jump}`),
@@ -4389,13 +4580,13 @@ async function loadRig(variant: CharacterVariant, asset?: string): Promise<Chara
     } else if (def.mixamo) {
       if (def.stripBoneNumericSuffix) {
         gltf.scene.traverse((obj) => {
-          if (obj.name && /^mixamorig:.*_\d+$/.test(obj.name)) {
+          if (obj.name && /^mixamorig:?.*_\d+$/.test(obj.name)) {
             obj.name = obj.name.replace(/_\d+$/, "");
           }
         });
       }
       const height = new THREE.Box3().setFromObject(gltf.scene, true).getSize(new THREE.Vector3()).y;
-      scale = 1.76 / Math.max(0.1, height);
+      scale = 1.62 / Math.max(0.1, height);
       const restHip = mixamoBone(gltf.scene, "Hips")?.position;
       if (def.stripMixamoPrefix) {
         for (const state of ["idle", "walk", "run", "jump", "sit"] as const) {
@@ -4411,6 +4602,7 @@ async function loadRig(variant: CharacterVariant, asset?: string): Promise<Chara
         }
       }
       if (restHip) {
+        const source = (await loadWalkingSource())?.scene;
         // Core clips were exported from the same 1.027 m rest hip. Retarget
         // translations as well as rotations for rigs authored at another scale.
         const sourceHipHeight = 1.0271474;
@@ -4420,6 +4612,7 @@ async function loadRig(variant: CharacterVariant, asset?: string): Promise<Chara
           const track = clip?.tracks.find((item) => /Hips\.position$/.test(item.name));
           if (!clip || !track) continue;
           const isLocomotion = state === "walk" || state === "run";
+          if (source && (isLocomotion || state === "idle")) remapLocomotionAxes(clip, source, gltf.scene);
           for (let i = 0; i < track.values.length; i += 3) {
             // Lock horizontal X/Z hip translation on walk/run clips so Mixamo root-motion
             // or non-periodic Z drift NEVER causes stride-wrap stuttering ("一顿一顿的").
@@ -4427,15 +4620,24 @@ async function loadRig(variant: CharacterVariant, asset?: string): Promise<Chara
             track.values[i + 1] = track.values[i + 1]! * ratio;
             track.values[i + 2] = isLocomotion ? restHip.z : restHip.z + track.values[i + 2]! * ratio * 0.25;
           }
-          clips[state] = clip;
+          clips[state] = isLocomotion ? closeMixamoCycle(clip, state) : clip;
         }
       }
     }
+    let streetMorphs: ReturnType<typeof prepareStreetMorphs<ResolvedClips>> | undefined;
+    let checkedStreetMorphs = false;
     return {
       kind: "glb",
       variant,
       url,
-      createActor: (opts) => createGlbActor(gltf.scene, clips, scale, opts),
+      createActor: (opts) => {
+        if (!opts?.streetPedestrian || opts.playerShadow) return createGlbActor(gltf.scene, clips, scale, opts);
+        if (!checkedStreetMorphs) {
+          streetMorphs = prepareStreetMorphs(gltf.scene, clips);
+          checkedStreetMorphs = true;
+        }
+        return createGlbActor(gltf.scene, streetMorphs?.clips ?? clips, scale, opts, streetMorphs?.applyTo);
+      },
     };
   } catch (err) {
     console.warn(
@@ -4489,8 +4691,8 @@ export interface CharacterControllerOpts {
   onInteract?: (key: string) => void;
   /** When false (driving, a panel is open, inside a cutscene) input is ignored. */
   enabled?: () => boolean;
-  walkSpeed?: number; // default 3 m/s
-  runSpeed?: number; // default 6 m/s
+  walkSpeed?: number; // defaults to the walk clip speed
+  runSpeed?: number; // defaults to the run clip speed
   onStanceChange?: (stance: "stand" | "crouch" | "prone") => void;
 }
 
@@ -4510,8 +4712,9 @@ export interface CharacterController {
   readonly speed: number;
 }
 
-const WALK_SPEED = 6.6;
-const RUN_SPEED = 13.2;
+// Brisk open-world city walk & sprint speeds (m/s).
+const WALK_SPEED = 3.2;
+const RUN_SPEED = 10.5;
 
 export function createCharacterController(opts: CharacterControllerOpts): CharacterController {
   const walkSpeed = opts.walkSpeed ?? WALK_SPEED;
@@ -4644,7 +4847,7 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         // When prone, ease crawl speed while pivoting so the character turns on elbows/knees instead of sliding sideways
         const proneAlignMult = stance === "prone" ? 0.35 + 0.65 * Math.max(0, Math.cos(d)) : 1;
         // When navMode === "run" (speedMultiplier=1.5), avoid stacking 1.5x on top of
-        // runSpeed (which would reach 9 m/s); keep a crisp 6 m/s jog speed.
+        // the calibrated running speed.
         const effectiveMult = navRunMode && !keys.has("shift") ? 1 : Math.max(0.55, speedMultiplier);
         const targetSpeed = Math.min(1, mag) * (running ? runSpeed : walkSpeed) * effectiveMult * stanceSpeedMult * proneAlignMult;
         opts.body.move(dirX, dirZ, targetSpeed);
@@ -4659,7 +4862,8 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
       }
       const velocity = opts.body.velocity();
       // Sketchbook / ecctrl Coyote Time + Jump Buffer + Landing Knee Absorption
-      const jumpStep = jumpFeel.step(dt, opts.body.grounded(), velocity.y);
+      const grounded = opts.body.grounded();
+      const jumpStep = jumpFeel.step(dt, grounded, velocity.y);
       if (enabled && jumpStep.shouldJump) {
         opts.body.jump();
         opts.actor.playJump();
@@ -4669,14 +4873,16 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         if (opts.playFootstep && enabled) opts.playFootstep(true);
       }
       speed = Math.hypot(velocity.x, velocity.z);
-      moving = !onMovingBelt && speed > (moving ? 0.18 : 0.38);
-      jogging = moving && running && speed > (jogging ? 5.2 : 6.0);
+      moving = !onMovingBelt && speed > (moving ? 0.18 : 0.35);
+      // Enter Running.glb immediately whenever Shift / Run-mode is active instead of staying stuck in sped-up Walking.glb!
+      jogging = moving && running && speed > 0.65;
+      opts.actor.setLocomotionSpeed?.(speed, grounded && stance === "stand");
       opts.actor.setState(moving ? jogging ? "run" : "walk" : "idle");
       if (opts.playFootstep && moving && enabled) {
         stride += speed * dt;
-        if (stride >= (jogging ? 1.68 : 1.14)) {
-          stride = 0;
-          if (opts.body.grounded()) opts.playFootstep(jogging);
+        if (stride >= (jogging ? 1.30 : 0.88)) {
+          stride -= jogging ? 1.30 : 0.88;
+          if (grounded) opts.playFootstep(jogging);
         }
       } else stride = 0;
       // Keep the actor glued to the physics body. The body position is

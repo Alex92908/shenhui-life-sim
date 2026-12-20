@@ -4,6 +4,8 @@ import { mixamoBone, type BikeRiderContactPoints } from "./character";
 export interface VehicleContacts {
   driver?: boolean;
   compactCabin?: boolean;
+  /** Height in the fitted vehicle above the driver's hip socket. */
+  headroom?: number;
   accelerator?: THREE.Group;
   leftGrip: THREE.Object3D;
   rightGrip: THREE.Object3D;
@@ -34,7 +36,7 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
       return {
         contacts: { leftGrip, rightGrip, leftPedal, rightPedal, saddle },
         seat: fitted.worldToLocal(saddle.getWorldPosition(new THREE.Vector3()))
-          .add(new THREE.Vector3(0, bicycle ? 0.035 : 0, bicycle ? 0.045 : 0)),
+          .add(new THREE.Vector3(0, bicycle ? 0.025 : 0, bicycle ? 0.075 : 0)),
         crank: fitted.getObjectByName("vehicle-crank") as THREE.Group | undefined ?? null,
         fork: fitted.getObjectByName("vehicle-bicycle-steering") as THREE.Group | undefined ?? null,
         pedals: bicycle ? [leftPedal, rightPedal] : [],
@@ -93,7 +95,7 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
     bicycleFork = fork;
     if (leftGrip && rightGrip && leftPedal && rightPedal && saddle) {
       bikeContacts = { leftGrip, rightGrip, leftPedal, rightPedal, saddle };
-      mountPoint = saddle.position.clone().add(new THREE.Vector3(0, 0.035, 0.045));
+      mountPoint = saddle.position.clone().add(new THREE.Vector3(0, 0.025, 0.075));
     }
     for (const name of ["Crank_arm", "Crank_arm001", "Pedal", "Pedal001", "48_tooth_chainring"]) {
       const part = model.getObjectByName(name);
@@ -136,7 +138,7 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
     const existingAccelerator = fitted.getObjectByName("vehicle-contact-accelerator");
     if (existingSeat && existingLeft && existingRight && existingDeadPedal && existingAccelerator) {
       return {
-        contacts: { driver: true, compactCabin: Boolean(existingSeat.userData.compactCabin), saddle: existingSeat, leftGrip: existingLeft, rightGrip: existingRight,
+        contacts: { driver: true, compactCabin: Boolean(existingSeat.userData.compactCabin), headroom: existingSeat.userData.headroom, saddle: existingSeat, leftGrip: existingLeft, rightGrip: existingRight,
           leftPedal: existingDeadPedal, rightPedal: existingAccelerator,
           accelerator: existingAccelerator.parent instanceof THREE.Group ? existingAccelerator.parent : undefined },
         seat: fitted.worldToLocal(existingSeat.getWorldPosition(new THREE.Vector3())),
@@ -276,12 +278,27 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
     accelerator.add(pedal);
     const saddle = point("driver-seat", fitted, seat.x, seat.y, seat.z);
     saddle.userData.compactCabin = compactCabin;
+    let headroom: number | undefined;
+    if (authoredHip) {
+      model.traverse((node) => {
+        if (!(node instanceof THREE.Mesh) || Array.isArray(node.material) || !/headliner/i.test(node.material.name)) return;
+        node.geometry.computeBoundingBox();
+        const liner = node.geometry.boundingBox;
+        if (!liner) return;
+        const bottom = liner.getCenter(new THREE.Vector3()).setY(liner.min.y);
+        const clearance = toCabin(saddle).y;
+        const height = fitted.worldToLocal(node.localToWorld(bottom)).y - clearance;
+        if (height > 0.35) headroom = Math.min(headroom ?? Infinity, height);
+      });
+    }
+    saddle.userData.headroom = headroom;
     bikeContacts = {
       driver: true,
       compactCabin,
+      headroom,
       accelerator,
-      leftGrip: point("steering-left", wheel, radius * 0.93, radius * 0.36, authoredWheel ? 0.01 : 0),
-      rightGrip: point("steering-right", wheel, -radius * 0.93, radius * 0.36, authoredWheel ? 0.01 : 0),
+      leftGrip: point("steering-left", wheel, radius * 0.866, radius * 0.50, 0),
+      rightGrip: point("steering-right", wheel, -radius * 0.866, radius * 0.50, 0),
       leftPedal: point("dead-pedal", fitted, seat.x + 0.11, footwellY + 0.01, footwellZ - 0.05),
       rightPedal: point("accelerator", accelerator, 0, 0.045, -0.015),
       saddle,
@@ -302,6 +319,14 @@ export function buildRideContacts(fitted: THREE.Group, model: THREE.Object3D, ki
   return { contacts: bikeContacts, seat: mountPoint, crank: crankPivot, fork: bicycleFork, pedals: pedalPlatforms };
 }
 
+export function fitCabinRiderScale(rider: THREE.Object3D, width: number, height: number, depth: number,
+  headroom: number | undefined, hipLift: number) {
+  const bodyHeight = rider.userData.headroomAboveHips;
+  const fittedHeight = headroom !== undefined && bodyHeight > 0
+    ? Math.min(height, Math.max(0.50, (headroom - hipLift - 0.045) / bodyHeight)) : height;
+  rider.scale.set(width, fittedHeight, depth);
+}
+
 export function sampleRideContacts(nodes: VehicleContacts, driver = false): BikeRiderContactPoints {
   const leftGrip = nodes.leftGrip.getWorldPosition(new THREE.Vector3());
   const rightGrip = nodes.rightGrip.getWorldPosition(new THREE.Vector3());
@@ -313,10 +338,24 @@ export function sampleRideContacts(nodes: VehicleContacts, driver = false): Bike
     posture: driver || nodes.driver ? "driver" : undefined,
     leftGrip,
     rightGrip,
+    leftGripUp: nodes.driver && nodes.leftGrip.name === "vehicle-contact-steering-left"
+      ? steeringTangent(nodes.leftGrip, rearward) : undefined,
+    rightGripUp: nodes.driver && nodes.rightGrip.name === "vehicle-contact-steering-right"
+      ? steeringTangent(nodes.rightGrip, rearward) : undefined,
     leftPedal: nodes.leftPedal.getWorldPosition(new THREE.Vector3()),
     rightPedal: nodes.rightPedal.getWorldPosition(new THREE.Vector3()),
     rearward,
   };
+}
+
+function steeringTangent(grip: THREE.Object3D, rearward: THREE.Vector3) {
+  if (!grip.parent) return undefined;
+  const radial = grip.getWorldPosition(new THREE.Vector3()).sub(grip.parent.getWorldPosition(new THREE.Vector3()));
+  const tangent = new THREE.Vector3().crossVectors(rearward, radial).normalize();
+  // The two hands face each other. Keep each tangent's sign relative to
+  // the unturned wheel even when steering rotates the rim past vertical.
+  const isLeft = grip.name.endsWith("-left");
+  return tangent.multiplyScalar(isLeft ? -1 : 1);
 }
 
 export function alignRideSeat(rider: THREE.Object3D, localSeat: THREE.Vector3) {

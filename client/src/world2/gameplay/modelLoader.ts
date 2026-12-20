@@ -16,5 +16,29 @@ export function configureGLTFRenderer(renderer: WebGLRenderer): void {
 }
 
 export function createGLTFLoader(): GLTFLoader {
-  return new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
+  const loader = new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
+  // Gracefully accept legacy glTF 2.0 KHR_materials_pbrSpecularGlossiness assets without console spam.
+  loader.register((parser) => ({
+    name: "KHR_materials_pbrSpecularGlossiness",
+    extendMaterialParams(materialIndex: number, materialParams: Record<string, unknown>) {
+      const materialDef = parser.json.materials?.[materialIndex];
+      const ext = materialDef?.extensions?.KHR_materials_pbrSpecularGlossiness;
+      if (!ext) return null;
+      const pending: Promise<unknown>[] = [];
+      if (Array.isArray(ext.diffuseFactor)) {
+        const [r = 1, g = 1, b = 1, a = 1] = ext.diffuseFactor;
+        const c = materialParams.color as { setRGB?: (r: number, g: number, b: number) => void } | undefined;
+        if (c?.setRGB) c.setRGB(r, g, b);
+        if (a < 1) materialParams.opacity = a;
+      }
+      if (ext.diffuseTexture && !materialParams.map) {
+        pending.push(parser.assignTexture(materialParams, "map", ext.diffuseTexture));
+      }
+      if (typeof ext.glossinessFactor === "number") {
+        materialParams.roughness = Math.max(0.08, Math.min(1, 1 - ext.glossinessFactor));
+      }
+      return pending.length ? Promise.all(pending).then(() => undefined) : null;
+    },
+  }));
+  return loader;
 }

@@ -28,7 +28,9 @@ import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideCont
 import { createGLTFLoader } from "./modelLoader";
 import { simplifyVehicleGlass } from "./vehicleRig";
 import type { SliceFixture, SliceRoad } from "../cityData";
-import { isElevatedRoad, roadWidth, sidewalkWidth } from "../render/roads";
+import { isElevatedRoad, roadWidth, sidewalkWidth, SIDEWALK_Y } from "../render/roads";
+import { browserFrameCallbacks, type WorldFrameCallbacks } from "../render/worldFrameQueue";
+import { attachWearableToActor } from "./wearableAccessories";
 import { isInsideTicketedScenicPark } from "../render/gbaScenicParks";
 import { generateProceduralGbaCitizens } from "./npcIdentityGenerator";
 
@@ -231,6 +233,7 @@ export interface NpcGroupOpts {
   scene: THREE.Scene;
   physics?: PhysicsWorld;
   groundHeight?: (x: number, z: number) => number;
+  roadFrames?: WorldFrameCallbacks;
   rig: CharacterRig;
   /** Prepare pedestrian and vehicle assets ahead of their first visible draw. */
   warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean | "street", prepareMorphs?: boolean) => (() => void) | void;
@@ -308,7 +311,7 @@ export interface NpcGroup {
   /** Update the player's display name live so all street NPCs address the player by their chosen name. */
   setPlayerName(name: string): void;
   /** Rebase ambient pedestrians onto the currently streamed city's local roads. */
-  setLocalRoads(roads: readonly SliceRoad[], focus: Vec3Like, crossings?: readonly SliceFixture[]): boolean;
+  setLocalRoads(roads: readonly SliceRoad[], focus: Vec3Like, crossings?: readonly SliceFixture[]): void;
   setPerfMode?(enabled: boolean): void;
   /** Called when 120 ambulance finishes on-site treatment & transports an injured NPC to hospital. */
   resolveInjuredNear(x: number, z: number, radius?: number): string | null;
@@ -328,6 +331,8 @@ interface LiveNpc {
   dwellUntil: number;
   talkedToday: boolean;
   lastSpeed: number;
+  visualPace?: number;
+  walking?: boolean;
   speakingUntil: number;
   head: THREE.Object3D | null;
   headBaseRotation: THREE.Euler | null;
@@ -587,64 +592,19 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
     child.material = Array.isArray(child.material) ? clonedMats : clonedMats[0]!;
   });
 
-  // Only attach primitive ponytail/bun on rigs that don't already have sculpted long hair (never on athletic_man.glb!)
-  if (head && !hasSculptedHair && (gender === "female" || archetype === 1)) {
-    const hairMat = new THREE.MeshStandardMaterial({ color: hairCol, roughness: 0.78 });
-    if (seed % 2 === 0) {
-      const pony = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.22, 6, 10), hairMat);
-      pony.position.set(0, 0.04, -0.14);
-      pony.rotation.x = 0.28;
-      head.add(pony);
-    } else {
-      const bun = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), hairMat);
-      bun.position.set(0, 0.16, -0.09);
-      head.add(bun);
-    }
+  // Clean zero-clipping PBR pedestrian rule: use Blender-authored sculpted wearables bound to
+  // real Mixamo bones (Head / Spine2) in muted urban colors — never primitive Sphere/Box caps!
+  const PACK_COLORS = [0x1b1f26, 0x1e2d40, 0x363a42, 0x3b4439] as const;
+  // Do not force generic baseball caps onto scanned/sculpted street NPCs (diverse hair buns
+  // and head shapes cause cap-through-hair/eye clipping); keep clean commuter backpacks only.
+  if (archetype === 4 || archetype === 6) {
+    attachWearableToActor(actorGroup, "backpack", PACK_COLORS[(seed >> 5) % PACK_COLORS.length]);
   }
+  void head;
 
-  // Archetype 2 & 3: Aviator sunglasses
-  if (head && (archetype === 2 || archetype === 3 || archetype === 7)) {
-    const glasses = new THREE.Group();
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x11161d, metalness: 0.7, roughness: 0.25 });
-    const lensMat = new THREE.MeshPhysicalMaterial({ color: 0x060b12, roughness: 0.08, metalness: 0.55, clearcoat: 1.0 });
-    for (const sx of [-0.036, 0.036]) {
-      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.014), lensMat);
-      lens.position.set(sx, 0.085, 0.098);
-      glasses.add(lens);
-    }
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.012), frameMat);
-    bridge.position.set(0, 0.092, 0.102);
-    glasses.add(bridge);
-    head.add(glasses);
-  }
-
-  // Archetype 2: Streetwear baseball cap; Archetype 3: Security peaked cap; Archetype 4: Engineer yellow hard hat; Archetype 5: Bucket hat
-  if (head && archetype === 2) {
-    const capMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.65, metalness: 0.05 });
-    const cap = new THREE.Group();
-    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.108, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
-    crown.position.set(0, 0.118, -0.006);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.012, 0.095), capMat);
-    brim.position.set(0, 0.128, 0.092);
-    brim.rotation.x = 0.08;
-    cap.add(crown, brim);
-    head.add(cap);
-  } else if (head && archetype === 7) {
-    // Over-ear wireless headphones
-    const hpMat = new THREE.MeshStandardMaterial({ color: 0x181c24, roughness: 0.35, metalness: 0.6 });
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.012, 8, 18, Math.PI), hpMat);
-    band.position.set(0, 0.095, 0);
-    head.add(band);
-    for (const sx of [-0.105, 0.105]) {
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.024, 12), hpMat);
-      cup.rotation.z = Math.PI / 2;
-      cup.position.set(sx, 0.068, 0);
-      head.add(cup);
-    }
-  }
-
-  // Clean zero-clipping PBR pedestrian rule: avoid primitive BoxGeometry vests/packs/totes that clip through remy.glb torsos.
-  // Keep only sleek over-ear wireless headphones on archetype 7; outfit variety comes cleanly from GPU PBR material tinting.
+  void hasSculptedHair;
+  void hairCol;
+  void accentColor;
   void spine;
   void gender;
   void seed;
@@ -702,10 +662,27 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   let localNodes = new Map<string, { point: Vec3Like; neighbors: Set<string> }>();
   const sidewalkCellSize = 24;
   const sidewalkCellKey = (x: number, z: number) => `${x},${z}`;
+  type SidewalkSpan = { x: number; z: number; ux: number; uz: number; length: number; halfRoad: number; width: number };
+  let sidewalkSpans = new Map<string, SidewalkSpan[]>();
+  const sidewalkSurface = (x: number, z: number) => {
+    const spans = sidewalkSpans.get(sidewalkCellKey(Math.floor(x / sidewalkCellSize), Math.floor(z / sidewalkCellSize)));
+    let paved = false;
+    for (const span of spans ?? []) {
+      const dx = x - span.x, dz = z - span.z;
+      const along = dx * span.ux + dz * span.uz;
+      if (along < 0 || along > span.length) continue;
+      const offset = Math.abs(dx * span.uz - dz * span.ux);
+      if (offset < span.halfRoad - 0.08) return 0;
+      if (offset <= span.halfRoad + span.width + 0.08) paved = true;
+    }
+    return paved ? SIDEWALK_Y : 0;
+  };
   let sidewalkCells = new Map<string, Vec3Like[]>();
   let nextPedestrianPlacementAt = 0;
   let nextPedestrianIndex = 0;
   let localCrossings: [number, number][] = [];
+  const roadFrames = opts.roadFrames ?? browserFrameCallbacks;
+  let roadBuildFrame = 0;
 
   const npcVisScratch: Array<{ n: LiveNpc; d2: number }> = [];
   const npcVisibleSet = new Set<LiveNpc>();
@@ -731,30 +708,59 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   let perfMode = false;
 
   const rigs = opts.rigs && opts.rigs.length > 0 ? opts.rigs : [opts.rig];
-  const femaleRig = rigs.find((r) => r.variant === "athletic_man" || r.variant === "michelle");
-  const bossRig = rigs.find((r) => r.variant === "npc_boss");
-  const maleRig = rigs.find((r) => r.variant === "remy") ?? rigs.find((r) => r.variant !== "athletic_man" && r.variant !== "michelle" && r.variant !== "hero_exec") ?? rigs[0]!;
-  let femaleHeavyCount = 0;
-  let bossModelCount = 0;
+  const isFemaleAdultVariant = (v?: string) =>
+    v === "asian_woman_coat" || v === "asian_woman_sweater" || v === "carla_street" || v === "claudia_street" || v === "athletic_woman_street" || v === "athletic_man" || v === "michelle" || v === "asian_girl_street" || v === "band_kana";
+  const isMaleAdultVariant = (v?: string) =>
+    v === "asian_male_street" || v === "asian_commuter" || v === "eric_street" || v === "band_man_street" || v === "remy";
+  const seniorAuntieRig = rigs.find((r) => r.variant === "senior_auntie");
+  const femaleRigs = rigs.filter((r) => isFemaleAdultVariant(r.variant));
+  const maleRigs = rigs.filter((r) => isMaleAdultVariant(r.variant));
+  const maleRig = maleRigs[0] ?? rigs.find((r) => !isFemaleAdultVariant(r.variant) && r.variant !== "senior_auntie" && r.variant !== "hero_exec") ?? rigs[0]!;
+  const routesByFace = new Map<string | CharacterRig, Vec3Like[][]>();
   for (let i = 0; i < opts.cast.length; i++) {
     const entry = opts.cast[i]!;
     const npc = entry.npc;
     const gender = npc.gender ?? "male";
     const seed = hashName(npc.name + ":" + i);
     const isCourier = entry.role === "courier" || /外卖|骑手|跑腿/.test(npc.job);
-    // Use only verified locomotion rigs (no stage dance models) with diverse outfit/height/build
-    let rig: CharacterRig;
-    if (gender === "female" && femaleRig && femaleHeavyCount < 5) {
-      femaleHeavyCount++;
-      rig = femaleRig;
-    } else if (!isCourier && bossRig && bossModelCount < 4 && (/老板|经理|高管|金融|律师|保安|教头|店长|商务|主管/.test(npc.job) || seed % 3 === 0)) {
-      bossModelCount++;
-      rig = bossRig;
-    } else {
-      rig = maleRig;
+    const isSeniorMale = gender === "male" && (/伯|叔|爷|老|船长/.test(npc.name) || /退休|老师傅|茶楼/.test(npc.job));
+    const isSeniorFemale = gender === "female" && (/婶|婆|妈|姨|大芬/.test(npc.name) || /退休|阿婆/.test(npc.job));
+    const route = [entry.home, ...(entry.waypoints ?? [])];
+    const ordinaryRigs = gender === "female" && femaleRigs.length ? femaleRigs : maleRigs;
+    const preferred = isSeniorFemale ? seniorAuntieRig
+      : isSeniorMale ? maleRigs.find((candidate) => candidate.variant === "eric_street") : undefined;
+    const candidates = ordinaryRigs.length ? ordinaryRigs : [maleRig];
+    let rig = preferred ?? candidates[seed % candidates.length]!;
+    let lowestOverlap = Infinity;
+    for (let offset = 0; offset < candidates.length && !preferred; offset++) {
+      const candidate = candidates[(seed + offset) % candidates.length]!;
+      const assigned = routesByFace.get(candidate.url ?? candidate) ?? [];
+      let overlap = 0;
+      for (const previous of assigned) {
+        const homeDistance = Math.hypot(entry.home.x - previous[0]!.x, entry.home.z - previous[0]!.z);
+        let routeDistance = Infinity;
+        for (const point of route) {
+          for (const other of previous) {
+            routeDistance = Math.min(routeDistance, Math.hypot(point.x - other.x, point.z - other.z));
+          }
+        }
+        // Nearby starting points are the most likely place to see duplicates
+        // together. Shared destinations also count, once per pair of NPCs.
+        overlap += 4 * (1 - Math.min(1, homeDistance / 120)) ** 2 +
+          (1 - Math.min(1, routeDistance / 120)) ** 2;
+      }
+      if (overlap >= lowestOverlap) continue;
+      rig = candidate;
+      lowestOverlap = overlap;
+      if (overlap === 0) break;
     }
+    const face = rig.url ?? rig;
+    const assigned = routesByFace.get(face) ?? [];
+    assigned.push(route);
+    routesByFace.set(face, assigned);
     const courierBrandColor = COURIER_BRAND_COLORS[seed % COURIER_BRAND_COLORS.length]!;
     const actor = rig.createActor({
+      streetPedestrian: !isCourier,
       shirt: isCourier ? (npc.shirt ?? courierBrandColor) : (npc.shirt ?? STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]),
       pants: npc.pants ?? STREET_PANTS_PALETTE[(seed >> 3) % STREET_PANTS_PALETTE.length],
       faceSeed: npc.name,
@@ -770,7 +776,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     // The GLB actor applies outfit colors and accessories too; primitive
     // fallback actors still use the shared 1.0 accessory builder here.
     if (!actor.isGlb) addAccessory(actor.group, npc.accessory);
-    else if (isCourier) attachCourierHelmet(actor.group, courierBrandColor);
+    else if (isCourier) attachWearableToActor(actor.group, "helmet", courierBrandColor === 0x16a34a ? 0xf1f5f9 : courierBrandColor);
     else attachStreetAccessories(actor.group, seed, gender);
     // Cache shadow-casting meshes once so only the closest 4 NPCs (<16m) cast shadows,
     // cutting ~200 SkinnedMesh shadow-pass draw calls per frame on crowded avenues!
@@ -1308,6 +1314,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           if (((npcIdx + npcTickFrame) & 3) !== 0) continue;
         }
         const beforeX = n.pos.x, beforeZ = n.pos.z;
+        const previousYaw = actorGroup.rotation.y;
         if (n.fall && n.fall.until > nowMs) {
           if (n.delivery?.start) finishDelivery(n.delivery, false);
           n.collisionBody?.setEnabled(false);
@@ -1437,7 +1444,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           const paceFactor = (0.86 + (((n.entry.npc.name.charCodeAt(0) * 17) % 31) / 100)) * (npcRainy ? 1.28 : 1.0);
           const moveSpeed = n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED * paceFactor;
           const step = moveSpeed * dt;
-          if (d <= Math.max(step, 0.4)) {
+          if (d <= step) {
             n.pos.x = n.target.x; n.pos.y = n.target.y; n.pos.z = n.target.z;
             n.lastSpeed = 0;
             finishWaypoint(n, nowMs, localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
@@ -1548,8 +1555,9 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
               if (awayD < minDist) {
                 const ux = awayD > 1e-4 ? awayX / awayD : rightX * n.playerDetourSide;
                 const uz = awayD > 1e-4 ? awayZ / awayD : rightZ * n.playerDetourSide;
-                candX = focus.x + ux * minDist;
-                candZ = focus.z + uz * minDist;
+                const separation = Math.min(minDist - awayD, dt * 0.85);
+                candX += ux * separation;
+                candZ += uz * separation;
               }
               if (!opts.isObstaclePoint || !opts.isObstaclePoint(candX, candZ, 0.55)) {
                 n.pos.x = candX;
@@ -1612,29 +1620,32 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             n.previousRoadNode = null;
           }
         }
-        // Soft lateral personal-space separation so pedestrians pass cleanly without head-on pushing
-        if (preVisible && !n.delivery?.start) {
+        // Apply separation as a velocity. Applying a fixed displacement per
+        // neighbour made walkers jerk twice as far per second at 120 Hz.
+        if (preVisible && !n.delivery?.start && !n.courierScooter) {
+          let separationX = 0;
+          let separationZ = 0;
           for (let oi = 0; oi < npcVisScratch.length; oi++) {
             const other = npcVisScratch[oi]!.n;
             if (other === n) continue;
-            const sdx = n.pos.x - other.pos.x;
-            const sdz = n.pos.z - other.pos.z;
-            const sd2 = sdx * sdx + sdz * sdz;
-            if (sd2 > 1e-4 && sd2 < 0.95 * 0.95) {
-              const sd = Math.sqrt(sd2);
-              // Bias separation tangentially so two pedestrians sidestep rather than shove head-on or bunch up
-              const ux = sdx / sd;
-              const uz = sdz / sd;
-              const side = n.entry.npc.name < other.entry.npc.name ? 1 : -1;
-              const tx = -uz * side;
-              const tz = ux * side;
-              const push = (0.95 - sd) * 0.48;
-              const nx = n.pos.x + (ux * 0.45 + tx * 0.85) * push;
-              const nz = n.pos.z + (uz * 0.45 + tz * 0.85) * push;
-              if (!opts.isObstaclePoint || !opts.isObstaclePoint(nx, nz, 0.55)) {
-                n.pos.x = nx;
-                n.pos.z = nz;
-              }
+            const dx = n.pos.x - other.pos.x;
+            const dz = n.pos.z - other.pos.z;
+            const distance2 = dx * dx + dz * dz;
+            if (distance2 <= 1e-4 || distance2 >= 0.95 * 0.95) continue;
+            const distance = Math.sqrt(distance2);
+            const side = n.entry.npc.name < other.entry.npc.name ? 1 : -1;
+            const strength = (0.95 - distance) / distance;
+            separationX += (dx * 0.45 - dz * side * 0.85) * strength;
+            separationZ += (dz * 0.45 + dx * side * 0.85) * strength;
+          }
+          const separation = Math.hypot(separationX, separationZ);
+          if (separation > 0) {
+            const step = dt * Math.min(2, 0.78 / separation);
+            const x = n.pos.x + separationX * step;
+            const z = n.pos.z + separationZ * step;
+            if (!opts.isObstaclePoint?.(x, z, 0.55)) {
+              n.pos.x = x;
+              n.pos.z = z;
             }
           }
         }
@@ -1646,60 +1657,49 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           (n.pos.x !== beforeX || n.pos.z !== beforeZ) &&
           (!focus || distFocusM <= 42) &&
           (((Math.floor(nowMs / 16) + n.entry.npc.name.charCodeAt(0)) % 3) === 0);
-        if (checkVehicleClearance && opts.physics && pedestrianClearance) {
+        const physics = opts.physics;
+        if (checkVehicleClearance && physics && pedestrianClearance) {
           const floor = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
-          let blockedVehiclePos: { x: number; z: number } | null = null;
-          const block = opts.physics.world.intersectionWithShape(
+          const block = physics.world.intersectionWithShape(
             { x: n.pos.x, y: floor + 0.87, z: n.pos.z }, { x: 0, y: 0, z: 0, w: 1 },
             pedestrianClearance, undefined, undefined, undefined, n.collisionBody,
-            (candidate) => {
-              if (!opts.physics?.isVehicleCollider(candidate)) return false;
-              const p = candidate.translation();
-              blockedVehiclePos = { x: p.x, z: p.z };
-              return true;
-            },
+            (candidate) => physics.isVehicleCollider(candidate),
           );
           if (block) {
             // Revert outside the vehicle and sidestep LATERALLY off the driving lane onto the sidewalk
             // instead of bouncing straight back in front of the truck bumper and deadlocking traffic!
             n.pos.x = beforeX;
             n.pos.z = beforeZ;
-            if (blockedVehiclePos) {
-              const awayX = beforeX - blockedVehiclePos.x;
-              const awayZ = beforeZ - blockedVehiclePos.z;
-              const awayD = Math.hypot(awayX, awayZ) || 1;
-              const ux = awayX / awayD;
-              const uz = awayZ / awayD;
-              const prefSide = (n.entry.npc.name.charCodeAt(0) % 2 === 0) ? 1 : -1;
-              let chosenSide = prefSide;
-              const tryStep = (s: number) => ({
-                sx: beforeX + ux * 0.30 + (-uz * s) * 0.52,
-                sz: beforeZ + uz * 0.30 + (ux * s) * 0.52,
-                dx: beforeX + ux * 1.4 + (-uz * s) * 4.2,
-                dz: beforeZ + uz * 1.4 + (ux * s) * 4.2,
-              });
-              let pick = tryStep(prefSide);
-              if (opts.isObstaclePoint && opts.isObstaclePoint(pick.sx, pick.sz, 0.55)) {
-                chosenSide = -prefSide;
-                pick = tryStep(chosenSide);
-              }
-              if (!opts.isObstaclePoint || !opts.isObstaclePoint(pick.sx, pick.sz, 0.55)) {
-                n.pos.x = pick.sx;
-                n.pos.z = pick.sz;
-              }
-              n.lastSpeed = 0;
-              n.previousRoadNode = null;
-              n.dwellUntil = 0;
-              if (!opts.isObstaclePoint || !opts.isObstaclePoint(pick.dx, pick.dz, 0.55)) {
-                setTarget(n, { x: pick.dx, y: 0, z: pick.dz });
-              } else {
-                n.target = null;
-              }
+            const blockedVehiclePos = block.translation();
+            const awayX = beforeX - blockedVehiclePos.x;
+            const awayZ = beforeZ - blockedVehiclePos.z;
+            const awayD = Math.hypot(awayX, awayZ) || 1;
+            const ux = awayX / awayD;
+            const uz = awayZ / awayD;
+            const prefSide = (n.entry.npc.name.charCodeAt(0) % 2 === 0) ? 1 : -1;
+            let chosenSide = prefSide;
+            const tryStep = (s: number) => ({
+              sx: beforeX + (ux * 0.65 - uz * s) * 1.45 * dt,
+              sz: beforeZ + (uz * 0.65 + ux * s) * 1.45 * dt,
+              dx: beforeX + ux * 1.4 + (-uz * s) * 4.2,
+              dz: beforeZ + uz * 1.4 + (ux * s) * 4.2,
+            });
+            let pick = tryStep(prefSide);
+            if (opts.isObstaclePoint && opts.isObstaclePoint(pick.sx, pick.sz, 0.55)) {
+              chosenSide = -prefSide;
+              pick = tryStep(chosenSide);
+            }
+            if (!opts.isObstaclePoint || !opts.isObstaclePoint(pick.sx, pick.sz, 0.55)) {
+              n.pos.x = pick.sx;
+              n.pos.z = pick.sz;
+            }
+            n.lastSpeed = 0;
+            n.previousRoadNode = null;
+            n.dwellUntil = 0;
+            if (!opts.isObstaclePoint || !opts.isObstaclePoint(pick.dx, pick.dz, 0.55)) {
+              setTarget(n, { x: pick.dx, y: 0, z: pick.dz });
             } else {
-              n.lastSpeed = 0;
               n.target = null;
-              n.previousRoadNode = null;
-              n.dwellUntil = nowMs + 180;
             }
           }
         }
@@ -1732,12 +1732,13 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           n.castsShadow = wantShadow;
           for (let sm = 0; sm < n.shadowMeshes.length; sm++) n.shadowMeshes[sm]!.castShadow = wantShadow;
         }
-        // --- animation LOD & placement (60Hz <22m, 30Hz 22-44m, 15Hz 44-68m) ---
+        // Nearby walkers update with the display. Distance LOD remains for the
+        // rest of the crowd, including expensive seated rider IK.
         const isFleeing = n.fleeUntil > nowMs && Boolean(n.fleeDir);
         const groundY = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
-        const animInterval = perfMode
-          ? (distToFocus < 16 ? 1 / 30 : distToFocus < 34 ? 1 / 18 : 1 / 10)
-          : (distToFocus < 14 ? 1 / 30 : distToFocus < 32 ? 1 / 20 : 1 / 10);
+        const animInterval = !perfMode && !n.courierScooter && distToFocus < 14
+          ? 0
+          : distToFocus < 20 ? 1 / 30 : distToFocus < 34 ? 1 / 20 : 1 / 10;
         const acc = (npcAnimAcc.get(n) ?? animInterval) + dt;
         const shouldTickAnim = acc >= animInterval;
         let seatAlign: (() => void) | undefined;
@@ -1812,8 +1813,16 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         } else {
           if (n.actor.group.parent !== opts.scene) opts.scene.add(n.actor.group);
           n.actor.setBikePedaling(0);
-          n.actor.setState(isFleeing ? "run" : n.lastSpeed > 0.1 ? "walk" : "idle");
-          n.actor.group.position.set(n.pos.x, groundY, n.pos.z);
+          const displaced = Math.hypot(n.pos.x - beforeX, n.pos.z - beforeZ) / Math.max(0.001, dt);
+          const pace = Math.min(displaced, isFleeing ? FLEE_SPEED : 2.15);
+          n.visualPace = THREE.MathUtils.damp(n.visualPace ?? pace, pace, 14, dt);
+          n.walking = n.visualPace > (n.walking ? 0.10 : 0.24);
+          const yawDelta = n.actor.group.rotation.y - previousYaw;
+          const turn = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
+          n.actor.group.rotation.y = previousYaw + THREE.MathUtils.clamp(turn, -dt * 7, dt * 7);
+          n.actor.setLocomotionSpeed?.(n.visualPace, true);
+          n.actor.setState(n.walking ? (isFleeing ? "run" : "walk") : "idle");
+          n.actor.group.position.set(n.pos.x, Math.max(groundY, sidewalkSurface(n.pos.x, n.pos.z)), n.pos.z);
         }
         n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: groundY + 0.79, z: n.pos.z });
         if (shouldTickAnim) {
@@ -1911,84 +1920,120 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       return courier.entry.npc.name;
     },
     setLocalRoads(roads: readonly SliceRoad[], focus: Vec3Like, crossings: readonly SliceFixture[] = []) {
-      const nodes = new Map<string, { point: Vec3Like; neighbors: Set<string> }>();
-      localCrossings = crossings.filter((fixture) => fixture.kind === "crossing" &&
-        Math.hypot(fixture.position[0] - focus.x, fixture.position[1] - focus.z) <= 680)
-        .map((fixture) => fixture.position);
-      const cells = new Map<string, Vec3Like[]>();
-      const ensureNode = (point: Vec3Like) => {
-        const key = roadNodeKey(point.x, point.z);
-        let node = nodes.get(key);
-        if (!node) {
-          node = { point, neighbors: new Set() };
-          nodes.set(key, node);
-          const cell = sidewalkCellKey(Math.floor(point.x / sidewalkCellSize), Math.floor(point.z / sidewalkCellSize));
-          const bucket = cells.get(cell);
-          if (bucket) bucket.push(point);
-          else cells.set(cell, [point]);
-        }
-        return key;
+      if (roadBuildFrame) roadFrames.cancel(roadBuildFrame);
+      const build = buildNetwork();
+      const advance = () => {
+        roadBuildFrame = 0;
+        const started = performance.now();
+        do {
+          if (build.next().done) return;
+        } while (performance.now() - started < 1.4);
+        roadBuildFrame = roadFrames.request(advance);
       };
-      for (const road of roads) {
-        if ((road.layer ?? 0) !== 0 || isElevatedRoad(road)) continue;
-        if (/motorway|trunk|construction|steps/i.test(road.kind)) continue;
-        for (let i = 1; i < road.points.length; i++) {
-          const p = road.points[i - 1]!;
-          const q = road.points[i]!;
-          const dx = q[0] - p[0], dz = q[1] - p[1];
-          const length = Math.hypot(dx, dz);
-          if (length < 1.5) continue;
-          // Keep pedestrians slightly off the road centreline. Footways are
-          // already walkable paths; road centre lines get a curb-side offset.
-          const sidewalk = sidewalkWidth(road.kind);
-          const off = sidewalk > 0 ? (roadWidth(road.kind, road.widthM) + sidewalk) / 2 : 0;
-          const ox = off ? (-dz / length) * off : 0;
-          const oz = off ? (dx / length) * off : 0;
-          const steps = Math.max(1, Math.ceil(length / 30));
-          for (let step = 0; step < steps; step++) {
-            const t0 = step / steps, t1 = (step + 1) / steps;
-            const ap: [number, number] = [p[0] + dx * t0 + ox, p[1] + dz * t0 + oz];
-            const bp: [number, number] = [p[0] + dx * t1 + ox, p[1] + dz * t1 + oz];
-            const mx = (ap[0] + bp[0]) / 2, mz = (ap[1] + bp[1]) / 2;
-            if (Math.hypot(mx - focus.x, mz - focus.z) > 680 || opts.isRoadBlocked?.(ap, bp)) continue;
-            if (opts.isObstaclePoint && (opts.isObstaclePoint(ap[0], ap[1], 0.72) || opts.isObstaclePoint(bp[0], bp[1], 0.72))) continue;
-            const a = ensureNode({ x: ap[0], y: 0, z: ap[1] });
-            const b = ensureNode({ x: bp[0], y: 0, z: bp[1] });
-            if (a !== b) { nodes.get(a)!.neighbors.add(b); nodes.get(b)!.neighbors.add(a); }
+      roadBuildFrame = roadFrames.request(advance);
+
+      function* buildNetwork() {
+        const nodes = new Map<string, { point: Vec3Like; neighbors: Set<string> }>();
+        const surfaceCells = new Map<string, SidewalkSpan[]>();
+        const crossingPoints: [number, number][] = [];
+        const cells = new Map<string, Vec3Like[]>();
+        const ensureNode = (point: Vec3Like) => {
+          const key = roadNodeKey(point.x, point.z);
+          let node = nodes.get(key);
+          if (!node) {
+            node = { point, neighbors: new Set() };
+            nodes.set(key, node);
+            const cell = sidewalkCellKey(Math.floor(point.x / sidewalkCellSize), Math.floor(point.z / sidewalkCellSize));
+            const bucket = cells.get(cell);
+            if (bucket) bucket.push(point);
+            else cells.set(cell, [point]);
+          }
+          return key;
+        };
+        for (const road of roads) {
+          yield;
+          if ((road.layer ?? 0) !== 0 || isElevatedRoad(road)) continue;
+          if (/motorway|trunk|construction|steps/i.test(road.kind)) continue;
+          for (let i = 1; i < road.points.length; i++) {
+            const p = road.points[i - 1]!;
+            const q = road.points[i]!;
+            const dx = q[0] - p[0], dz = q[1] - p[1];
+            const length = Math.hypot(dx, dz);
+            if (length < 1.5) continue;
+            // Keep pedestrians slightly off the road centreline. Footways are
+            // already walkable paths; road centre lines get a curb-side offset.
+            const sidewalk = sidewalkWidth(road.kind);
+            const halfRoad = roadWidth(road.kind, road.widthM) / 2;
+            const off = sidewalk > 0 ? halfRoad + sidewalk / 2 : 0;
+            const ox = off ? (-dz / length) * off : 0;
+            const oz = off ? (dx / length) * off : 0;
+            const steps = Math.max(1, Math.ceil(length / 30));
+            for (let step = 0; step < steps; step++) {
+              yield;
+              const t0 = step / steps, t1 = (step + 1) / steps;
+              const ap: [number, number] = [p[0] + dx * t0 + ox, p[1] + dz * t0 + oz];
+              const bp: [number, number] = [p[0] + dx * t1 + ox, p[1] + dz * t1 + oz];
+              const mx = (ap[0] + bp[0]) / 2, mz = (ap[1] + bp[1]) / 2;
+              if (Math.hypot(mx - focus.x, mz - focus.z) > 680) continue;
+              if (sidewalk > 0) {
+                const span = { x: ap[0] - ox, z: ap[1] - oz, ux: dx / length, uz: dz / length,
+                  length: length / steps, halfRoad, width: sidewalk };
+                const reach = halfRoad + sidewalk;
+                const endX = bp[0] - ox, endZ = bp[1] - oz;
+                for (let cx = Math.floor((Math.min(span.x, endX) - reach) / sidewalkCellSize);
+                     cx <= Math.floor((Math.max(span.x, endX) + reach) / sidewalkCellSize); cx++) {
+                  for (let cz = Math.floor((Math.min(span.z, endZ) - reach) / sidewalkCellSize);
+                       cz <= Math.floor((Math.max(span.z, endZ) + reach) / sidewalkCellSize); cz++) {
+                    const key = sidewalkCellKey(cx, cz);
+                    const bucket = surfaceCells.get(key);
+                    if (bucket) bucket.push(span);
+                    else surfaceCells.set(key, [span]);
+                  }
+                }
+              }
+              if (opts.isRoadBlocked?.(ap, bp)) continue;
+              if (opts.isObstaclePoint && (opts.isObstaclePoint(ap[0], ap[1], 0.72) || opts.isObstaclePoint(bp[0], bp[1], 0.72))) continue;
+              const a = ensureNode({ x: ap[0], y: 0, z: ap[1] });
+              const b = ensureNode({ x: bp[0], y: 0, z: bp[1] });
+              if (a !== b) { nodes.get(a)!.neighbors.add(b); nodes.get(b)!.neighbors.add(a); }
+            }
           }
         }
-      }
-      // The pavement graph follows road edges; explicit OSM crossing nodes
-      // join the two sides at safe mapped locations.
-      for (const crossing of crossings) {
-        if (crossing.kind !== "crossing") continue;
-        const [x, z] = crossing.position;
-        if (Math.hypot(x - focus.x, z - focus.z) > 680) continue;
-        const nearby: { key: string; node: { point: Vec3Like; neighbors: Set<string> }; d: number }[] = [];
-        const gx = Math.round(x / 2), gz = Math.round(z / 2);
-        for (let ox = -5; ox <= 5; ox++) for (let oz = -5; oz <= 5; oz++) {
-          const key = `${gx + ox}:${gz + oz}`;
-          const node = nodes.get(key);
-          if (!node) continue;
-          const d = Math.hypot(node.point.x - x, node.point.z - z);
-          if (d <= 9) nearby.push({ key, node, d });
-        }
-        nearby.sort((a, b) => a.d - b.d);
-        nearby.length = Math.min(nearby.length, 6);
-        if (nearby.length < 2) continue;
-        const center = ensureNode({ x, y: 0, z });
-        for (const { key, node } of nearby) {
-          if (!opts.isRoadBlocked?.([x, z], [node.point.x, node.point.z])) {
-            nodes.get(center)!.neighbors.add(key);
-            node.neighbors.add(center);
+        // The pavement graph follows road edges; explicit OSM crossing nodes
+        // join the two sides at safe mapped locations.
+        for (const crossing of crossings) {
+          yield;
+          if (crossing.kind !== "crossing") continue;
+          const [x, z] = crossing.position;
+          if (Math.hypot(x - focus.x, z - focus.z) > 680) continue;
+          crossingPoints.push(crossing.position);
+          const nearby: { key: string; node: { point: Vec3Like; neighbors: Set<string> }; d: number }[] = [];
+          const gx = Math.round(x / 2), gz = Math.round(z / 2);
+          for (let ox = -5; ox <= 5; ox++) for (let oz = -5; oz <= 5; oz++) {
+            const key = `${gx + ox}:${gz + oz}`;
+            const node = nodes.get(key);
+            if (!node) continue;
+            const d = Math.hypot(node.point.x - x, node.point.z - z);
+            if (d <= 9) nearby.push({ key, node, d });
+          }
+          nearby.sort((a, b) => a.d - b.d);
+          nearby.length = Math.min(nearby.length, 6);
+          if (nearby.length < 2) continue;
+          const center = ensureNode({ x, y: 0, z });
+          for (const { key, node } of nearby) {
+            if (!opts.isRoadBlocked?.([x, z], [node.point.x, node.point.z])) {
+              nodes.get(center)!.neighbors.add(key);
+              node.neighbors.add(center);
+            }
           }
         }
+        if (nodes.size === 0) return;
+        localNetworkMode = true;
+        localNodes = nodes;
+        sidewalkCells = cells;
+        sidewalkSpans = surfaceCells;
+        localCrossings = crossingPoints;
       }
-      if (nodes.size === 0) return false;
-      localNetworkMode = true;
-      localNodes = nodes;
-      sidewalkCells = cells;
-      return true;
     },
     resolveInjuredNear(x: number, z: number, radius = 16) {
       let rescued: LiveNpc | null = null;
@@ -2017,6 +2062,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       return rescued.entry.npc.name;
     },
     dispose() {
+      if (roadBuildFrame) roadFrames.cancel(roadBuildFrame);
       cancelPedestrianWarmup?.();
       for (const n of live) {
         n.delivery?.shopkeeper?.dispose();

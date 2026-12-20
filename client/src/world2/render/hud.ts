@@ -4,10 +4,15 @@
 // hidden-by-default overlay showing FPS / frame-time P95 / draw calls /
 // triangles / JS heap / chunk-ledger numbers, plus a 5 s sampler that
 // appends to localStorage so a run produces numbers without a server.
+import { FRAME_BUDGET_120_MS, type FrameGapLog } from "./frameDiagnostics";
 import type { ChunkStreamer } from "./streaming";
 
 export interface PerfStats {
   fps: number;
+  observedFps?: number;
+  latestGap?: FrameGapLog;
+  gpuP50Ms?: number;
+  gpuP95Ms?: number;
   frameMsP50?: number;
   frameMsP95: number;
   frameMsP99?: number;
@@ -55,7 +60,7 @@ export const PERF_SAMPLES_MAX = 200;
 export const PERF_SAMPLE_INTERVAL_MS = 5000;
 
 export interface PerfHud {
-  element: HTMLElement;
+  readonly visible: boolean;
   setVisible(v: boolean): void;
   toggleVisible(): boolean;
   sample(stats: PerfStats): void;
@@ -90,7 +95,7 @@ export function readPerfSamples(): (PerfStats & { t: number })[] {
   return readSamples();
 }
 
-export function createPerfHud(): PerfHud {
+export function createPerfHud(getReport: () => unknown): PerfHud {
   const el = document.createElement("div");
   el.style.cssText = [
     "position:fixed",
@@ -102,7 +107,7 @@ export function createPerfHud(): PerfHud {
     "background:rgba(10,16,12,0.72)",
     "padding:8px 10px",
     "border-radius:6px",
-    "pointer-events:none",
+    "pointer-events:auto",
     "white-space:pre-wrap",
     "overflow-wrap:anywhere",
     "box-sizing:border-box",
@@ -111,7 +116,24 @@ export function createPerfHud(): PerfHud {
     "overflow:auto",
     "display:none",
   ].join(";");
-  el.textContent = "world2 perf — sampling…";
+  el.setAttribute("aria-label", "实时性能日志");
+  const copy = document.createElement("button");
+  copy.style.cssText = "background:#22362a;color:inherit;border:1px solid #769080;border-radius:4px;padding:4px 8px;font:inherit;cursor:pointer";
+  copy.type = "button";
+  copy.textContent = "复制性能日志";
+  copy.onclick = async () => {
+    const report = JSON.stringify(getReport(), null, 2);
+    try {
+      await navigator.clipboard.writeText(report);
+      copy.textContent = "已复制";
+    } catch {
+      copy.textContent = "复制失败，请通过控制台获取";
+    }
+  };
+  const details = document.createElement("pre");
+  details.style.cssText = "margin:6px 0 0;font:inherit;white-space:inherit";
+  details.textContent = "正在采样…";
+  el.append(copy, details);
   document.body.appendChild(el);
 
   let visible = false;
@@ -128,20 +150,28 @@ export function createPerfHud(): PerfHud {
   const toggleVisible = () => {
     visible = !visible;
     el.style.display = visible ? "block" : "none";
+    if (visible) copy.textContent = "复制性能日志";
     return visible;
   };
 
   return {
-    element: el,
+    get visible() { return visible; },
     setVisible(v: boolean): void {
       visible = v;
       el.style.display = v ? "block" : "none";
     },
     toggleVisible,
     sample(stats: PerfStats): void {
+      const now = performance.now();
+      if (now - lastWrite >= PERF_SAMPLE_INTERVAL_MS) {
+        lastWrite = now;
+        const { latestGap: _recentGap, ...summary } = stats;
+        recordPerfSample(summary);
+      }
+      if (!visible) return;
       const heap = stats.heapMB === null ? "n/a" : `${stats.heapMB.toFixed(1)} MB`;
       const phaseLine = stats.phaseMs
-        ? Object.entries(stats.phaseMs).map(([name, ms]) => `${name} ${ms.toFixed(1)}`).join(" · ")
+        ? Object.entries(stats.phaseMs).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, ms]) => `${name} ${ms.toFixed(1)}`).join(" · ")
         : "n/a";
       const p50Txt = stats.frameMsP50 !== undefined ? `P50 ${stats.frameMsP50.toFixed(1)} ` : "";
       const p99Txt = stats.frameMsP99 !== undefined ? ` P99 ${stats.frameMsP99.toFixed(1)}` : "";
@@ -155,11 +185,20 @@ export function createPerfHud(): PerfHud {
             ? ` · worst/250ms ${stats.maxGapInWindowMs.toFixed(1)} / ${stats.workAtMaxGapInWindowMs.toFixed(1)}`
             : "")
         : "";
-      el.textContent =
-        `FPS ${stats.fps.toFixed(0)}${lowTxt}  frame ${p50Txt}P95 ${stats.frameMsP95.toFixed(1)}${p99Txt} ms${frameWorkTxt}${spikeTxt}\n` +
+      const gap = stats.latestGap;
+      const gapDetails = gap ? Object.entries(gap.phases).sort((a, b) => b[1] - a[1]).slice(0, 3)
+        .map(([name, ms]) => `${name} ${ms.toFixed(1)}`).join(" · ") : "";
+      const assetDetails = gap?.assets.slice(0, 4).map((item) =>
+        `${item.label}${item.width && item.height ? ` ${item.width}×${item.height}` : ""} ${(item.end - item.start).toFixed(1)} ms`).join(" · ");
+      details.textContent =
+        `实测 ${(stats.observedFps ?? stats.fps).toFixed(1)} FPS · 120 FPS 帧预算 ${FRAME_BUDGET_120_MS.toFixed(2)} ms\n` +
+        (gap ? `最近超预算帧 ${gap.intervalMs.toFixed(1)} ms · 上一帧游戏回调 ${gap.appMs.toFixed(1)} ms · 未归因 ${gap.unaccountedMs.toFixed(1)} ms\n${gapDetails}\n` : "") +
+        (assetDetails ? `帧间资源准备 ${assetDetails}\n` : "") +
+        `GPU 执行 ${stats.gpuP50Ms === undefined ? "暂无计时" : `P50 ${stats.gpuP50Ms.toFixed(1)} / P95 ${stats.gpuP95Ms?.toFixed(1)} ms`}\n` +
+        `稳定段 ${stats.fps.toFixed(0)} FPS${lowTxt}  frame ${p50Txt}P95 ${stats.frameMsP95.toFixed(1)}${p99Txt} ms${frameWorkTxt}${spikeTxt}\n` +
         `draw calls ${stats.drawCalls}  triangles ${(stats.triangles / 1000).toFixed(0)}k\n` +
         `render buffer ${stats.renderWidth ?? "?"} × ${stats.renderHeight ?? "?"}\n` +
-        `render ${stats.renderMs?.toFixed(1) ?? "n/a"} ms · GPU warm ${stats.warmupMs?.toFixed(1) ?? "n/a"} ms (${stats.warmupTextures ?? 0} tex/${stats.warmupMaterials ?? 0} mats, ${stats.warmupFailures ?? 0} errors)\n` +
+        `渲染提交 (CPU) ${stats.renderMs?.toFixed(1) ?? "n/a"} ms · 最近资源准备 ${stats.warmupMs?.toFixed(1) ?? "n/a"} ms (${stats.warmupTextures ?? 0} tex/${stats.warmupMaterials ?? 0} mats, ${stats.warmupFailures ?? 0} errors)\n` +
         `scene sync ${stats.sceneSyncMs?.toFixed(1) ?? "n/a"} ms · camera ray ${stats.cameraRayMs?.toFixed(1) ?? "n/a"} · camera ${stats.cameraUpdateMs?.toFixed(1) ?? "n/a"} ms\n` +
         `updates ${phaseLine} ms\n` +
         `JS heap ${heap}\n` +
@@ -170,11 +209,6 @@ export function createPerfHud(): PerfHud {
         (stats.debugPosition ? `\nplayer x ${stats.debugPosition.x.toFixed(0)}  z ${stats.debugPosition.z.toFixed(0)}` : "") +
         (stats.maxChunkStepMs !== undefined ? `\nchunk build max ${stats.maxChunkStepMs.toFixed(1)} ms · step ${stats.maxChunkStepIndex ?? "?"}` : "") +
         (stats.topGpuSummary ? `\n${stats.topGpuSummary}` : "");
-      const now = performance.now();
-      if (now - lastWrite >= PERF_SAMPLE_INTERVAL_MS) {
-        lastWrite = now;
-        recordPerfSample(stats);
-      }
     },
     dispose(): void {
       window.removeEventListener("keydown", onKey);

@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import * as THREE from "three";
+import { prepareStreetMorphs } from "../gameplay/streetMorphs";
+
+const names = ["eyeBlinkLeft", "jawOpen", "authoredRest", "customTrack", ...Array.from({ length: 10 }, (_, i) => `studio${i}`)];
+const geometry = new THREE.BufferGeometry();
+geometry.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0], 3));
+geometry.morphAttributes.position = names.map((name) => {
+  const target = new THREE.Float32BufferAttribute([0, 0, 0], 3);
+  target.name = name;
+  return target;
+});
+const mesh = new THREE.Mesh(geometry);
+mesh.name = "Head";
+mesh.morphTargetInfluences![2] = 0.2;
+const source = new THREE.Group().add(mesh);
+const weights = new Float32Array(2 * names.length);
+weights[names.length + 3] = 0.7;
+const clip = new THREE.AnimationClip("Walk", 1, [new THREE.NumberKeyframeTrack("Head.morphTargetInfluences", [0, 1], weights)]);
+const optimized = prepareStreetMorphs(source, { walk: clip });
+assert.ok(optimized);
+const clone = source.clone(true);
+optimized.applyTo(clone);
+const head = clone.children[0] as THREE.Mesh;
+assert.equal(mesh.geometry.morphAttributes.position!.length, names.length);
+assert.equal(clip.tracks[0]!.getValueSize(), names.length);
+assert.deepEqual(head.morphTargetDictionary, { eyeBlinkLeft: 0, jawOpen: 1, authoredRest: 2, customTrack: 3 });
+assert.equal(head.morphTargetInfluences![2], 0.2);
+assert.equal(head.geometry.getAttribute("position"), mesh.geometry.getAttribute("position"));
+assert.equal(head.geometry.morphAttributes.position!.length, 4);
+const streetTrack = optimized.clips.walk.tracks[0]!;
+assert.equal(streetTrack.getValueSize(), 4);
+assert.equal(streetTrack.values[7], weights[names.length + 3]);
+const mixer = new THREE.AnimationMixer(clone);
+mixer.clipAction(optimized.clips.walk).play();
+mixer.update(0.5);
+assert.ok(Math.abs(head.morphTargetInfluences![3]! - 0.35) < 0.00001);
+console.log("PASS street morph reduction preserves live, authored and animated targets without modifying the player rig");

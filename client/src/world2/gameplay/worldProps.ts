@@ -384,9 +384,10 @@ export function createWorldProps(
   groundHeight?: (x: number, z: number) => number,
   placementFocus?: { x: number; z: number },
   frameCallbacks = browserFrameCallbacks,
+  isReserved?: (x: number, z: number, radius: number) => boolean,
 ) {
   type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
-  const actors: { group: THREE.Group; asset: number; x: number; z: number; shadowCaster: boolean; installed: boolean; bedLength?: number; collider?: Collider }[] = [];
+  const actors: { group: THREE.Group; asset: number; x: number; z: number; scale: number; shadowCaster: boolean; installed: boolean; bedLength?: number; collider?: Collider }[] = [];
   // GPU-Instanced HD Blender modular granite hedge-bed GLB (7 draw calls TOTAL for the entire city
   // instead of 500-700 cloned mesh draw calls! Keeps street driving at 75-95+ FPS!)
   const MAX_BED_SEGS = 280;
@@ -553,7 +554,7 @@ export function createWorldProps(
     vegetation.name = "plant";
     vegetation.scale.setScalar(p.scale);
     group.add(vegetation);
-    actors.push({ group, asset: p.asset, x: p.x, z: p.z, bedLength: p.bedLength, shadowCaster: false, installed: false });
+    actors.push({ group, asset: p.asset, x: p.x, z: p.z, scale: p.scale, bedLength: p.bedLength, shadowCaster: false, installed: false });
   };
   let placementRaf = 0;
   let placementBuildMaxBatchMs = 0;
@@ -581,6 +582,9 @@ export function createWorldProps(
     }
   }
   const templates = new Map<number, THREE.Object3D>();
+  const templateRadii = new Map<number, number>();
+  const fitsLot = (actor: (typeof actors)[number]) => !isReserved?.(actor.x, actor.z,
+    (templateRadii.get(actor.asset) ?? 0) * actor.scale + (actor.bedLength ?? 0) * 0.5);
   const loaderTasks: Promise<void>[] = [];
   let installQueue: typeof actors = [];
   const installModel = (actor: (typeof actors)[number], template: THREE.Object3D) => {
@@ -762,6 +766,8 @@ export function createWorldProps(
       if (disposed) return;
       const attach = () => {
         if (disposed) return;
+        const fitted = new THREE.Box3().setFromObject(template).getSize(new THREE.Vector3());
+        templateRadii.set(index, Math.hypot(fitted.x, fitted.z) / 2);
         templates.set(index, template);
         nextVisibilityAt = 0;
       };
@@ -792,7 +798,7 @@ export function createWorldProps(
       // Refresh visibility and limit tree shadows to the closest models.
       const now = performance.now();
       const pending = installQueue.shift();
-      if (pending) {
+      if (pending && fitsLot(pending)) {
         const template = templates.get(pending.asset);
         if (template) {
           installModel(pending, template);
@@ -803,7 +809,7 @@ export function createWorldProps(
       if (now < nextVisibilityAt) return;
       nextVisibilityAt = now + 240;
       const nearby = actors.map((actor) => ({ actor, d: Math.hypot(actor.x - focus.x, actor.z - focus.z) }))
-        .filter(({ actor, d }) => d < 118 && templates.has(actor.asset))
+        .filter(({ actor, d }) => d < 118 && templates.has(actor.asset) && fitsLot(actor))
         .sort((a, b) => a.d - b.d).slice(0, 108);
       const shadowSet = new Set(nearby.filter(({ actor }) => actor.asset < SHRUB).slice(0, 3).map(({ actor }) => actor));
       const nearbySet = new Set(nearby.map(({ actor }) => actor));

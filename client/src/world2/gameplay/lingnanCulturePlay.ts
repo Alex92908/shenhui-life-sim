@@ -20,6 +20,7 @@ export interface DragonBoatHudState {
 
 export interface DragonBoatSystem {
   readonly active: boolean;
+  prepare(): Promise<void>;
   start(anchor: { x: number; y: number; z: number }): { spawnX: number; spawnZ: number; toast: string };
   stop(): void;
   posePlayer(actor: CharacterActor, dt: number): boolean;
@@ -117,7 +118,7 @@ export function createDragonBoatSystem(
   const playerSeat = new THREE.Vector3(0, 0.54, 0);
   let playerPaddle: DragonBoatPaddle | undefined;
   let nextCrewPoseAt = 0;
-  const gltfLoader = createGLTFLoader();
+  let assets: Promise<void> | undefined;
   const waitForRenderAssets = (model: THREE.Object3D) => warmObject
     ? new Promise<void>((ready) => warmObject(model, ready))
     : Promise.resolve();
@@ -151,80 +152,85 @@ export function createDragonBoatSystem(
   banner.position.set(0, 2.6, 0);
   finishGate.add(bL, bR, banner);
   root.add(finishGate);
-  warmObject?.(riverSurface, () => {});
-
-  // Replace the old block-built hulls as soon as the Blender GLB is ready.
-  // The fallback stays available during fetch and when a model request fails.
-  void gltfLoader.loadAsync("./models/world/activities/lingnan-dragon-boat.glb?v=solid-deck-5").then(async (gltf) => {
-    if (!root.parent) return;
-    gltf.scene.name = "dragon-boat-hull";
-    gltf.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) { obj.castShadow = false; obj.receiveShadow = true; }
-    });
-    // Accept a cached, older export as well as the corrected Y-up hull.
-    const dimensions = new THREE.Box3().setFromObject(gltf.scene).getSize(new THREE.Vector3());
-    if (dimensions.y > dimensions.z * 2) gltf.scene.rotation.x = Math.PI / 2;
-    await waitForRenderAssets(gltf.scene);
-    if (!root.parent) return;
-    for (const [i, boat] of boats.entries()) {
-      for (const child of fallbackHulls[i]!) child.visible = false;
-      const model = gltf.scene.clone(true);
-      model.name = "lingnan-dragon-boat-blender";
-      model.scale.setScalar(HULL_SCALE);
-      boat.add(model);
-      const paddles: DragonBoatPaddle[] = [];
-      model.traverse((pivot) => {
-        const match = /^Paddle_([LR])_(\d{2})$/.exec(pivot.name);
-        if (!match) return;
-        const upperGrip = pivot.children.find((child) => child.name.startsWith("Top_Grip"));
-        const lowerGrip = pivot.children.find((child) => child.name.startsWith("Lower_Grip"));
-        if (!upperGrip || !lowerGrip) return;
-        paddles.push({
-          pivot, rest: pivot.quaternion.clone(), side: match[1] === "L" ? -1 : 1,
-          row: Number(match[2]), upperGrip, lowerGrip,
-        });
+  const prepare = () => assets ??= loadRaceAssets();
+  function loadRaceAssets() {
+    warmObject?.(riverSurface, () => {});
+    return createGLTFLoader().loadAsync("./models/world/activities/lingnan-dragon-boat.glb?v=solid-deck-5").then(async (gltf) => {
+      if (!root.parent) return;
+      gltf.scene.name = "dragon-boat-hull";
+      gltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) { obj.castShadow = false; obj.receiveShadow = true; }
       });
-      boatPaddles.set(boat, paddles);
-      if (boat !== playerBoat) continue;
-      playerPaddle = paddles.find((paddle) => paddle.row === PLAYER_BENCH);
-      for (const paddle of paddles) {
-        const seat = model.getObjectByName(`Seat_${String(paddle.row).padStart(2, "0")}`);
-        if (!seat) continue;
-        if (paddle.row === PLAYER_BENCH) {
+      // Accept a cached, older export as well as the corrected Y-up hull.
+      const dimensions = new THREE.Box3().setFromObject(gltf.scene).getSize(new THREE.Vector3());
+      if (dimensions.y > dimensions.z * 2) gltf.scene.rotation.x = Math.PI / 2;
+      await waitForRenderAssets(gltf.scene);
+      if (!root.parent) return;
+      let prepareCrew: (() => Promise<void>) | undefined;
+      for (const [i, boat] of boats.entries()) {
+        for (const child of fallbackHulls[i]!) child.visible = false;
+        const model = gltf.scene.clone(true);
+        model.name = "lingnan-dragon-boat-blender";
+        model.scale.setScalar(HULL_SCALE);
+        boat.add(model);
+        const paddles: DragonBoatPaddle[] = [];
+        model.traverse((pivot) => {
+          const match = /^Paddle_([LR])_(\d{2})$/.exec(pivot.name);
+          if (!match) return;
+          const upperGrip = pivot.children.find((child) => child.name.startsWith("Top_Grip"));
+          const lowerGrip = pivot.children.find((child) => child.name.startsWith("Lower_Grip"));
+          if (!upperGrip || !lowerGrip) return;
+          paddles.push({
+            pivot, rest: pivot.quaternion.clone(), side: match[1] === "L" ? -1 : 1,
+            row: Number(match[2]), upperGrip, lowerGrip,
+          });
+        });
+        boatPaddles.set(boat, paddles);
+        if (boat !== playerBoat) continue;
+        playerPaddle = paddles.find((paddle) => paddle.row === PLAYER_BENCH);
+        const seatId = `Seat_${String(PLAYER_BENCH).padStart(2, "0")}`;
+        const seat = model.getObjectByName(seatId);
+        if (seat) {
           playerSeat.copy(seat.position).multiplyScalar(HULL_SCALE);
           playerSeat.y += 0.11;
-          continue;
         }
-        if (crewRig?.kind !== "glb") continue;
-        // Stagger character allocation and publish each rower only after warmup.
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        if (!root.parent) return;
-        const actor = crewRig.createActor({
-          faceSeed: `dragon-boat-${paddle.row}-${paddle.side}`,
-          shirt: paddle.side < 0 ? 0x9f2724 : 0xb43f29,
-          pants: 0x292723,
-        });
-        actor.group.name = `dragon-boat-crew-${paddle.row}-${paddle.side}`;
-        actor.group.traverse((part) => { if (part instanceof THREE.Mesh) part.castShadow = false; });
-        playerBoat.add(actor.group);
-        actor.group.visible = false;
-        crew.push({ actor, paddle });
-        actor.setUmbrella?.(false);
-        actor.setRaincoat?.(false);
-        actor.setFacing(0);
-        actor.setState("sit");
-        const hips = seat.position.clone().multiplyScalar(HULL_SCALE);
-        hips.x = paddle.side * 0.36;
-        hips.y += 0.11;
-        actor.update(0.35, () => alignRideSeat(actor.group, hips));
-        braceFeet(actor, hips);
-        bindPaddle(actor, paddle, playerBoat);
-        void waitForRenderAssets(actor.group).then(() => {
-          if (root.parent) actor.group.visible = true;
-        });
+        prepareCrew = async () => {
+          for (const paddle of paddles) {
+            const seat = model.getObjectByName(`Seat_${String(paddle.row).padStart(2, "0")}`);
+            if (!seat) continue;
+            if (paddle.row === PLAYER_BENCH || crewRig?.kind !== "glb") continue;
+            // Stagger character allocation and publish each rower only after warmup.
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+            if (!root.parent) return;
+            const actor = crewRig.createActor({
+              faceSeed: `dragon-boat-${paddle.row}-${paddle.side}`,
+              shirt: paddle.side < 0 ? 0x9f2724 : 0xb43f29,
+              pants: 0x292723,
+            });
+            actor.group.name = `dragon-boat-crew-${paddle.row}-${paddle.side}`;
+            actor.group.traverse((part) => { if (part instanceof THREE.Mesh) part.castShadow = false; });
+            playerBoat.add(actor.group);
+            actor.group.visible = false;
+            crew.push({ actor, paddle });
+            actor.setUmbrella?.(false);
+            actor.setRaincoat?.(false);
+            actor.setFacing(0);
+            actor.setState("sit");
+            const hips = seat.position.clone().multiplyScalar(HULL_SCALE);
+            hips.x = paddle.side * 0.36;
+            hips.y += 0.11;
+            actor.update(0.35, () => alignRideSeat(actor.group, hips));
+            braceFeet(actor, hips);
+            bindPaddle(actor, paddle, playerBoat);
+            void waitForRenderAssets(actor.group).then(() => {
+              if (root.parent) actor.group.visible = true;
+            });
+          }
+        };
       }
-    }
-  }).catch((error) => console.warn("Dragon boat GLB failed; using bundled fallback", error));
+      void prepareCrew?.();
+    }).catch((error) => console.warn("Dragon boat GLB failed; using bundled fallback", error));
+  }
 
   const TARGET_DISTANCE_M = 280;
   let active = false;
@@ -337,7 +343,10 @@ export function createDragonBoatSystem(
       return active;
     },
 
+    prepare,
+
     start(anchor) {
+      void prepare();
       active = true;
       finished = false;
       rewardEmitted = false;

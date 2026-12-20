@@ -52,6 +52,82 @@ export function officialBusHops(
   return hops.slice(0, 9);
 }
 
+export type BusRouteAssignment = {
+  ref: string;
+  name: string;
+  terminus: string;
+  stops: [name: string, x: number, z: number][];
+  nearestStopIdx: number;
+};
+
+const BUS_GRID_CELL = 600;
+
+export class BusRouteSpatialIndex {
+  private cells = new Map<string, MappedBusRoute[]>();
+
+  constructor(routes: readonly MappedBusRoute[]) {
+    for (const route of routes) {
+      if (!route.stops.length) continue;
+      const seenCells = new Set<string>();
+      for (const [, x, z] of route.stops) {
+        const key = `${Math.floor(x / BUS_GRID_CELL)},${Math.floor(z / BUS_GRID_CELL)}`;
+        if (seenCells.has(key)) continue;
+        seenCells.add(key);
+        let bucket = this.cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.cells.set(key, bucket);
+        }
+        bucket.push(route);
+      }
+    }
+  }
+
+  /** Find a real passing bus route near (x, z) using O(1) 3x3 cell lookup. */
+  pickNear(x: number, z: number, seed = 0, maxDistM = 950): BusRouteAssignment | null {
+    const cx = Math.floor(x / BUS_GRID_CELL);
+    const cz = Math.floor(z / BUS_GRID_CELL);
+    const candidates: Array<{ route: MappedBusRoute; stopIdx: number; dist: number }> = [];
+    const seen = new Set<MappedBusRoute>();
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const bucket = this.cells.get(`${cx + dx},${cz + dz}`);
+        if (!bucket) continue;
+        for (const route of bucket) {
+          if (seen.has(route)) continue;
+          seen.add(route);
+          let bestIdx = -1;
+          let bestDist = maxDistM;
+          for (let i = 0; i < route.stops.length; i++) {
+            const [, sx, sz] = route.stops[i]!;
+            const d = Math.hypot(sx - x, sz - z);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0) candidates.push({ route, stopIdx: bestIdx, dist: bestDist });
+        }
+      }
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => a.dist - b.dist);
+    const pool = candidates.slice(0, Math.min(8, candidates.length));
+    const chosen = pool[Math.abs(Math.floor(seed)) % pool.length]!;
+    const stops = chosen.route.stops;
+    const terminus = stops[stops.length - 1]?.[0] ?? chosen.route.name;
+    const ref = chosen.route.ref?.trim() || chosen.route.name?.trim().slice(0, 6) || "公交";
+    return {
+      ref,
+      name: chosen.route.name,
+      terminus,
+      stops,
+      nearestStopIdx: chosen.stopIdx,
+    };
+  }
+}
+
 export async function loadBusRoutes(): Promise<MappedBusRoute[]> {
   try {
     const bytes = await fetchGzipBytes("world2/cities/transit/bus-routes.json.gz", "公交线路站序");

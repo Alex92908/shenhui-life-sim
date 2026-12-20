@@ -39,17 +39,17 @@ export function createPerfBaselineTracker(windowSize = 300): PerfBaselineTracker
 
   return {
     recordFrame(frameMs: number, sceneTag?: string, heapMB?: number | null): void {
+      if (heapMB !== undefined && heapMB !== null && Number.isFinite(heapMB)) {
+        peakHeapMB = peakHeapMB === null ? heapMB : Math.max(peakHeapMB, heapMB);
+      }
       if (!Number.isFinite(frameMs) || frameMs <= 0) return;
-      // Ignore tab-switch pauses (>250ms) so metrics reflect active rendering
-      const clamped = Math.min(250, frameMs);
-      ring[cursor] = clamped;
+      // The game loop resets the clock after a hidden tab resumes. Preserve
+      // all measured visible gaps, including expensive cold-load stalls.
+      ring[cursor] = frameMs;
       cursor = (cursor + 1) % windowSize;
       if (count < windowSize) count++;
       totalFrames++;
       if (sceneTag) currentTag = sceneTag;
-      if (heapMB !== undefined && heapMB !== null && Number.isFinite(heapMB)) {
-        peakHeapMB = peakHeapMB === null ? heapMB : Math.max(peakHeapMB, heapMB);
-      }
     },
     summary(): PerfBaselineSummary {
       if (count === 0) {
