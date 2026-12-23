@@ -1069,7 +1069,7 @@ function insideApproach(approaches: Approach[], p: THREE.Vector3): boolean {
 const deckCells = new WeakMap<Profile, Map<string, number[]>>();
 const DECK_CELL = 32;
 
-function indexedDeckSegments(profile: Profile, x: number, z: number): readonly number[] {
+function indexedDeckSegments(profile: Profile, x: number, z: number, pad = 0): Iterable<number> {
   const { road, widths } = profile;
   const pts = road.points;
   let cells = deckCells.get(profile);
@@ -1089,7 +1089,15 @@ function indexedDeckSegments(profile: Profile, x: number, z: number): readonly n
       }
     }
   }
-  return cells.get(`${Math.floor(x / DECK_CELL)},${Math.floor(z / DECK_CELL)}`) ?? [];
+  if (pad <= 2.4) return cells.get(`${Math.floor(x / DECK_CELL)},${Math.floor(z / DECK_CELL)}`) ?? [];
+  const reach = pad - 2.4;
+  const segments = new Set<number>();
+  for (let gx = Math.floor((x - reach) / DECK_CELL); gx <= Math.floor((x + reach) / DECK_CELL); gx++) {
+    for (let gz = Math.floor((z - reach) / DECK_CELL); gz <= Math.floor((z + reach) / DECK_CELL); gz++) {
+      for (const i of cells.get(`${gx},${gz}`) ?? []) segments.add(i);
+    }
+  }
+  return segments;
 }
 
 function deckHeightOnProfile(profile: Profile, x: number, z: number, pad = 0.35): number | null {
@@ -1097,7 +1105,7 @@ function deckHeightOnProfile(profile: Profile, x: number, z: number, pad = 0.35)
   const pts = road.points;
   let bestY: number | null = null;
   let bestDistSq = Infinity;
-  for (const i of indexedDeckSegments(profile, x, z)) {
+  for (const i of indexedDeckSegments(profile, x, z, pad)) {
     const [ax, az] = pts[i - 1]!;
     const [bx, bz] = pts[i]!;
     const halfW = Math.max(widths[i - 1]!, widths[i]!) / 2 + pad;
@@ -1158,6 +1166,42 @@ function overlapsVehicleDeck(
 
 function quad(out: number[], a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3): void {
   for (const vertex of [a, b, c, a, c, d]) out.push(vertex.x, vertex.y, vertex.z);
+}
+
+type DeckClearanceSection = {
+  bounds: THREE.Box3;
+  edges: readonly THREE.Vector3[];
+};
+
+function* indexDeckClearance(deck: number[], bounds: THREE.Box3) {
+  const sections: DeckClearanceSection[] = [];
+  for (let i = 0; i < deck.length; i += 18) {
+    if (i % (18 * 64) === 0) yield;
+    const edges = [0, 3, 6, 15].map((offset) => new THREE.Vector3().fromArray(deck, i + offset));
+    const section = new THREE.Box3().setFromPoints(edges);
+    // Include the underside of the 32 cm concrete slab and the rail at the deck edge.
+    section.min.y -= 0.32;
+    section.max.y += 1.05;
+    bounds.union(section);
+    sections.push({ bounds: section, edges });
+  }
+  return sections;
+}
+
+function deckTouchesVegetation(section: DeckClearanceSection, x: number, z: number, radius: number): boolean {
+  let positive = false, negative = false;
+  for (let i = 0; i < section.edges.length; i++) {
+    const a = section.edges[i]!, b = section.edges[(i + 1) % section.edges.length]!;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const px = x - a.x, pz = z - a.z;
+    const cross = dx * pz - dz * px;
+    positive ||= cross > 1e-6;
+    negative ||= cross < -1e-6;
+    const lengthSq = dx * dx + dz * dz;
+    const t = lengthSq > 0 ? THREE.MathUtils.clamp((px * dx + pz * dz) / lengthSq, 0, 1) : 0;
+    if ((px - dx * t) ** 2 + (pz - dz * t) ** 2 <= radius * radius) return true;
+  }
+  return positive !== negative;
 }
 
 function pedestrianPeers(profile: Profile, profiles: readonly Profile[]): Profile[] {
@@ -1633,6 +1677,8 @@ export function createElevatedRoads(
     bodies: Collider[];
     profile: Profile;
     deckBounds: THREE.Box2;
+    vegetationBounds: THREE.Box3;
+    vegetationDeck: DeckClearanceSection[];
     piers: Array<{ x: number; z: number; height: number }>;
     asphaltSurface: SpanSurface;
     concreteSurface: SpanSurface;
@@ -1863,6 +1909,10 @@ export function createElevatedRoads(
       return bounds.maxX >= peer.minX && bounds.minX <= peer.maxX && bounds.maxZ >= peer.minZ && bounds.minZ <= peer.maxZ;
     });
     const buffers = yield* buildElevatedRoadGeometrySteps(profile, peers, isOnGroundMotorRoad);
+    // Use the rendered deck footprint: mitered corners, joined spans and stair caps
+    // can extend past the half-width reported by the road centerline.
+    const vegetationBounds = new THREE.Box3();
+    const vegetationDeck = yield* indexDeckClearance(buffers.deck, vegetationBounds);
     const foot = pedestrian(road);
     const asphaltPos = foot ? buffers.ramp : buffers.deck;
     const concretePos = foot ? buffers.deck.concat(buffers.rim) : buffers.rim.concat(buffers.rails);
@@ -1982,7 +2032,8 @@ export function createElevatedRoads(
     const point = new THREE.Vector2();
     for (const [x, z] of road.points) deckBounds.expandByPoint(point.set(x, z));
     deckBounds.expandByScalar(profile.widths.reduce((max, width) => Math.max(max, width), 0) / 2 + 0.85);
-    live.set(road.id, { bodies, profile, deckBounds, piers, asphaltSurface, concreteSurface, paintSurface, railMatrices, planterMatrices });
+    live.set(road.id, { bodies, profile, deckBounds, vegetationBounds, vegetationDeck, piers,
+      asphaltSurface, concreteSurface, paintSurface, railMatrices, planterMatrices });
     meshDirty = true;
   }
   return {
@@ -2013,6 +2064,20 @@ export function createElevatedRoads(
           cb(p.x, p.z);
         }
       }
+    },
+    blocksVegetation(x: number, z: number, radius: number, baseY: number, height: number): boolean {
+      if (height <= 0) return false;
+      const topY = baseY + height;
+      const overlaps = ({ min, max }: THREE.Box3) =>
+        x >= min.x - radius && x <= max.x + radius && z >= min.z - radius && z <= max.z + radius &&
+        topY >= min.y && baseY <= max.y;
+      for (const { vegetationBounds, vegetationDeck } of live.values()) {
+        if (!overlaps(vegetationBounds)) continue;
+        for (const section of vegetationDeck) {
+          if (overlaps(section.bounds) && deckTouchesVegetation(section, x, z, radius)) return true;
+        }
+      }
+      return false;
     },
     pedestrianDeckHeightAt(x: number, z: number, groundY: number, pad = 0): number | null {
       let lowest = Infinity;

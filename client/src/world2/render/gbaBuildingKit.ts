@@ -38,7 +38,6 @@ export interface KitPlacement {
   hasShopSign: boolean;
   signIdx: number;
   displayName: string | null;
-  nameSlot: number;
 }
 
 const ARCHETYPE_URLS: Record<GbaKitArchetype, string> = {
@@ -223,8 +222,8 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
   }
   cx /= b.footprint.length;
   cz /= b.footprint.length;
-  // Clear generic OSM podium/annex boxes inside 1:1 bespoke landmark parcels
-  if (Math.abs(cx - (-356.2)) < 74 && Math.abs(cz - 949.4) < 56) return true; // Skyworth
+  // Clear generic OSM podium/annex boxes inside 1:1 bespoke landmark parcels (extend Skyworth south to z=1028 to clear front curved podium!)
+  if (Math.abs(cx - (-356.2)) < 88 && cz >= 949.4 - 62 && cz <= 949.4 + 82) return true; // Skyworth
   if (Math.abs(cx - (-1747.8)) < 68 && Math.abs(cz - 2888.8) < 58) return true; // Tencent Binhai
   if (Math.abs(cx - (-1305.5)) < 70 && Math.abs(cz - (-3211.6)) < 60) return true; // DJI Sky City
   if (Math.abs(cx - (-1737.5)) < 50 && Math.abs(cz - 617.8) < 46) return true; // Hanking Center
@@ -389,7 +388,6 @@ export function classifyBuildingForKit(b: SliceBuilding): KitPlacement | null {
     hasShopSign,
     signIdx,
     displayName,
-    nameSlot: -1,
   };
 }
 
@@ -486,6 +484,8 @@ export interface GbaKitDisplayOptions {
 
 export interface GbaBuildingKitController {
   isReady(): boolean;
+  hasModelFor(building: SliceBuilding): boolean;
+  hasVisibleBuilding(id: string): boolean;
   setCity(city: SliceCity): void;
   setHiddenBuildings(ids: ReadonlySet<string>): void;
   update(focusX: number, focusZ: number, force?: boolean): void;
@@ -509,9 +509,9 @@ const TOWER_HEIGHT_M = 36;
 const REFRESH_MOVE_M = 52;
 
 /** Paint up to 256 real building names into a crisp 16x16 Skyworth-style glowing white rooftop lettering atlas. */
-function paintBuildingNameAtlas(names: string[], existing?: THREE.CanvasTexture | null): THREE.CanvasTexture | null {
+function paintBuildingNameAtlas(names: string[]): THREE.CanvasTexture | null {
   if (typeof document === "undefined") return null;
-  const canvas = (existing?.image as HTMLCanvasElement | undefined) ?? document.createElement("canvas");
+  const canvas = document.createElement("canvas");
   canvas.width = 2048;
   canvas.height = 1024;
   const ctx = canvas.getContext("2d");
@@ -538,10 +538,6 @@ function paintBuildingNameAtlas(names: string[], existing?: THREE.CanvasTexture 
     ctx.fillStyle = "#ffffff";
     ctx.fillText(label, x + cw * 0.5, y + ch * 0.54, cw - 10);
   }
-  if (existing) {
-    existing.needsUpdate = true;
-    return existing;
-  }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -550,7 +546,12 @@ function paintBuildingNameAtlas(names: string[], existing?: THREE.CanvasTexture 
 
 export function createGbaBuildingKitController(
   scene: THREE.Scene,
-  opts: { onReady?: () => void; roofHeightAt?: (x: number, z: number) => number | undefined; warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void } = {},
+  opts: {
+    onReady?: () => void;
+    roofHeightAt?: (x: number, z: number) => number | undefined;
+    isBuildingSolid?: (id: string) => boolean;
+    warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => (() => void) | void;
+  } = {},
 ): GbaBuildingKitController {
   const root = new THREE.Group();
   root.name = "world2-gba-building-kit";
@@ -639,9 +640,9 @@ export function createGbaBuildingKitController(
     metalness: 0.05,
     emissive: new THREE.Color(0xffffff),
     emissiveIntensity: 0.45,
-    transparent: true,
-    alphaTest: 0.14,
-    side: THREE.DoubleSide,
+    transparent: false,
+    alphaTest: 0.35,
+    side: THREE.FrontSide,
   });
   nameMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -691,12 +692,17 @@ export function createGbaBuildingKitController(
   };
 
   let hiddenBuildings: ReadonlySet<string> = new Set();
+  const residentBuildings = new Set<string>();
+  let activeNameSlots = new Map<string, number>();
+  let atlasSignature = "";
+  let pendingAtlas: { signature: string; cancel(): void } | undefined;
 
   const refreshInstances = (focusX: number, focusZ: number, force = false) => {
     if (!ready || disposed) return;
     if (!force && Math.hypot(focusX - lastFocusX, focusZ - lastFocusZ) < REFRESH_MOVE_M) return;
     lastFocusX = focusX;
     lastFocusZ = focusZ;
+    residentBuildings.clear();
 
     const counts = {} as Record<GbaKitArchetype, number>;
     for (const arch of ALL_ARCHETYPES) counts[arch] = 0;
@@ -732,6 +738,7 @@ export function createGbaBuildingKitController(
         im.setColorAt(idx, dummyColor);
       }
       counts[p.archetype] = idx + 1;
+      residentBuildings.add(p.id);
       totalActive++;
 
       // Soft ground contact AO shadow skirt around building base (within 280m)
@@ -743,7 +750,14 @@ export function createGbaBuildingKitController(
       }
 
       // Authentic Chinese GBA street-level shopfront signboard (within 240m)
-      if (p.hasShopSign && signCount < MAX_SIGN_INSTANCES && distSq <= SIGN_RADIUS_M * SIGN_RADIUS_M) {
+      const nameMaxR = p.height >= 24 ? 380 : NAME_RADIUS_M;
+      const nameSlot = p.displayName ? activeNameSlots.get(p.displayName) : undefined;
+      const wantsName = displayOpts.showRooftopSigns && nameSlot !== undefined && nameCount < MAX_NAME_PLAQUES && distSq <= nameMaxR * nameMaxR;
+      const wantsShopSign = displayOpts.showBuildings && displayOpts.showShopSigns && p.hasShopSign && signCount < MAX_SIGN_INSTANCES &&
+        distSq <= SIGN_RADIUS_M * SIGN_RADIUS_M && (opts.isBuildingSolid?.(p.id) ?? true);
+      const roof = displayOpts.showBuildings ? p.height
+        : (wantsName || wantsShopSign) ? opts.roofHeightAt?.(p.cx, p.cz) : undefined;
+      if (wantsShopSign && roof !== undefined && roof >= 3) {
         const signW = Math.min(6.4, Math.max(3.6, p.width * 0.42));
         const signH = 1.45;
         const signY = Math.min(4.1, Math.max(3.2, p.height * 0.16));
@@ -763,8 +777,7 @@ export function createGbaBuildingKitController(
       }
 
       // Skyworth-style glowing white rooftop lettering (within 360m for tall buildings, 280m for low-rise)
-      const nameMaxR = p.height >= 24 ? 380 : NAME_RADIUS_M;
-      if (p.nameSlot >= 0 && p.displayName && nameCount < MAX_NAME_PLAQUES && distSq <= nameMaxR * nameMaxR) {
+      if (wantsName && nameSlot !== undefined && p.displayName) {
         const isTowerSign = p.height >= 14;
         const plaqueW = isTowerSign
           ? Math.min(Math.max(5.2, [...p.displayName].length * 1.15), Math.min(p.width * 0.84, 18.0))
@@ -774,16 +787,35 @@ export function createGbaBuildingKitController(
         const cosY = Math.cos(p.yaw);
         // A replacement tile may have a shorter building or exclude this parcel.
         // Anchor the lettering to the roof that is actually rendered there.
-        const roof = displayOpts.showBuildings ? p.height : opts.roofHeightAt?.(p.cx, p.cz);
         if (roof === undefined || roof < 3 || Math.abs(roof - p.height) > Math.max(5, p.height * 0.22)) continue;
         const plaqueY = isTowerSign ? roof - plaqueH * 0.7 : Math.min(roof - 0.8, p.hasShopSign ? 5.65 : 4.6);
         const frontOffset = p.depth * 0.5 + 0.07;
+        if (!displayOpts.showBuildings) {
+          // A mapped tile can have a different footprint from the kit's
+          // bounding box. Require a real facade behind the entire sign.
+          const facadeHeight = opts.roofHeightAt;
+          if (!facadeHeight) continue;
+          const bottom = plaqueY - plaqueH / 2;
+          let attached = true;
+          for (const lateral of [-0.42, 0, 0.42]) {
+            const x = p.cx + cosY * plaqueW * lateral;
+            const z = p.cz - sinY * plaqueW * lateral;
+            const inside = facadeHeight(x + sinY * (frontOffset - 0.45), z + cosY * (frontOffset - 0.45));
+            const outside = facadeHeight(x + sinY * (frontOffset + 0.35), z + cosY * (frontOffset + 0.35));
+            if (inside === undefined || inside < plaqueY + plaqueH / 2 ||
+                (outside !== undefined && outside >= bottom)) {
+              attached = false;
+              break;
+            }
+          }
+          if (!attached) continue;
+        }
         dummyPos.set(p.cx + sinY * frontOffset, plaqueY, p.cz + cosY * frontOffset);
         dummyScale.set(plaqueW, plaqueH, 1);
         dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
         nameInstanced.setMatrixAt(nameCount, dummyMatrix);
-        const col = p.nameSlot % 16;
-        const row = Math.floor(p.nameSlot / 16);
+        const col = nameSlot % 16;
+        const row = Math.floor(nameSlot / 16);
         nameUvOffsets[nameCount * 2] = col / 16;
         nameUvOffsets[nameCount * 2 + 1] = (15 - row) / 16;
         nameCount++;
@@ -817,6 +849,57 @@ export function createGbaBuildingKitController(
     nameUvAttr.needsUpdate = true;
 
     activeInstances = totalActive;
+  };
+
+  const prepareNameAtlas = (names: string[], slots: Map<string, number>) => {
+    const signature = JSON.stringify(names);
+    if (pendingAtlas?.signature === signature) return;
+    pendingAtlas?.cancel();
+    pendingAtlas = undefined;
+    if (signature === atlasSignature) return;
+    if (names.length && names.every((name) => activeNameSlots.has(name))) return;
+    if (!names.length) {
+      activeNameSlots = slots;
+      atlasSignature = signature;
+      return;
+    }
+    const texture = paintBuildingNameAtlas(names);
+    if (!texture) return;
+    texture.name = "GBA rooftop names";
+    const publish = () => {
+      pendingAtlas = undefined;
+      const previous = nameAtlasTex;
+      nameAtlasTex = texture;
+      activeNameSlots = slots;
+      atlasSignature = signature;
+      nameMat.map = nameMat.emissiveMap = texture;
+      if (!previous) nameMat.needsUpdate = true;
+      previous?.dispose();
+      if (Number.isFinite(lastFocusX)) refreshInstances(lastFocusX, lastFocusZ, true);
+    };
+    if (!opts.warmObject) {
+      publish();
+      return;
+    }
+    // Upload the new atlas while the old texture and its UVs are still live.
+    const warmMaterial = new THREE.MeshBasicMaterial({ map: texture });
+    warmMaterial.name = "GBA rooftop names";
+    const warmSign = new THREE.InstancedMesh(nameGeo, warmMaterial, 1);
+    warmSign.name = "gba-kit-building-names-warmup";
+    const cancelWarmup = opts.warmObject(warmSign, () => {
+      warmSign.dispose();
+      warmMaterial.dispose();
+      publish();
+    }, true);
+    pendingAtlas = {
+      signature,
+      cancel() {
+        cancelWarmup?.();
+        warmSign.dispose();
+        warmMaterial.dispose();
+        texture.dispose();
+      },
+    };
   };
 
   if (typeof window !== "undefined") {
@@ -905,7 +988,15 @@ export function createGbaBuildingKitController(
   }
 
   return {
-    isReady: () => ready,
+    isReady: () => ready && warmed,
+    hasModelFor(building) {
+      if (!ready || !warmed) return false;
+      const placement = classifyBuildingForKit(building);
+      return Boolean(placement && partsByArchetype.get(placement.archetype)?.length);
+    },
+    hasVisibleBuilding(id) {
+      return root.visible && displayOpts.showBuildings && residentBuildings.has(id);
+    },
     setCity(city: SliceCity) {
       const next: KitPlacement[] = [];
       const seen = new Set<string>();
@@ -917,26 +1008,17 @@ export function createGbaBuildingKitController(
         const p = classifyBuildingForKit(b);
         if (p) {
           if (p.displayName) {
-            let slot = nameToSlot.get(p.displayName);
-            if (slot === undefined && uniqueNames.length < MAX_NAME_PLAQUES) {
-              slot = uniqueNames.length;
+            if (!nameToSlot.has(p.displayName) && uniqueNames.length < MAX_NAME_PLAQUES) {
+              nameToSlot.set(p.displayName, uniqueNames.length);
               uniqueNames.push(p.displayName);
-              nameToSlot.set(p.displayName, slot);
             }
-            p.nameSlot = slot ?? -1;
           }
           next.push(p);
         }
       }
       placements = next;
-      if (uniqueNames.length > 0) {
-        nameAtlasTex = paintBuildingNameAtlas(uniqueNames, nameAtlasTex);
-        if (nameAtlasTex && nameMat.map !== nameAtlasTex) {
-          nameMat.map = nameAtlasTex;
-          nameMat.emissiveMap = nameAtlasTex;
-          nameMat.needsUpdate = true;
-        }
-      }
+      uniqueNames.sort();
+      prepareNameAtlas(uniqueNames, new Map(uniqueNames.map((name, slot) => [name, slot])));
       if (ready && Number.isFinite(lastFocusX) && Number.isFinite(lastFocusZ)) {
         refreshInstances(lastFocusX, lastFocusZ, true);
       }
@@ -960,20 +1042,12 @@ export function createGbaBuildingKitController(
       root.visible = ready && warmed && visible;
     },
     setDisplayOptions(opts: Partial<GbaKitDisplayOptions>) {
-      if (typeof opts.showBuildings === "boolean" && opts.showBuildings !== displayOpts.showBuildings) {
-        displayOpts.showBuildings = opts.showBuildings;
-        if (Number.isFinite(lastFocusX)) refreshInstances(lastFocusX, lastFocusZ, true);
-      }
-      if (typeof opts.showRooftopSigns === "boolean") displayOpts.showRooftopSigns = opts.showRooftopSigns;
-      if (typeof opts.showShopSigns === "boolean") displayOpts.showShopSigns = opts.showShopSigns;
-      for (const parts of partsByArchetype.values()) {
-        for (const part of parts) {
-          part.instanced.visible = displayOpts.showBuildings && part.instanced.count > 0;
-        }
-      }
-      aoInstanced.visible = displayOpts.showBuildings && aoInstanced.count > 0;
-      signInstanced.visible = displayOpts.showShopSigns && signInstanced.count > 0 && Boolean(signTex);
-      nameInstanced.visible = displayOpts.showRooftopSigns && nameInstanced.count > 0 && Boolean(nameAtlasTex);
+      const { showBuildings = displayOpts.showBuildings, showRooftopSigns = displayOpts.showRooftopSigns,
+        showShopSigns = displayOpts.showShopSigns } = opts;
+      if (showBuildings === displayOpts.showBuildings && showRooftopSigns === displayOpts.showRooftopSigns &&
+          showShopSigns === displayOpts.showShopSigns) return;
+      Object.assign(displayOpts, { showBuildings, showRooftopSigns, showShopSigns });
+      if (Number.isFinite(lastFocusX)) refreshInstances(lastFocusX, lastFocusZ, true);
     },
     setNightFactor(night: number) {
       if (Math.abs(night - currentNight) < 0.03) return;
@@ -998,6 +1072,7 @@ export function createGbaBuildingKitController(
     },
     dispose() {
       disposed = true;
+      pendingAtlas?.cancel();
       for (const parts of partsByArchetype.values()) {
         for (const p of parts) {
           p.geometry.dispose();

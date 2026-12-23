@@ -23,6 +23,13 @@ const noAssetWork = describeFrameGap(precedingFrame, 117, 118, []);
 assert.equal(noAssetWork.unaccountedMs, 12);
 assert.deepEqual(noAssetWork.assets, []);
 
+// A delayed callback has a wider wall-clock window than the browser's RAF timestamp.
+const delayed = describeFrameGap(precedingFrame, 117, 145, [asset("upload", 107, 140)]);
+assert.equal(delayed.intervalMs, 17);
+assert.equal(delayed.callbackSpacingMs, 44);
+assert.equal(delayed.assetMs, 33);
+assert.equal(delayed.unaccountedMs, 6);
+
 const baseline = createPerfBaselineTracker();
 baseline.recordFrame(8.33);
 baseline.recordFrame(640);

@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { loadRailAsset, instantiateRailAsset } from "./railAssets";
+import { getRailLineStyle } from "../data/gbaTransitLivery";
 import type { SliceCity, SliceUndergroundFeature } from "../cityData";
 import type { CityMapLabel } from "../citySceneSnapshot";
 import { elevatedStationBuilding, EMPTY_METRO_ACCESS, metroStationLabel, stationAccess, stationName, type MetroAccessData, type StationAccess } from "../data/metroAccess";
@@ -57,7 +59,9 @@ export function createMetroEntrances(
   const trim = new THREE.MeshStandardMaterial({ color: 0x157557, roughness: 0.52 });
   const glass = new THREE.MeshStandardMaterial({ color: 0xadcfda, opacity: 0.46, transparent: true, depthWrite: false });
   const base = new THREE.MeshStandardMaterial({ color: 0x5f6873, roughness: 0.84 });
-  const signs = new Map<string, THREE.SpriteMaterial>();
+  const signs = new Map<string, THREE.MeshBasicMaterial>();
+  const entranceAssets = new Map<THREE.Group, ReturnType<typeof instantiateRailAsset>>();
+  let destroyed = false;
   const entranceMeshes = new Map<string, THREE.Group>();
   const mapped = accessData ? [...stations].flatMap(([name, station]) => {
     const key = stationName(name, accessData);
@@ -92,9 +96,10 @@ export function createMetroEntrances(
     canvas.width = 512;
     canvas.height = 96;
     const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#103c32";
+    const lineStyle = getRailLineStyle(accessData && entry.line ? (entry.line.includes("港鐵") ? "hk" : "sz") : "sz", entry.line ?? "");
+    ctx.fillStyle = "#10252b";
     ctx.fillRect(0, 0, 512, 96);
-    ctx.fillStyle = "#51d7a7";
+    ctx.fillStyle = lineStyle.color;
     ctx.fillRect(0, 0, 12, 96);
     ctx.fillStyle = "#f5fff8";
     ctx.font = "750 40px system-ui";
@@ -104,7 +109,7 @@ export function createMetroEntrances(
     ctx.fillText(`${symbol} ${entry.name}`, 262, 51, 460);
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
-    const material = new THREE.SpriteMaterial({ map, sizeAttenuation: true, fog: false, toneMapped: false });
+    const material = new THREE.MeshBasicMaterial({ map, fog: false, toneMapped: false, side: THREE.DoubleSide });
     signs.set(key, material);
     return material;
   }
@@ -130,10 +135,19 @@ export function createMetroEntrances(
     }
     box(group, canopy, 2.9, 0, 0, 3.05, 0.17, 2.15);
     box(group, trim, 2.8, 0, 0.99, 3.05, 0.24, 0.12);
-    const label = new THREE.Sprite(aSign(entry));
-    label.position.y = 3.39;
-    label.scale.set(4.8, 0.9, 1);
+    const fallback = [...group.children];
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 0.42), aSign(entry));
+    label.position.set(0, 2.80, 1.065);
     group.add(label);
+    void loadRailAsset("entrance").then((template) => {
+      if (!template || destroyed || !group.parent) return;
+      const style = getRailLineStyle(entry.line && /荃灣|港島|觀塘|將軍澳|東涌|東鐵|屯馬/.test(entry.line) ? "hk" : "sz", entry.line ?? "");
+      const asset = instantiateRailAsset(template, style.color);
+      fallback.forEach((part) => { part.visible = false; });
+      group.add(asset.object);
+      entranceAssets.set(group, asset);
+    });
+    label.name = "metro-entrance-label";
     return group;
   }
   type StationSite = NonNullable<ReturnType<typeof elevatedStationBuilding>>;
@@ -228,6 +242,10 @@ export function createMetroEntrances(
       const wanted = new Set(visibleEntries.map((s) => s.id));
       for (const [id, group] of entranceMeshes) {
         if (wanted.has(id)) continue;
+        entranceAssets.get(group)?.dispose();
+        entranceAssets.delete(group);
+        const label = group.getObjectByName("metro-entrance-label") as THREE.Mesh | undefined;
+        label?.geometry.dispose();
         group.removeFromParent();
         entranceMeshes.delete(id);
       }
@@ -283,6 +301,10 @@ export function createMetroEntrances(
       return near;
     },
     dispose() {
+      destroyed = true;
+      entranceAssets.forEach((asset) => asset.dispose());
+      entranceAssets.clear();
+      for (const group of entranceMeshes.values()) (group.getObjectByName("metro-entrance-label") as THREE.Mesh | undefined)?.geometry.dispose();
       root.removeFromParent();
       geometry.dispose();
       canopy.dispose();

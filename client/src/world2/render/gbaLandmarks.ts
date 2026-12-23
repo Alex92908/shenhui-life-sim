@@ -1636,7 +1636,7 @@ export interface GbaLandmarksLayer {
    * `undefined` = model not loaded yet (retry later), `null` = unusable (use a fallback box).
    */
   collisionMesh(siteId: string): LandmarkCollisionMesh | null | undefined;
-  walkableFloorAt(x: number, z: number): number | null;
+  walkableFloorAt(x: number, z: number, referenceY?: number): number | null;
   blocksPedestrianAt(x: number, z: number, pad: number): boolean;
   placeCustomGlb(url: string, label: string, x: number, z: number, heightM: number, id?: string): Promise<boolean>;
   removeCustomGlb(id: string): void;
@@ -2275,14 +2275,18 @@ export function createGbaLandmarks(
         }
       }
     },
-    walkableFloorAt(x: number, z: number) {
+    walkableFloorAt(x: number, z: number, referenceY?: number) {
       let highest: number | null = null;
       for (const { holder, mesh, bounds } of walkableFloors) {
         if (!holder.visible || x < bounds.min.x || x > bounds.max.x || z < bounds.min.z || z > bounds.max.z) continue;
         floorRay.ray.origin.set(x, bounds.max.y + 0.25, z);
         floorHits.length = 0;
         floorRay.intersectObject(mesh, false, floorHits);
-        if (floorHits.length) highest = Math.max(highest ?? -Infinity, floorHits[0]!.point.y);
+        for (const hit of floorHits) {
+          // Street walkers cannot teleport to a roof above their current level.
+          if (referenceY !== undefined && Math.abs(hit.point.y - referenceY) > 0.45) continue;
+          highest = Math.max(highest ?? -Infinity, hit.point.y);
+        }
       }
       return highest;
     },

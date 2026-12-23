@@ -1,6 +1,7 @@
 import * as THREE from "three";
-import type { FullCityTileIndex, RegionWorldData, RegionWorldIndex, SliceCity } from "../cityData";
+import type { FullCityTileIndex, RegionWorldData, RegionWorldIndex, SliceBuilding, SliceCity } from "../cityData";
 import { CHUNK, type ChunkStreamer } from "./streaming";
+import { isBespokeLandmarkOccupied } from "./gbaBuildingKit";
 
 const CELL_M = 8_000;
 const ACTIVE_RADIUS = 1;
@@ -36,7 +37,9 @@ export function buildMappedAerialBackdrop(
   });
   return buildGreaterBayWorld({ ...index, cells }, async (key) => {
     const tile = await loadTile(key);
-    const buildings = tile.buildings.flatMap(({ footprint, height }) => {
+    const buildings = tile.buildings.flatMap((b) => {
+      if (isBespokeLandmarkOccupied(b)) return [];
+      const { footprint, height } = b;
       const ring = footprint.slice(0, -1);
       const [x, z] = ring.reduce(([sx, sz], [px, pz]) => [sx + px, sz + pz], [0, 0]);
       return cellAt(x / ring.length, z / ring.length) === key ? [[height, ...ring.flat()]] : [];
@@ -92,11 +95,24 @@ export function buildGreaterBayWorld(
   coverage.needsUpdate = true;
   const coverageOrigin = { value: new THREE.Vector2() };
   const useCoverage = { value: false };
+  let coverageStreamer: ChunkStreamer | null = null;
+  let coverageRevision = -1;
+  let coverageCellX = NaN;
+  let coverageCellZ = NaN;
   const setStreetCoverage: GreaterBayWorld["setStreetCoverage"] = (focus, streamer) => {
     useCoverage.value = !!streamer;
-    if (!streamer) return;
+    if (!streamer) {
+      coverageStreamer = null;
+      return;
+    }
     const cellX = Math.floor(focus.x / CHUNK) - coverageSize / 2;
     const cellZ = Math.floor(focus.z / CHUNK) - coverageSize / 2;
+    if (coverageStreamer === streamer && coverageRevision === streamer.coverageRevision &&
+        coverageCellX === cellX && coverageCellZ === cellZ) return;
+    coverageStreamer = streamer;
+    coverageRevision = streamer.coverageRevision;
+    coverageCellX = cellX;
+    coverageCellZ = cellZ;
     coverageOrigin.value.set(cellX, cellZ);
     nextBytes.fill(0);
     streamer.visitVisibleChunks((x, z, buildings, roads) => {
@@ -212,6 +228,20 @@ if (uUseCoverage) {
         for (let i = 1; i + 1 < row.length; i += 2) points.push(new THREE.Vector2(row[i]!, row[i + 1]!));
         if (points.length > 2 && points[0]!.distanceTo(points.at(-1)!) < 0.1) points.pop();
         if (points.length < 3) continue;
+        // Never extrude coarse regional OSM backdrop boxes on top of 1:1 bespoke
+        // landmarks (e.g., Skyworth "大喇叭" canopy, Tencent Binhai, DJI Sky City,
+        // Window of the World, and all 100 pack100 landmarks across 11 GBA cities).
+        const probe: SliceBuilding = {
+          id: "",
+          osmId: 0,
+          name: null,
+          kind: "other",
+          height,
+          levels: Math.max(1, Math.round(height / 3.2)),
+          footprint: points.map((p) => [p.x, p.y] as [number, number]),
+          enterable: null,
+        };
+        if (isBespokeLandmarkOccupied(probe)) continue;
         if (!THREE.ShapeUtils.isClockWise(points)) points.reverse();
         const key = `${Math.floor(points[0]!.x / bucketSize)},${Math.floor(points[0]!.y / bucketSize)}`;
         let batch = batches.get(key);

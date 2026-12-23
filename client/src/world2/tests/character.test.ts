@@ -39,7 +39,7 @@ test("default variant is michelle; player URL points at michelle.glb", () => {
 });
 
 test("male variant is remy.glb at Mixamo scale", () => {
-  assert.equal(VARIANT_DEFS.remy.url, "./models/characters/remy.glb");
+  assert.equal(VARIANT_DEFS.remy.url, "./models/characters/remy.glb?v=3");
   assert.equal(VARIANT_DEFS.remy.scale, MIXAMO_SCALE);
   assert.equal(VARIANT_DEFS.remy.mixamo, true);
   assert.equal(VARIANT_DEFS.michelle.mixamo, true);

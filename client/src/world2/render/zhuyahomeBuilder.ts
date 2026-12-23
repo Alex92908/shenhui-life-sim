@@ -68,6 +68,8 @@ export interface BuildZhuyahomeOptions {
   showcase: ZhuyahomeShowcase;
   /** Optional floor filter: "all" (default, builds every floor) or a single floor index (0, 1, 2). */
   onlyFloor?: number;
+  /** Limit furniture loading to the selected room in the design preview. */
+  onlyRoomId?: string;
   /** Include roof slab / ceiling over top floor (set false for top-down interior preview if desired). */
   includeRoof?: boolean;
   /** Include exterior stone plaza & courtyard trees. */
@@ -435,9 +437,63 @@ function getPlazaTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(22, 22);
+  tex.repeat.set(6, 6);
   _procTexCache.set(key, tex);
   return tex;
+}
+
+function getTerracePavingTexture(): THREE.CanvasTexture {
+  const key = "villa_terrace_limestone_pavers";
+  const cached = _procTexCache.get(key);
+  if (cached) return cached;
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#99958d";
+  ctx.fillRect(0, 0, 1024, 512);
+  for (let row = 0; row < 4; row++) {
+    for (let col = -1; col < 5; col++) {
+      const x = col * 256 + (row % 2) * 128;
+      const y = row * 128;
+      const tint = ((row * 13 + (col + 5) * 7) % 9) - 4;
+      ctx.fillStyle = `rgb(${186 + tint},${180 + tint},${168 + tint})`;
+      ctx.fillRect(x + 1, y + 1, 254, 126);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  _procTexCache.set(key, tex);
+  return tex;
+}
+
+function getPoolNormalTexture(): THREE.CanvasTexture {
+  const key = "villa_pool_wave_normal";
+  const cached = _procTexCache.get(key);
+  if (cached) return cached;
+  const canvas = document.createElement("canvas");
+  const size = 128;
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const image = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = x / size * Math.PI * 2, v = y / size * Math.PI * 2;
+    const dx = 0.13 * Math.cos(u * 4 + v * 2) + 0.07 * Math.cos(u * 7 - v * 5);
+    const dy = 0.12 * Math.cos(u * 4 + v * 2) - 0.08 * Math.cos(u * 7 - v * 5);
+    const i = (y * size + x) * 4;
+    image.data[i] = 128 + dx * 127;
+    image.data[i + 1] = 128 + dy * 127;
+    image.data[i + 2] = 250;
+    image.data[i + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 2);
+  _procTexCache.set(key, texture);
+  return texture;
 }
 
 function makeSignboardTexture(label: string): THREE.CanvasTexture {
@@ -1231,6 +1287,7 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
   const {
     showcase,
     onlyFloor,
+    onlyRoomId,
     includeRoof = true,
     includeGround = true,
     collectPhysics = false,
@@ -1254,7 +1311,37 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
   const floorFurnitureGroups: THREE.Group[] = [];
   const roomFurnitureBuckets: ShowcaseRoomFurnitureBucket[] = [];
   let disposed = false;
-  if (includeFurniture) _furnitureUsers++;
+  // Soft contact shading anchors furniture even when indoor shadow maps are disabled.
+  // One instanced draw per room keeps this independent of the furniture mesh count.
+  let contactTexture: THREE.DataTexture | undefined;
+  let contactMaterial: THREE.MeshBasicMaterial | undefined;
+  let contactGeometry: THREE.PlaneGeometry | undefined;
+  const contactResources = () => {
+    if (!contactTexture) {
+      const size = 64;
+      const pixels = new Uint8Array(size * size * 4);
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        const u = Math.abs((x + 0.5) / size * 2 - 1);
+        const v = Math.abs((y + 0.5) / size * 2 - 1);
+        const edge = Math.pow(Math.pow(u, 4) + Math.pow(v, 4), 0.25);
+        const alpha = 1 - THREE.MathUtils.smoothstep(edge, 0.56, 1);
+        const i = (y * size + x) * 4;
+        pixels.set([255, 255, 255, Math.round(alpha * 255)], i);
+      }
+      contactTexture = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
+      contactTexture.needsUpdate = true;
+      contactTexture.magFilter = THREE.LinearFilter;
+      contactTexture.minFilter = THREE.LinearFilter;
+      contactMaterial = new THREE.MeshBasicMaterial({
+        color: 0x302820, map: contactTexture, transparent: true, opacity: 0.22,
+        depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
+      });
+      contactGeometry = new THREE.PlaneGeometry(1, 1);
+    }
+    return { material: contactMaterial!, geometry: contactGeometry! };
+  };
+  const usesCachedModels = includeFurniture || (includeGround && (showcase.id === "villa_pbr" || showcase.id === "villa_glass"));
+  if (usesCachedModels) _furnitureUsers++;
   const notifyAssetLoaded = onAssetLoaded ? () => { if (!disposed) onAssetLoaded(); } : undefined;
   const pendingMounts: Array<() => void> = [];
   let mountFrame = 0;
@@ -1294,6 +1381,22 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
   const exteriorWallMat = wallMat.clone();
   exteriorWallMat.color.set(ext.wallColor);
   exteriorWallMat.normalScale.multiplyScalar(1.45);
+  const isVillaDesign = showcase.id === "villa_pbr" || showcase.id === "villa_glass";
+  // A new limestone, bronze and timber exterior palette for the villas.
+  if (isVillaDesign && !showcase.sourceId.startsWith("residence-")) exteriorWallMat.color.set("#D8D0C2");
+  const facadeStone = new THREE.MeshStandardMaterial({
+    color: "#A49B8B", roughness: 0.72, normalMap: wallNormal,
+    normalScale: new THREE.Vector2(0.28, 0.28), roughnessMap: wallRoughness,
+  });
+  const residenceVeneer = new THREE.MeshStandardMaterial({
+    color: "#806347", map: showcase.sourceId.startsWith("residence-") ? loadCachedTex("/textures/residence/wood_floor_diff.jpg", notifyAssetLoaded) : null,
+    normalMap: showcase.sourceId.startsWith("residence-") ? loadCachedTex("/textures/residence/wood_floor_nor.jpg", notifyAssetLoaded, THREE.NoColorSpace) : null,
+    normalScale: new THREE.Vector2(0.35, 0.35), roughness: 0.56,
+  });
+  const facadeJoint = new THREE.MeshStandardMaterial({ color: "#968B7B", roughness: 0.88 });
+  const facadeBronze = new THREE.MeshStandardMaterial({
+    color: "#51473C", roughness: 0.32, metalness: 0.72,
+  });
   const frameMat = new THREE.MeshStandardMaterial({ color: ext.windowFrameColor, roughness: 0.42, metalness: 0.35, envMapIntensity: 1.05 });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: ext.glassColor,
@@ -1316,17 +1419,47 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
 
   // 1. Exterior stone plaza ground + 2D-synced courtyard pool, timber pergola & garden trees
   if (includeGround) {
+    const residentialGround = showcase.id === "villa_pbr" || showcase.id === "villa_glass";
+    const grass = residentialGround ? loadCachedTex("/textures/polyhaven/grass_ground_diff.jpg", notifyAssetLoaded) : undefined;
+    if (grass) grass.wrapS = grass.wrapT = THREE.RepeatWrapping;
+    const lotWidth = residentialGround ? (bounds.maxXCm - bounds.minXCm) / 100 + 5 : 66;
+    const lotDepth = residentialGround ? (bounds.maxYCm - bounds.minYCm) / 100 + 5 : 66;
+    const [lotX, lotZ] = residentialGround
+      ? cmToWorldXZ((bounds.minXCm + bounds.maxXCm) / 2, (bounds.minYCm + bounds.maxYCm) / 2, bounds)
+      : [0, 0];
+    const groundGeometry = new THREE.PlaneGeometry(lotWidth, lotDepth);
+    if (grass) {
+      const uv = groundGeometry.getAttribute("uv");
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * lotWidth / 3, uv.getY(i) * lotDepth / 3);
+    }
     const plaza = new THREE.Mesh(
-      new THREE.PlaneGeometry(66, 66),
-      new THREE.MeshStandardMaterial({ map: getPlazaTexture(), roughness: 0.88, metalness: 0.02 }),
+      groundGeometry,
+      new THREE.MeshStandardMaterial({ map: grass ?? getPlazaTexture(), roughness: 0.94 }),
     );
     plaza.rotation.x = -Math.PI / 2;
-    plaza.position.set(0, -0.02, 0);
+    plaza.position.set(lotX, -0.02, lotZ);
     plaza.receiveShadow = true;
     group.add(plaza);
 
     const isResidentialVilla = showcase.id === "villa_pbr" || showcase.id === "villa_glass";
     if (isResidentialVilla) {
+      const [x0, z0] = cmToWorldXZ(bounds.mainMinXCm, bounds.mainMinYCm, bounds);
+      const [x1, z1] = cmToWorldXZ(bounds.mainMaxXCm, bounds.mainMaxYCm, bounds);
+      const pathMat = new THREE.MeshStandardMaterial({ map: getTerracePavingTexture(), roughness: 0.72 });
+      const addPath = (ax: number, az: number, bx: number, bz: number) => {
+        const geo = new THREE.BoxGeometry(bx - ax, 0.06, bz - az);
+        const pos = geo.getAttribute("position"), uv = geo.getAttribute("uv");
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, (pos.getX(i) + (ax + bx) / 2) / 4.8, (pos.getZ(i) + (az + bz) / 2) / 2.4);
+        const path = new THREE.Mesh(geo, pathMat);
+        path.position.set((ax + bx) / 2, 0.005, (az + bz) / 2);
+        path.receiveShadow = true;
+        group.add(path);
+      };
+      const width = 1.15;
+      addPath(x0 - width, z0 - width, x1 + width, z0);
+      addPath(x0 - width, z1, x1 + width, z1 + width);
+      addPath(x0 - width, z0, x0, z1);
+      addPath(x1, z0, x1 + width, z1);
       const showPool = yard ? yard.pool : true;
       const showPergola = yard ? yard.pergola : true;
       const showTrees = yard ? yard.gardenTrees : true;
@@ -1341,35 +1474,50 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         const [px, pz] = cmToWorldXZ(pRect.x + pRect.w / 2, pRect.y + pRect.d / 2, bounds);
         const pw = Math.max(1.8, pRect.w / 100);
         const pd = Math.max(1.6, pRect.d / 100);
-        const deckMat = new THREE.MeshStandardMaterial({ color: "#DED6C8", roughness: 0.78 });
-        const basinMat = new THREE.MeshStandardMaterial({ color: "#0D6E8A", roughness: 0.35 });
+        const deckMat = new THREE.MeshStandardMaterial({ map: getTerracePavingTexture(), roughness: 0.72 });
+        const basinMat = new THREE.MeshStandardMaterial({ color: "#367D85", roughness: 0.34 });
         const waterMat = new THREE.MeshPhysicalMaterial({
-          color: "#22C5E8",
-          roughness: 0.08,
-          metalness: 0.05,
-          transmission: 0.45,
+          color: "#52A5AA",
+          roughness: 0.12,
+          metalness: 0.02,
+          normalMap: getPoolNormalTexture(),
+          normalScale: new THREE.Vector2(0.65, 0.65),
+          envMapIntensity: 1.3,
           transparent: true,
-          opacity: 0.82,
+          opacity: 0.67,
+          depthWrite: false,
         });
         const chromeMat = new THREE.MeshStandardMaterial({ color: "#D4DCE4", roughness: 0.18, metalness: 0.9 });
 
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.7, 0.14, pd + 0.7), deckMat);
-        deck.position.set(px, 0.05, pz);
-        deck.receiveShadow = true;
-        group.add(deck);
-
-        const basin = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.15, pd), basinMat);
-        basin.position.set(px, 0.055, pz);
+        const coping = (w: number, d: number, x: number, z: number) => {
+          const deck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.16, d), deckMat);
+          deck.position.set(x, 0.065, z);
+          deck.receiveShadow = true;
+          group.add(deck);
+        };
+        coping(pw + 0.7, 0.35, px, pz - pd / 2 - 0.175);
+        coping(pw + 0.7, 0.35, px, pz + pd / 2 + 0.175);
+        coping(0.35, pd, px - pw / 2 - 0.175, pz);
+        coping(0.35, pd, px + pw / 2 + 0.175, pz);
+        const basin = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.035, pd), basinMat);
+        basin.position.set(px, 0.005, pz);
         group.add(basin);
 
-        const water = new THREE.Mesh(new THREE.BoxGeometry(pw - 0.08, 0.03, pd - 0.08), waterMat);
-        water.position.set(px, 0.125, pz);
+        const water = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd), waterMat);
+        water.rotation.x = -Math.PI / 2;
+        water.position.set(px, 0.115, pz);
         group.add(water);
 
         // Chrome pool ladder on East coping edge
         for (const dz of [-0.22, 0.22]) {
-          const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.65, 10), chromeMat);
-          rail.position.set(px + pw / 2 + 0.06, 0.42, pz + dz);
+          const x = px + pw / 2;
+          const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(x + 0.28, 0.14, pz + dz),
+            new THREE.Vector3(x + 0.24, 0.70, pz + dz),
+            new THREE.Vector3(x - 0.10, 0.70, pz + dz),
+            new THREE.Vector3(x - 0.16, 0.10, pz + dz),
+          ]);
+          const rail = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.022, 10, false), chromeMat);
           group.add(rail);
         }
       }
@@ -1378,8 +1526,12 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         const [gx, gz] = cmToWorldXZ(gRect.x + gRect.w / 2, gRect.y + gRect.d / 2, bounds);
         const gw = Math.max(1.8, gRect.w / 100);
         const gd = Math.max(1.8, gRect.d / 100);
-        const timberMat = new THREE.MeshStandardMaterial({ color: "#6E4A2E", roughness: 0.68 });
-        const floorDeckMat = new THREE.MeshStandardMaterial({ color: "#9C7754", roughness: 0.74 });
+        const timberMat = new THREE.MeshStandardMaterial({
+          color: "#98704B", map: getDoorVeneerTexture(), roughness: 0.57,
+          normalMap: wallNormal, normalScale: new THREE.Vector2(0.10, 0.10),
+        });
+        const floorDeckMat = new THREE.MeshStandardMaterial({ color: "#947758", map: getDoorVeneerTexture(), roughness: 0.68 });
+        const hardwareMat = new THREE.MeshStandardMaterial({ color: "#42433E", metalness: 0.78, roughness: 0.38 });
 
         const pDeck = new THREE.Mesh(new THREE.BoxGeometry(gw, 0.10, gd), floorDeckMat);
         pDeck.position.set(gx, 0.03, gz);
@@ -1393,6 +1545,12 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
             post.position.set(gx + sx, 0.08 + postH / 2, gz + sz);
             post.castShadow = true;
             group.add(post);
+            const foot = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.06, 0.23), hardwareMat);
+            foot.position.set(gx + sx, 0.11, gz + sz);
+            group.add(foot);
+            const collar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 0.16), hardwareMat);
+            collar.position.set(gx + sx, 0.20, gz + sz);
+            group.add(collar);
           }
         }
         // Perimeter roof beams + slatted louvers
@@ -1401,7 +1559,7 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
           beam.position.set(gx, 0.08 + postH, gz + sz);
           group.add(beam);
         }
-        const nSlats = Math.max(4, Math.round(gw / 0.42));
+        const nSlats = Math.max(4, Math.round(gw / 0.22));
         for (let i = 0; i <= nSlats; i++) {
           const slatX = gx - gw / 2 + (gw * i) / nSlats;
           const slat = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.10, gd + 0.16), timberMat);
@@ -1409,26 +1567,56 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
           slat.castShadow = true;
           group.add(slat);
         }
+        // Built-in timber seating on metal supports beneath the canopy.
+        if (gw > 2.5 && gd > 2) {
+          const length = gw - 0.85;
+          const seatZ = gz + gd / 2 - 0.45;
+          for (const x of [-length / 2 + 0.12, length / 2 - 0.12]) {
+            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.39), hardwareMat);
+            leg.position.set(gx + x, 0.32, seatZ);
+            group.add(leg);
+          }
+          for (let i = 0; i < 4; i++) {
+            const board = new THREE.Mesh(new THREE.BoxGeometry(length, 0.045, 0.085), timberMat);
+            board.position.set(gx, 0.55, seatZ + (i - 1.5) * 0.10);
+            board.castShadow = true;
+            group.add(board);
+          }
+          if (collectPhysics) colliders.push({
+            cx: gx, cy: 0.33, cz: seatZ, hx: length / 2, hy: 0.22, hz: 0.22, label: "furn_outdoor_bench",
+          });
+        }
       }
 
       if (showTrees) {
-        const trunkMat = new THREE.MeshStandardMaterial({ color: "#5C4028", roughness: 0.85 });
-        const leafMat = new THREE.MeshStandardMaterial({ color: "#3D7A47", roughness: 0.78 });
         const [t1x, t1z] = cmToWorldXZ(bounds.minXCm - 180, bounds.minYCm + 120, bounds);
         const [t2x, t2z] = cmToWorldXZ(bounds.minXCm - 180, bounds.maxYCm - 80, bounds);
         const [t3x, t3z] = cmToWorldXZ(bounds.maxXCm + 180, bounds.minYCm + 140, bounds);
         const [t4x, t4z] = cmToWorldXZ(bounds.maxXCm + 180, bounds.maxYCm - 100, bounds);
-        for (const [tx, tz] of [[t1x, t1z], [t2x, t2z], [t3x, t3z], [t4x, t4z]] as const) {
-          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 1.8, 10), trunkMat);
-          trunk.position.set(tx, 0.9, tz);
-          trunk.castShadow = true;
-          group.add(trunk);
-          const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 1), leafMat);
-          crown.position.set(tx, 2.35, tz);
-          crown.scale.set(1.0, 0.82, 1.0);
-          crown.castShadow = true;
-          group.add(crown);
-        }
+        const positions = [[t1x, t1z], [t2x, t2z], [t3x, t3z], [t4x, t4z]];
+        positions.forEach(([tx, tz], index) => {
+          const url = index % 2 === 0
+            ? "/models/world/vegetation/gba-terminalia.glb"
+            : "/models/world/vegetation/gba-kapok-pink.glb";
+          void loadCachedGlb(url, () => !disposed).then((source) => {
+            if (!source || disposed) return;
+            const tree = source.clone(true);
+            tree.updateMatrixWorld(true);
+            const box = new THREE.Box3().setFromObject(tree);
+            const size = box.getSize(new THREE.Vector3());
+            const center = box.getCenter(new THREE.Vector3());
+            if (size.y <= 0 || size.x <= 0 || size.z <= 0) return;
+            const scale = Math.min((3.4 + (index % 3) * 0.22) / size.y, 2.7 / Math.max(size.x, size.z));
+            const holder = new THREE.Group();
+            tree.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+            tree.scale.setScalar(scale);
+            holder.position.set(tx!, -0.015, tz!);
+            holder.rotation.y = index * 1.73;
+            holder.add(tree);
+            group.add(holder);
+            notifyAssetLoaded?.();
+          });
+        });
       }
     }
   }
@@ -1459,14 +1647,27 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
       const col = rm.floorColor || (isTile ? "#E6E4DF" : "#C8A882");
       const tex = getFloorTexture(col, isTile);
       const bump = getFloorBumpTexture(isTile);
-      const floorMat = new THREE.MeshStandardMaterial({
-        map: tex,
-        bumpMap: bump,
-        bumpScale: isTile ? 0.012 : 0.014,
-        color: "#ffffff",
-        roughness: isTile ? 0.30 : 0.48,
-        metalness: isTile ? 0.06 : 0.02,
-        envMapIntensity: isTile ? 1.15 : 0.85,
+      const residence = showcase.sourceId.startsWith("residence-");
+      const finish = isTile ? "marble_01" : "wood_floor";
+      const surface = (channel: string, colorSpace: THREE.ColorSpace) => {
+        const texture = loadCachedTex(`/textures/residence/${finish}_${channel}.jpg`, notifyAssetLoaded, colorSpace);
+        texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+        texture.repeat.setScalar(isTile ? 1 / 2.4 : 1 / 1.7);
+        texture.anisotropy = 8;
+        return texture;
+      };
+      const floorMat = residence ? new THREE.MeshStandardMaterial({
+        map: surface("diff", THREE.SRGBColorSpace),
+        normalMap: surface("nor", THREE.NoColorSpace),
+        normalScale: new THREE.Vector2(isTile ? 0.32 : 0.55, isTile ? 0.32 : 0.55),
+        roughnessMap: surface("rough", THREE.NoColorSpace),
+        roughness: 1,
+        metalness: 0,
+        envMapIntensity: 1,
+      }) : new THREE.MeshStandardMaterial({
+        map: tex, bumpMap: bump, bumpScale: isTile ? 0.012 : 0.014,
+        color: "#ffffff", roughness: isTile ? 0.30 : 0.48,
+        metalness: isTile ? 0.06 : 0.02, envMapIntensity: isTile ? 1.15 : 0.85,
       });
 
       const shape = new THREE.Shape();
@@ -1516,12 +1717,21 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
       const [mx0, mz0] = cmToWorldXZ(bounds.mainMinXCm, bounds.mainMinYCm, bounds);
       const [mx1, mz1] = cmToWorldXZ(bounds.mainMaxXCm, bounds.mainMaxYCm, bounds);
       const stairRm = floorRooms.find((r) => r.id === "stair");
-      const roofTileMat = new THREE.MeshStandardMaterial({ map: getPlazaTexture(), color: "#D6D3CC", roughness: 0.82 });
+      const roofTileMat = new THREE.MeshStandardMaterial({
+        map: getTerracePavingTexture(), roughness: 0.68,
+        normalMap: wallNormal, normalScale: new THREE.Vector2(0.12, 0.12),
+      });
       const addRoofPatch = (ax: number, az: number, bx: number, bz: number) => {
         const pw = bx - ax;
         const pd = bz - az;
         if (pw <= 0.05 || pd <= 0.05) return;
-        const m = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.20, pd), roofTileMat);
+        const geo = new THREE.BoxGeometry(pw, 0.20, pd);
+        const uv = geo.getAttribute("uv");
+        const pos = geo.getAttribute("position");
+        for (let i = 0; i < uv.count; i++) {
+          uv.setXY(i, (pos.getX(i) + (ax + bx) / 2) / 4.8, (pos.getZ(i) + (az + bz) / 2) / 2.4);
+        }
+        const m = new THREE.Mesh(geo, roofTileMat);
         m.position.set((ax + bx) / 2, baseY - 0.10, (az + bz) / 2);
         m.receiveShadow = true;
         floorGroup.add(m);
@@ -1539,16 +1749,31 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
       }
 
       // Rooftop glass perimeter railing for villa_glass
-      if (ext.rooftopGlassRailing) {
+      if (ext.rooftopGlassRailing || isVillaDesign) {
         const railH = 1.05;
         const addGlassRail = (ax: number, az: number, bx: number, bz: number) => {
           const len = Math.hypot(bx - ax, bz - az);
           const ang = Math.atan2(bz - az, bx - ax);
-          const pane = new THREE.Mesh(new THREE.BoxGeometry(len, railH, 0.03), glassMat);
-          pane.position.set((ax + bx) / 2, baseY + railH / 2, (az + bz) / 2);
+          const plinthH = ext.rooftopGlassRailing ? 0.03 : 0.34;
+          const pane = new THREE.Mesh(new THREE.BoxGeometry(len - 0.03, railH - plinthH, 0.025), glassMat);
+          pane.position.set((ax + bx) / 2, baseY + (railH + plinthH) / 2, (az + bz) / 2);
           pane.rotation.y = -ang;
           floorGroup.add(pane);
-          const cap = new THREE.Mesh(new THREE.BoxGeometry(len, 0.04, 0.05), frameMat);
+          if (!ext.rooftopGlassRailing) {
+            const base = new THREE.Mesh(new THREE.BoxGeometry(len, plinthH, 0.18), facadeStone);
+            base.position.set((ax + bx) / 2, baseY + plinthH / 2, (az + bz) / 2);
+            base.rotation.y = -ang;
+            base.receiveShadow = true;
+            floorGroup.add(base);
+            const sections = Math.max(1, Math.ceil(len / 1.6));
+            for (let i = 0; i <= sections; i++) {
+              const t = i / sections;
+              const post = new THREE.Mesh(new THREE.BoxGeometry(0.035, railH - plinthH, 0.035), facadeBronze);
+              post.position.set(ax + (bx - ax) * t, baseY + (railH + plinthH) / 2, az + (bz - az) * t);
+              floorGroup.add(post);
+            }
+          }
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(len, 0.045, 0.065), facadeBronze);
           cap.position.set((ax + bx) / 2, baseY + railH, (az + bz) / 2);
           cap.rotation.y = -ang;
           floorGroup.add(cap);
@@ -1616,6 +1841,26 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
     }
 
     // 2c. Walls (deduplicated per floor, with real door & window cutouts + glass curtain walls)
+    if (showcase.sourceId.startsWith("residence-") && fi === 0 && (includeRoof || collectPhysics)) {
+      const living = floorRooms.find((r) => r.id === "living");
+      if (living) {
+        const [cx, cz] = cmToWorldXZ(living.x + living.w * 0.48, living.y + living.d * 0.5, bounds);
+        const ceilingW = Math.min(5.1, living.w / 100 - 1);
+        const ceilingD = Math.min(2.5, living.d / 100 - 1);
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(ceilingW, 0.035, ceilingD), residenceVeneer);
+        panel.position.set(cx, baseY + WALL_H - 0.02, cz);
+        panel.receiveShadow = true;
+        floorGroup.add(panel);
+        const stripMat = new THREE.MeshStandardMaterial({ color: "#FFE5BC", emissive: "#FFCF8A",
+          emissiveIntensity: 1.4, roughness: 0.45 });
+        for (const side of [-1, 1]) {
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(ceilingW, 0.018, 0.028), stripMat);
+          strip.position.set(cx, baseY + WALL_H - 0.044, cz + side * (ceilingD / 2 + 0.025));
+          floorGroup.add(strip);
+        }
+      }
+    }
+
     const walls = getUniqueWallEdges(floorRooms);
     for (const rm of floorRooms) {
       for (const edge of walls) {
@@ -1626,6 +1871,9 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         const uy = (edge.by - edge.ay) / lenCm;
         const angle = Math.atan2(uy, ux); // angle in XZ
         const isExt = isExteriorEdge(edge, floorRooms);
+        const [edgeX, edgeZ] = cmToWorldXZ(edge.ax, edge.ay, bounds);
+        const [roomX, roomZ] = cmToWorldXZ(rm.x + rm.w / 2, rm.y + rm.d / 2, bounds);
+        const outward = (roomX - edgeX) * -Math.sin(angle) + (roomZ - edgeZ) * Math.cos(angle) > 0 ? -1 : 1;
         const wallFinish = isExt ? exteriorWallMat : wallMat;
         const isOfficeGlassPartition =
           !isExt &&
@@ -1668,6 +1916,62 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
           m.castShadow = mat !== glassMat && isExt;
           m.receiveShadow = true;
           floorGroup.add(m);
+
+          if (isVillaDesign && isExt && mat === wallFinish && yBottom === 0 && segLenM > 0.5) {
+            // A stone plinth follows the solid wall segments and leaves doors clear.
+            const h = Math.min(segHM, fi === 0 ? 0.42 : 0.18);
+            const nx = -Math.sin(angle) * outward;
+            const nz = Math.cos(angle) * outward;
+            const plinth = new THREE.Mesh(new THREE.BoxGeometry(segLenM - 0.012, h, 0.035), facadeStone);
+            plinth.rotation.y = -angle;
+            plinth.position.set(wx + nx * (thickness / 2 + 0.014), baseY + h / 2, wz + nz * (thickness / 2 + 0.014));
+            plinth.receiveShadow = true;
+            floorGroup.add(plinth);
+            const drip = new THREE.Mesh(new THREE.BoxGeometry(segLenM, 0.018, 0.045), facadeBronze);
+            drip.rotation.y = -angle;
+            drip.position.set(wx + nx * (thickness / 2 + 0.018), baseY + h, wz + nz * (thickness / 2 + 0.018));
+            floorGroup.add(drip);
+          }
+
+          if (showcase.sourceId.startsWith("residence-") && isExt && mat === wallFinish && segHM > 1.6) {
+            // Shallow limestone panel joints stop at every window and doorway.
+            const nx = -Math.sin(angle) * outward;
+            const nz = Math.cos(angle) * outward;
+            const face = thickness / 2 + 0.004;
+            for (let y = yBottom + 0.62; y < yTop - 0.08; y += 0.62) {
+              const joint = new THREE.Mesh(new THREE.BoxGeometry(segLenM - 0.02, 0.009, 0.008), facadeJoint);
+              joint.rotation.y = -angle;
+              joint.position.set(wx + nx * face, baseY + y, wz + nz * face);
+              floorGroup.add(joint);
+            }
+            const count = Math.max(1, Math.round(segLenM / 1.35));
+            for (let i = 1; i < count; i++) {
+              const along = -segLenM / 2 + segLenM * i / count;
+              const joint = new THREE.Mesh(new THREE.BoxGeometry(0.009, segHM - 0.02, 0.008), facadeJoint);
+              joint.rotation.y = -angle;
+              joint.position.set(wx + Math.cos(angle) * along + nx * face, baseY + (yBottom + yTop) / 2,
+                wz + Math.sin(angle) * along + nz * face);
+              floorGroup.add(joint);
+            }
+          }
+
+          if (showcase.sourceId.startsWith("residence-") && fi === 0 && rm.id === "living" &&
+              edge.side === "E" && !isExt && mat === wallMat && yBottom === 0 && segHM > 2) {
+            // Full-height timber panels on the living room's solid return wall.
+            const count = Math.max(1, Math.round(segLenM / 0.85));
+            const panelW = segLenM / count;
+            const nx = Math.sin(angle) * outward;
+            const nz = -Math.cos(angle) * outward;
+            for (let i = 0; i < count; i++) {
+              const offset = -segLenM / 2 + panelW * (i + 0.5);
+              const panel = new THREE.Mesh(new THREE.BoxGeometry(panelW - 0.012, segHM - 0.12, 0.024), residenceVeneer);
+              panel.rotation.y = -angle;
+              panel.position.set(wx + Math.cos(angle) * offset + nx * (thickness / 2 + 0.015),
+                baseY + segHM / 2, wz + Math.sin(angle) * offset + nz * (thickness / 2 + 0.015));
+              panel.receiveShadow = true;
+              floorGroup.add(panel);
+            }
+          }
 
           if (mat === wallMat && !isExt && yBottom === 0 && segHM > 0.3) {
             const skirting = new THREE.Mesh(new THREE.BoxGeometry(segLenM, 0.075, thickness + 0.024), skirtingMat);
@@ -1726,7 +2030,7 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
             // Lintel above door (passable below!)
             placeBox(sp.t0, sp.t1, dh, WALL_H, useCurtainWall ? 0.09 : WALL_T, useCurtainWall ? frameMat : wallFinish, false);
 
-            if (style === "stair_passage") continue;
+            if (style === "stair_passage" || style === "open") continue;
 
             // Build real 3D styled door unit anchored at the doorway center
             const midTCm = (sp.t0 + sp.t1) / 2;
@@ -1738,6 +2042,20 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
             doorGroup.position.set(dwx, baseY, dwz);
             doorGroup.rotation.y = -angle;
             floorGroup.add(doorGroup);
+
+            if (isVillaDesign && isExt && fi === 0 && dw < 2.5 && style !== "roller_shutter") {
+              // A projecting entrance canopy with a timber soffit and bronze fascia.
+              const canopy = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.9, 0.12, 0.95), facadeStone);
+              canopy.position.set(0, dh + 0.12, outward * 0.49);
+              canopy.castShadow = true;
+              doorGroup.add(canopy);
+              const soffit = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.78, 0.025, 0.85), woodDoorMat);
+              soffit.position.set(0, dh + 0.045, outward * 0.49);
+              doorGroup.add(soffit);
+              const fascia = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.94, 0.075, 0.035), facadeBronze);
+              fascia.position.set(0, dh + 0.10, outward * 0.97);
+              doorGroup.add(fascia);
+            }
 
             const fMat = style === "glass_swing" || style === "roller_shutter" || useCurtainWall ? frameMat : woodDoorFrameMat;
             const fDepth = WALL_T + 0.025;
@@ -1882,6 +2200,23 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
               winGroup.position.set(wwx, baseY + sillM + winH / 2, wwz);
               winGroup.rotation.y = -angle;
               floorGroup.add(winGroup);
+
+              if (isVillaDesign && isExt) {
+                const face = outward * (WALL_T / 2 + 0.035);
+                const addTrim = (x: number, y: number, z: number, w: number, h: number, d: number, material: THREE.Material) => {
+                  const trim = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+                  trim.position.set(x, y, z);
+                  trim.receiveShadow = true;
+                  winGroup.add(trim);
+                };
+                for (const side of [-1, 1]) {
+                  addTrim(side * (winW / 2 + 0.055), 0, face, 0.11, winH + 0.18, 0.12, facadeStone);
+                }
+                addTrim(0, winH / 2 + 0.065, face, winW + 0.22, 0.13, 0.14, facadeStone);
+                if (winW > 1.5) {
+                  addTrim(0, winH / 2 + 0.15, outward * (WALL_T / 2 + 0.19), winW + 0.30, 0.045, 0.42, facadeBronze);
+                }
+              }
 
               const jDepth = WALL_T + 0.02;
               // Projecting window sill ledge (extends 4cm past sides & 4cm proud of wall)
@@ -2030,6 +2365,7 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
     const floorBatches = new Map<string, FurnitureBatch>();
 
     for (const rm of floorRooms) {
+      if (onlyRoomId && rm.id !== onlyRoomId) continue;
       const [rx0, rz0] = cmToWorldXZ(rm.x, rm.y, bounds);
       const [rx1, rz1] = cmToWorldXZ(rm.x + rm.w, rm.y + rm.d, bounds);
       const roomFurnGroup = new THREE.Group();
@@ -2069,6 +2405,7 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         maxZ: Math.max(rz0, rz1),
         group: roomFurnGroup,
       });
+      const contactMatrices: THREE.Matrix4[] = [];
       for (const placed of rm.items) {
         // Staircase handled as walkable physical U-staircase (stays on floorGroup, never culled)
         if (placed.furnitureId === "staircase-u-shaped") {
@@ -2175,6 +2512,14 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         }
 
         if (!includeFurniture) continue;
+        if (!placed.supportId && !isCeilingLamp && !isWallArt && elevM < 0.05 &&
+            !skipCollider && cat.category !== "vehicle" && targetH > 0.3) {
+          const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, rotRad, 0, "YXZ"));
+          contactMatrices.push(new THREE.Matrix4().compose(
+            new THREE.Vector3(wx, baseY + 0.025, wz), rotation,
+            new THREE.Vector3(targetW + 0.32, targetD + 0.32, 1),
+          ));
+        }
         const holder = new THREE.Group();
         holder.name = placed.placementId ?? placed.furnitureId;
         holder.position.set(wx, baseY + elevM + (cat.yOffset || 0), wz);
@@ -2350,6 +2695,15 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
           mountFurniture();
         }
       }
+      if (contactMatrices.length) {
+        const { material, geometry } = contactResources();
+        const shadows = new THREE.InstancedMesh(geometry, material, contactMatrices.length);
+        contactMatrices.forEach((matrix, index) => shadows.setMatrixAt(index, matrix));
+        shadows.name = "furniture_contact_shadows";
+        shadows.instanceMatrix.needsUpdate = true;
+        shadows.computeBoundingSphere();
+        roomFurnGroup.add(shadows);
+      }
     }
   }
 
@@ -2523,8 +2877,9 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         }
       });
       for (const material of localMaterials) material.dispose();
+      contactTexture?.dispose();
       group.clear();
-      if (includeFurniture && --_furnitureUsers === 0 && _purgePending) purgeZhuyahomeCaches();
+      if (usesCachedModels && --_furnitureUsers === 0 && _purgePending) purgeZhuyahomeCaches();
     },
   };
 }

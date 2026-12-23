@@ -5,8 +5,9 @@ import { attachBusLedDisplays } from "../data/gbaTransitLivery";
 import { createGLTFLoader } from "./modelLoader";
 import type { SliceRoad } from "../cityData";
 import type { PhysicsWorld } from "../physics";
+import { setGroundedKinematicTarget } from "./kinematicGround";
 import type { NpcCombatTarget } from "./npcs";
-import type { CharacterActor, CharacterRig } from "./character";
+import { loadCharacterRig, type CharacterActor, type CharacterRig, type CharacterVariant } from "./character";
 import { alignRideSeat, buildRideContacts, fitCabinRiderScale, sampleRideContacts } from "./rideContacts";
 import { attachWearableToActor } from "./wearableAccessories";
 import { batchVehicleBody, createVehicleWheelRig, simplifyVehicleGlass } from "./vehicleRig";
@@ -278,7 +279,7 @@ export function createTraffic(
   signals: TrafficSignal[] = [],
   options: {
     frameCallbacks?: WorldFrameCallbacks;
-    warmObject?: (object: THREE.Object3D, onReady: () => void) => void;
+    warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: "street", prepareMorphs?: boolean) => (() => void) | void;
     physics?: PhysicsWorld;
     rightHandDrive?: boolean;
     onTrafficBlocked?: (ev: TrafficBlockedEvent) => void;
@@ -313,12 +314,32 @@ export function createTraffic(
   let busRouteIndex: BusRouteSpatialIndex | null = null;
   let { directions, nextRoute, outgoingByRoute } = createRouteGraph(roads);
   const count = Math.min(24, Math.max(4, directions.length));
+  // Shared soft contact patch keeps traffic grounded without a shadow-map
+  // pass for every vehicle.
+  const shadowPixels = new Uint8Array(64 * 64 * 4);
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+    const r = Math.hypot((x + 0.5) / 32 - 1, (y + 0.5) / 32 - 1);
+    const i = (y * 64 + x) * 4;
+    shadowPixels[i] = 8; shadowPixels[i + 1] = 12; shadowPixels[i + 2] = 18;
+    shadowPixels[i + 3] = Math.round(175 * (1 - THREE.MathUtils.smoothstep(r, 0.45, 1)));
+  }
+  const trafficShadowTexture = new THREE.DataTexture(shadowPixels, 64, 64);
+  trafficShadowTexture.needsUpdate = true;
+  const trafficShadowGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const trafficShadowMaterial = new THREE.MeshBasicMaterial({
+    map: trafficShadowTexture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
+  });
   const actors = Array.from({ length: count }, (_, index) => {
     const route = directions[index % Math.max(1, directions.length)] ?? null;
     const modelId = TRAFFIC_ROSTER[index % TRAFFIC_ROSTER.length]!;
     const group = new THREE.Group();
     group.name = `traffic-${modelId}-${index}`;
     group.visible = false;
+    const contact = new THREE.Mesh(trafficShadowGeometry, trafficShadowMaterial);
+    contact.name = "traffic-contact-shadow";
+    contact.position.y = 0.005;
+    contact.scale.set(modelId === "bicycle" || modelId === "ebike" ? 0.72 : 2.35, 1, MODEL_LENGTHS[modelId] * 1.06);
+    group.add(contact);
     scene.add(group);
     const physics = options.physics;
     const narrow = modelId === "bicycle" || modelId === "ebike";
@@ -380,6 +401,8 @@ export function createTraffic(
       driverFightUntil: 0,
       modelId,
       rider: null as CharacterActor | null,
+      riderReady: false,
+      cancelRiderWarmup: undefined as (() => void) | undefined,
       bindings: null as ReturnType<typeof buildRideContacts> | null,
       visual: null as THREE.Group | null,
       crankAngle: 0,
@@ -400,7 +423,9 @@ export function createTraffic(
   });
 
   let riderRig: CharacterRig | null = null;
-  let riderRigs: CharacterRig[] = [];
+  let driverVariants: readonly CharacterVariant[] = [];
+  const driverRigs = new Map<CharacterVariant, CharacterRig>();
+  const requestedDriverRigs = new Set<CharacterVariant>();
   const lampLensGeo = new THREE.BoxGeometry(0.22, 0.11, 0.05);
   const headLampMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, toneMapped: false });
   const tailLampMat = new THREE.MeshBasicMaterial({ color: 0x9e160d, toneMapped: false });
@@ -579,13 +604,19 @@ export function createTraffic(
     const contacts = actor.bindings?.contacts;
     if (!riderRig || !actor.visual || !seat || !contacts || actor.rider) return;
     const seed = hashRiderSeed(actor.group.name);
-    const fullPool = riderRigs.length > 0 ? riderRigs : [riderRig];
     const isCommercialCab = actor.modelId === "bus" || actor.modelId === "truck" || actor.modelId === "heavytruck";
-    const commercialPool = isCommercialCab
-      ? fullPool.filter((r) => r.variant === "eric_street" || r.variant === "remy")
-      : fullPool;
-    const pool = commercialPool.length > 0 ? commercialPool : fullPool;
-    const pickedRig = pool[seed % pool.length]!;
+    const variant = isCommercialCab ? driverVariants[0] : driverVariants[seed % driverVariants.length];
+    let pickedRig = riderRig;
+    if (variant) {
+      const loaded = driverRigs.get(variant);
+      if (loaded?.kind === "glb") pickedRig = loaded;
+      if (!requestedDriverRigs.has(variant)) {
+        requestedDriverRigs.add(variant);
+        void loadCharacterRig(variant).then((rig) => {
+          if (!disposed) driverRigs.set(variant, rig);
+        });
+      }
+    }
     const isFemale = pickedRig.variant === "athletic_woman_street" || pickedRig.variant === "athletic_man" ||
       pickedRig.variant === "asian_girl_street" || pickedRig.variant === "band_kana" ||
       pickedRig.variant === "senior_auntie" || pickedRig.variant === "michelle" ||
@@ -600,24 +631,40 @@ export function createTraffic(
       build: RIDER_BUILDS[(seed >> 12) % RIDER_BUILDS.length],
       height: isFemale ? 0.92 + ((seed >> 14) % 10) * 0.01 : 0.94 + ((seed >> 14) % 13) * 0.01,
     });
+    let helmetReady: Promise<void> | undefined;
     if (actor.modelId === "ebike") {
       // Delivery rider helmets: Meituan yellow, Eleme blue, or crisp pearl white (never green headgear!)
       const helmetColors = [0xfacc15, 0x0284c7, 0xf1f5f9] as const;
       const idx = Math.max(0, actors.indexOf(actor));
-      attachWearableToActor(rider.group, "helmet", helmetColors[idx % helmetColors.length]);
+      helmetReady = attachWearableToActor(rider.group, "helmet", helmetColors[idx % helmetColors.length]);
     } else if (actor.modelId === "motorcycle") {
       const motoHelmets = [0x181c24, 0xf1f5f9, 0x991b1b, 0x1e3a5f] as const;
-      attachWearableToActor(rider.group, "helmet", motoHelmets[seed % motoHelmets.length]);
+      helmetReady = attachWearableToActor(rider.group, "helmet", motoHelmets[seed % motoHelmets.length]);
     }
     rider.group.traverse((object) => {
       const mesh = object as THREE.Mesh;
       if (mesh.isMesh) mesh.castShadow = false;
     });
     rider.group.name = "traffic-vehicle-occupant";
+    rider.group.userData.trafficRig = pickedRig.variant;
+    rider.group.visible = false;
     actor.visual.add(rider.group);
     rider.setState("sit");
     if (actor.cabinDriver) poseDriver(actor, rider);
     actor.rider = rider;
+    const ready = () => {
+      actor.riderReady = true;
+      actor.cancelRiderWarmup = undefined;
+    };
+    const prepare = () => {
+      if (disposed) return;
+      if (options.warmObject) {
+        const cancel = options.warmObject(rider.group, ready, "street", true);
+        if (!actor.riderReady) actor.cancelRiderWarmup = cancel || undefined;
+      } else ready();
+    };
+    if (helmetReady) void helmetReady.then(prepare, prepare);
+    else prepare();
   };
   let disposed = false;
   let routeBuildGeneration = 0;
@@ -627,9 +674,13 @@ export function createTraffic(
   let routeBuildMaxBatchMs = 0;
   let routeBuilding = false;
   let perfMode = false;
+  let emergencySirenPos: { x: number; z: number } | null = null;
   let visibleThisFrame = 0;
   const templates = new Map<TrafficVehicleId, THREE.Object3D>();
-  for (const modelId of new Set(actors.map((actor) => actor.modelId))) {
+  const requestedModels = new Set<TrafficVehicleId>();
+  let nextModelRequestAt = 0;
+  const ensureTrafficModel = (modelId: TrafficVehicleId) => {
+    requestedModels.add(modelId);
     const url = modelId === "sedan" || modelId === "taxi" ? PASSENGER_SEDAN : MODEL_URLS[modelId];
     void loader.loadAsync(url).then((gltf) => {
       const tunedMaterials = new Map<string, THREE.Material>();
@@ -786,13 +837,12 @@ export function createTraffic(
         }
         actor.loaded = true;
         if (modelId === "bus") assignRealBusRoute(actor);
-        if (!actor.cabinDriver) attachTrafficRider(actor);
       }
       };
       if (options.warmObject) options.warmObject(gltf.scene, attachModel);
       else attachModel();
     }).catch(() => console.warn(`[world2] traffic model unavailable: ${url}`));
-  }
+  };
 
   const nearbyVehicles = (pos: { x: number; z: number }, maxDist: number, passengerOnly = false) => {
       const LABEL_MAP: Record<TrafficVehicleId, string> = {
@@ -843,11 +893,9 @@ export function createTraffic(
       busRouteIndex = routes.length ? new BusRouteSpatialIndex(routes) : null;
       for (const actor of actors) if (actor.modelId === "bus") assignRealBusRoute(actor);
     },
-    setRiderRig(rig: CharacterRig | CharacterRig[]) {
-      const list = Array.isArray(rig) ? rig.filter((r) => r.kind === "glb") : [rig];
-      riderRigs = list.length > 0 ? list : Array.isArray(rig) ? rig : [rig];
-      riderRig = riderRigs[0] ?? null;
-      for (const actor of actors) if (!actor.cabinDriver) attachTrafficRider(actor);
+    setRiderRig(rig: CharacterRig, variants: readonly CharacterVariant[] = []) {
+      riderRig = rig;
+      driverVariants = variants;
     },
     get stats() { return { vehicles: actors.length, routeDirections: directions.length, routeBuilding, routeBuildElapsedMs: routeBuilding ? performance.now() - routeBuildStartedAt : routeBuildElapsedMs, routeBuildMaxBatchMs, types: [...new Set(actors.map((actor) => actor.modelId))] }; },
     setRoads(nextRoads: SliceRoad[], focus: { x: number; z: number }, fixtures?: readonly { kind: string; position: [number, number] }[]) {
@@ -1013,7 +1061,7 @@ export function createTraffic(
         actor.currentSpeed = actor.speed * 0.8;
         const pose = pointOnRoute(best.route, best.dist, laneFor(best.route, actor.cycle));
         const roadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.095 : 0.054;
-        actor.group.position.set(pose.x, roadY, pose.z);
+        actor.group.position.set(pose.x, (options.groundHeightAt?.(pose.x, pose.z) ?? 0) + roadY, pose.z);
         actor.group.rotation.y = pose.yaw;
         return true;
       };
@@ -1029,6 +1077,24 @@ export function createTraffic(
             recycleNearFocus(actor, focus, i + 1, 22, 118);
           }
         }
+      }
+      if (exterior && !focus) {
+        for (const actor of actors) {
+          if (actor.route && !requestedModels.has(actor.modelId)) ensureTrafficModel(actor.modelId);
+        }
+      }
+      if (exterior && focus && elapsed >= nextModelRequestAt) {
+        nextModelRequestAt = elapsed + 0.18;
+        let nearestModel: TrafficVehicleId | undefined;
+        let distance2 = 132 ** 2;
+        for (const actor of actors) {
+          if (!actor.route || requestedModels.has(actor.modelId)) continue;
+          const d2 = (actor.group.position.x - focus.x) ** 2 + (actor.group.position.z - focus.z) ** 2;
+          if (d2 >= distance2) continue;
+          distance2 = d2;
+          nearestModel = actor.modelId;
+        }
+        if (nearestModel) ensureTrafficModel(nearestModel);
       }
       // Hard budget on simultaneously visible traffic vehicles (closest 16 within 112m) + max 2 detailed SkinnedMesh cabin drivers (<12m)
       // keeps bustling multi-lane GBA avenues lively while maintaining 60+ FPS!
@@ -1211,7 +1277,13 @@ export function createTraffic(
           }
         }
         const passengerStop = streetRide?.actor === actor && streetRide.phase !== "riding";
-        targetSpeed = actor.driverExit || passengerStop ? 0 : Math.min(targetSpeed, clearDistance * 0.95);
+        // Real urban traffic etiquette: yield & slow down when 110/119/120 emergency sirens pass nearby
+        const sirenYield =
+          emergencySirenPos !== null &&
+          Math.hypot(actor.group.position.x - emergencySirenPos.x, actor.group.position.z - emergencySirenPos.z) < 34;
+        targetSpeed = actor.driverExit || passengerStop
+          ? 0
+          : Math.min(sirenYield ? Math.min(targetSpeed, 2.2) : targetSpeed, clearDistance * 0.95);
         const maxDecel = yieldingToPerson ? actor.speed * dt * 4.8 : actor.speed * dt * 2.2;
         actor.currentSpeed += THREE.MathUtils.clamp(targetSpeed - actor.currentSpeed, -maxDecel, actor.speed * dt * 0.8);
         let advance = actor.driverExit ? 0 : Math.min(actor.currentSpeed * dt, clearDistance);
@@ -1250,16 +1322,28 @@ export function createTraffic(
         const p = pointOnRoute(route, actor.distance, laneFor(route, actor.cycle) + actor.bypassOffset);
         const blend = 1 - THREE.MathUtils.smoothstep(actor.distance, 0, 5);
         const roadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.095 : 0.054;
-        const deck = route.elevated ? options.deckHeightAt?.(route.roadId, p.x, p.z) : 0;
+        const ground = options.groundHeightAt?.(p.x, p.z) ?? 0;
+        const deck = route.elevated ? options.deckHeightAt?.(route.roadId, p.x, p.z) : ground;
         if (route.elevated && deck == null) {
           actor.route = previousRoute;
           actor.distance = previousDistance;
           actor.turnFromYaw = previousTurn;
           actor.connector.set(cx, cz);
           actor.currentSpeed = 0;
+          // The bridge mesh and collider may still be streaming. Do not leave
+          // a vehicle suspended at its last deck height while support is absent.
+          actor.group.visible = false;
+          if (actor.rider) actor.rider.group.visible = false;
+          if (actor.collisionEnabled) {
+            actor.collisionBody?.setEnabled(false);
+            actor.collisionEnabled = false;
+          }
           continue;
         }
-        actor.group.position.set(p.x + actor.connector.x * blend, (deck ?? 0) + roadY, p.z + actor.connector.y * blend);
+        const visualX = p.x + actor.connector.x * blend;
+        const visualZ = p.z + actor.connector.y * blend;
+        const surfaceY = !route.elevated ? (options.groundHeightAt?.(visualX, visualZ) ?? ground) : (deck ?? ground);
+        actor.group.position.set(visualX, surfaceY + roadY, visualZ);
         const yawDelta = actor.turnFromYaw === null ? 0 : Math.atan2(Math.sin(actor.turnFromYaw - p.yaw), Math.cos(actor.turnFromYaw - p.yaw));
         const bypassYaw = THREE.MathUtils.clamp((actor.targetBypassOffset - actor.bypassOffset) * 0.14, -0.32, 0.32);
         actor.group.rotation.y = p.yaw + yawDelta * blend + bypassYaw;
@@ -1283,11 +1367,16 @@ export function createTraffic(
           recycleNearFocus(actor, focus, actorIdx, 28, 108);
         }
         const maxTrafficDist = requiresRider ? 62 : 112;
+        const relevantForView = !focus || visibleBudgetSet.has(actor);
+        if (exterior && (streetRide?.actor === actor || actor.driverExit ||
+            (relevantForView && distanceSquared <= (requiresRider ? 74 ** 2 : 38 ** 2)))) {
+          attachTrafficRider(actor);
+        }
         let show =
           exterior &&
           distanceSquared <= maxTrafficDist ** 2 &&
-          (!focus || visibleBudgetSet.has(actor)) &&
-          (!requiresRider || actor.rider !== null);
+          relevantForView &&
+          (!requiresRider || actor.riderReady);
         // Heavy buses/trucks check Rapier vehicle collisions every 2 frames so they NEVER ghost through police cruisers!
         const isHeavyVehicle = actor.modelId === "bus" || actor.modelId === "truck" || actor.modelId === "heavytruck";
         const shouldCheckPhysics =
@@ -1465,8 +1554,8 @@ export function createTraffic(
         }
         const detailedDriver = actor.cabinDriver && show && (streetRide?.actor === actor || actor.driverExit || (focus ? detailedDriverSet.has(actor) : distanceSquared < 18 ** 2));
         if (detailedDriver) attachTrafficRider(actor);
+        if (actor.rider) actor.rider.group.visible = actor.riderReady && Boolean(actor.cabinDriver ? detailedDriver : show);
         if (actor.cabinDriver && actor.rider) {
-          actor.rider.group.visible = Boolean(detailedDriver);
           const rider = actor.rider;
           const exit = actor.driverExit;
           const seat = actor.bindings?.seat;
@@ -1529,7 +1618,7 @@ export function createTraffic(
             }
           }
           if (show) {
-            actor.collisionBody.setNextKinematicTranslation({ x: actor.group.position.x, y: actor.group.position.y - roadY + actor.height / 2, z: actor.group.position.z });
+            setGroundedKinematicTarget(actor.collisionBody, { x: actor.group.position.x, y: actor.group.position.y - roadY + actor.height / 2, z: actor.group.position.z });
             actor.collisionBody.setNextKinematicRotation({ x: 0, y: Math.sin(actor.group.rotation.y / 2), z: 0, w: Math.cos(actor.group.rotation.y / 2) });
           }
         }
@@ -1844,6 +1933,9 @@ export function createTraffic(
       }
       return zones;
     },
+    setEmergencySirenPos(pos: { x: number; z: number } | null) {
+      emergencySirenPos = pos;
+    },
     setPerfMode(enabled: boolean) {
       perfMode = enabled;
     },
@@ -1863,10 +1955,12 @@ export function createTraffic(
             if (mesh.name !== "vehicle-body-batch" && !Array.isArray(mesh.material)) mesh.material.dispose();
           }
         });
+        actor.cancelRiderWarmup?.();
         actor.rider?.dispose();
         scene.remove(actor.group);
       }
       for (const template of templates.values()) disposeModel(template);
+      trafficShadowGeometry.dispose(); trafficShadowMaterial.dispose(); trafficShadowTexture.dispose();
       lampLensGeo.dispose(); headLampMat.dispose(); tailLampMat.dispose(); brakeLampMat.dispose();
       trafficBeamGeo.dispose(); trafficBeamMat.dispose(); trafficBeamTex?.dispose();
     },

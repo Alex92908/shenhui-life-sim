@@ -55,10 +55,12 @@ export function createStreetRelief(
   let city: SliceCity | null = null;
   let elevations = new Float32Array(SIZE * SIZE);
 
-  function rebuild(x: number, z: number, snapshot: SliceCity) {
+  let sampleRevision = 0;
+  function rebuild(x: number, z: number, snapshot: SliceCity, revision = 0) {
     const nextWest = Math.round(x / CENTER_STEP) * CENTER_STEP - WIDTH / 2;
     const nextNorth = Math.round(z / CENTER_STEP) * CENTER_STEP - WIDTH / 2;
-    if (city === snapshot && nextWest === west && nextNorth === north) return;
+    if (city === snapshot && nextWest === west && nextNorth === north && revision === sampleRevision) return;
+    sampleRevision = revision;
     city = snapshot;
     west = nextWest;
     north = nextNorth;

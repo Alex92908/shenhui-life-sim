@@ -143,7 +143,7 @@ export function attachWearableToActor(
   actorGroup: THREE.Object3D,
   kind: WearableKind,
   color?: number,
-): void {
+): Promise<void> | undefined {
   const boneName =
     kind === "backpack" || kind === "hi_vis_vest"
       ? "Spine2"
@@ -162,7 +162,7 @@ export function attachWearableToActor(
   mount.name = tag;
   bone.add(mount);
 
-  void loadWearableTemplate(kind).then((template) => {
+  return loadWearableTemplate(kind).then((template) => {
     if (!template || !mount.parent) return;
     const clone = template.clone(true);
     if (color !== undefined) {

@@ -154,8 +154,19 @@ assert.ok(Math.abs(upperHeight - lowerHeight) < 0.01, "the landing is level betw
 
 const world = await createPhysicsWorld();
 const scene = new THREE.Scene();
-const bridges = createElevatedRoads(scene, world, roads);
+const bridges = createElevatedRoads(scene, world, [...roads, bendA, bendB]);
 for (let i = 0; i < 5; i++) bridges.update(0, 10, true);
+assert.equal(bridges.blocksVegetation(0, 0, 1.5, 0, 8), true, "a tall crown across the footbridge is suppressed");
+assert.equal(bridges.blocksVegetation(0, 0, 1.5, 0, 0.5), false, "low plants fit beneath the deck");
+assert.equal(bridges.blocksVegetation(0, 30, 1.5, 0, 8), false, "a tree outside the bridge keeps its placement");
+const outerCorner = [outgoingDeck.deck.slice(0, 3), outgoingDeck.deck.slice(15, 18)]
+  .find(([x, , z]) => x! > 0 && z! < 45)!;
+const cornerX = outerCorner[0]! * 0.9;
+const cornerZ = 45 + (outerCorner[2]! - 45) * 0.9;
+assert.ok(Math.hypot(cornerX, cornerZ - 45) > bendProfiles[1]!.widths[0]! / 2 + 0.05,
+  "the outer corner extends outside the old centerline clearance");
+assert.equal(bridges.blocksVegetation(cornerX, cornerZ, 0.05, 0, 8), true,
+  "the actual outer bridge corner excludes a trunk even outside the centerline clearance");
 const player = createPlayerCapsule(world, 0, 11.5, 0.08);
 for (let i = 0; i < 480; i++) {
   player.move(0, -1, 2.1);

@@ -11,7 +11,7 @@
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { CharacterActor, CharacterRig } from "./character";
+import { loadCharacterRig, type CharacterActor, type CharacterVariant, type CharacterRig } from "./character";
 import { applyHeroIdentityProps, type HeroIdentityLook } from "./heroIdentityLooks";
 import { createGLTFLoader } from "./modelLoader";
 
@@ -225,16 +225,10 @@ function hashStr(s: string): number {
 export function createRemoteCrowdManager(
   scene: THREE.Scene,
   rig: CharacterRig,
-  extraRigs?: readonly CharacterRig[],
+  variants: readonly CharacterVariant[] = [],
 ): RemoteCrowdManager {
-  const availableRigs: CharacterRig[] = [rig];
-  if (extraRigs) {
-    for (const r of extraRigs) {
-      if (r.kind === "glb" && !availableRigs.some((x) => x.variant === r.variant)) {
-        availableRigs.push(r);
-      }
-    }
-  }
+  const loadedRigs = new Map<CharacterVariant, CharacterRig>();
+  const requestedRigs = new Set<CharacterVariant>();
   const root = new THREE.Group();
   root.name = "world2-remote-crowd-lod";
   scene.add(root);
@@ -736,7 +730,14 @@ export function createRemoteCrowdManager(
             let freeIdx = riggedPool.findIndex((s) => s.assignedPeerId === null);
             if (freeIdx < 0 && riggedPool.length < MAX_RIGGED_POOL && spawnsThisFrame < MAX_SPAWNS_PER_FRAME) {
               const h = hashStr(peer.id);
-              const chosenRig = availableRigs[h % availableRigs.length] ?? rig;
+              const variant = variants[h % (variants.length + 1)];
+              if (variant && !requestedRigs.has(variant)) {
+                requestedRigs.add(variant);
+                void loadCharacterRig(variant).then((loaded) => {
+                  if (loaded.kind === "glb" && root.parent) loadedRigs.set(variant, loaded);
+                });
+              }
+              const chosenRig = (variant ? loadedRigs.get(variant) : undefined) ?? rig;
               const isFem = chosenRig.variant === "athletic_man" || chosenRig.variant === "michelle";
               const shirt = CROWD_SHIRTS[(h >>> 3) % CROWD_SHIRTS.length]!;
               const pants = CROWD_PANTS[(h >>> 7) % CROWD_PANTS.length]!;

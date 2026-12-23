@@ -51,7 +51,7 @@ console.log(`PASS aviationAndSports: all ${AVIATION_SPORT_CATALOG.length}/11 3D 
 const roofHeight = 36;
 const world = await createPhysicsWorld();
 addBuildingColliders(world, [{
-  id: "landing-test-building", osmId: 1, name: null, kind: "office", levels: 10, height: roofHeight,
+  id: "landing-test-building", osmId: 1, name: null, kind: "office", levels: 10, height: roofHeight, enterable: null,
   footprint: [[-10, -10], [10, -10], [10, 10], [-10, 10]],
 }]);
 world.step(1 / 60);

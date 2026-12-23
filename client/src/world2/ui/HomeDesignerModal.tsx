@@ -1499,7 +1499,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                 })()}
                 {tab !== "yard" && (
                 <div style={{ borderRadius: 12, padding: 12, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(148,163,184,0.2)" }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🏡 zhuyahome 样板间 & 户型（{FLOORPLAN_LIST.length} 套）</div>
+                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>🏡 住宅与商业空间方案（{FLOORPLAN_LIST.length} 套）</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 175, overflowY: "auto" }}>
                     {FLOORPLAN_LIST.map((fp) => {
                       const active = fp.id === bp.floorplanId;
@@ -1520,7 +1520,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                             cursor: "pointer",
                           }}
                         >
-                          {fp.badge} ({fp.areaSqm}㎡)
+                          {fp.id === "villa_glass" ? "✨ 澄景玻璃宅 · 2F+露台" : fp.badge} ({fp.id === "villa_pbr" || fp.id === "villa_glass" ? 253 : fp.areaSqm}㎡)
                         </button>
                       );
                     })}
@@ -1595,9 +1595,12 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
                 </div>
 
                 <div style={{ borderRadius: 12, padding: 12, background: "rgba(15,23,42,0.55)", border: "1px solid rgba(56,189,248,0.22)", fontSize: 11.5, color: "#cbd5e1", lineHeight: 1.55 }}>
-                  <div><b>当前楼层：</b>{effectiveFloor.floor}（{effectiveFloor.zones.length} 个功能区）</div>
+                  <div><b>当前楼层：</b>{effectiveFloor.floor}（{showcaseFloor?.length ?? effectiveFloor.zones.length} 个功能区）</div>
+                  {showcase && (bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && !bp.residenceVersion && (
+                    <button type="button" onClick={() => switchFloorplan(bp.floorplanId)}>采用原创住宅方案（重置当前户型）</button>
+                  )}
                   <div><b>家具与陈设：</b>{furnitureCount} 件</div>
-                  <div><b>区域明细：</b>{effectiveFloor.zones.map((z) => z.label).join(" · ")}</div>
+                  <div><b>区域明细：</b>{showcaseFloor ? showcaseFloor.map((r) => r.name).join(" · ") : effectiveFloor.zones.map((z) => z.label).join(" · ")}</div>
                 </div>
 
                 <button
@@ -1626,7 +1629,7 @@ export const HomeDesignerModal: React.FC<HomeDesignerModalProps> = ({
         {/* Footer Navigation */}
         <div style={{ padding: "12px 20px", borderTop: "1px solid rgba(148,163,184,0.18)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
-            当前方案：{tpl.name} ({tpl.areaSqm}㎡ · {effectiveFloor.floor}) · {stylePreset.name} · {furnitureCount} 件家具与陈设
+            当前方案：{showcase?.name ?? tpl.name} ({showcase?.areaSqm ?? tpl.areaSqm}㎡ · {effectiveFloor.floor}) · {stylePreset.name} · {furnitureCount} 件家具与陈设
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button

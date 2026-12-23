@@ -79,6 +79,7 @@ import {
   createBuildingMaterials,
   DESSERT_STOREFRONT_BUILDING_ID,
   disposeBuildingMaterials,
+  disposeBuildings,
   doorPositionFor,
   facadeOwnership,
   loadStorefrontPilot,
@@ -90,7 +91,6 @@ import { createWorldFrameQueue } from "./render/worldFrameQueue";
 import type { StreamedGroundCover } from "./render/streamedGroundCover";
 import { createTidewaterMeadow } from "./render/tidewaterMeadow";
 import {
-  chunkKeyOf,
   chunkRectOf,
   createChunkStreamer,
   prepareRoadChunkIndex, roadKeysForCity, sameChunkRoads,
@@ -98,7 +98,7 @@ import {
 } from "./render/streaming";
 import type { ChunkBuildStep, ChunkStreamer } from "./render/streaming";
 import { FullCityTileStreamer } from "./fullCityTiles";
-import { cityMapLabels, clearGroundRoadGuardRails, createCitySceneSnapshot, nearbyStreetName, type CityMapLabel } from "./citySceneSnapshot";
+import { cityMapLabels, clearGroundRoadGuardRails, createCitySceneSnapshotSteps, nearbyStreetName, type CityMapLabel } from "./citySceneSnapshot";
 import { createPerfHud } from "./render/hud";
 import { describeFrameGap, FRAME_BUDGET_120_MS, type FrameGapLog, type FrameWork } from "./render/frameDiagnostics";
 import { createPerfBaselineTracker } from "./render/perfBaseline";
@@ -111,7 +111,6 @@ import { createUndergroundLayer } from "./render/underground";
 import {
   PLAYER_HERO_VARIANT,
   loadCharacterRig,
-  loadStreetFemaleRig,
   createCharacterController,
   type CharacterVariant,
 } from "./gameplay/character";
@@ -120,6 +119,8 @@ import { ARMORED_RIDE_NAME, createVehicleController } from "./gameplay/vehicle";
 import type { VehicleController } from "./gameplay/vehicle";
 import { createTraffic } from "./gameplay/traffic";
 import { createAerialTraffic } from "./gameplay/aerial";
+import { getRailLineStyle } from "./data/gbaTransitLivery";
+import { RAIL_ACTION_LABELS, type RailCabinAction } from "./gameplay/railCabinActivities";
 import { createPassengerTrip, preparePassengerModel, taxiPath, TRIP_LABELS, type TripKind, type TripStop } from "./gameplay/passengerTrips";
 import { BAOAN_SIGHTSEEING_FLIGHT, BAOAN_TERMINAL, regionalSightseeingFlight, type AirportSite } from "./data/baoanAirport";
 import { createBaoanAirport } from "./render/baoanAirport";
@@ -152,6 +153,17 @@ import { createMappedStreetSigns } from "./render/mappedSigns";
 import { createStreetAmenities, type BenchSeat, type BusStop } from "./render/streetAmenities";
 import { createBusBoarding, createCityBus, createScheduledBusTrip, type BusLeg, type BusStopStatus } from "./gameplay/busBoarding";
 import { createRailTrafficSystem } from "./gameplay/railTraffic";
+import { createStreetStorefronts } from "./render/streetStorefronts";
+import { createStreetGuideRibbon } from "./render/streetGuideRibbon";
+import {
+  createGbaCareerGameplaySystem,
+  getCareerTierInfo,
+  GRASSROOTS_CAREER_CATALOG,
+  isDeepCareerId,
+  STREET_STALL_CATALOG,
+  type DeepCareerHudSnapshot,
+  type GbaCareerGameplaySystem,
+} from "./gameplay/gbaCareerGameplay";
 import { makeCoastalFerry } from "./gameplay/ferryVisual";
 import { createElevatedRoads, PEDESTRIAN_STEP_HEIGHT } from "./render/elevatedRoads";
 import type { EnterableDef, Interiors } from "./gameplay/interiors";
@@ -205,7 +217,6 @@ import { METRO_LIFT_LABELS, METRO_STAFF, type MetroLiftFloor, type MetroStationZ
 import { outsideBuildingCandidates, shouldRecoverFromShell, vehicleCoversDoor } from "./gameplay/shellClearance";
 import type { MetroBoardingStatus } from "./gameplay/metroBoarding";
 import type { PlaceSigns } from "./render/placeSigns";
-import { createNightMarket } from "./render/nightMarket";
 import type { NightMarket } from "./render/nightMarket";
 import type { ChatAction } from "../npc";
 import { MUSIC_PICKS, isBackgroundMuted, musicPick, playCombatSfx, playPlayerFootstep, setBackgroundMuted, setMusicPick, setSound, setWorld as setSoundWorld, sfx, soundOn, soundWanted, wakeSound } from "../sound";
@@ -306,7 +317,6 @@ import {
   classifyCampaignEvent,
   bumpStat,
   computeIncomeBonus,
-  OUTFITS,
   PRESTIGE_PROPERTIES,
   loadCampaignState,
   saveCampaignState,
@@ -476,7 +486,10 @@ function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): 
     const gym = /健身|体育|运动|拳馆|游泳|球馆|gym|fitness|sport/i.test(rawName);
     const dojo = /武馆|咏春|洪拳|国术|醒狮|太极|功夫|dojo|martial/i.test(rawName);
     const policeStation = /警|派出所|公安局|治安|交警|特警|police/i.test(rawName);
-    const courthouse = /法院|法庭|检察院|仲裁|司法|政务|政府|court/i.test(rawName);
+    const fireStation = /消防|119|救援站|fire station/i.test(rawName);
+    const courthouse = /法院|法庭|检察院|仲裁|司法|court/i.test(rawName);
+    const bankHall = /政务|政府|行政服务|市民中心|街道办|银行|銀行|税务|社保|bank|civic/i.test(rawName);
+    const borderPort = /口岸|海关|海關|出入境|边检|邊檢|border|customs/i.test(rawName);
     const clinic = /医院|醫院|社区健康服务中心|医疗中心|門診|门诊|诊所|药房|hospital|clinic/i.test(rawName);
     const classroom = /学[校院]|學[校院]|小學|小学|中學|中学|幼儿园|幼稚園|培训|school|escola/i.test(rawName);
     const mall = /购物中心|購物中心|商場|商场|万象天地|商业广场|天地|广场|城|shopping mall|^[圓圆]方(?: elements)?$/i.test(rawName);
@@ -498,7 +511,10 @@ function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): 
       : gym ? "gym"
       : dojo ? "dojo"
       : policeStation ? "policeStation"
+      : fireStation ? "fireStation"
       : courthouse ? "courthouse"
+      : borderPort ? "borderPort"
+      : bankHall ? "bankHall"
       : clinic ? "clinic"
       : library ? "library"
       : classroom ? "classroom"
@@ -1067,11 +1083,13 @@ interface GameRef {
   /** Direct 3D cabin interior ride (metro/bus/taxi/ferry/plane) launched from the 🚆 乘车 Transit Planner. */
   startTransitRide?(kind: TripKind, stops: TripStop[], fare: number, arrive?: () => void): Promise<boolean>;
   skipPassenger?(): void;
+  railCabinAction?(action: RailCabinAction): string | null;
   requestStreetDropoff?(): boolean;
   requestBusExit?(): void;
   moveBusSpot?(spotId: string): boolean;
   setStreetPassengerDestination?(destination: TripStop): Promise<boolean>;
   nearbyBusStop?(): BusStop | null;
+  deepCareer?: GbaCareerGameplaySystem;
   busDestinations?(stop: BusStop): (BusStop & { route?: string })[];
   queueBus?(from: BusStop, to: BusStop & { route?: string }): boolean;
   boardBus?(player: Vec3Like): boolean;
@@ -1742,6 +1760,19 @@ export function World2App() {
           }
         }
       }
+      if ((ev.code === "KeyR" || ev.key.toLowerCase() === "r") && !ev.repeat) {
+        const dc = deepCareerRef.current;
+        if (dc?.active && g && dc.snapshot().isStreetStall) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          const res = dc.packUpAndEvade();
+          if (res.rewardYuan) g.ledger.credit(res.rewardYuan);
+          sfx("chime");
+          setDeepCareerHud(null);
+          setHud((h) => ({ ...h, money: g.ledger.money, toast: res.toast ?? h.toast }));
+          return;
+        }
+      }
       if (ev.code === "KeyJ" && !ev.repeat && p && extractionRaidRef.current?.active) {
         const r = extractionRaidRef.current.attackRaider(p);
         if (r.toast) {
@@ -1761,7 +1792,7 @@ export function World2App() {
         ev.preventDefault();
         const hit = danceFloorRef.current.hitBeat();
         setDanceFloorHud(hit.hud);
-        gameRef.current?.playerActor?.playGesture?.("dance", 4.5);
+        gameRef.current?.playerActor?.playGesture?.("cheer");
       }
       if (raftingRef.current?.active) {
         if (ev.code === "Space" && !ev.repeat) {
@@ -2457,7 +2488,7 @@ export function World2App() {
             if (res && game) {
               if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
               if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
-              setAvSnap(game.aviationAndSports.snapshot());
+              if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
               if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: res.toast }));
             }
           }
@@ -2489,11 +2520,25 @@ export function World2App() {
           if (res) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
-            setAvSnap(game.aviationAndSports.snapshot());
+            if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
             game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
             setHud((h) => ({ ...h, toast: res.toast }));
             return;
           }
+        }
+      }
+      if (avSnap.mode === "none" && ev.code === "KeyR" && !ev.repeat) {
+        const dc = deepCareerRef.current;
+        const g = gameRef.current;
+        if (dc?.active && g && dc.snapshot().isStreetStall) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          const res = dc.packUpAndEvade();
+          if (res.rewardYuan) g.ledger.credit(res.rewardYuan);
+          sfx("chime");
+          setDeepCareerHud(null);
+          setHud((h) => ({ ...h, money: g.ledger.money, toast: res.toast ?? h.toast }));
+          return;
         }
       }
       if (avSnap.mode === "none" && (ev.code === "KeyE" || ev.code === "KeyG") && !ev.repeat) {
@@ -2504,7 +2549,7 @@ export function World2App() {
           if (res) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
-            setAvSnap(game.aviationAndSports.snapshot());
+            if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
             setHud((h) => ({ ...h, toast: res.toast }));
             return;
           }
@@ -2535,7 +2580,7 @@ export function World2App() {
           if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
           if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
           if (res.restoreEnergy) game.needs.rest();
-          setAvSnap(game.aviationAndSports.snapshot());
+          if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
           if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
         }
       } else if (ev.code === "KeyF") {
@@ -2550,7 +2595,7 @@ export function World2App() {
           if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
           if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
           if (res.restoreEnergy) game.needs.rest();
-          setAvSnap(game.aviationAndSports.snapshot());
+          if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
           if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
         }
       }
@@ -2752,6 +2797,8 @@ export function World2App() {
     wantedStars: 0,
     wantedReason: null,
     evadeRemainingSec: 0,
+    inPoliceSight: false,
+    helicopterActive: false,
     policeActiveCount: 0,
     militaryActiveCount: 0,
     fireActive: false,
@@ -2770,6 +2817,8 @@ export function World2App() {
   }));
   const [railsExpanded] = useState(false);
   const [activeLifePathId, setActiveLifePathId] = useState<string>(GBA_LIFE_PATHS[0]!.id);
+  const deepCareerRef = useRef<GbaCareerGameplaySystem | null>(null);
+  const [deepCareerHud, setDeepCareerHud] = useState<DeepCareerHudSnapshot | null>(null);
   const activeLifePath = useMemo(() => GBA_LIFE_PATHS.find((p) => p.id === activeLifePathId) ?? GBA_LIFE_PATHS[0]!, [activeLifePathId]);
   const [legacyPanel, setLegacyPanel] = useState<"tasks" | "phone" | "menu" | "feed" | "locals" | "chat" | "ranks" | "parties" | "gigs" | "career" | "lifepaths" | "stamps" | "store" | "guide" | null>(null);
   const [careerLife, setCareerLife] = useState<LifestyleState>(() => defaultLifestyleState());
@@ -2823,7 +2872,8 @@ export function World2App() {
   const [localFerry, setLocalFerry] = useState<FerryService | null>(null);
   const airportServiceOpenRef = useRef(false);
   airportServiceOpenRef.current = airportService !== null;
-  const [passengerStatus, setPassengerStatus] = useState<{ kind: TripKind; destination: string; progress: number; street?: boolean } | null>(null);
+  const [railActionsOpen, setRailActionsOpen] = useState(false);
+  const [passengerStatus, setPassengerStatus] = useState<{ kind: TripKind; destination: string; progress: number; street?: boolean; stopping?: boolean } | null>(null);
   const [busRideStatus, setBusRideStatus] = useState<BusStopStatus | null>(null);
   const [busSeatMapOpen, setBusSeatMapOpen] = useState(false);
   const [metroQueueDestination, setMetroQueueDestination] = useState<string | null>(null);
@@ -3595,8 +3645,8 @@ export function World2App() {
       const position = interiors.streetExit();
       const door = interiors.current;
       if (!position || !door) return false;
-      const out = findOutdoorExit?.(position, door) ??
-        { ...position, y: w2scene?.groundHeightAt(position.x, position.z) ?? 0 };
+      const out = findOutdoorExit?.(position, door);
+      if (!out) return false;
       interiors.exit();
       saveLastSpawnMode("outdoor");
       w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
@@ -4041,6 +4091,26 @@ export function World2App() {
       }
       const ownCarDist = game.vehicle.nearestDistance(playerPos);
       if (key !== "f") {
+        if (deepCareerRef.current?.active) {
+          const dcRes = deepCareerRef.current.triggerAction();
+          if (dcRes.handled) {
+            if (dcRes.rewardYuan) game.ledger.credit(dcRes.rewardYuan);
+            if (dcRes.finished) {
+              game.needs.enjoy(6, 16);
+              setDailyMissions(markDailyMission("work"));
+            }
+            sfx(dcRes.finished ? "chime" : "click");
+            setDeepCareerHud(deepCareerRef.current.active ? deepCareerRef.current.snapshot() : null);
+            setHud((h) => ({
+              ...h,
+              money: game.ledger.money,
+              energy: game.needs.energy,
+              mood: game.needs.mood,
+              toast: dcRes.toast ?? h.toast,
+            }));
+            return;
+          }
+        }
         if (game.boardBus?.(playerPos)) return;
         const busStop = game.nearbyBusStop?.();
         if (busStop?.pullIn && !game.busWaiting?.() && Math.hypot(busStop.x - playerPos.x, busStop.z - playerPos.z) <= 7) {
@@ -4172,7 +4242,11 @@ export function World2App() {
     let streetPickupTarget: { x: number; z: number } | null = null;
     let actor: CharacterActor | null = null;
     let physicsWorld: PhysicsWorld | null = null;
-    const dynamicBuildingColliders = new Map<string, { source: SliceBuilding; colliders: ReturnType<typeof addBuildingColliders> }>();
+    const dynamicBuildingColliders = new Map<string, {
+      source: SliceBuilding;
+      colliders: ReturnType<typeof addBuildingColliders>;
+      queryReadyAt: number;
+    }>();
     const dynamicStreetLineColliders = new Map<string, { source: SliceStreetLine; colliders: ReturnType<typeof addStreetLineColliders> }>();
     let citySceneRevision = 0;
     let lastFullTileApplyProfile: { totalMs: number; phases: Record<string, number> } | null = null;
@@ -4381,23 +4455,29 @@ export function World2App() {
 
     const boot = async () => {
       const pendingBuildingDetails = Promise.all([loadCivicEntrances(regionId), loadBuildingNames(regionId)]);
-      // Pipeline Rapier WASM physics + all character GLBs in parallel with API join & city JSON
-      // instead of blocking sequentially — cuts cold startup time by ~2-3x!
       const physicsPreloadPromise = createPhysicsWorld();
-      const rigPreloadPromise = Promise.all([
-        loadCharacterRig(PLAYER_HERO_VARIANT),
-        loadCharacterRig("athletic_man"),
-        loadCharacterRig("npc_boss"),
-        PLAYER_HERO_VARIANT === "remy" ? Promise.resolve(null) : loadCharacterRig("remy"),
+      const initialEffectiveCfg = customizationWithCareerOverlay(
+        loadCharacterCustomization(),
+        activeLifePathId,
+        playerProfileRef.current.wearCareerUniform,
+      );
+      const initialLook = customizationToHeroLook(initialEffectiveCfg);
+      // KTX2 targets are selected from the capabilities of the live renderer.
+      // Other saved heroes can still load alongside the initial city request.
+      const ktx2CharacterVariants = new Set<CharacterVariant>([
+        "remy",
+        "athletic_man",
+        "athletic_woman_street",
+        "senior_auntie",
+        "eric_street",
+        "carla_street",
+        "claudia_street",
+        "asian_commuter",
+        "senior_uncle",
       ]);
-      const streetFemaleRigPromise = loadStreetFemaleRig();
-      const extraStreetRigsPromise = Promise.all([
-        loadCharacterRig("asian_male_street"),
-        loadCharacterRig("senior_auntie"),
-        loadCharacterRig("eric_street"),
-        loadCharacterRig("carla_street"),
-        loadCharacterRig("claudia_street"),
-      ]);
+      const startsWithCompressedRig = ktx2CharacterVariants.has(initialLook.variant);
+      let heroPreload = startsWithCompressedRig ? null : loadCharacterRig(initialLook.variant);
+      let streetRigPreload: ReturnType<typeof loadCharacterRig> | null = null;
       const joined = await world2JoinPromise;
       if (joined?.ok) {
         multiplayerReady = true;
@@ -4710,7 +4790,7 @@ export function World2App() {
 
       // Scene owns renderer, camera, lights, fog, ground and sky. Street
       // geometry is owned by the streamer and added per nearby chunk.
-      const scene2 = createWorld2Scene(container, city, shore, worldFrameQueue.forTask("terrain horizon"));
+      const scene2 = createWorld2Scene(container, city, shore, worldFrameQueue.forTask("terrain horizon"), anchors.playerSpawn);
       scene2.setQualityPreset?.(graphicsQualityRef.current);
       scene2.setBuildingCameraCast(w.castBuildingCamera);
       let terrainCollider: ReturnType<typeof addTerrainCollider> = null;
@@ -4748,6 +4828,8 @@ export function World2App() {
       scene2.scene.add(greaterBayWorld.group);
       greaterBayWorld.update(anchors.playerSpawn);
       configureGLTFRenderer(scene2.renderer);
+      if (!heroPreload) heroPreload = loadCharacterRig(initialLook.variant);
+      streetRigPreload = loadCharacterRig("remy");
       scene2.setTimeOfDay(initialSave.timeOfDay ?? 16.5);
       scene2.setTimeScale(1);
       setTimeLapseView(false);
@@ -4829,45 +4911,145 @@ export function World2App() {
         }
       };
       const pendingDynamicBuildings: SliceBuilding[] = [];
+      const createBuildingCollision = (source: SliceBuilding) => ({
+        source,
+        colliders: addBuildingColliders(w, [source]),
+        // Rapier publishes new colliders to scene queries at the next step.
+        queryReadyAt: w.completedSteps + 1,
+      });
       const drainPendingDynamicColliders = (budget = 8) => {
         let added = 0;
         while (pendingDynamicBuildings.length > 0 && added < budget) {
           const b = pendingDynamicBuildings.pop()!;
           if (dynamicBuildingColliders.has(b.id)) continue;
-          dynamicBuildingColliders.set(b.id, { source: b, colliders: addBuildingColliders(w, [b]) });
+          dynamicBuildingColliders.set(b.id, createBuildingCollision(b));
           added++;
         }
       };
       let collisionPunchRevision: number | undefined;
       let collisionProDisplay = buildingDisplayRef.current;
+      let collisionKitReady = false;
+      let buildingShellsChanged = false;
+      let fallbackColliderRefreshAt = 0;
+      const fallbackFrames = worldFrameQueue.forTask("missing building facades");
+      const fallbackRoot = new THREE.Group();
+      fallbackRoot.name = "world2-missing-building-facades";
+      scene.add(fallbackRoot);
+      let wantedShells = new Map<string, SliceBuilding>();
+      let pendingShells: SliceBuilding[] = [];
+      const fallbackShells = new Map<string, { source: SliceBuilding; group: THREE.Group }>();
+      const emptyShells = new WeakSet<SliceBuilding>();
+      let fallbackFrame = 0;
+      let buildingShell: { source: SliceBuilding; work: Generator<void, THREE.Group, void> } | undefined;
+      const buildFallbackShells = () => {
+        fallbackFrame = 0;
+        if (cancelled) return;
+        const deadline = performance.now() + 2;
+        while (performance.now() < deadline) {
+          if (!buildingShell) {
+            const next = pendingShells.shift();
+            if (!next) return;
+            buildingShell = {
+              source: next,
+              work: buildBuildingSteps({ ...renderCity, buildings: [next] }, materials, { detail: "overview" }),
+            };
+          }
+          const result = buildingShell.work.next();
+          if (!result.done) continue;
+          const { source } = buildingShell;
+          buildingShell = undefined;
+          if (wantedShells.get(source.id) === source && result.value.children.length &&
+              !gbaProBlocks?.overlapsGroundRoad(source.footprint)) {
+            let collision = dynamicBuildingColliders.get(source.id);
+            if (!collision) {
+              collision = createBuildingCollision(source);
+              if (collision.colliders.length) dynamicBuildingColliders.set(source.id, collision);
+            }
+            if (collision.source !== source || !collision.colliders.length) {
+              disposeBuildings(result.value);
+              wantedShells.delete(source.id);
+              if (!collision.colliders.length) emptyShells.add(source);
+              continue;
+            }
+            result.value.name = `building-fallback-${source.id}`;
+            result.value.visible = w.completedSteps >= collision.queryReadyAt;
+            result.value.traverse((node) => { node.castShadow = false; });
+            fallbackRoot.add(result.value);
+            fallbackShells.set(source.id, { source, group: result.value });
+            buildingShellsChanged = true;
+          } else {
+            disposeBuildings(result.value);
+            if (wantedShells.get(source.id) === source) {
+              if (!result.value.children.length) emptyShells.add(source);
+              wantedShells.delete(source.id);
+            }
+          }
+        }
+        fallbackFrame = fallbackFrames.request(buildFallbackShells);
+      };
+      const colliderRefreshes: Array<{ at: number; phases: Record<string, number>; buildings: number; lines: number }> = [];
       const refreshFullDetailColliders = (focus: { x: number; z: number }) => {
+        const timings: Record<string, number> = {};
+        let stageStarted = performance.now();
+        const checkpoint = (name: string) => {
+          const now = performance.now();
+          timings[name] = now - stageStarted;
+          stageStarted = now;
+        };
         collisionPunchRevision = gbaProBlocks?.punchRevision;
         collisionProDisplay = buildingDisplayRef.current;
+        collisionKitReady = gbaBuildingKit?.isReady() ?? false;
+        buildingShellsChanged = false;
+        fallbackColliderRefreshAt = performance.now() + 100;
         const boxes = gbaProBlocks?.punchedGroundBoxesNear?.(focus.x, focus.z, DYNAMIC_BUILDING_COLLISION_RADIUS_M) ?? [];
-        const kitBodiesVisible = collisionProDisplay.kitBuildings && !gbaProBlocks?.hasActiveBlockNear(focus.x, focus.z);
+        const kitBodiesVisible = collisionProDisplay.kitBuildings && !(collisionProDisplay.proBlocks &&
+          gbaProBlocks?.hasPlannedBlockAt(focus.x, focus.z, collisionProDisplay.enabledRegions));
+        checkpoint("proBlockLookup");
         const nextPunchedIds = new Set<string>();
+        const nextShells: Array<{ building: SliceBuilding; distance: number }> = [];
         const nearby = new Map<string, SliceBuilding>();
         const nearbyStreetLines = new Map<string, SliceStreetLine>();
         for (const building of renderCity.buildings) {
-          if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) {
+          const distance = footprintBoundsDistance(building.footprint, focus.x, focus.z);
+          if (distance <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) {
             if (!isHuaqiaoStreetBuilding(building) && excludeKitBuilding(building) && hasStreetBuildingCollision(building)) {
               const bounds = footprintBoundsCache.get(building.footprint)!;
               const centerX = (bounds.minX + bounds.maxX) / 2;
               const centerZ = (bounds.minZ + bounds.maxZ) / 2;
-              const hasKitBody = kitBodiesVisible && classifyBuildingForKit(building) !== null;
-              const hasProBlock = collisionProDisplay.proBlocks &&
-                gbaProBlocks?.hasActiveBlockNear(centerX, centerZ) &&
-                (gbaProBlocks?.hasVisibleMeshAt?.(centerX, centerZ) ?? true);
+              // Keep road-corridor cuts and the passage below the podium open.
               const punched = boxes.some((component) =>
                 matchesPunchedGroundComponent(bounds, building.footprint, component));
-              if (!hasKitBody && (!hasProBlock || punched)) {
-                nextPunchedIds.add(building.id);
-                continue;
+              const hasKitBody = kitBodiesVisible && Boolean(gbaBuildingKit?.hasModelFor(building));
+              const hasProBlock = collisionProDisplay.proBlocks &&
+                gbaProBlocks?.hasActiveBlockNear(centerX, centerZ) &&
+                (gbaProBlocks.hasVisibleMeshAt?.(centerX, centerZ) ?? true);
+              const roadBlocked = punched || (!hasProBlock && gbaProBlocks?.overlapsGroundRoad(building.footprint));
+              if (roadBlocked || (!hasKitBody && !hasProBlock)) {
+                const offerFallback = !roadBlocked && !emptyShells.has(building) &&
+                  (collisionProDisplay.proBlocks || collisionProDisplay.kitBuildings);
+                if (offerFallback) nextShells.push({ building, distance });
+                if (!offerFallback || fallbackShells.get(building.id)?.source !== building) {
+                  nextPunchedIds.add(building.id);
+                  continue;
+                }
               }
             }
             nearby.set(building.id, building);
           }
         }
+        wantedShells = new Map(nextShells.sort((a, b) => a.distance - b.distance)
+          .map(({ building }) => [building.id, building]));
+        for (const [id, shell] of fallbackShells) {
+          if (wantedShells.get(id) === shell.source) continue;
+          disposeBuildings(shell.group);
+          fallbackShells.delete(id);
+        }
+        pendingShells = [...wantedShells.values()].filter((building) =>
+          building !== buildingShell?.source && !fallbackShells.has(building.id));
+        if (!fallbackFrame && (buildingShell || pendingShells.length)) {
+          fallbackFrame = fallbackFrames.request(buildFallbackShells);
+        }
+        checkpoint("buildingSelection");
         if (nextPunchedIds.size !== punchedBuildingIds.size || [...nextPunchedIds].some((id) => !punchedBuildingIds.has(id))) {
           punchedBuildingIds = nextPunchedIds;
           gbaBuildingKit?.setHiddenBuildings(punchedBuildingIds);
@@ -4879,10 +5061,18 @@ export function World2App() {
           if (first && isInsideWowReplicaPark(first[0], first[1])) continue;
           if (streetLineBoundsDistance(line, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) nearbyStreetLines.set(line.id, line);
         }
+        checkpoint("lineSelection");
         // Keep colliders for buildings/lines that remain in range. Rebuilding
         // every visible trimesh on a 100 m step caused periodic frame spikes.
-        for (const [id, { source, colliders }] of dynamicBuildingColliders) {
-          if (nearby.get(id) === source) continue;
+        for (const [id, collision] of dynamicBuildingColliders) {
+          const { source, colliders } = collision;
+          const next = nearby.get(id);
+          if (next === source) continue;
+          if (next && source.height === next.height && source.footprint.length === next.footprint.length &&
+              source.footprint.every(([x, z], i) => x === next.footprint[i]![0] && z === next.footprint[i]![1])) {
+            collision.source = next;
+            continue;
+          }
           for (const collider of colliders) w.world.removeCollider(collider, true);
           dynamicBuildingColliders.delete(id);
         }
@@ -4891,25 +5081,47 @@ export function World2App() {
           for (const collider of colliders) w.world.removeCollider(collider, true);
           dynamicStreetLineColliders.delete(id);
         }
+        checkpoint("removal");
         pendingDynamicBuildings.length = 0;
         for (const [id, building] of nearby) {
           if (dynamicBuildingColliders.has(id) || !hasStreetBuildingCollision(building)) continue;
           // Build immediate colliders only for close buildings (< 48m); amortize outer ring (48-135m) at 8/frame
           // so driving through dense urban-village alleys stays silky smooth with zero Rapier spikes!
           if (footprintBoundsDistance(building.footprint, focus.x, focus.z) <= 48) {
-            dynamicBuildingColliders.set(id, { source: building, colliders: addBuildingColliders(w, [building]) });
+            dynamicBuildingColliders.set(id, createBuildingCollision(building));
           } else {
             pendingDynamicBuildings.push(building);
           }
         }
+        checkpoint("buildingCreation");
         for (const [id, line] of nearbyStreetLines) {
           if (dynamicStreetLineColliders.has(id)) continue;
           dynamicStreetLineColliders.set(id, { source: line, colliders: addStreetLineColliders(w, [line]) });
         }
+        checkpoint("lineCreation");
         refreshLandmarkColliders(focus);
+        checkpoint("landmarks");
+        colliderRefreshes.push({ at: stageStarted, phases: timings, buildings: nearby.size, lines: nearbyStreetLines.size });
+        if (colliderRefreshes.length > 32) colliderRefreshes.shift();
         lastDynamicColliderFocus = { x: focus.x, z: focus.z };
       };
       refreshFullDetailColliders(anchors.playerSpawn);
+      const isBuildingSolid = (id: string) => {
+        const collision = dynamicBuildingColliders.get(id);
+        return !!collision?.colliders.length && w.completedSteps >= collision.queryReadyAt;
+      };
+      const hasBuildingFacade = (id: string, x: number, z: number): boolean => {
+        const collision = dynamicBuildingColliders.get(id);
+        if (!collision?.colliders.length || w.completedSteps < collision.queryReadyAt) return false;
+        const shell = fallbackShells.get(id);
+        if (shell?.source === collision.source && shell.group.visible && fallbackRoot.visible) return true;
+        if (punchedBuildingIds.has(id)) return false;
+        if (streamer?.hasVisibleBuildingAt(id, x, z) || gbaBuildingKit?.hasVisibleBuilding(id)) return true;
+        const bounds = footprintBoundsCache.get(collision.source.footprint);
+        return Boolean(bounds && gbaProBlocks?.hasVisibleMeshAt?.(
+          (bounds.minX + bounds.maxX) / 2, (bounds.minZ + bounds.maxZ) / 2,
+        ));
+      };
       const undergroundLayer = createUndergroundLayer(scene, city);
       let undergroundOpen = false;
       const toggleUnderground = () => {
@@ -4997,6 +5209,42 @@ export function World2App() {
       });
       const railTraffic = createRailTrafficSystem(scene, scene2.groundHeightAt);
       railTraffic.setData(regionId, metroAccess, anchors.playerSpawn);
+      const storefrontShaderScene = new THREE.Scene();
+      const storefrontShaderFrames = worldFrameQueue.forTask("storefront shader");
+      const parkedHeadlightVariant = new THREE.SpotLight();
+      const compileStorefrontShader = (mesh: THREE.Mesh, includeHeadlight: boolean) => {
+        storefrontShaderScene.add(mesh);
+        if (includeHeadlight) storefrontShaderScene.add(parkedHeadlightVariant);
+        try {
+          scene2.renderer.compile(storefrontShaderScene, scene2.camera, scene);
+        } finally {
+          storefrontShaderScene.remove(mesh, parkedHeadlightVariant);
+        }
+      };
+      const streetStorefronts = createStreetStorefronts(
+        scene,
+        scene2.groundHeightAt,
+        (x, z) => Boolean(g.streetShowcases?.blocksVegetation(x, z, 6)),
+        worldFrameQueue.forTask("storefront index"),
+        (mesh) => {
+          compileStorefrontShader(mesh, false);
+          // Three includes visible spotlights in the program key. The player's
+          // headlight disappears while the vehicle is stowed or changing models.
+          storefrontShaderFrames.request(() => {
+            let headlightVisible = false;
+            scene.traverseVisible((object) => {
+              if (object.name === "player-vehicle-headlight") headlightVisible = true;
+            });
+            compileStorefrontShader(mesh, !headlightVisible);
+          });
+        },
+        hasBuildingFacade,
+      );
+      streetStorefronts.setBuildings(regionId, renderCity.buildings);
+      const deepCareer = createGbaCareerGameplaySystem(scene, scene2.groundHeightAt);
+      deepCareerRef.current = deepCareer;
+      g.deepCareer = deepCareer;
+      const streetGuideRibbon = createStreetGuideRibbon(scene);
       trafficCongestionRef.current = () => traffic.getCongestionZones();
       roadNav = new RoadNavGraph(worldFrameQueue.forTask("pedestrian navigation"));
       roadNav.setRoads(city.roads, anchors.playerSpawn, city.buildings, city.fixtures);
@@ -5004,7 +5252,9 @@ export function World2App() {
       const aerial = createAerialTraffic(scene, anchors.plaza, scene2.warmObject);
       const shopEntrance = regionId === "sz" ? enterables.find((entry) => entry.id === DESSERT_STOREFRONT_BUILDING_ID) : undefined;
       if (shopEntrance) materials.mountedStorefronts = new Set([shopEntrance.id]);
-      const vegetationReserved = (x: number, z: number, radius: number) => Boolean(g.streetShowcases?.blocksVegetation(x, z, radius));
+      const vegetationReserved = (x: number, z: number, radius: number, height: number) =>
+        Boolean(g.streetShowcases?.blocksVegetation(x, z, radius)) ||
+        elevatedRoads.blocksVegetation(x, z, radius, scene2.groundHeightAt(x, z), height);
       const worldProps = createWorldProps(scene, city, [
         { x: anchors.playerSpawn.x, z: anchors.playerSpawn.z, radius: 9 },
         { x: anchors.carSpawn.x, z: anchors.carSpawn.z, radius: 6 },
@@ -5013,7 +5263,9 @@ export function World2App() {
         x: shopEntrance.door.x, z: shopEntrance.door.z,
         normalX: shopEntrance.normal?.x ?? 1, normalZ: shopEntrance.normal?.z ?? 0,
       } : undefined, true, scene2.warmObject, w, scene2.groundHeightAt, undefined, propsFrames, vegetationReserved);
-      gbaBuildingKit = createGbaBuildingKitController(scene, { warmObject: warmSceneObject, roofHeightAt: (x, z) => gbaProBlocks?.roofHeightAt(x, z) });
+      gbaBuildingKit = createGbaBuildingKitController(scene, {
+        warmObject: warmSceneObject, roofHeightAt: (x, z) => gbaProBlocks?.roofHeightAt(x, z), isBuildingSolid,
+      });
       gbaBuildingKit.setHiddenBuildings(punchedBuildingIds);
       gbaBuildingKit.setCity(renderCity);
       gbaBuildingKit.update(anchors.playerSpawn.x, anchors.playerSpawn.z, true);
@@ -5043,13 +5295,29 @@ export function World2App() {
             const detailTiles = prepared.map(({ city }) => city);
             const metroSites = new Map([...baseMetroCity.sites, ...prepared.flatMap(({ sites }) => sites)].map((site) => [site.id, site]));
             const includeBaseCity = cityId === regionIdRef.current && Math.hypot(focus.x, focus.z) < 2500;
-            const snapshot = createCitySceneSnapshot(includeBaseCity ? city : createEmptySliceCity(), detailTiles, ++citySceneRevision, _center);
+            const snapshotSteps = createCitySceneSnapshotSteps(includeBaseCity ? city : createEmptySliceCity(), detailTiles, citySceneRevision + 1, _center);
+            const prepareSnapshot = () => {
+              fullTileApplyRaf = 0;
+              if (generation !== fullTileApplyGeneration || cancelled) return;
+              const deadline = performance.now() + 2;
+              let step = snapshotSteps.next();
+              while (!step.done && performance.now() < deadline) step = snapshotSteps.next();
+              if (!step.done) {
+                fullTileApplyRaf = tileFrames.request(prepareSnapshot);
+                return;
+              }
+              const snapshot = step.value;
+              citySceneRevision = snapshot.revision;
             // From this point on, all tile-driven systems read this exact city
             // snapshot. No subsystem independently merges the detail cells.
             renderCity = snapshot.city;
+            streetStorefronts.setBuildings(regionId, renderCity.buildings);
             liveRoadsRef.current = snapshot.city.roads;
             if (tiles.length) initialParkingCity = null;
             const steps: Array<[string, () => void]> = [
+              ["chunkIndex", () => {
+                streamer?.setCityData(snapshot.city);
+              }],
               ["streetRadar", () => {
                 setStreetRadarCity(snapshot.city);
                 setRegionalMarks(cityMapLabels(snapshot.city));
@@ -5069,9 +5337,6 @@ export function World2App() {
               }],
               ["gbaBuildingKit", () => {
                 gbaBuildingKit?.setCity(snapshot.city);
-              }],
-              ["chunkIndex", () => {
-                streamer?.setCityData(snapshot.city);
               }],
             ];
             const tileInteriors = regionalInteriors;
@@ -5184,6 +5449,8 @@ export function World2App() {
               }
             };
             fullTileApplyRaf = tileFrames.request(applyNext);
+            };
+            prepareSnapshot();
           });
         });
         fullCityTiles.update(anchors.playerSpawn);
@@ -5194,13 +5461,10 @@ export function World2App() {
       const perfBaseline = createPerfBaselineTracker(300);
       perfToggleRef.current = () => { perfHud.toggleVisible(); };
 
-      // Load the two multi-material character rigs:
-      //   1. remy.glb (lightweight 20.4k verts, 1.6 MB — default male hero & crowd NPCs)
-      //   2. athletic_man.glb (Ara 3D Gen female athletic model, 11-channel PBR)
-      // The blurry single-atlas michelle.glb has been removed from the project.
-      const [heroRig, femaleHeroRig, bossHeroRig, preloadedRemy] = await rigPreloadPromise;
-      const altRig = heroRig.variant === "remy" ? heroRig : (preloadedRemy ?? await loadCharacterRig("remy"));
-      const rig = heroRig;
+      const [startRig, altRig] = await Promise.all([
+        heroPreload ?? loadCharacterRig(initialLook.variant),
+        streetRigPreload ?? loadCharacterRig("remy"),
+      ]);
       if (cancelled) {
         perfHud.dispose();
         perfToggleRef.current = () => {};
@@ -5214,34 +5478,22 @@ export function World2App() {
         worldProps.dispose();
         fullCityTiles?.dispose();
         streamer?.dispose();
+        if (fallbackFrame) fallbackFrames.cancel(fallbackFrame);
+        disposeBuildings(fallbackRoot);
         disposeBuildingMaterials(materials);
         scene2.dispose();
         greaterBayWorld.dispose();
         w.dispose();
         return;
       }
-      const primaryRig = heroRig.kind === "glb" ? heroRig : rig;
-      g.rigKind = primaryRig.kind;
-      traffic.setRiderRig(altRig);
-      const savedHeroCustom = loadCharacterCustomization();
-      const initialEffectiveCfg = customizationWithCareerOverlay(
-        savedHeroCustom,
-        activeLifePathId,
-        playerProfileRef.current.wearCareerUniform,
-      );
-      const initialLook = customizationToHeroLook(initialEffectiveCfg);
-      const resolveHeroRig = async (v: CharacterVariant) => {
-        if (v === "hero_exec" && primaryRig.kind === "glb") return primaryRig;
-        if (v === "athletic_man" && femaleHeroRig.kind === "glb") return femaleHeroRig;
-        if (v === "npc_boss" && bossHeroRig.kind === "glb") return bossHeroRig;
-        return loadCharacterRig(v);
-      };
-      const startRig = await resolveHeroRig(initialLook.variant);
+      g.rigKind = startRig.kind;
+      traffic.setRiderRig(altRig, ["eric_street", "carla_street", "claudia_street"]);
+      const resolveHeroRig = loadCharacterRig;
       actor = startRig.createActor({
         playerShadow: true,
         faceSeed: initialLook.faceSeed,
         gender: initialLook.gender,
-        hairStyle: initialLook.hairStyle,
+        hairStyle: initialLook.hairStyle === "default" ? undefined : initialLook.hairStyle,
         hairColor: initialLook.hairColor,
         skinTone: initialLook.skinTone,
         shirt: initialLook.shirt,
@@ -5275,7 +5527,7 @@ export function World2App() {
           playerShadow: true,
           faceSeed: look.faceSeed,
           gender: look.gender,
-          hairStyle: look.hairStyle,
+          hairStyle: look.hairStyle === "default" ? undefined : look.hairStyle,
           hairColor: look.hairColor,
           skinTone: look.skinTone,
           shirt: look.shirt,
@@ -5298,14 +5550,8 @@ export function World2App() {
       };
       g.switchHeroVariant = async (nextVariant: CharacterVariant) => {
         if (cancelled || !body || vehicle.driving) return;
-        const targetRig =
-          nextVariant === "athletic_man"
-            ? femaleHeroRig
-            : nextVariant === "remy"
-              ? altRig
-              : rig;
-        const loadedRig = targetRig.kind === "glb" ? targetRig : await loadCharacterRig(nextVariant);
-        if (cancelled || !body) return;
+        const loadedRig = await resolveHeroRig(nextVariant);
+        if (cancelled || !body || vehicle.driving) return;
         const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
         const prevRot = actor?.group.rotation.y ?? 0;
         const wasVisible = actor?.group.visible ?? true;
@@ -5353,7 +5599,7 @@ export function World2App() {
             playerShadow: true,
             faceSeed: look.faceSeed,
             gender: look.gender,
-            hairStyle: look.hairStyle,
+            hairStyle: look.hairStyle === "default" ? undefined : look.hairStyle,
             hairColor: look.hairColor,
             skinTone: look.skinTone,
             shirt: look.shirt,
@@ -5400,20 +5646,12 @@ export function World2App() {
         residential: snap(anchors.residential),
         street: anchors.street.map(snap),
       };
-      // Street pedestrians use the optimized photographic rigs. Keep the
-      // legacy rig as a fallback while the compact library loads.
-      const extraStreetRigs = await extraStreetRigsPromise;
-      const npcRigs = [await streetFemaleRigPromise, ...extraStreetRigs].filter((rig, i, all) =>
-        rig.kind === "glb" && all.findIndex((candidate) => candidate.variant === rig.variant) === i,
-      );
-      if (!npcRigs.length) npcRigs.push(altRig);
-      const drivers = npcRigs.filter((rig) =>
-        rig.variant === "eric_street" || rig.variant === "carla_street" || rig.variant === "claudia_street");
-      traffic.setRiderRig(drivers.length ? drivers : [altRig]);
       let isInsideTicketBoothFn: (x: number, z: number, pad: number) => boolean = () => false;
       let isInsideBuildingFn: (x: number, z: number, pad: number) => boolean = () => false;
-      const pedestrianGround = (x: number, z: number) =>
-        Math.max(terrainHeightAt(x, z), landmarkMeshSource?.walkableFloorAt(x, z) ?? -Infinity);
+      const pedestrianGround = (x: number, z: number) => {
+        const ground = scene2.groundHeightAt(x, z);
+        return Math.max(ground, landmarkMeshSource?.walkableFloorAt(x, z, ground) ?? ground);
+      };
       const pedestrianObstacle = (x: number, z: number, pad = 0.6, movingDoors = true) => {
         if (isInsideTicketBoothFn(x, z, pad) || isInsideBuildingFn(x, z, pad) ||
             g.streetShowcases?.blocksPedestrian(x, z, pad, movingDoors) ||
@@ -5425,6 +5663,7 @@ export function World2App() {
       const npcs = createNpcGroup({
         scene,
         roadFrames: worldFrameQueue.forTask("NPC sidewalk routing"),
+        appearanceFrames: worldFrameQueue.forTask("NPC appearance"),
         physics: w,
         warmObject: scene2.warmObject,
         groundHeight: (x, z) => {
@@ -5433,7 +5672,7 @@ export function World2App() {
           return deckY !== null && deckY - ground <= PEDESTRIAN_STEP_HEIGHT ? deckY : ground;
         },
         rig: altRig,
-        rigs: npcRigs,
+        streetVariants: ["athletic_man", "asian_male_street", "senior_auntie", "eric_street", "carla_street", "claudia_street"],
         crowd,
         nav,
         isRoadBlocked: (a, b) => {
@@ -5476,7 +5715,11 @@ export function World2App() {
         lastNpcRoadFocus = { x: anchors.playerSpawn.x, z: anchors.playerSpawn.z };
       }
       g.npcs = npcs;
-      const interiors = createInteriors({ scene, physics: w, buildings: enterables, warmObject: scene2.warmObject, peopleRig: altRig });
+      const interiors = createInteriors({
+        scene, physics: w, buildings: enterables, warmObject: scene2.warmObject, peopleRig: altRig,
+        isDoorReady: (def) => !def.id.startsWith("commercial:") ||
+          hasBuildingFacade(def.id.slice("commercial:".length), def.door.x, def.door.z),
+      });
       interiors.setCommercialBuildings(commercialEntrances(renderCity, anchors.playerSpawn));
       regionalInteriors = interiors;
       interiors.setFurnished(home.owned);
@@ -5506,7 +5749,7 @@ export function World2App() {
         }, 2100);
       };
       // Low-poly roadside box stalls & block-figure vendors intentionally removed (AGENTS.md clean street standard)
-      const market: NightMarket | null = null;
+      const market = null as NightMarket | null;
       g.market = market;
       const urbanLife = createGbaUrbanLife(scene, city, scene2.groundHeightAt, [altRig],
         (group, ready) => scene2.warmObject(group, ready, "street"));
@@ -5772,7 +6015,7 @@ export function World2App() {
         const bed = aviationAndSports.getCampBedPose?.();
         if (bed && body) {
           const floorY = bed.y - 0.36;
-          body.setPosition(bed.exitX, floorY + (body.centerOffset?.() ?? 0.9), bed.exitZ);
+          body.setPosition?.(bed.exitX, floorY + (body.centerOffset?.() ?? 0.9), bed.exitZ);
           actor?.group.position.set(bed.exitX, floorY, bed.exitZ);
         }
       };
@@ -5787,7 +6030,7 @@ export function World2App() {
         if (seatedBench) standUpFromBench();
         campBedActive = true;
         body.setMounted?.(true);
-        body.setPosition(bed.x, bed.y + 0.5, bed.z);
+        body.setPosition?.(bed.x, bed.y + 0.5, bed.z);
         actor.group.position.set(bed.x, bed.y, bed.z);
         actor.setFacing(bed.yaw);
         actor.setLyingDown?.(true, {
@@ -6100,6 +6343,14 @@ export function World2App() {
           }));
         },
         stoppedDriverExit: () => vehicle.previewExitPosition(),
+        onStopBlocked() {
+          setHud((h) => ({
+            ...h,
+            toast: vehicle.driving
+              ? "👮 车辆周围暂时无法安全下车，请停车并留出车门空间。"
+              : "👮 警员暂时无法接近，请移到空旷位置。",
+          }));
+        },
         onDriverAskedToExit() {
           if (Math.abs(vehicle.body.speedKmh()) >= 2 || !vehicle.exit()) return;
           const out = vehicle.getExitPosition();
@@ -6520,7 +6771,7 @@ export function World2App() {
       gbaLandmarks.setRoads(renderCity.roads);
       let lastLandmarkRoads = renderCity.roads;
       let landmarkColliderRetryAt = 0;
-      const proBlocksLayer = gbaProBlocks = createGbaProBlocksLayer(scene, warmSceneObject, worldFrameQueue.forTask("building road clearance"));
+      const proBlocksLayer = gbaProBlocks = createGbaProBlocksLayer(scene, warmSceneObject, worldFrameQueue.forTask("building road clearance"), materials);
       let proExcludedRev = -1;
       removeCustomGlbRef.current = (id) => {
         gbaLandmarks.removeCustomGlb(id);
@@ -6733,7 +6984,9 @@ export function World2App() {
           : anchors.carSpawn,
         getPlayerPos: () => body?.position() ?? { x: 0, y: 0, z: 0 },
         getTimeOfDay: () => scene2.getTimeOfDay(),
-        groundHeightAt: pedestrianGround,
+        // Landmark walkable surfaces include roofs and elevated plazas.
+        // Vehicles must use terrain and their separately validated road decks.
+        groundHeightAt: scene2.groundHeightAt,
         resolveSpawn: (position, spec) => {
           const parkingCity = initialParkingCity ?? renderCity;
           const entrances = (parkingCity.fixtures ?? []).filter((fixture) => fixture.kind === "barrier"
@@ -7075,26 +7328,29 @@ export function World2App() {
           !buildingAt(tile.buildings, { ...point, y: 0.1 }, 0.55) &&
           (!checkColliders || outdoorExitFloor(point.x, point.z, 0) !== null));
       };
-      let passenger: { ride: Pick<ReturnType<typeof createPassengerTrip>, "update" | "dispose">; destination: TripStop; kind: TripKind;
+      let passenger: { ride: Pick<ReturnType<typeof createPassengerTrip>, "update" | "dispose"> & Partial<Pick<ReturnType<typeof createPassengerTrip>, "cabinAction">>; destination: TripStop; kind: TripKind;
         scheduledBus?: boolean;
         streetExit?: () => { x: number; y: number; z: number } | null;
         metroArrival: ReturnType<typeof metroEntrances.forStation>;
-        landing?: { x: number; z: number }; arrive?: () => void } | null = null;
+        landing?: { x: number; z: number }; arrivalCity?: SliceCity; arrive?: () => void } | null = null;
       let pendingMetro: { stops: TripStop[]; fare: number; arrive?: () => void } | null = null;
       let pendingBus: { from: BusStop; to: BusStop; legs: BusLeg[]; boarding: ReturnType<typeof createBusBoarding>; requested: boolean } | null = null;
       g.busWaiting = () => pendingBus !== null;
       let previousMetroStage: MetroBoardingStatus["stage"] | undefined;
       let booking = false;
       let passengerProgress = -1;
+      let passengerCabinActive = false;
+      let passengerStopActive = false;
       const finishPassenger = () => {
         if (!passenger) return;
-        const { ride, destination, kind, metroArrival, landing, arrive, streetExit } = passenger;
+        const { ride, destination, kind, metroArrival, landing, arrivalCity, arrive, streetExit } = passenger;
         const dropoff = streetExit?.();
         passenger = null;
         passengerActive.current = false;
         ride.dispose();
         scene2.setPassengerCamera(null);
         setPassengerStatus(null);
+        setRailActionsOpen(false);
         if (dropoff) {
           respawnPlayer(dropoff.x, dropoff.z, dropoff.y);
           character?.setActorVisible(true);
@@ -7114,7 +7370,8 @@ export function World2App() {
           }
         }
         const place = { ...destination, ...(landing ?? metroArrival ?? {}) };
-        const exit = findPassengerLanding(place, renderCity, true) ?? place;
+        const exit = findPassengerLanding(place, arrivalCity ?? renderCity, true) ?? landing ??
+          findPassengerLanding(place, arrivalCity ?? renderCity, false) ?? place;
         respawnPlayer(exit.x, exit.z);
         character?.setActorVisible(true);
         fullCityTiles?.update(exit);
@@ -7417,7 +7674,7 @@ export function World2App() {
           interiors.metroGateOpen && interiors.metroZone(body.position()) === "platform";
         if (needsPlatform && !onDeparturePlatform()) return false;
         const destination = !directPlanner && kind === "plane" && flightHome ? flightHome : stops.at(-1)!;
-        const preferredLine = !directPlanner && regionId !== "sz" && kind === "metro" ? interiors.current?.metroLine : undefined;
+        const preferredLine = !directPlanner && kind === "metro" ? interiors.current?.metroLine : undefined;
         const railPlan = kind === "metro" && metroAccess ? metroTrackPlan(metroAccess, stops, preferredLine) : null;
         if (preferredLine && !railPlan?.matchedLine) return false;
         const ferryPath = !directPlanner && kind === "ferry" && hubs.ferry ? ferryPathFrom(hubs.ferry, nearestFerryDock(hubs.ferry, stops[0]!.x, stops[0]!.z)) : null;
@@ -7440,25 +7697,30 @@ export function World2App() {
           const cellSize = fullCityTileIndex?.cellSizeM ?? 2000;
           const key = `${Math.floor(destination.x / cellSize)},${Math.floor(destination.z / cellSize)}`;
           const destinationCity = fullCityTileIndex?.cells.includes(key) ? await loadFullCityTile(key).catch(() => null) : null;
-          if (!directPlanner && kind === "metro" && metroAccess) {
+          if (kind === "metro" && metroAccess) {
             const name = stationName(destination.name, metroAccess);
             metroArrival = metroEntrances.forStation(name, destination.x, destination.z, railPlan?.toLine, destinationCity ?? undefined);
-            if (!metroArrival) {
+            if (!metroArrival && !directPlanner) {
               setHud((h) => ({ ...h, toast: `${destination.name}的出站位置暂不可用，请重试或选择邻站` }));
               return false;
             }
-          } else {
-            landing = findPassengerLanding(destination, destinationCity ?? renderCity, false) ?? (directPlanner ? { x: destination.x, z: destination.z } : undefined);
+          }
+          if (!metroArrival) {
+            landing = findPassengerLanding(destination, destinationCity ?? renderCity, false);
             if (!landing) {
               setHud((h) => ({ ...h, toast: `${destination.name}附近暂时找不到可步行的下客点` }));
               return false;
             }
           }
-          const isHsrTrip = kind === "metro" && (
-            Math.hypot(destination.x - stops[0]!.x, destination.z - stops[0]!.z) > 4200 ||
-            /北站|南站|东站|西站|高铁|城际|西九龙|机场|广州|珠海|佛山|东莞|惠州|中山|江门|肇庆/.test(`${stops[0]!.name}${destination.name}`)
-          );
-          const model = await preparePassengerModel(kind, isHsrTrip);
+          const isHsrTrip = kind === "metro" && (getRailLineStyle(regionId, railPlan?.fromLine ?? preferredLine ?? "").isHsr ||
+            (!railPlan?.fromLine && /高铁|城际|西九龙/.test(`${stops[0]!.name}${destination.name}`)));
+          const [model, peopleRigs] = await Promise.all([
+            preparePassengerModel(kind, isHsrTrip),
+            kind === "metro" && !isHsrTrip
+              ? Promise.all((["asian_commuter", "senior_uncle", "senior_auntie", "athletic_woman_street"] as const)
+                  .map((variant) => loadCharacterRig(variant))).then((variants) => [altRig, ...variants])
+              : Promise.resolve(undefined),
+          ]);
           const stillAtGate = interiors.airportBoardingStatus()?.stage === "aboard";
           const stillInMetro = interiors.current?.transit === "metro";
           if (!model || cancelled || vehicle.driving || (!directPlanner && kind === "plane" && !stillAtGate) ||
@@ -7473,8 +7735,12 @@ export function World2App() {
           }
           const altitudes = railPlan?.altitudes ?? (kind === "plane" ? stops.map((stop) => stop.altitude ?? 0) : undefined);
           const stationNames = kind === "metro" ? [stops[0]!.name, destination.name] as const : undefined;
-          const ride = createPassengerTrip({ kind, scene, path, model, altitudes, stationNames, startAboard: needsPlatform || directPlanner, peopleRig: altRig });
-          passenger = { ride, destination, kind, metroArrival, landing, arrive };
+          const ride = createPassengerTrip({ kind, scene, path, model, altitudes, stationNames,
+            crowdTime: () => ({ day: gameDayRef.current, hour: hourRef.current }),
+            railRegion: regionId, railLine: railPlan?.fromLine ?? preferredLine,
+            railStops: kind === "metro" ? stops.map((stop) => stop.name) : undefined,
+            startAboard: needsPlatform || directPlanner, peopleRig: altRig, peopleRigs, playerActor: actor });
+          passenger = { ride, destination, kind, metroArrival, landing, arrivalCity: destinationCity ?? undefined, arrive };
           passengerProgress = -1;
           passengerActive.current = true;
           changeContinuousForward(false);
@@ -7673,6 +7939,8 @@ export function World2App() {
         }
         return departPassenger(kind, stops, fare, arrive, undefined, true);
       };
+      g.railCabinAction = (action) => passenger?.kind === "metro" && passengerCabinActive
+        ? passenger.ride.cabinAction?.(action) ?? null : null;
       g.skipPassenger = () => {
         if (passenger?.scheduledBus) g.requestBusExit?.();
         else if (!g.requestStreetDropoff?.()) finishPassenger();
@@ -7758,7 +8026,7 @@ export function World2App() {
         waitingFerry = null;
       };
       let presenceInFlight = false;
-      remoteCrowd = createRemoteCrowdManager(scene, altRig, npcRigs);
+      remoteCrowd = createRemoteCrowdManager(scene, altRig, ["athletic_man", "asian_male_street", "eric_street", "carla_street", "claudia_street"]);
       crowdSimToggleRef.current = (count: number, allDriving = false) => {
         const p = vehicle.driving ? vehicle.body.position() : body?.position();
         const center = { x: p?.x ?? anchors.playerSpawn.x, z: p?.z ?? anchors.playerSpawn.z };
@@ -8711,6 +8979,9 @@ export function World2App() {
       const frameGaps: FrameGapLog[] = [];
       let currentFramePhases: Record<string, number> = {};
       let previousFrame: FrameWork | undefined;
+      const traceGpu = new URLSearchParams(location.search).get("world2Perf") === "1";
+      let detailFrame = false;
+      let detailedTraceUntil = 0;
       const perfReport = () => ({
         region: regionId,
         mode: interiors.inside ? "indoor" : vehicle.driving ? "driving" : "walking",
@@ -8723,9 +8994,13 @@ export function World2App() {
         worldPreparation: worldFrameQueue.stats(),
         elevatedRoadPlanning: elevatedRoads.planningStats(),
         mappedSigns: mappedSigns.stats(),
+        storefronts: streetStorefronts.stats(),
+        colliderRefreshes: [...colliderRefreshes],
+        roofBvh: proBlocksLayer.roofBvhStats(),
         tileApply: lastFullTileApplyProfile,
         browserLongFrames: browserLongFrameSummary,
         assetWork: [...scene2.recentAssetWork()],
+        slowDraws: [...scene2.recentSlowDraws()],
         gpuSamples: [...scene2.recentGpuWork()],
         gaps: [...frameGaps],
       });
@@ -8774,8 +9049,8 @@ export function World2App() {
               blockingMs: Number((entry.blockingDuration ?? 0).toFixed(1)),
               renderMs: Number(renderMs.toFixed(1)),
               layoutMs: Number(layoutMs.toFixed(1)),
-              inputDelayMs: entry.firstUIEventTimestamp > 0
-                ? Number(Math.max(0, entry.startTime - entry.firstUIEventTimestamp).toFixed(1))
+              inputDelayMs: (entry.firstUIEventTimestamp ?? 0) > 0
+                ? Number(Math.max(0, entry.startTime - (entry.firstUIEventTimestamp ?? 0)).toFixed(1))
                 : 0,
               scripts: (entry.scripts ?? []).slice(0, 4).map((script) => ({
                 name: script.sourceFunctionName || script.invoker || script.sourceURL?.split("/").pop() || "未知脚本",
@@ -8793,6 +9068,7 @@ export function World2App() {
       // Shared across RAF frames: allocating a fresh timing record and helper
       // closure every frame produced steady garbage in the hottest loop.
       const timed = <T,>(name: string, run: () => T): T => {
+        if (!detailFrame) return run();
         const start = performance.now();
         const result = run();
         const elapsed = performance.now() - start;
@@ -8833,6 +9109,7 @@ export function World2App() {
           return;
         }
         const frameStartedAt = performance.now();
+        detailFrame = traceGpu || perfHud.visible || frameStartedAt < detailedTraceUntil;
         const frameSpanDurations: Record<string, number> = {};
         let frameSpanStartedAt = frameStartedAt;
         const markFrameSpan = (name: string) => {
@@ -8864,10 +9141,10 @@ export function World2App() {
             timed("elevatedRoads", () => elevatedRoads.update(streetFocus.x, streetFocus.z, true));
           }
           timed("groundTiles", () => groundTiles.update(interiors.inside ? fullDetailFocus : frameBody.position(), vehicle.body.position()));
-          timed("physicsStep", () => w.step(dt));
+          timed("physicsStep", () => w.step(dt, traceGpu ? currentFramePhases : undefined));
           if (!interiors.inside && !passenger && !vehicle.driving && !scenicMountState && flightBeforePhysics.mode !== "scuba_diving") {
             const pAfter = frameBody.position();
-            const visGroundY = Math.max(terrainHeightAt(pAfter.x, pAfter.z), scene2.groundHeightAt(pAfter.x, pAfter.z));
+            const visGroundY = scene2.groundHeightAt(pAfter.x, pAfter.z);
             frameBody.clearTerrain(visGroundY);
           }
         });
@@ -8881,7 +9158,11 @@ export function World2App() {
           }
         }
         timed("player", () => {
-          if (escortMount) {
+          if (passenger?.kind === "metro" && passengerCabinActive) {
+            // The cabin owns the actor's local pose until disembarkation.
+            // The street controller writes world coordinates into the same group.
+            actor?.setBikePedaling(0);
+          } else if (escortMount) {
             const occupant = escortMount.actor;
             occupant.update(dt, () => alignRideSeat(occupant.group, escortSeatOrigin));
           } else if (passenger?.streetExit) {
@@ -8976,11 +9257,9 @@ export function World2App() {
                   benchActor.update(dt);
                 } else {
                   benchActor.setState("sit");
-                  const alignMeasuredSeat = activeBench.footTarget
-                    ? () => alignRideSeat(benchActor.group, seatedHipTarget.set(
+                  const alignMeasuredSeat = () => alignRideSeat(benchActor.group, seatedHipTarget.set(
                       activeBench.x, activeBench.seatY + 0.13 * benchActor.group.scale.y, activeBench.z,
-                    ))
-                    : undefined;
+                    ));
                   benchActor.update(dt, alignMeasuredSeat, activeBench);
                 }
               }
@@ -8996,9 +9275,12 @@ export function World2App() {
               isCuffed ? "cuffed" : (interiors.inside || isHuntingNow) ? "none" : weaponPostureFor(curWeapon.id),
               !isCuffed && !isHuntingNow && (isAimingLocal || aiming) && !interiors.inside,
             );
-            const isScopeZoom = isHuntingNow || curWeapon.id === "rifle_ak47";
+            actor?.setWeaponReloading?.(
+              !isCuffed && !interiors.inside && !isHuntingNow && urbanLife.getAmmoState().reloading,
+            );
+            const isScopeZoom = isHuntingNow || curWeapon.id === "smg_mp5";
             scene2.setAimZoom?.((isAimingLocal || aiming || huntDrawingNow) && !interiors.inside && !driving, isScopeZoom);
-            frameCharacter.update(dt, navSpeedRef.current);
+            timed("player.locomotion", () => frameCharacter.update(dt, navSpeedRef.current, traceGpu ? currentFramePhases : undefined));
             if (photoFramingRef.current && !interiors.inside) {
               if (actor?.group) actor.group.visible = photoSelfieRef.current;
               actor?.setFacing(photoSelfieRef.current ? selfieFacingRef.current : scene2.getCameraYaw() + Math.PI);
@@ -9012,7 +9294,7 @@ export function World2App() {
                 if (isFireHeldLocal && !isHuntingNow) triggerPlayerAttack();
               }
             }
-            vehicle.update(dt); // parked car: mesh sync only
+            timed("player.parkedVehicle", () => vehicle.update(dt));
           }
         });
         markFrameSpan("physics+player");
@@ -9021,13 +9303,20 @@ export function World2App() {
         // camera advance in 60 Hz jumps while the renderer ran at a different
         // cadence, which reads as severe whole-screen shake during movement.
         // Gameplay, collision and authoritative positions still use position().
-        const rider = passenger?.ride.update(dt);
+        if (passenger?.kind === "metro") frameCharacter.readMoveInput(rideMoveInput);
+        const rider = passenger?.ride.update(dt, passenger.kind === "metro" ? {
+          ...rideMoveInput, cameraYaw: scene2.getCameraYaw(),
+        } : undefined);
         if (rider && passenger) {
+          const cabinActive = passenger.kind === "metro" && Boolean(rider.interior);
+          if (cabinActive && !passengerCabinActive && rider.cabinYaw !== undefined) scene2.setYaw(rider.cabinYaw, true);
+          passengerCabinActive = cabinActive;
           if (!passenger.streetExit) scene2.setPassengerCamera(rider);
           const progress = Math.floor(rider.progress * 20);
-          if (!passenger.scheduledBus && progress !== passengerProgress) {
+          if (!passenger.scheduledBus && (progress !== passengerProgress || Boolean(rider.stopping) !== passengerStopActive)) {
             passengerProgress = progress;
-            setPassengerStatus({ kind: passenger.kind, destination: passenger.destination.name, progress: progress * 5 });
+            passengerStopActive = Boolean(rider.stopping);
+            setPassengerStatus({ kind: passenger.kind, destination: passenger.destination.name, progress: progress * 5, stopping: passengerStopActive });
           }
           if (rider.done) {
             // Arrival replaces the mounted capsule. Finish this frame before
@@ -9036,7 +9325,7 @@ export function World2App() {
             raf = requestAnimationFrame(frame);
             return;
           }
-        }
+        } else passengerCabinActive = false;
         const scenicSocketPos = scenicMountState
           ? (() => {
               const wp = scenicMountState.socket.getWorldPosition(new THREE.Vector3());
@@ -9115,11 +9404,13 @@ export function World2App() {
         let didSpatialRebuildThisFrame = false;
         if (!aerialView && !passenger && !interiors.inside && (
           collisionPunchRevision !== proBlocksLayer.punchRevision || collisionProDisplay !== buildingDisplayRef.current ||
+          collisionKitReady !== (gbaBuildingKit?.isReady() ?? false) ||
+          (buildingShellsChanged && nowMs >= fallbackColliderRefreshAt) ||
           Math.hypot(focus.x - lastDynamicColliderFocus.x, focus.z - lastDynamicColliderFocus.z) > DYNAMIC_BUILDING_COLLISION_REFRESH_M)) {
-          timed("colliders", () => refreshFullDetailColliders(fullDetailFocus));
+          timed("colliders.refresh", () => refreshFullDetailColliders(fullDetailFocus));
           didSpatialRebuildThisFrame = true;
         } else if (!aerialView && pendingDynamicBuildings.length > 0 && !passenger && !interiors.inside) {
-          timed("colliders", () => drainPendingDynamicColliders(8));
+          timed("colliders.background", () => drainPendingDynamicColliders(8));
         }
         if (!aerialView && !didSpatialRebuildThisFrame && !passenger && !interiors.inside && fullCityTileIndex && Math.hypot(focus.x - lastRoadNavFocus.x, focus.z - lastRoadNavFocus.z) > 520) {
           timed("nav", () => roadNav?.setRoadsProgressive(renderCity.roads, { ...fullDetailFocus, y: 0 }, renderCity.buildings, renderCity.fixtures));
@@ -9136,7 +9427,7 @@ export function World2App() {
         }
         setLivePose(outdoorX, outdoorZ, scene2.getCameraYaw());
         // Remote crowd pedestrians politely yield instead of pushing the player around
-        remoteCrowd?.update(dt, focus, scene2.camera, terrainHeightAt, driving);
+        remoteCrowd?.update(dt, focus, scene2.camera, scene2.groundHeightAt, driving);
         const isIsolatedVenueMode =
           (alpineHorse.isActive() && alpineHorse.snapshot().mode === "horse_race") ||
           qingyuanRafting.active ||
@@ -9145,7 +9436,23 @@ export function World2App() {
         timed("npcs", () => {
           if (body) streetShowcases.update(dt, body.position());
           const railFocus = vehicle.driving ? vehicle.body.position() : body?.position();
-          if (railFocus) railTraffic.update(dt, railFocus, undergroundOpen || Boolean(interiors.current?.station));
+          if (railFocus) {
+            railTraffic.update(dt, railFocus, undergroundOpen || Boolean(interiors.current?.station));
+            traffic.setEmergencySirenPos?.(cityLaw.isEmergencyActive() ? railFocus : null);
+            if (deepCareer.active) {
+              const dcTick = deepCareer.update(dt, railFocus);
+              setDeepCareerHud(deepCareer.active ? deepCareer.snapshot() : null);
+              if (dcTick?.finished) {
+                if (dcTick.rewardYuan) ledger.credit(dcTick.rewardYuan);
+                if (dcTick.fineYuan) ledger.debit(Math.min(ledger.money, dcTick.fineYuan));
+                if (!dcTick.fineYuan) needs.enjoy(6, 16);
+                sfx(dcTick.fineYuan ? "click" : "chime");
+                setHud((h) => ({ ...h, money: ledger.money, energy: needs.energy, mood: needs.mood, toast: dcTick.toast ?? h.toast }));
+              }
+            }
+            const activeRibbonTarget = deepCareer.getActiveWaypoint();
+            streetGuideRibbon.update(dt, railFocus, activeRibbonTarget, scene2.groundHeightAt, !interiors.inside && !undergroundOpen);
+          }
           if (interiors.inside) interiors.update(dt, body?.position());
           else if (!flightStreetDetailReduced) npcs.update(dt, fullDetailFocus, !isIsolatedVenueMode);
         });
@@ -9418,7 +9725,7 @@ export function World2App() {
               if (vehicle.driving) vehicle.exit();
               if (alpineHorse.snapshot().mode === "horse_race") vehicle.stow?.();
               if (streetRacing.active) {
-                streetRacing.stop();
+                streetRacing.stopRace();
                 setRaceHud(null);
               }
               const keys = alpineHorseKeysRef.current;
@@ -9480,7 +9787,7 @@ export function World2App() {
                         leftPedal: ahPose.horseContacts.leftStirrup,
                         rightPedal: ahPose.horseContacts.rightStirrup,
                         rearward: new THREE.Vector3(-Math.sin(ahPose.yaw), 0, -Math.cos(ahPose.yaw)),
-                        posture: "rider",
+                        posture: "driver",
                       });
                     } else {
                       actor.setBikePedaling(0);
@@ -10059,11 +10366,15 @@ export function World2App() {
             gbaLandmarks.setNightFactor?.(nightFactor);
           });
           timed("gbaBuildingKit", () => {
+            fallbackRoot.visible = !interiors.inside && !tunnelView && cameraMode === "street";
             if (!gbaBuildingKit) return;
             const disp = buildingDisplayRef.current;
-            // Pro Blocks replace building bodies. The outer chunks still supply street surfaces.
-            const coveredByProBlock = disp.proBlocks && proBlocksLayer.hasActiveBlockNear(fullDetailFocus.x, fullDetailFocus.z);
-            const showKitBodies = disp.kitBuildings && !coveredByProBlock;
+            // Keep the mapped facade in place while a planned Pro tile loads.
+            // Showing an unrelated kit archetype in between changes the same
+            // building twice during startup.
+            const useMappedFacades = disp.proBlocks && proBlocksLayer.hasPlannedBlockAt(
+              fullDetailFocus.x, fullDetailFocus.z, disp.enabledRegions);
+            const showKitBodies = disp.kitBuildings && !useMappedFacades;
             const anyKitLayer = showKitBodies || disp.rooftopSigns || disp.shopSigns;
             const kitVisible = !interiors.inside && !tunnelView && cameraMode === "street" && (flightStreetDetailReduced ? showKitBodies : anyKitLayer);
             gbaBuildingKit.setVisible(kitVisible);
@@ -10075,6 +10386,7 @@ export function World2App() {
             if (kitVisible) {
               gbaBuildingKit.update(fullDetailFocus.x, fullDetailFocus.z);
               gbaBuildingKit.setNightFactor(nightFactor);
+              streetStorefronts.setNightFactor(nightFactor);
             }
           });
           timed("shenzhenBackdrop", () => shenzhen?.update(fullDetailFocus, cameraMode === "map" && scene2.getMapZoom() < 0.03, cameraMode === "street"));
@@ -10216,16 +10528,21 @@ export function World2App() {
             builtChunks = streamer.update(focus, chunkBudget);
           }
         });
+        if (!interiors.inside && !flightStreetDetailReduced && !tunnelView && cameraMode === "street") {
+          // Recheck after this frame's Pro and street batches have published.
+          for (const [id, shell] of fallbackShells) shell.group.visible = isBuildingSolid(id);
+          timed("streetStorefronts", () => streetStorefronts.update(focus));
+        }
         timed("groundStreaming", () => {
           if (aerialView) scene2.updateVisualGround(focus);
           else if (passenger) scene2.updateStreetGround(focus, renderCity);
         });
         timed("streetCoverage", () => {
+          greaterBayWorld.setStreetCoverage(focus, !interiors.inside ? streamer : null);
           const covStep = driving ? 32 : 12;
           if (!driving || Math.abs(focus.x - lastCoverageX) >= covStep || Math.abs(focus.z - lastCoverageZ) >= covStep) {
             lastCoverageX = focus.x;
             lastCoverageZ = focus.z;
-            greaterBayWorld.setStreetCoverage(focus, !interiors.inside ? streamer : null);
             aerialBackdrop?.setStreetCoverage(focus, streamer);
           }
         });
@@ -10332,7 +10649,8 @@ export function World2App() {
         markFrameSpan("pre-render-state+camera");
         timed("render", () => scene2.update(dt, effectiveCamFocus, frameIntervalMs, isIndoorsCam, driving || !!passenger || !!escortPoseRef.current || !!flight.flightPosition || frameCharacter.moving, effectiveCamDistance, builtChunks === 0 && !ranWorldWork,
           isIndoorsCam && !driving && !passenger && !photoFramingRef.current ? playerVisual : undefined,
-          perfHud.visible ? nowMs : undefined));
+          perfHud.visible || traceGpu ? nowMs : undefined));
+        if (perfHud.visible || traceGpu) Object.assign(currentFramePhases, scene2.renderPhases());
         markFrameSpan("renderer");
         const prevSceneHour = sceneHour;
         sceneHour = scene2.getTimeOfDay();
@@ -10403,7 +10721,7 @@ export function World2App() {
             }
             // Post-stream embedded-building unstuck guard (prevents Macau / narrow-alley invisible wall traps
             // when a regional OSM tile streams in right on top of a freshly teleported player!)
-            if (!driving && !passenger && !aviationAndSports.active && !scenicMountState && body &&
+            if (!driving && !passenger && aviationAndSports.snapshot().mode === "none" && !scenicMountState && body &&
                 buildingAt(streetBuildings(), { x: focus.x, y: focus.y - PLAYER_HEIGHT / 2 + 0.12, z: focus.z })) {
               const blockedUnstuck = (px: number, pz: number) =>
                 Boolean(buildingAt(streetBuildings(), { x: px, y: terrainHeightAt(px, pz) + 0.12, z: pz }, 1.15)) ||
@@ -10479,7 +10797,7 @@ export function World2App() {
               autopilotRemainingM: nextTel.remainingMeters,
               speedKmh: nextSpeed,
               inside: nextInside,
-              rigKind: rig.kind,
+              rigKind: g.rigKind ?? startRig.kind,
               meshKind: vehicle.meshKind,
               vehicleName: vehicle.vehicleName,
               insideRole: interiors.current?.role ?? null,
@@ -10559,6 +10877,7 @@ export function World2App() {
         lastFrameWorkMs = performance.now() - frameStartedAt;
         frameSpanDurations["hud+tail"] = performance.now() - frameSpanStartedAt;
         if (lastFrameWorkMs >= 25) {
+          detailedTraceUntil = performance.now() + 2000;
           const slowSceneStats = scene2.stats(false);
           const debugWindow = window as Window & { __world2SlowFrameSpans?: Array<{
             totalMs: number;
@@ -10610,7 +10929,17 @@ export function World2App() {
 
       // Dev handle, same spirit as 1.0's window.__chunks.
       (window as unknown as { __world2?: unknown }).__world2 = {
-        ...(import.meta.env.DEV ? { debugScene: scene, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), doors: () => enterables.map((def) => ({ id: def.id, name: def.name, role: def.role, door: def.door, normal: def.normal })) } : {}),
+        ...(import.meta.env.DEV ? { debugScene: scene, debugCamera: scene2.camera, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), startRailTest: (stops: TripStop[]) => g.startTransitRide?.("metro", stops, 0), railAction: (action: RailCabinAction) => g.railCabinAction?.(action), endRailTest: () => g.skipPassenger?.(),
+          stationNames: () => [...railStations.keys()],
+          startStationTest: (name: string) => {
+            const entrance = metroEntrances.forStation(name, 0, 0);
+            if (!entrance || interiors.inside) return false;
+            const spawn = interiors.enterDefinition(metroDefinition(entrance));
+            if (!spawn) return false;
+            moveIntoInterior(spawn);
+            return true;
+          },
+          doors: () => enterables.map((def) => ({ id: def.id, name: def.name, role: def.role, door: def.door, normal: def.normal })) } : {}),
         perfReport,
         stats: () => ({
           ...scene2.stats(),
@@ -10619,6 +10948,8 @@ export function World2App() {
           fullTileApply: lastFullTileApplyProfile,
           worldPreparation: worldFrameQueue.stats(),
           chunkStream: streamer?.stats() ?? null,
+          buildingFallback: { visible: fallbackRoot.visible ? fallbackShells.size : 0, wanted: wantedShells.size,
+            buildingIds: [...fallbackShells.keys()].slice(0, 12) },
           roadNavBuildMaxBatchMs: roadNav?.maxRebuildBatchMs ?? 0,
           worldPropsBuildMaxBatchMs: worldProps.buildMaxBatchMs + (streamedWorldProps?.buildMaxBatchMs ?? 0),
           groundCoverBuildMaxBatchMs: streamedGroundCover?.buildMaxBatchMs ?? 0,
@@ -10737,10 +11068,16 @@ export function World2App() {
         livingDiorama.dispose();
         metroEntrances.dispose();
         railTraffic.dispose();
+        streetStorefronts.dispose();
+        deepCareer.dispose();
+        deepCareerRef.current = null;
+        streetGuideRibbon.dispose();
         placeSigns.dispose();
         gbaLandmarks.dispose();
         gbaBuildingKit?.dispose();
         gbaBuildingKit = null;
+        if (fallbackFrame) fallbackFrames.cancel(fallbackFrame);
+        disposeBuildings(fallbackRoot);
         proBlocksLayer.dispose();
         shenzhen?.dispose();
         fullCityTiles?.dispose();
@@ -10959,7 +11296,7 @@ export function World2App() {
     if (!game?.interiors || !game.character) return false;
     const portName = resolveBorderPortName(fromRegion, destination.id);
     const directionLabel = `${GBA_REGION_NAMES[fromRegion]} → ${GBA_REGION_NAMES[destination.id]}`;
-    const pos = game.character.position;
+    const pos = game.character.position();
     if (game.vehicle?.driving) {
       game.vehicle.setAutopilot(false);
       game.vehicle.exit();
@@ -11554,7 +11891,7 @@ export function World2App() {
       game.playerActor?.setFacing(Math.PI);
     }
     sfx("chime");
-    setAvSnap(game.aviationAndSports.snapshot());
+    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
     const venuePrefix =
       nextMode === "basketball" || nextMode === "football"
         ? "🏟️ 已前往【深圳宝安体育中心（宝体）】！"
@@ -11568,7 +11905,7 @@ export function World2App() {
   const startFreeWingsuit = () => {
     if (passengerActive.current || !alpineHorseRef.current) return;
     const g = gameRef.current;
-    const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+    const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
     const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
     alpineHorseRef.current?.startWingsuit(p, startYaw, false);
     if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
@@ -13362,7 +13699,7 @@ export function World2App() {
                       const res = game.aviationAndSports.consumeCampFood?.();
                       if (res?.ok) {
                         game.needs.enjoy(res.energy ?? 16, res.mood ?? 10);
-                        setAvSnap(game.aviationAndSports.snapshot());
+                        if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                         setHud((h) => ({ ...h, energy: game.needs.energy, mood: game.needs.mood, toast: res.toast }));
                       }
                     }}
@@ -13423,7 +13760,7 @@ export function World2App() {
                                   const res = game.aviationAndSports.consumeCampFood?.(ti.slotIdx);
                                   if (res?.ok) {
                                     game.needs.enjoy(res.energy ?? 16, res.mood ?? 10);
-                                    setAvSnap(game.aviationAndSports.snapshot());
+                                    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                                     setCampBbqMenuOpen(false);
                                     setHud((h) => ({ ...h, energy: game.needs.energy, mood: game.needs.mood, toast: res.toast }));
                                   }
@@ -13470,8 +13807,8 @@ export function World2App() {
                               if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
                               return;
                             }
-                            game.ledger.debit(item.price, `露营烧烤 · ${item.label}`);
-                            setAvSnap(game.aviationAndSports.snapshot());
+                            game.ledger.debit(item.price);
+                            if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                             setHud((h) => ({
                               ...h,
                               money: game.ledger.money,
@@ -13750,7 +14087,7 @@ export function World2App() {
                                   const res = game.aviationAndSports.start("beach_concert", targetSite);
                                   game.teleportTo?.(res.spawnX, res.spawnZ);
                                   game.scene?.setYaw(0, true);
-                                  setAvSnap(game.aviationAndSports.snapshot());
+                                  if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                                   setConcertMenuOpen(false);
                                   setHud((h) => ({ ...h, toast: loc === "sea" ? "🌊 已切换至海上浮台音乐节舞台！" : "🏖️ 已切换至小梅沙沙滩陆地舞台！" }));
                                 }}
@@ -13909,7 +14246,7 @@ export function World2App() {
                         if (res && game) {
                           if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
                           if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
-                          setAvSnap(game.aviationAndSports.snapshot());
+                          if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                           if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: res.toast }));
                         }
                       }
@@ -13939,7 +14276,7 @@ export function World2App() {
                 if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
                 if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
                 if (res.restoreEnergy) game.needs.rest();
-                setAvSnap(game.aviationAndSports.snapshot());
+                if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                 if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
               }}
               style={{
@@ -13965,7 +14302,7 @@ export function World2App() {
                 if (res.rewardYuan) game.ledger.credit(res.rewardYuan);
                 if (res.rewardMood) game.needs.enjoy(0, res.rewardMood);
                 if (res.restoreEnergy) game.needs.rest();
-                setAvSnap(game.aviationAndSports.snapshot());
+                if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                 if (res.toast) setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, energy: game.needs.energy, toast: res.toast }));
               }}
               style={{
@@ -14014,7 +14351,7 @@ export function World2App() {
                   if (!game?.aviationAndSports) return;
                   const res = game.aviationAndSports.disembarkHelicopter?.();
                   if (res) {
-                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                     game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
                     setHud((h) => ({ ...h, toast: res.toast }));
                   }
@@ -14039,7 +14376,7 @@ export function World2App() {
                   const game = gameRef.current;
                   const res = game?.aviationAndSports?.cycleAirlinerModel?.();
                   if (res && game?.aviationAndSports) {
-                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                     setHud((h) => ({ ...h, toast: res.toast }));
                   }
                 }}
@@ -14063,7 +14400,7 @@ export function World2App() {
                   const game = gameRef.current;
                   if (!game?.aviationAndSports) return;
                   const res = game.aviationAndSports.toggleDroneCamera();
-                  setAvSnap(game.aviationAndSports.snapshot());
+                  if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                   setHud((h) => ({ ...h, toast: res.toast }));
                 }}
                 style={{
@@ -14085,7 +14422,7 @@ export function World2App() {
                 const game = gameRef.current;
                 if (!game?.aviationAndSports) return;
                 const res = game.aviationAndSports.stop();
-                setAvSnap(game.aviationAndSports.snapshot());
+                if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                 if (res) {
                   if (res.returnFloorY !== undefined) {
                     game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
@@ -14123,7 +14460,7 @@ export function World2App() {
               const game = gameRef.current;
               const res = game?.aviationAndSports?.boardParkedHelicopter?.();
               if (res && game?.aviationAndSports) {
-                setAvSnap(game.aviationAndSports.snapshot());
+                if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                 setHud((h) => ({ ...h, toast: res.toast }));
               }
             }}
@@ -14439,7 +14776,7 @@ export function World2App() {
                     const game = gameRef.current;
                     if (!game?.aviationAndSports) return;
                     const res = game.aviationAndSports.toggleDroneCamera();
-                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                     setHud((h) => ({ ...h, toast: res.toast }));
                   }}
                   style={{
@@ -14463,7 +14800,7 @@ export function World2App() {
                     const game = gameRef.current;
                     if (!game?.aviationAndSports) return;
                     const res = game.aviationAndSports.triggerAction();
-                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                     if (res.toast) setHud((h) => ({ ...h, toast: res.toast }));
                   }}
                   style={{
@@ -14485,7 +14822,7 @@ export function World2App() {
                     const game = gameRef.current;
                     if (!game?.aviationAndSports?.returnDroneHome) return;
                     const res = game.aviationAndSports.returnDroneHome();
-                    setAvSnap(game.aviationAndSports.snapshot());
+                    if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
                     if (res.toast) setHud((h) => ({ ...h, toast: res.toast }));
                   }}
                   style={{
@@ -14526,7 +14863,7 @@ export function World2App() {
             const game = gameRef.current;
             if (!game?.aviationAndSports) return;
             const res = game.aviationAndSports.stop();
-            setAvSnap(game.aviationAndSports.snapshot());
+            if (game.aviationAndSports) setAvSnap(game.aviationAndSports.snapshot());
             if (res) {
               if (res.returnFloorY !== undefined) {
                 game.teleportTo?.(res.returnX, res.returnZ, res.returnFloorY);
@@ -17991,12 +18328,16 @@ export function World2App() {
 
       {passengerStatus && passengerPicker !== "street" && <div className="world2-current-street" role="status" style={{ position: "fixed", top: 62, left: "50%", transform: "translateX(-50%)", zIndex: 88, pointerEvents: "auto", display: "flex", gap: 10, alignItems: "center", padding: "7px 14px", borderRadius: 999, background: "rgba(12,18,30,0.95)", border: "1px solid rgba(56,189,248,0.45)", color: "#f8fafc" }}>
         <span>{passengerStatus.street ? `乘客 · ${passengerStatus.destination}` : busRideStatus
-          ? `公交 · 往${passengerStatus.destination}` : `${TRIP_LABELS[passengerStatus.kind]} · ${passengerStatus.destination} · ${passengerStatus.progress}%`}</span>
+          ? `公交 · 往${passengerStatus.destination}` : passengerStatus.stopping
+            ? "列车临时停站 · 乘客上下车中 · WASD / 方向键移动"
+            : `${TRIP_LABELS[passengerStatus.kind]} · ${passengerStatus.destination} · ${passengerStatus.progress}%`}</span>
         {passengerStatus.street && <button type="button" style={btnStyle} onClick={() => {
           setPassengerSearch("");
           setPassengerRouteError(null);
           setPassengerPicker("street");
         }}>目的地</button>}
+        {passengerStatus.kind === "metro" && <button type="button" style={btnStyle}
+          aria-expanded={railActionsOpen} onClick={() => setRailActionsOpen((v) => !v)}>车厢动作</button>}
         {busRideStatus ? <>
           <span>{busRideStatus.boarding ? "正在上车" : busRideStatus.doorsOpen ? `${busRideStatus.station.name} · 已到站` : `下一站 ${busRideStatus.station.name}`}</span>
           {!busRideStatus.boarding && <button type="button" style={{ ...btnStyle, background: busSeatMapOpen ? "#38bdf8" : "rgba(56,189,248,0.2)", color: busSeatMapOpen ? "#0f172a" : "#e0f2fe" }}
@@ -18004,6 +18345,17 @@ export function World2App() {
           <button type="button" style={{ ...btnStyle, background: "#f8fafc", color: "#152638" }}
             aria-label="从公交下车" disabled={!busRideStatus.doorsOpen} onClick={() => gameRef.current?.requestBusExit?.()}>下车</button>
         </> : <button type="button" style={{ ...btnStyle, background: "#f8fafc", color: "#152638" }} onClick={() => gameRef.current?.skipPassenger?.()}>{passengerStatus.street ? "请求停车 E" : "跳过行程"}</button>}
+      </div>}
+      {passengerStatus?.kind === "metro" && railActionsOpen && <div role="dialog" aria-label="地铁车厢动作"
+        style={{ position: "fixed", top: 112, left: "50%", transform: "translateX(-50%)", zIndex: 89,
+          display: "grid", gridTemplateColumns: "repeat(2, minmax(100px, 1fr))", gap: 6, padding: 10,
+          background: "rgba(12,18,30,0.96)", borderRadius: 14, pointerEvents: "auto" }}>
+        {(Object.entries(RAIL_ACTION_LABELS) as [RailCabinAction, string][]).map(([action, label]) =>
+          <button key={action} type="button" style={btnStyle} onClick={() => {
+            const message = gameRef.current?.railCabinAction?.(action);
+            setRailActionsOpen(false);
+            if (message) setHud((h) => ({ ...h, toast: message }));
+          }}>{label}</button>)}
       </div>}
       {passengerStatus && busRideStatus && !busRideStatus.boarding && busSeatMapOpen && (
         <div role="dialog" aria-label="公交车厢座位图" style={{
@@ -18623,6 +18975,15 @@ export function World2App() {
                   setHud((h) => ({ ...h, toast: `精力不足（需 ${activeLifePath.energyCost} 精力），先去茶楼吃饭或回家休息一下吧` }));
                   return;
                 }
+                if (isDeepCareerId(activeLifePath.id) && deepCareerRef.current) {
+                  const p = game.body?.position?.() ?? { x: 0, z: 0 };
+                  const yaw = game.playerActor?.group.rotation.y ?? 0;
+                  const res = deepCareerRef.current.start(activeLifePath.id, p, yaw, { indoors: Boolean(game.interiors?.inside) });
+                  setDeepCareerHud(deepCareerRef.current.snapshot());
+                  setHud((h) => ({ ...h, toast: res.toast }));
+                  setLegacyPanel(null);
+                  return;
+                }
                 const nextXp = curXp + 1;
                 const nextRank = careerRankFor(activeLifePath, nextXp);
                 const promoted = nextRank.level > rank.level;
@@ -18649,6 +19010,137 @@ export function World2App() {
               }} style={{ ...btnStyle, width: "100%", background: "#d9a441", color: "#141d29", fontWeight: 900 }}>
                 ⚡ 立即开工：{activeLifePath.dailyAction}（+¥{actualPay} · 心情 +{activeLifePath.moodBonus}）
               </button>
+              <button type="button" onClick={() => {
+                const game = gameRef.current;
+                if (!game || !deepCareerRef.current || !isDeepCareerId(activeLifePath.id)) return;
+                const up = deepCareerRef.current.upgradeTier(activeLifePath.id, game.ledger.money);
+                if (up.ok && up.cost > 0) game.ledger.debit(up.cost);
+                sfx(up.ok ? "chime" : "click");
+                setHud((h) => ({ ...h, money: game.ledger.money, toast: up.toast }));
+              }} style={{ ...btnStyle, width: "100%", marginTop: 6, background: "#0f766e", color: "#f0fdfa", fontWeight: 800 }}>
+                ⬆️ 产业成长解锁：{getCareerTierInfo(activeLifePath.id).nextLabel ?? "🏆 已满级（湾区连锁分店）"}
+              </button>
+              <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed #cbd5e1" }}>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#9a3412", marginBottom: 6 }}>
+                  🛒 实景路边摆摊（躲城管） · 🏟️ 室内演唱会体育馆
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                  {STREET_STALL_CATALOG.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        const game = gameRef.current;
+                        if (!game || !deepCareerRef.current) return;
+                        if (game.interiors?.inside) game.interiors.exit();
+                        const p = game.body?.position?.() ?? { x: 0, z: 0 };
+                        const yaw = game.playerActor?.group.rotation.y ?? 0;
+                        const res = deepCareerRef.current.start(st.id, p, yaw, { indoors: false });
+                        setDeepCareerHud(deepCareerRef.current.snapshot());
+                        setHud((h) => ({ ...h, inside: null, toast: res.toast }));
+                        setLegacyPanel(null);
+                      }}
+                      style={{ ...btnStyle, background: "#fff7ed", color: "#9a3412", border: "1px solid #fb923c", fontSize: 12, padding: "6px 8px" }}
+                    >
+                      {st.emoji} {st.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const game = gameRef.current;
+                      if (!game) return;
+                      const ok = game.enterFilmSet?.({
+                        id: "gba_concert_arena_indoor",
+                        name: "湾区大运中心 · 室内演唱会体育馆",
+                        layout: "concertArena",
+                        role: "lobby",
+                        w: 36,
+                        d: 30,
+                        h: 14,
+                      });
+                      setHud((h) => ({ ...h, toast: ok ? "🏟️ 已进入 Blender 室内演唱会体育馆！舞台+看台+灯光已就绪，室内也可随时开直播！" : "正在进入体育馆…" }));
+                      setLegacyPanel(null);
+                    }}
+                    style={{ ...btnStyle, gridColumn: "1 / -1", background: "#1e1b4b", color: "#e0e7ff", border: "1px solid #6366f1", fontSize: 12, padding: "7px 10px" }}
+                  >
+                    🏟️ 进入大湾区室内演唱会体育馆（Blender 实景场馆 · 支持室内开播）
+                  </button>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#0f766e", marginTop: 10, marginBottom: 6 }}>
+                  🧰 市井百业 3D 实操（全部 12 项 · 含拾荒/保洁/房东/二手家具）
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
+                  {GRASSROOTS_CAREER_CATALOG.map((gc) => (
+                    <button
+                      key={gc.id}
+                      type="button"
+                      onClick={() => {
+                        const game = gameRef.current;
+                        if (!game || !deepCareerRef.current) return;
+                        const p = game.body?.position?.() ?? { x: 0, z: 0 };
+                        const yaw = game.playerActor?.group.rotation.y ?? 0;
+                        const res = deepCareerRef.current.start(gc.id, p, yaw, { indoors: Boolean(game.interiors?.inside) });
+                        setDeepCareerHud(deepCareerRef.current.snapshot());
+                        setHud((h) => ({ ...h, toast: res.toast }));
+                        setLegacyPanel(null);
+                      }}
+                      style={{ ...btnStyle, background: "#f0fdfa", color: "#115e59", border: "1px solid #5eead4", fontSize: 11.5, padding: "5px 7px" }}
+                    >
+                      {gc.emoji} {gc.label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#1e3a8a", marginTop: 10, marginBottom: 6 }}>
+                  🏛️ Blender 烘焙高频室内 & 交通枢纽场馆（100+ FPS）
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
+                  {([
+                    { id: "v_rental", name: "城中村出租屋", layout: "villageRental", w: 9, d: 8, h: 3.4 },
+                    { id: "v_recycle", name: "社区废品回收站", layout: "recycleStation", w: 15, d: 11, h: 4.8 },
+                    { id: "v_secondhand", name: "二手家具翻新仓库", layout: "secondhandWarehouse", w: 17, d: 13, h: 5.2 },
+                    { id: "v_kitchen", name: "大排档猛火后厨", layout: "daipaidongKitchen", w: 13, d: 10, h: 4.0 },
+                    { id: "v_milktea", name: "手打柠檬茶奶茶店", layout: "milkTeaShop", w: 11, d: 9, h: 3.8 },
+                    { id: "v_barber", name: "城中村理发店", layout: "barberShop", w: 10.5, d: 9, h: 3.6 },
+                    { id: "v_er", name: "三甲医院急诊室", layout: "erClinic", w: 15, d: 11, h: 4.0 },
+                    { id: "v_police", name: "公安局 110 指挥大厅", layout: "policeStation", w: 19, d: 15, h: 4.8 },
+                    { id: "v_court", name: "高等法院审判庭", layout: "courthouse", w: 21, d: 17, h: 6.0 },
+                    { id: "v_uni", name: "湾区大学阶梯讲堂", layout: "universityCampus", w: 21, d: 17, h: 5.6 },
+                    { id: "v_civic", name: "政务服务中心大厅", layout: "bankHall", w: 21, d: 15, h: 5.0 },
+                    { id: "v_fire", name: "119 消防特勤站", layout: "fireStation", w: 23, d: 17, h: 5.8 },
+                    { id: "v_lib", name: "现代图书馆/博物馆", layout: "library", w: 21, d: 16, h: 5.8 },
+                    { id: "v_port", name: "深港/珠澳口岸大厅", layout: "borderPort", w: 23, d: 15, h: 5.2 },
+                    { id: "v_metro", name: "现代化地铁站厅", layout: "metroHubHall", w: 27, d: 15, h: 5.4 },
+                    { id: "v_hsr", name: "高铁出发大厅", layout: "szNorthHsr", w: 33, d: 23, h: 10.4 },
+                    { id: "v_t3", name: "大飞鱼机场航站楼", layout: "baoanAirportT3", w: 35, d: 25, h: 11.0 },
+                    { id: "v_gates", name: "多口候机厅 G1-G6", layout: "airportGates", w: 39, d: 19, h: 8.2 },
+                    { id: "v_apron", name: "停机坪(多飞机+接驳车)", layout: "airportApron", w: 47, d: 37, h: 12.0 },
+                  ] as const).map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        const game = gameRef.current;
+                        if (!game) return;
+                        const ok = game.enterFilmSet?.({
+                          id: v.id,
+                          name: v.name,
+                          layout: v.layout,
+                          role: "lobby",
+                          w: v.w,
+                          d: v.d,
+                          h: v.h,
+                        });
+                        setHud((h) => ({ ...h, toast: ok ? `🏛️ 已进入 Blender 烘焙实景【${v.name}】· 按 F 或走出大门返回街道` : `正在加载【${v.name}】…` }));
+                        setLegacyPanel(null);
+                      }}
+                      style={{ ...btnStyle, background: "#eff6ff", color: "#1e40af", border: "1px solid #93c5fd", fontSize: 11.5, padding: "5px 7px" }}
+                    >
+                      🏛️ {v.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
             {/* Live Shuibei Gold / Huaqiangbei Shanzhai & GPU / HK Daigou Arbitrage Terminal */}
             <div style={{ ...legacyCardStyle, background: "#fffbeb", borderColor: "#f59e0b" }}>
@@ -20084,8 +20576,8 @@ export function World2App() {
         onClose={() => setActivitiesHubOpen(false)}
         cityLabel={GBA_REGION_NAMES[regionId] ?? "深圳"}
         regionId={regionId}
-        day={hud.day}
-        hour={hud.hour}
+        day={gameDay}
+        hour={Math.floor(hourRef.current)}
         money={hud.money}
         onEconomyTrade={(deltaMoney, toast) => {
           const g = gameRef.current;
@@ -20115,12 +20607,11 @@ export function World2App() {
           const g = gameRef.current;
           if (g?.interiors?.inside) g.interiors.exit();
           if (g?.aviationAndSports) {
-            const p = g.body?.position?.() ?? g.playerActor?.group.position ?? { x: 0, z: 0 };
             const dapengSea = { x: 36611, z: -5304 };
-            const res = g.aviationAndSports.start("scuba_diving", dapengSea, { returnPoint: { x: p.x, z: p.z } });
+            const res = g.aviationAndSports.start("scuba_diving", dapengSea);
             g.teleportTo?.(dapengSea.x, dapengSea.z, -2.1);
             setAvSnap(g.aviationAndSports.snapshot());
-            setHud((h) => ({ ...h, inside: false, toast: res?.toast ?? "🛥️ 游艇已在大鹏外海抛锚！你直接纵身跃入 220m×28m 三层深海蓝洞！" }));
+            setHud((h) => ({ ...h, inside: null, toast: res?.toast ?? "🛥️ 游艇已在大鹏外海抛锚！你直接纵身跃入 220m×28m 三层深海蓝洞！" }));
           }
         }}
         onRooftopBaseJump={() => {
@@ -20131,7 +20622,7 @@ export function World2App() {
             const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
             alpineHorseRef.current.startWingsuit({ x: p.x, y: 260, z: p.z }, startYaw, false);
             setAlpineHorseSnap(alpineHorseRef.current.snapshot());
-            setHud((h) => ({ ...h, inside: false, toast: "🏙️ 已登上摩天大楼 260m 天台纵身起跳！W/S 压弯俯冲，P 键展开 7 气室降落伞！" }));
+            setHud((h) => ({ ...h, inside: null, toast: "🏙️ 已登上摩天大楼 260m 天台纵身起跳！W/S 压弯俯冲，P 键展开 7 气室降落伞！" }));
           }
         }}
         onStartIslandSurvival={() => {
@@ -20148,7 +20639,7 @@ export function World2App() {
           const res = surv.start("island", { x: p.x, y: gy, z: p.z });
           g?.teleportTo?.(res.spawn.x, res.spawn.z, res.spawn.y);
           setSurvivalSnap(surv.snapshot());
-          setHud((h) => ({ ...h, inside: false, toast: res.toast }));
+          setHud((h) => ({ ...h, inside: null, toast: res.toast }));
         }}
         onStart3dDanceFloor={(venueName: string) => {
           const g = gameRef.current;
@@ -20158,7 +20649,7 @@ export function World2App() {
           const gy = g.groundHeightAt?.(p.x, p.z) ?? p.y;
           const res = danceFloorRef.current?.start(venueName, { x: p.x, y: gy, z: p.z });
           g.playerActor?.setUmbrella?.(false);
-          g.playerActor?.playGesture?.("dance", 8.0);
+          g.playerActor?.playGesture?.("cheer");
           if (danceFloorRef.current) setDanceFloorHud(danceFloorRef.current.getHudState());
           if (res?.toast) setHud((h) => ({ ...h, toast: res.toast }));
         }}
@@ -20176,15 +20667,15 @@ export function World2App() {
           const res = surv.start("forest", { x: p.x, y: gy, z: p.z });
           g?.teleportTo?.(res.spawn.x, res.spawn.z, res.spawn.y);
           setSurvivalSnap(surv.snapshot());
-          setHud((h) => ({ ...h, inside: false, toast: res.toast }));
+          setHud((h) => ({ ...h, inside: null, toast: res.toast }));
         }}
-        weather={activeClimate.label}
-        wantedStars={gameRef.current?.cityLaw?.snapshot().stars ?? 0}
+        weather={activeClimate.name}
+        wantedStars={gameRef.current?.cityLaw?.snapshot().wantedStars ?? 0}
         activeRoute={activeCareerRoute}
         onStartCareerRoute={(jobId: CareerRouteJobId) => {
           const g = gameRef.current;
-          const pos = g?.body?.position() ?? { x: 0, z: 0 };
-          const cityData = g?.getRenderCity?.();
+          const pos = g?.body?.position?.() ?? { x: 0, z: 0 };
+          const cityData = g?.city;
           const route = generateCareerRoute(jobId, { x: pos.x, z: pos.z }, cityData?.roads ?? [], cityData?.buildings ?? [], careerSeedRef.current++);
           setActiveCareerRoute(route);
           const first = route.stops[0];
@@ -20215,7 +20706,7 @@ export function World2App() {
         }}
         onStartHorseRide={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
           alpineHorseRef.current?.startHorseRide(p, startYaw);
           if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
@@ -20223,7 +20714,7 @@ export function World2App() {
         }}
         onStartHorseRace={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
           trackCampaign(["horse_races"]);
           alpineHorseRef.current?.startHorseRace(p, startYaw);
@@ -20232,7 +20723,7 @@ export function World2App() {
         }}
         onStartAlpineGlideRace={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
           alpineHorseRef.current?.startAlpineGlideRace(p, startYaw);
           if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
@@ -20240,13 +20731,13 @@ export function World2App() {
         }}
         onStartParagliderVehicle={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
-          g?.aviationAndSports?.startMode("paraglider", { x: p.x, y: p.y, z: p.z });
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
+          g?.aviationAndSports?.start("paraglider", { x: p.x, y: p.y, z: p.z });
           setHud((h) => ({ ...h, toast: "🪂 已展开滑翔伞载具！WASD + Space 自由滑翔" }));
         }}
         onStartWingsuitRace={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
           alpineHorseRef.current?.startWingsuit(p, startYaw, true);
           if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
@@ -20255,7 +20746,7 @@ export function World2App() {
         onStartWingsuitFree={startFreeWingsuit}
         onStartPlaneSkydive={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
           alpineHorseRef.current?.startPlaneSkydive(p, startYaw, false);
           if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
@@ -20263,7 +20754,7 @@ export function World2App() {
         }}
         onStartPlaneWingsuit={() => {
           const g = gameRef.current;
-          const p = g?.body?.position() ?? { x: 0, y: 0, z: 0 };
+          const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const startYaw = g?.scene?.getCameraYaw?.() ?? g?.playerActor?.group.rotation.y ?? 0;
           alpineHorseRef.current?.startPlaneSkydive(p, startYaw, true);
           if (alpineHorseRef.current) setAlpineHorseSnap(alpineHorseRef.current.snapshot());
@@ -20292,7 +20783,7 @@ export function World2App() {
         }}
         nearbyNpc={(() => {
           const g = gameRef.current;
-          const p = g?.body?.position();
+          const p = g?.body?.position?.();
           const near = p ? g?.npcs?.nearest(p, 24) : null;
           return near ? { name: near.name, job: near.job, rel: near.rel } : null;
         })()}
@@ -20415,9 +20906,9 @@ export function World2App() {
         open={expansionHubOpen}
         initialTab={expansionHubTab}
         money={hud.money}
-        cityLabel={hud.place || "深圳"}
-        weatherLabel={activeClimate.label}
-        hourLabel={hud.clock || "12:00"}
+        cityLabel={GBA_REGION_NAMES[regionId] ?? "深圳"}
+        weatherLabel={activeClimate.name}
+        hourLabel={`${String(Math.floor(hourRef.current)).padStart(2, "0")}:00`}
         activeCompanionId={activeCompanionId}
         getWebGLCanvas={() => containerRef.current?.querySelector("canvas") ?? null}
         onAdjustStats={(delta) => {
@@ -20454,7 +20945,7 @@ export function World2App() {
           g?.vehicle?.boardAtPose?.(clear.x, clear.z, yaw + Math.PI, "法拉利红 · 湾区超跑 GT");
           const res = streetRacingRef.current?.startRace(circuitId, { x: clear.x, y: gy, z: clear.z }, yaw);
           if (streetRacingRef.current) setRaceHud(streetRacingRef.current.getHudState());
-          setHud((h) => ({ ...h, inside: false, driving: Boolean(g?.vehicle?.driving), toast: res?.toast ?? h.toast }));
+          setHud((h) => ({ ...h, inside: null, driving: Boolean(g?.vehicle?.driving), toast: res?.toast ?? h.toast }));
         }}
         onApplyGarageTuning={(tuning) => {
           setHud((h) => ({ ...h, toast: `🚘 座驾已调校：${tuning.carName}（极速 ×${tuning.speedMul.toFixed(2)}）` }));
@@ -20480,7 +20971,7 @@ export function World2App() {
             setRaftingHud(null);
           }
           if (g.vehicle?.driving) g.vehicle.exit({ escorted: true });
-          g.vehicle?.stow();
+          g.vehicle?.stow?.();
           if (g.interiors?.inside) g.interiors.exit();
           const dest = getScenicSpotEnu("sz_bay_fishing") ?? g.body?.position?.() ?? { x: 0, z: 0 };
           g.teleportTo?.(dest.x, dest.z);
@@ -20497,7 +20988,7 @@ export function World2App() {
           const yaw = g?.scene?.getCameraYaw?.() ?? 0;
           const res = streetEncounterRef.current?.spawnEncounter(kind, p, yaw);
           if (streetEncounterRef.current) setEncounterHud(streetEncounterRef.current.getHudState());
-          setHud((h) => ({ ...h, inside: false, toast: res?.toast ?? h.toast }));
+          setHud((h) => ({ ...h, inside: null, toast: res?.toast ?? h.toast }));
         }}
         onSummonCompanion={(companionId: string) => {
           const g = gameRef.current;
@@ -20505,7 +20996,7 @@ export function World2App() {
           const p = g?.body?.position?.() ?? { x: 0, y: 0, z: 0 };
           const res = companionRef.current?.summon(companionId, p);
           setActiveCompanionId(companionId);
-          setHud((h) => ({ ...h, inside: false, toast: res?.toast ?? h.toast }));
+          setHud((h) => ({ ...h, inside: null, toast: res?.toast ?? h.toast }));
         }}
         onDismissCompanion={() => {
           const res = companionRef.current?.dismiss();
@@ -20573,7 +21064,7 @@ export function World2App() {
               onClick={() => {
                 const hit = danceFloorRef.current?.hitBeat();
                 if (hit) setDanceFloorHud(hit.hud);
-                gameRef.current?.playerActor?.playGesture?.("dance", 5.0);
+                gameRef.current?.playerActor?.playGesture?.("cheer");
               }}
               style={{ flex: 1, padding: "7px 14px", borderRadius: 999, border: "none", background: "linear-gradient(90deg, #ec4899, #8b5cf6)", color: "#fff", fontWeight: 800, cursor: "pointer", fontSize: 13 }}
             >
@@ -20816,7 +21307,7 @@ export function World2App() {
           const yaw = g?.scene?.getCameraYaw?.() ?? 0;
           const res = extractionRaidRef.current?.start({ x: dest.x, y: gy, z: dest.z }, yaw);
           if (extractionRaidRef.current) setRaidHud(extractionRaidRef.current.getHudState());
-          setHud((h) => ({ ...h, inside: false, toast: `📍 已空降大梅沙海港集装箱暗区！${res?.toast ?? ""}` }));
+          setHud((h) => ({ ...h, inside: null, toast: `📍 已空降大梅沙海港集装箱暗区！${res?.toast ?? ""}` }));
         }}
         onStartParkour={() => {
           const g = gameRef.current;
@@ -20827,7 +21318,7 @@ export function World2App() {
           const res = skyParkourRef.current?.start({ x: dest.x, y: gy, z: dest.z });
           if (res) {
             if (skyParkourRef.current) setParkourHud(skyParkourRef.current.getHudState());
-            setHud((h) => ({ ...h, inside: false, toast: `📍 已抵达前海湾高空霓虹跑酷塔！${res.toast}` }));
+            setHud((h) => ({ ...h, inside: null, toast: `📍 已抵达前海湾高空霓虹跑酷塔！${res.toast}` }));
           }
         }}
         onStartRafting={() => {
@@ -20839,7 +21330,7 @@ export function World2App() {
           const res = raftingRef.current?.start({ x: dest.x, y: gy, z: dest.z }, g?.groundHeightAt);
           if (res) {
             if (raftingRef.current) setRaftingHud(raftingRef.current.getHudState());
-            setHud((h) => ({ ...h, inside: false, toast: `📍 已抵达清远/罗浮山峡谷激流起点！${res.toast}` }));
+            setHud((h) => ({ ...h, inside: null, toast: `📍 已抵达清远/罗浮山峡谷激流起点！${res.toast}` }));
           }
         }}
         onEnterHotSpring={(poolId: HotSpringPoolId) => {
@@ -20853,11 +21344,121 @@ export function World2App() {
           if (res) {
             g?.body?.setPosition?.(res.spawn.x, res.spawn.y + 0.5, res.spawn.z);
             if (hotSpringRef.current) setHotSpringHud(hotSpringRef.current.getHudState());
-            setHud((h) => ({ ...h, inside: false, toast: res.toast }));
+            setHud((h) => ({ ...h, inside: null, toast: res.toast }));
           }
         }}
         onClose={() => setViralHubOpen(false)}
       />
+
+      {/* Compact Floating 3D Career Skill Bar (only visible during active 3D cooking/repair/CPR/courier shifts) */}
+      {deepCareerHud?.active && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: 84,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 55,
+            width: 340,
+            padding: "10px 14px",
+            borderRadius: 14,
+            background: "rgba(15, 23, 42, 0.92)",
+            border: "1px solid rgba(45, 212, 191, 0.55)",
+            boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
+            color: "#f8fafc",
+            backdropFilter: "blur(8px)",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, fontWeight: 800, marginBottom: 4 }}>
+            <span>{deepCareerHud.title}</span>
+            <span style={{ color: "#2dd4bf" }}>{deepCareerHud.step}/{deepCareerHud.totalSteps}</span>
+          </div>
+          <div style={{ fontSize: 11, color: "#fbbf24", marginBottom: 4 }}>
+            {deepCareerHud.tierInfo.label} · 收益 ×{deepCareerHud.tierInfo.mult.toFixed(2)}
+            {deepCareerHud.isStreetStall ? ` · 摊位已赚 ¥${deepCareerHud.stallEarnedYuan}` : ""}
+          </div>
+          {deepCareerHud.chengguanAlert && (
+            <div style={{ marginBottom: 6, padding: "5px 8px", borderRadius: 8, background: "rgba(220,38,38,0.88)", color: "#fff", fontSize: 12, fontWeight: 900 }}>
+              🚨 城管巡逻车正在靠近（{deepCareerHud.chengguanDistM}m）！快点「一键收摊跑路」！
+            </div>
+          )}
+          <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 7 }}>{deepCareerHud.stageLabel} · {deepCareerHud.hint}</div>
+          <div style={{ position: "relative", height: 14, borderRadius: 999, background: "#1e293b", overflow: "hidden", marginBottom: 8 }}>
+            <div
+              style={{
+                position: "absolute",
+                left: `${deepCareerHud.sweetMin * 100}%`,
+                width: `${(deepCareerHud.sweetMax - deepCareerHud.sweetMin) * 100}%`,
+                top: 0,
+                bottom: 0,
+                background: "linear-gradient(90deg, #10b981, #fbbf24)",
+                opacity: 0.88,
+              }}
+            />
+            <div
+              style={{
+                position: "absolute",
+                left: `calc(${deepCareerHud.needle * 100}% - 3px)`,
+                top: 0,
+                bottom: 0,
+                width: 6,
+                borderRadius: 3,
+                background: "#ffffff",
+                boxShadow: "0 0 8px #ffffff",
+              }}
+            />
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            {deepCareerHud.careerId !== "gba_courier_king" && (
+              <button
+                type="button"
+                onClick={() => {
+                  const g = gameRef.current;
+                  const dc = deepCareerRef.current;
+                  if (!g || !dc) return;
+                  const res = dc.triggerAction();
+                  if (res.rewardYuan) g.ledger.credit(res.rewardYuan);
+                  if (res.finished) g.needs.enjoy(6, 16);
+                  sfx(res.finished ? "chime" : "click");
+                  setDeepCareerHud(dc.active ? dc.snapshot() : null);
+                  setHud((h) => ({ ...h, money: g.ledger.money, energy: g.needs.energy, mood: g.needs.mood, toast: res.toast ?? h.toast }));
+                }}
+                style={{ flex: 1, padding: "6px 10px", borderRadius: 8, border: "none", background: "#14b8a6", color: "#042f2e", fontWeight: 800, cursor: "pointer", fontSize: 12 }}
+              >
+                ⚡ 精准操作 [E]
+              </button>
+            )}
+            {deepCareerHud.isStreetStall && (
+              <button
+                type="button"
+                onClick={() => {
+                  const g = gameRef.current;
+                  const dc = deepCareerRef.current;
+                  if (!g || !dc) return;
+                  const res = dc.packUpAndEvade();
+                  if (res.rewardYuan) g.ledger.credit(res.rewardYuan);
+                  sfx("chime");
+                  setDeepCareerHud(null);
+                  setHud((h) => ({ ...h, money: g.ledger.money, toast: res.toast ?? h.toast }));
+                }}
+                style={{ padding: "6px 10px", borderRadius: 8, border: "none", background: deepCareerHud.chengguanAlert ? "#ef4444" : "#f59e0b", color: "#fff", fontWeight: 900, cursor: "pointer", fontSize: 12 }}
+              >
+                🏃 一键收摊跑路 [R]
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                deepCareerRef.current?.cancel();
+                setDeepCareerHud(null);
+              }}
+              style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #475569", background: "transparent", color: "#cbd5e1", cursor: "pointer", fontSize: 12 }}
+            >
+              结束
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* GTA 6 Dynamic Spread Tactical Crosshair (zero-React-render CSS recoil pulse) */}
       {!hud.inside && !mapView && (hud.driving ? hud.vehicleName === ARMORED_RIDE_NAME :

@@ -189,7 +189,17 @@ export const ScenicPlayModal: React.FC<ScenicPlayModalProps> = ({
           <div>
             <div style={{ fontSize: 18, fontWeight: 800 }}>🎡 {regionName} · 11城景区售票大厅 & {ALL_GBA_SCENIC_SPOTS.length}处独立玩法</div>
             <div style={{ fontSize: 12, color: "rgba(203,213,225,0.78)", marginTop: 3 }}>
-              每个景区均配专属 3 步独立互动挑战与纪念印章 · 已收集 <strong style={{ color: "#fde047" }}>{completedStamps.length} / {ALL_GBA_SCENIC_SPOTS.length}</strong> 枚大湾区景区印章
+              每个景区均配专属 3 步独立互动挑战与纪念印章 · 已收集 <strong style={{ color: "#fde047" }}>{completedStamps.length} / {ALL_GBA_SCENIC_SPOTS.length}</strong> 枚大湾区景区印章（{Math.round((completedStamps.length / Math.max(1, ALL_GBA_SCENIC_SPOTS.length)) * 100)}%）
+            </div>
+            <div style={{ marginTop: 6, height: 6, borderRadius: 99, background: "rgba(15,23,42,0.85)", overflow: "hidden", maxWidth: 420 }}>
+              <div
+                style={{
+                  width: `${Math.min(100, Math.round((completedStamps.length / Math.max(1, ALL_GBA_SCENIC_SPOTS.length)) * 100))}%`,
+                  height: "100%",
+                  background: "linear-gradient(90deg, #f59e0b, #fde047, #34d399)",
+                  transition: "width 0.3s ease",
+                }}
+              />
             </div>
           </div>
           <button

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
+<defs>
+ <linearGradient id="paper" x2=".9" y2="1"><stop stop-color="#ddd0b5"/><stop offset=".55" stop-color="#b6a487"/><stop offset="1" stop-color="#e2d4b9"/></linearGradient>
+ <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".48" numOctaves="3" stitchTiles="stitch"/></filter>
+</defs>
+<path fill="url(#paper)" d="M0 0h1200v800H0z"/>
+<path fill="#4d504a" opacity=".78" d="M0 506Q170 459 320 498T600 486Q745 440 890 462T1200 401V800H0Z"/>
+<path fill="#716953" d="M0 565Q155 522 310 548T608 530Q790 479 930 515T1200 473V800H0Z"/>
+<path fill="#353d39" d="M0 663Q190 581 338 625T650 594Q820 552 990 565T1200 523V800H0Z"/>
+<g fill="none" stroke="#c1aa7d" opacity=".72">
+ <path d="M0 570Q150 530 315 558T625 536Q790 488 930 524T1200 480" stroke-width="3"/>
+ <path d="M0 673Q190 590 340 634T650 603Q820 561 990 574T1200 532" stroke-width="2"/>
+ <path d="M0 696Q190 610 340 655T650 624Q820 582 990 595T1200 553"/>
+</g>
+<path fill="#c6a571" opacity=".7" d="M825 144a76 76 0 1 0 1 0z"/>
+<path fill="#fff" opacity=".15" filter="url(#grain)" d="M0 0h1200v800H0z"/>
+</svg>

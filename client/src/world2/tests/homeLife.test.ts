@@ -146,7 +146,8 @@ try {
     assert.equal(door.progress, 0);
     checkCenter();
     panel.geometry.dispose();
-    panel.material.dispose();
+    if (Array.isArray(panel.material)) panel.material.forEach((m) => m.dispose());
+    else panel.material.dispose();
   });
 } finally {
   physics.world.free();

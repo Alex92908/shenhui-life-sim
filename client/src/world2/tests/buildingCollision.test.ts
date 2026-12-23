@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import RAPIER from "@dimforge/rapier3d-compat";
 import { addBuildingColliders, addGroundPlane, addScenicTreeCollider, addScenicWallCollider, addStreetLineColliders, createPlayerCapsule, createPhysicsWorld, createVehicle } from "../physics";
+import { setGroundedKinematicTarget } from "../gameplay/kinematicGround";
 import { createEmptySliceCity, mergeFullCityTiles, type SliceCity, type SliceBuilding } from "../cityData";
 import { matchesPunchedGroundComponent } from "../render/gbaProBlocks";
 
@@ -124,6 +125,34 @@ console.log("PASS podium passage opens the elevated road and keeps its surroundi
   } finally { world.dispose(); }
 }
 console.log("PASS a car pressed against a wall does not yaw into it");
+
+{
+  const world = await createPhysicsWorld();
+  try {
+    addGroundPlane(world, 80);
+    const car = createVehicle(world, 0, 0, 0);
+    car.place(0, 0, 0, 28);
+    car.snapToFloor(0);
+    assert.ok(car.position().y < 2, "an unsupported car returns to ground level");
+    assert.ok(Math.abs(car.renderPosition().y - car.position().y) < 0.01,
+      "the camera does not interpolate through the sky after recovery");
+  } finally { world.dispose(); }
+}
+console.log("PASS unsupported vehicle elevation recovery");
+
+{
+  const world = await createPhysicsWorld();
+  try {
+    const actor = world.world.createRigidBody(world.rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(0, 0, 0));
+    setGroundedKinematicTarget(actor, { x: 10, y: 25, z: 0 });
+    world.step(1 / 60);
+    assert.ok(Math.abs(actor.linvel().y) < 0.01, "streaming relocation must not launch nearby bodies");
+    setGroundedKinematicTarget(actor, { x: 10.02, y: 25, z: 0 });
+    world.step(1 / 60);
+    assert.ok(actor.translation().x > 10, "ordinary movement still uses the kinematic target");
+  } finally { world.dispose(); }
+}
+console.log("PASS streamed kinematic relocation has no vertical impulse");
 
 {
   const world = await createPhysicsWorld();

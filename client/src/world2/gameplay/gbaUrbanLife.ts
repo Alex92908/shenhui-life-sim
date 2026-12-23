@@ -567,7 +567,7 @@ export const GBA_LIFE_PATHS: readonly BayLifePath[] = [
     ranks: ["CAD 绘图助理", "全案室内设计师", "豪宅设计总监", "湾区建筑空间设计大师"],
   },
   {
-    id: "drone_pilot",
+    id: "drone_lightshow",
     emoji: "🤖",
     title: "低空经济无人机飞手 / 灯光秀总控",
     cityOrigin: "深圳南山大疆天空之城 · 人才公园",
@@ -649,6 +649,48 @@ export const GBA_LIFE_PATHS: readonly BayLifePath[] = [
     outcomeToast: "🐱 周末猫咖全天满座，12 只毛孩子洗护预约排到下周！纯利 ¥270 · 心情 +34",
     perks: ["超低耗精力高治愈体验", "街头撸猫撸狗双倍好感", "湾区连锁宠物品牌主理"],
     ranks: ["宠物美容学徒", "社区洗护店主", "东山口网红猫咖主理", "湾区高端宠物连锁大亨"],
+  },
+  {
+    id: "police_officer",
+    emoji: "👮",
+    title: "湾区民警 / 刑侦队长（公安局 110）",
+    cityOrigin: "深圳南山公安 · 广州天河警署 · 香港西九龙",
+    tagline: "值守 110 指挥中心与街头巡逻，调取监控研判线索、调解邻里纠纷、雷霆出击守护大湾区平安。",
+    dailyAction: "110 指挥大厅接警研判 & 街头巡逻破案",
+    shiftPay: 340,
+    moodBonus: 26,
+    energyCost: 18,
+    outcomeToast: "👮 成功侦破跨区盗窃案并调解 3 起商圈纠纷，市民送上锦旗！警务津贴 ¥340 · 心情 +26",
+    perks: ["直通公安局 110 指挥大厅 3D 实景", "室内外均可接警办案", "晋升大湾区重案组总督察"],
+    ranks: ["见习社区民警", "派出所办案警长", "刑侦重案队长", "湾区警务总指挥"],
+  },
+  {
+    id: "judge_prosecutor",
+    emoji: "👨‍⚖️",
+    title: "湾区高等法院法官 / 检察官",
+    cityOrigin: "深圳前海法院 · 广州中院 · 香港高等法院",
+    tagline: "端坐庄严审判庭主持跨境商事与民生案件庭审，明察秋毫、敲响法槌守护大湾区法治公平。",
+    dailyAction: "高等法院审判庭开庭审理 & 敲槌宣判",
+    shiftPay: 420,
+    moodBonus: 25,
+    energyCost: 16,
+    outcomeToast: "👨‍⚖️ 法槌落定！跨境知识产权案圆满调解宣判，入选大湾区年度典型案例！¥420 · 心情 +25",
+    perks: ["直通高等法院庄严审判庭 3D 实景", "高额司法专业津贴", "晋升大湾区首席大法官"],
+    ranks: ["法官助理", "员额审判员", "商事庭庭长", "湾区首席大法官"],
+  },
+  {
+    id: "customs_inspector",
+    emoji: "🛂",
+    title: "深港 / 珠澳口岸海关关员",
+    cityOrigin: "深圳湾口岸 · 皇岗口岸 · 珠海拱北口岸",
+    tagline: "驻守日均数十万人次的深港/珠澳口岸联检大厅，操作智慧 X 光机与 e-道闸机，守护国门高效通关。",
+    dailyAction: "口岸联检大厅 e-道核验 & X 光机智慧查验",
+    shiftPay: 330,
+    moodBonus: 22,
+    energyCost: 16,
+    outcomeToast: "🛂 口岸早高峰零拥堵秒放 1.2 万旅客，精准拦截水客夹带！关务津贴 ¥330 · 心情 +22",
+    perks: ["直通深港/珠澳口岸通关大厅 3D 实景", "室内外均可执行通关查验", "晋升湾区海关总署关长"],
+    ranks: ["口岸旅检关员", "智慧查验科长", "口岸值班关长", "大湾区海关总署督办"],
   },
 ];
 
@@ -810,32 +852,6 @@ const ENCOUNTER_TEMPLATES: ReadonlyArray<Omit<StreetEncounter, "id" | "x" | "z" 
     toastResult: "🍲 鲜甜滚烫的膏蟹粥下肚，强哥还免单送了试吃品鉴礼金 ¥70 · 心情 +28",
   },
 ];
-
-function makeHighResSignTexture(title: string, subtitle: string, bgHex: string, accentHex: string): THREE.Texture | null {
-  if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 160;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = bgHex;
-    ctx.fillRect(0, 0, 512, 160);
-    ctx.strokeStyle = accentHex;
-    ctx.lineWidth = 8;
-    ctx.strokeRect(6, 6, 500, 148);
-    ctx.fillStyle = accentHex;
-    ctx.font = "900 44px system-ui, -apple-system, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(title, 256, 76);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "700 24px system-ui, -apple-system, sans-serif";
-    ctx.fillText(subtitle, 256, 124);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
 
 function makeBoardwalkDeckTexture(): THREE.Texture | null {
   if (typeof document === "undefined") return null;
@@ -1111,6 +1127,9 @@ export interface StrikeResult {
   damage: number;
   headshot?: boolean;
   heavy?: boolean;
+  finisher?: boolean;
+  hitstopMs?: number;
+  knockbackM?: number;
   moveLabel: string;
   weapon: GbaWeaponSpec;
   comboStep: number;
@@ -1185,22 +1204,14 @@ export function createGbaUrbanLife(
   const boxGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
   const cylGeo = trackGeo(new THREE.CylinderGeometry(1, 1, 1, 20));
   const parasolGeo = trackGeo(new THREE.ConeGeometry(1, 0.55, 16, 1, true));
-  const sphereGeo = trackGeo(new THREE.SphereGeometry(1, 14, 10));
   const ringGeo = trackGeo(new THREE.RingGeometry(0.95, 1.38, 32));
   ringGeo.rotateX(-Math.PI / 2);
 
   const deckTex = trackTex(makeBoardwalkDeckTexture());
-  const daipaidongTex = trackTex(makeHighResSignTexture("老字号猛火大排档", "避风塘炒蟹 · 海鲜砂锅粥 · 广式烧腊", "#141e30", "#ff4d6d"));
-  const policeSignTex = trackTex(makeHighResSignTexture("湾区警务治安岗亭", "24H 铁骑巡逻 · 见义勇为联防点", "#102542", "#4cc9f0"));
-
   const deckMat = trackMat(new THREE.MeshStandardMaterial({ map: deckTex, color: 0xc89f7c, roughness: 0.78, side: THREE.DoubleSide }));
-  const daipaidongSignMat = trackMat(new THREE.MeshBasicMaterial({ map: daipaidongTex, color: daipaidongTex ? 0xffffff : 0xff4d6d, side: THREE.DoubleSide }));
-  const policeSignMat = trackMat(new THREE.MeshBasicMaterial({ map: policeSignTex, color: policeSignTex ? 0xffffff : 0x4cc9f0, side: THREE.DoubleSide }));
 
   const metalMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b4654, roughness: 0.42, metalness: 0.68 }));
   const chromeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd8e2ec, roughness: 0.25, metalness: 0.85 }));
-  const lockerMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2b5b84, roughness: 0.42, metalness: 0.38 }));
-  const vendingScreenMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x72efdd }));
   const neonPinkMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xff4d6d }));
   const neonAmberMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffbe0b }));
   const neonCyanMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x00e5ff }));
@@ -1214,8 +1225,6 @@ export function createGbaUrbanLife(
   ];
   const loungerMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf8f5eb, roughness: 0.65 }));
   const woodMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x8d5b3c, roughness: 0.72 }));
-  const redPlasticMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.55 }));
-  const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1d3557, roughness: 0.7, side: THREE.DoubleSide }));
 
   const encounters: StreetEncounter[] = [];
   const sirenPairs: Array<{ red: THREE.Mesh; blue: THREE.Mesh }> = [];
@@ -2768,8 +2777,30 @@ export function createGbaUrbanLife(
         }
       }
 
-      const finalDamage = Math.round(weapon.damage * (headshot ? 2.0 : 1.0) * (isHeavy ? 1.75 : 1.0));
-      const finalLabel = headshot ? `💀 爆头暴击 · ${moveLabel}` : isHeavy ? `⚡ 重击破防 · ${moveLabel}` : moveLabel;
+      const isFinisher = !isRanged && currentStep === 3;
+      const finalDamage = Math.round(
+        weapon.damage *
+        (headshot ? 2.2 : 1.0) *
+        (isHeavy ? 1.75 : 1.0) *
+        (isFinisher ? 1.45 : 1.0),
+      );
+      const hitstopMs = hitTargetIds.length > 0
+        ? (headshot ? 48 : isHeavy || isFinisher ? 60 : !isRanged ? 34 : 0)
+        : 0;
+      const knockbackM = hitTargetIds.length > 0
+        ? (isExplosive ? 4.2 : isHeavy || isFinisher ? 2.6 : !isRanged ? 0.95 : headshot ? 1.15 : 0.35)
+        : 0;
+      if (isFinisher && hitPoint) {
+        spawnHitSparks({ x: hitPoint.x, y: hitPoint.y + 0.12, z: hitPoint.z }, 0xffbe0b);
+        spawnSmokePuff(hitPoint, 0xe7e5e4, 0.38, 1.85, 0.36, 0.65, false);
+      }
+      const finalLabel = headshot
+        ? `💀 爆头暴击 · ${moveLabel}`
+        : isHeavy
+          ? `⚡ 重击破防 · ${moveLabel}`
+          : isFinisher
+            ? `🔥 三段终结 · ${moveLabel}`
+            : moveLabel;
 
       const ammoStateAfter = getAmmoState();
       if (weapon.magSize && ammoStateAfter.ammo === 0) {
@@ -2787,6 +2818,9 @@ export function createGbaUrbanLife(
           damage: finalDamage,
           headshot,
           heavy: isHeavy,
+          finisher: isFinisher,
+          hitstopMs,
+          knockbackM,
           moveLabel: finalLabel,
           weapon,
           comboStep: currentStep,
@@ -2801,6 +2835,9 @@ export function createGbaUrbanLife(
         damage: finalDamage,
         headshot,
         heavy: isHeavy,
+        finisher: isFinisher,
+        hitstopMs,
+        knockbackM,
         moveLabel: finalLabel,
         weapon,
         comboStep: currentStep,

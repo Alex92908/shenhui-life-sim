@@ -104,7 +104,8 @@ export interface PhysicsWorld {
   ): { toi: number; normal: { x: number; y: number; z: number } } | null;
   /** Fractional remainder for rendering between fixed physics snapshots. */
   interpolationAlpha(): number;
-  step(dt: number): void;
+  readonly completedSteps: number;
+  step(dt: number, timings?: Record<string, number>): void;
   dispose(): void;
 }
 
@@ -137,21 +138,37 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
   const vehicleImpactListeners = new WeakMap<RAPIER.Collider, (direction: { x: number; z: number }, speed: number) => void>();
 
   let accumulator = 0;
+  let completedSteps = 0;
   let disposed = false;
   const controllers: WorldController[] = [];
   controllersByWorld.set(world, controllers);
 
-  function step(dt: number): void {
+  function step(dt: number, timings?: Record<string, number>): void {
     if (disposed) return;
     const clamped = Math.min(Math.max(dt, 0), MAX_DT);
     accumulator += clamped;
     let substeps = 0;
+    let preStepMs = 0, solverMs = 0, postStepMs = 0;
     while (accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS) {
+      const start = timings ? performance.now() : 0;
       for (const c of controllers) c.preStep(FIXED_DT);
+      const solveStart = timings ? performance.now() : 0;
       world.step();
+      const postStart = timings ? performance.now() : 0;
       for (const c of controllers) c.postStep();
+      completedSteps++;
+      if (timings) {
+        preStepMs += solveStart - start;
+        solverMs += postStart - solveStart;
+        postStepMs += performance.now() - postStart;
+      }
       accumulator -= FIXED_DT;
       substeps++;
+    }
+    if (timings) {
+      timings["physics.preStep"] = preStepMs;
+      timings["physics.rapier"] = solverMs;
+      timings["physics.postStep"] = postStepMs;
     }
     if (substeps === MAX_SUBSTEPS) accumulator = 0; // drop backlog
   }
@@ -261,6 +278,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     castBuildingCamera,
     castSurfaceObstacleRay,
     interpolationAlpha: () => Math.max(0, Math.min(1, accumulator / FIXED_DT)),
+    get completedSteps() { return completedSteps; },
     step,
     dispose,
   };
@@ -724,6 +742,7 @@ export interface VehicleBody {
   place(x: number, z: number, heading: number, floorY?: number): void;
   /** Smoothly elevate the vehicle onto a ramp/bridge deck without zeroing forward speed. */
   liftToFloor(floorY: number): void;
+  snapToFloor(floorY: number): void;
 }
 
 /** Heading (0 = +x east, + toward +z south) to a Y-axis quaternion.
@@ -897,6 +916,15 @@ export function createVehicle(
     currentRenderPosition = { x: p.x, y: targetY, z: p.z };
   }
 
+  function snapToFloor(floorY: number): void {
+    const p = body.translation();
+    const y = floorY + spec.height / 2;
+    body.setTranslation({ x: p.x, y, z: p.z }, true);
+    const v = body.linvel();
+    body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    previousRenderPosition = currentRenderPosition = { x: p.x, y, z: p.z };
+  }
+
   function forward(): { x: number; z: number } {
     return { x: Math.cos(currentHeading), z: Math.sin(currentHeading) };
   }
@@ -1055,6 +1083,7 @@ export function createVehicle(
     configure,
     place,
     liftToFloor,
+    snapToFloor,
     setEnabled(enabled) { body.setEnabled(enabled); },
     setParked(next) {
       if (next === parked) return;

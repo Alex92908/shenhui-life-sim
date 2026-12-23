@@ -131,7 +131,7 @@ test("road-only snapshot changes rebuild the resident mesh", () => {
   const scene = new THREE.Scene();
   const base = { ...CITY, buildings: [], roads: [] };
   const next: SliceCity = { ...base, roads: [
-    { id: "new-road", osmId: 1, kind: "residential", points: [[3, 7], [29, 7]] },
+    { id: "new-road", osmId: 1, name: null, kind: "residential", points: [[3, 7], [29, 7]] },
   ] };
   const seen: SliceCity[] = [];
   const streamer = createChunkStreamer(scene, base, (key, _content, city) => {
@@ -150,6 +150,28 @@ test("road-only snapshot changes rebuild the resident mesh", () => {
     assert.deepEqual(seen, [base, next]);
     streamer.visitVisibleChunks((_x, _z, _buildings, roads) => { covered ||= roads; });
     assert.equal(covered, true);
+  } finally {
+    streamer.dispose();
+  }
+});
+
+test("a frontage has coverage only after its own building mesh is visible", () => {
+  const scene = new THREE.Scene();
+  const city = { ...CITY, buildings: [] };
+  const streamer = createChunkStreamer(scene, city, () => {
+    const group = new THREE.Group();
+    const facade = fakeChunkGroup("frontage");
+    facade.userData.buildingIds = new Set(["b-frontage"]);
+    group.add(facade);
+    return group;
+  }, { additionalContentKeys: ["0,0"] });
+  try {
+    assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 32, 10), false);
+    assert.equal(streamer.buildNow("0,0"), true);
+    assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 32, 10), true);
+    assert.equal(streamer.hasVisibleBuildingAt("b-neighbour", 32, 10), false);
+    streamer.setActive(false);
+    assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 32, 10), false);
   } finally {
     streamer.dispose();
   }

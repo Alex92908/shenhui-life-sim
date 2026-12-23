@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { officialBusHops, type MappedBusRoute } from "../data/busRoutes";
-import { createBusCollision } from "../gameplay/busBoarding";
+import { createBusBoarding, createBusCollision } from "../gameplay/busBoarding";
 import { addGroundPlane, createPhysicsWorld } from "../physics";
 import { sameBusPlatform } from "../render/curbPlacement";
 
@@ -54,3 +54,31 @@ const broken: MappedBusRoute = {
 assert.deepEqual(officialBusHops({ name: "高新园", x: 0, z: 0 }, loaded, [broken]), []);
 
 console.log("PASS bus rides follow the mapped stop order and do not skip a missing stop");
+
+const boardingWorld = await createPhysicsWorld();
+try {
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  let poseTicks = 0;
+  const stop = { id: "test-stop", alreadyRendered: false, name: "测试站", x: 3.4, z: 0, yaw: Math.PI / 2, pullIn: { x: 0, z: 0, yaw: 0 } };
+  const bus = { root, doorSide: 1, setOpen() {}, roll() {}, ownRider() {}, dispose() { root.removeFromParent(); } };
+  boardingWorld.world.createCollider(boardingWorld.rapier.ColliderDesc.cuboid(1, 1, 1).setTranslation(0, 1.5, -14));
+  boardingWorld.step(1 / 60);
+  const boarding = createBusBoarding(scene, stop, {
+    kind: "glb", variant: "remy", url: null,
+    createActor: () => ({
+      group: new THREE.Group(), isGlb: true,
+      setState() {}, setFacing() {}, setBikePedaling() {}, playJump() {},
+      update() { poseTicks++; }, dispose() {},
+    }),
+  }, () => 0, bus, boardingWorld);
+  assert.equal(poseTicks, 3, "All riders have an idle pose before being shown");
+  for (let i = 1; i <= 3; i++) {
+    const person = scene.getObjectByName(`公交排队乘客 ${i}`)!;
+    assert.ok(person.position.x < stop.x - 0.7, "The queue is beside the bench on the curb side");
+  }
+  boarding.update(0.1);
+  assert.equal(root.visible, false, "The blocked bus cannot advance");
+  assert.equal(poseTicks, 6, "Waiting riders animate even while the bus is blocked");
+  boarding.dispose();
+} finally { boardingWorld.dispose(); }

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { applyCyclingLimbIK, loadCharacterRig, mixamoBone, rotateBoneToward } from "../gameplay/character";
-import { createGLTFLoader } from "../gameplay/modelLoader";
+import { configureGLTFRenderer, createGLTFLoader } from "../gameplay/modelLoader";
 
 export interface TablePiece {
   label: string;
@@ -42,6 +42,7 @@ export function TableGameStage({ mode, frame }: { mode: "mahjong" | "cards" | "b
       return;
     }
     renderer.setPixelRatio(window.devicePixelRatio || 1);
+    configureGLTFRenderer(renderer);
     host.append(renderer.domElement);
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(37, 2.5, 0.05, 30);

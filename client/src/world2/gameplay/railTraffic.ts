@@ -186,13 +186,26 @@ function sampleTrack(samples: TrackSample[], dist: number, outPos: THREE.Vector3
   outYaw.pitch = -Math.atan2(ty, horiz);
 }
 
-function buildViaductGeometry(corridors: RailCorridor[]): THREE.Group {
+function buildViaductGeometry(corridors: RailCorridor[]) {
   const group = new THREE.Group();
   group.name = "world2-live-rail-tracks";
 
-  const concreteMat = new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.78, metalness: 0.08 });
-  const railSteelMat = new THREE.MeshStandardMaterial({ color: 0x56606d, roughness: 0.34, metalness: 0.82 });
-  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x9aa2ad, roughness: 0.82, metalness: 0.05 });
+  const materials = {
+    deck: new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.78, metalness: 0.08 }),
+    rail: new THREE.MeshStandardMaterial({ color: 0x56606d, roughness: 0.34, metalness: 0.82 }),
+    pier: new THREE.MeshStandardMaterial({ color: 0x9aa2ad, roughness: 0.82, metalness: 0.05 }),
+  };
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  type Part = keyof typeof materials;
+  type Placement = [x: number, y: number, z: number, yaw: number, width: number, height: number, length: number];
+  const cells = new Map<string, { part: Part; placements: Placement[] }>();
+  const place = (part: Part, placement: Placement) => {
+    const [x, , z] = placement;
+    const key = `${part}:${Math.floor(x / 128)},${Math.floor(z / 128)}`;
+    const cell = cells.get(key);
+    if (cell) cell.placements.push(placement);
+    else cells.set(key, { part, placements: [placement] });
+  };
 
   // Build lightweight viaduct deck & twin steel rail ribbons for elevated & HSR tracks
   for (const c of corridors) {
@@ -211,17 +224,11 @@ function buildViaductGeometry(corridors: RailCorridor[]): THREE.Group {
       const yaw = Math.atan2(b.x - a.x, b.z - a.z);
 
       if (isElev && midY > 2.2) {
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(deckW, 0.72, segLen + 0.4), concreteMat);
-        deck.position.set(midX, midY - 0.42, midZ);
-        deck.rotation.y = yaw;
-        group.add(deck);
+        place("deck", [midX, midY - 0.42, midZ, yaw, deckW, 0.72, segLen + 0.4]);
 
-        // Support piers every ~45 m
+        // Support piers use the same positions and dimensions as the deck assembly.
         if (i % 3 === 0 && midY > 3.5) {
-          const pier = new THREE.Mesh(new THREE.BoxGeometry(1.4, midY - 0.7, 1.4), pillarMat);
-          pier.position.set(a.x, (midY - 0.7) * 0.5, a.z);
-          pier.rotation.y = yaw;
-          group.add(pier);
+          place("pier", [a.x, (midY - 0.7) * 0.5, a.z, yaw, 1.4, midY - 0.7, 1.4]);
         }
       }
 
@@ -229,14 +236,34 @@ function buildViaductGeometry(corridors: RailCorridor[]): THREE.Group {
       const nx = Math.cos(yaw);
       const nz = -Math.sin(yaw);
       for (const side of [-0.72, 0.72]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, segLen + 0.1), railSteelMat);
-        rail.position.set(midX + nx * side, midY + 0.04, midZ + nz * side);
-        rail.rotation.y = yaw;
-        group.add(rail);
+        place("rail", [midX + nx * side, midY + 0.04, midZ + nz * side, yaw, 0.11, 0.14, segLen + 0.1]);
       }
     }
   }
-  return group;
+
+  // Each cell has its own bounds so off-screen stretches of track stay culled.
+  const transform = new THREE.Object3D();
+  for (const { part, placements } of cells.values()) {
+    const mesh = new THREE.InstancedMesh(geometry, materials[part], placements.length);
+    mesh.name = `rail-viaduct-${part}`;
+    for (let i = 0; i < placements.length; i++) {
+      const [x, y, z, yaw, width, height, length] = placements[i]!;
+      transform.position.set(x, y, z);
+      transform.rotation.y = yaw;
+      transform.scale.set(width, height, length);
+      transform.updateMatrix();
+      mesh.setMatrixAt(i, transform.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    mesh.matrixAutoUpdate = false;
+    group.add(mesh);
+  }
+  return { group, dispose() {
+    for (const mesh of group.children as THREE.InstancedMesh[]) mesh.dispose();
+    geometry.dispose();
+    for (const material of Object.values(materials)) material.dispose();
+  } };
 }
 
 function buildTrainset(
@@ -336,7 +363,7 @@ export function createRailTrafficSystem(
   scene.add(rootGroup);
 
   let allCorridors: RailCorridor[] = [];
-  let activeTrackGroup: THREE.Group | null = null;
+  let activeTracks: ReturnType<typeof buildViaductGeometry> | null = null;
   let activeTrains: LiveTrain[] = [];
   let lastFocusX = Infinity;
   let lastFocusZ = Infinity;
@@ -349,9 +376,10 @@ export function createRailTrafficSystem(
   const _tmpAng = { yaw: 0, pitch: 0 };
 
   const clearActive = () => {
-    if (activeTrackGroup) {
-      rootGroup.remove(activeTrackGroup);
-      activeTrackGroup = null;
+    if (activeTracks) {
+      rootGroup.remove(activeTracks.group);
+      activeTracks.dispose();
+      activeTracks = null;
     }
     for (const t of activeTrains) rootGroup.remove(t.root);
     activeTrains = [];
@@ -415,8 +443,8 @@ export function createRailTrafficSystem(
     clearActive();
     if (!chosen.length) return;
 
-    activeTrackGroup = buildViaductGeometry(chosen);
-    rootGroup.add(activeTrackGroup);
+    activeTracks = buildViaductGeometry(chosen);
+    rootGroup.add(activeTracks.group);
 
     void Promise.all([
       loadTrainPrototype(METRO_GLB_URL),
@@ -441,6 +469,7 @@ export function createRailTrafficSystem(
 
   return {
     setData(regionId: string, data: MetroAccessData | null, focus?: { x: number; z: number }) {
+      rebuildGen++;
       allCorridors = [];
       clearActive();
       lastFocusX = Infinity;

@@ -63,12 +63,6 @@ const C_CHORDS = {
   B7: [47, 51, 57, 59, 66],
 };
 
-function _repeatSection(bars: SongBar[], times: number): SongBar[] {
-  const out: SongBar[] = [];
-  for (let i = 0; i < times; i++) out.push(...bars);
-  return out;
-}
-
 function makeSong(
   id: string,
   title: string,

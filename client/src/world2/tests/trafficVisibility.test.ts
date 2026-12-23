@@ -6,7 +6,9 @@ import { createTraffic } from "../gameplay/traffic";
 import type { SliceCity } from "../cityData";
 const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
 const original = GLTFLoader.prototype.loadAsync;
+let modelRequests = 0;
 GLTFLoader.prototype.loadAsync = async function () {
+  modelRequests++;
   const scene = new THREE.Group();
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 2), new THREE.MeshStandardMaterial()));
   return { scene, animations: [new THREE.AnimationClip("sit", 1, [])] } as unknown as GLTF;
@@ -15,6 +17,10 @@ let traffic: ReturnType<typeof createTraffic> | undefined;
 try {
   const scene = new THREE.Scene();
   traffic = createTraffic(scene, city.roads);
+  assert.equal(modelRequests, 0, "creating traffic does not download the vehicle roster");
+  traffic.update(0, { x: 1e7, z: 1e7 });
+  assert.equal(modelRequests, 0, "a distant view does not download vehicles");
+  traffic.update(0);
   await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
   traffic.update(0);
   const actors = scene.children.filter((o) => o.visible);
@@ -52,6 +58,35 @@ try {
   for (let i = 0; i < 120; i++) traffic.update(1 / 60);
   assert.ok(lead.position.z > 37, "the queue resumes at green");
   console.log("PASS red-light queue, bumper gap, brake lamps and green release");
+
+  traffic.dispose();
+  const queuedRiders: Array<() => void> = [];
+  traffic = createTraffic(scene, city.roads, [], {
+    warmObject(object, ready) {
+      if (object.name === "traffic-vehicle-occupant") queuedRiders.push(ready);
+      else ready();
+    },
+  });
+  traffic.setRiderRig({
+    kind: "glb", variant: "remy", url: null,
+    createActor: () => ({
+      group: new THREE.Group(), isGlb: true,
+      setState() {}, playJump() {}, setFacing() {}, setBikePedaling() {}, update() {}, dispose() {},
+    }),
+  });
+  traffic.update(0);
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  traffic.update(1 / 60);
+  const bike = scene.getObjectByName("traffic-ebike-1")!;
+  const rider = bike.getObjectByName("traffic-vehicle-occupant")!;
+  assert.ok(rider, "a bike requests its rider before the bike becomes visible");
+  assert.equal(bike.visible, false);
+  assert.equal(rider.visible, false);
+  for (const ready of queuedRiders) ready();
+  traffic.update(1 / 60);
+  assert.equal(bike.visible, true);
+  assert.equal(rider.visible, true);
+  console.log("PASS two-wheel traffic appears with its warmed rider");
 } finally {
   traffic?.dispose();
   GLTFLoader.prototype.loadAsync = original;

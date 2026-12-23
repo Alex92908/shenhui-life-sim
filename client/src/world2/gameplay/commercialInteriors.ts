@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createGLTFLoader } from "./modelLoader";
 
 export type CommercialLayout =
   | "cafe"
@@ -34,6 +35,16 @@ export type CommercialLayout =
   | "carShowroom"
   | "esportsLounge"
   | "worldTheater"
+  | "concertArena"
+  | "villageRental"
+  | "recycleStation"
+  | "secondhandWarehouse"
+  | "daipaidongKitchen"
+  | "milkTeaShop"
+  | "barberShop"
+  | "erClinic"
+  | "airportGates"
+  | "airportApron"
   | "bankHall"
   | "undergroundParking"
   | "szNorthHsr"
@@ -43,7 +54,8 @@ export type CommercialLayout =
   | "hkChaChaanTeng"
   | "gzDimSumHall"
   | "macauCasinoHall"
-  | "universityCampus";
+  | "universityCampus"
+  | "fireStation";
 
 /** Published Elements directory: GF–L3 and the five zones. This is not a traced floor plan. */
 export const ELEMENTS_FLOORS = ["GF", "L1", "L2", "L3"] as const;
@@ -773,6 +785,61 @@ function buildHighResCivicInterior(
 }
 
 export function placeCommercialInterior(layout: CommercialLayout, width: number, depth: number) {
+  const BLENDER_PACK_INTERIORS: Partial<Record<CommercialLayout, { url: string; label: string; bw: number; bd: number; lightHex: number }>> = {
+    worldTheater: { url: "./models/world/interiors/gba-concert-arena.glb?v=3", label: "世界之窗 · 环球演艺室内大剧场", bw: 38, bd: 32, lightHex: 0x38bdf8 },
+    concertArena: { url: "./models/world/interiors/gba-concert-arena.glb?v=3", label: "大湾区室内演唱会体育馆 · Blender 实景场馆", bw: 38, bd: 32, lightHex: 0x38bdf8 },
+    villageRental: { url: "./models/world/interiors/gba-village-rental.glb?v=3", label: "城中村出租屋 · Blender 合批实景", bw: 8.4, bd: 7.4, lightHex: 0xfff4e0 },
+    recycleStation: { url: "./models/world/interiors/gba-recycle-station.glb?v=3", label: "社区废品回收站 · 称重打包点", bw: 14.4, bd: 10.4, lightHex: 0xe0f2fe },
+    secondhandWarehouse: { url: "./models/world/interiors/gba-secondhand-warehouse.glb?v=3", label: "二手家具家电回收翻新仓库", bw: 16.4, bd: 12.4, lightHex: 0xfef3c7 },
+    daipaidongKitchen: { url: "./models/world/interiors/gba-daipaidong-kitchen.glb?v=3", label: "大排档猛火后厨 · 四眼猛火灶", bw: 12.4, bd: 9.4, lightHex: 0xffedd5 },
+    milkTeaShop: { url: "./models/world/interiors/gba-milktea-shop.glb?v=3", label: "手打柠檬茶 / 奶茶店实景", bw: 10.4, bd: 8.4, lightHex: 0xfef9c3 },
+    barberShop: { url: "./models/world/interiors/gba-barber-shop.glb?v=3", label: "城中村理发店 · Tony 造型工坊", bw: 10.0, bd: 8.4, lightHex: 0xfff1f2 },
+    erClinic: { url: "./models/world/interiors/gba-er-clinic.glb?v=3", label: "三甲医院急诊抢救室", bw: 14.4, bd: 10.4, lightHex: 0xe0f2fe },
+    metroHubHall: { url: "./models/world/interiors/gba-metro-station.glb?v=3", label: "大湾区现代化地铁站厅与站台", bw: 26.4, bd: 14.4, lightHex: 0xe0f2fe },
+    szNorthHsr: { url: "./models/world/interiors/gba-hsr-station.glb?v=3", label: "高铁出发大厅与复兴号站台", bw: 32.4, bd: 22.4, lightHex: 0xe0f2fe },
+    baoanAirportT3: { url: "./models/world/interiors/gba-airport-terminal.glb?v=3", label: "大飞鱼机场航站楼（蜂窝穹顶）", bw: 34.4, bd: 24.4, lightHex: 0xe0f2fe },
+    airportGates: { url: "./models/world/interiors/gba-airport-gates.glb?v=3", label: "机场多口候机厅（G1–G6 登机口）", bw: 38.4, bd: 18.4, lightHex: 0xe0f2fe },
+    airportApron: { url: "./models/world/interiors/gba-airport-apron.glb?v=3", label: "国际机场停机坪（多架客机 + 摆渡接驳车）", bw: 46.4, bd: 36.4, lightHex: 0xfef3c7 },
+    clinic: { url: "./models/world/interiors/gba-er-clinic.glb?v=3", label: "三甲医院门诊与急诊抢救大厅", bw: 14.4, bd: 10.4, lightHex: 0xe0f2fe },
+    policeStation: { url: "./models/world/interiors/gba-police-station.glb?v=1", label: "公安局 110 接警指挥大厅与刑侦拘留区", bw: 18.4, bd: 14.4, lightHex: 0xe0f2fe },
+    courthouse: { url: "./models/world/interiors/gba-courthouse.glb?v=1", label: "湾区高等法院庄严审判庭", bw: 20.4, bd: 16.4, lightHex: 0xfef3c7 },
+    universityCampus: { url: "./models/world/interiors/gba-university-hall.glb?v=1", label: "湾区大学阶梯讲堂 & 教学楼", bw: 20.4, bd: 16.4, lightHex: 0xfef9c3 },
+    classroom: { url: "./models/world/interiors/gba-university-hall.glb?v=1", label: "学校阶梯教室 & 教学楼", bw: 20.4, bd: 16.4, lightHex: 0xfef9c3 },
+    bankHall: { url: "./models/world/interiors/gba-civic-hall.glb?v=1", label: "湾区政务服务中心 & 银行大厅", bw: 20.4, bd: 14.4, lightHex: 0xe0f2fe },
+    fireStation: { url: "./models/world/interiors/gba-fire-station.glb?v=1", label: "119 湾区消防特勤站车库与接警室", bw: 22.4, bd: 16.4, lightHex: 0xffedd5 },
+    library: { url: "./models/world/interiors/gba-library-museum.glb?v=1", label: "湾区现代图书馆 & 非遗博物馆展厅", bw: 20.4, bd: 15.4, lightHex: 0xfef3c7 },
+    borderPort: { url: "./models/world/interiors/gba-border-port.glb?v=1", label: "深港/珠澳口岸出入境通关大厅", bw: 22.4, bd: 14.4, lightHex: 0xe0f2fe },
+  };
+  const packSpec = BLENDER_PACK_INTERIORS[layout];
+  if (packSpec) {
+    const group = new THREE.Group();
+    group.name = packSpec.label;
+    const obstacles: InteriorFixture[] = [];
+    const sx = Math.max(0.42, Math.min(1.0, (width - 0.6) / packSpec.bw));
+    const sz = Math.max(0.42, Math.min(1.0, (depth - 0.6) / packSpec.bd));
+    const sy = Math.min(sx, sz);
+    const keyLight = new THREE.PointLight(packSpec.lightHex, 2.8, Math.max(width, depth) * 1.4, 1.1);
+    keyLight.position.set(0, Math.max(3.2, 6.5 * sy), 0);
+    group.add(keyLight);
+    if (typeof window !== "undefined") {
+      createGLTFLoader().load(
+        packSpec.url,
+        (gltf) => {
+          gltf.scene.scale.set(sx, sy, sz);
+          gltf.scene.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) {
+              c.castShadow = false;
+              c.receiveShadow = true;
+            }
+          });
+          group.add(gltf.scene);
+        },
+        undefined,
+        (err) => console.warn(`[commercialInteriors] Failed to load ${packSpec.url}:`, err),
+      );
+    }
+    return { mesh: group, obstacles };
+  }
   if (
     layout === "clinic" ||
     layout === "szNorthHsr" ||
@@ -802,7 +869,8 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     occupy(x, z, 3.66, 0.96, 1.13);
   };
 
-  if (layout === "cafe") {
+  const layoutName: string = layout;
+  if (layoutName === "cafe") {
     // Real PBR GLBs (bar_counter_wood, espresso_machine, cake_display, pos_register, diner_booth, cafe_table_set)
     // render the furniture; keep only the rear backlit menu board + bar collision volume so nothing clips.
     add(0.6, 2.35, rear + 0.14, 4.6, 0.82, 0.08, 0x1e2c36);
@@ -811,7 +879,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     // Warm backlit lounge accent wall behind back_bar_bottles.glb & bar_counter_wood.glb
     add(0, 2.3, rear + 0.12, 5.2, 0.22, 0.08, 0xf59e0b);
     occupy(0, rear + 1.85, 4.5, 1.05, 1.1);
-  } else if (layout === "techOffice") {
+  } else if (layoutName === "techOffice") {
     // Sleek tech-park corporate logo wall accent behind conference_table.glb & whiteboard.glb (zero clipping)
     add(0, 2.55, rear + 0.12, 4.4, 0.28, 0.08, 0x0ea5e9);
     occupy(0, rear + 2.4, 3.6, 1.55, 0.8);
@@ -904,7 +972,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
       add(px, 0.65, 1.8, 0.66, 0.65, 0.66, 0xfacc15);
       occupy(px, 1.8, 0.7, 0.7, 3.0);
     }
-  } else if (layout === "restaurant") {
+  } else if (layoutName === "restaurant") {
     // Cantonese Dim Sum & Roast Goose Tea House (广式茶楼/粤菜餐厅):
     // Illuminated roast meat showcase window, tea counter, round banquet tables, red lanterns
     add(0, 0.55, rear + 1.5, 6.2, 1.1, 0.9, 0x7c3f23);
@@ -971,7 +1039,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
         occupy(sx, rz, 1.4, 0.68, tierY + 0.95);
       }
     }
-  } else if (layout === "market") {
+  } else if (layoutName === "market") {
     const colors = [0x597c8c, 0xcf9864, 0x87a089, 0xdab878, 0xb86e65, 0xe5dfc6];
     for (const x of [-4.15, 0, 4.15]) {
       for (const z of [rear + 2.3, rear + 5.7]) {
@@ -1107,7 +1175,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
         occupy(side, rz, 3.55, 1.25, stepY + 0.85);
       }
     }
-  } else if (layout === "clinic") {
+  } else if (layoutName === "clinic") {
     // Triage Nurse Station + Pharmacy Window + Medical Imaging Screen + Examination Beds with Privacy Curtains
     for (const x of [-4.25, 4.25]) {
       add(x, 1.36, rear + 2.25, 0.09, 2.72, 3.65, 0xc0d4d0);
@@ -1146,7 +1214,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
             add(x - 1.27 + i * 0.18, base - 0.12 + h / 2, z + 0.18, 0.15, h, 0.3, covers[(i + Math.round(base * 10)) % covers.length]!);
           }
       }
-  } else if (layout === "officeLobby") {
+  } else if (layoutName === "officeLobby") {
     counter(0, rear + 2.25);
     add(0, 1.53, rear + 0.21, 5.8, 3.02, 0.18, 0x56736c);
     occupy(0, rear + 0.21, 5.8, 0.18, 3.04);
@@ -1244,7 +1312,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     add(cellX1 - 0.75, 1.62, cellZBack + 1.15, 1.1, 0.14, 2.0, 0x334155); // upper bunk
     add(cellX0 + 0.65, 0.42, cellZBack + 0.6, 0.9, 0.48, 0.55, 0x64748b); // detention bench
     occupy(cellX1 - 0.75, cellZBack + 1.15, 1.2, 2.1, 1.8);
-  } else if (layout === "worldTheater") {
+  } else if (layoutName === "worldTheater") {
     // Window of the World — Grand 3D Indoor World Performance Theater (世界之窗环球演艺大剧场)
     // Elevated grand stage + golden proscenium arch + glowing Earth backdrop + tiered red velvet seating
     add(0, 0.42, rear + 2.2, 9.6, 0.84, 3.8, 0x1e1b4b); // Main stage platform
@@ -1318,7 +1386,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     // Dining Nook (SE zone)
     add(width * 0.24, 0.4, 1.45, 1.45, 0.76, 0.95, 0x8d6844);
     occupy(width * 0.24, 1.45, 1.5, 1.0, 0.8);
-  } else if (layout === "szNorthHsr") {
+  } else if (layoutName === "szNorthHsr") {
     // 🚄 深圳北站宏伟高铁枢纽出发大厅（钢桁架拱顶 + 巨幅LED时刻表 + 8组检票闸机 + 候车座椅阵 + 复兴号站台景观）
     const halfW = width * 0.5;
     // 5 Monumental vaulted steel-truss roof arches + blue glass skylight strips
@@ -1357,7 +1425,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     add(0, 0.52, 1.8, 3.4, 1.04, 2.2, 0x1e40af);
     add(0, 1.10, 1.8, 3.55, 0.12, 2.35, 0xf8fafc);
     occupy(0, 1.8, 3.6, 2.4, 1.18);
-  } else if (layout === "baoanAirportT3") {
+  } else if (layoutName === "baoanAirportT3") {
     // ✈️ 深圳宝安国际机场 T3「大飞鱼」航站楼（标志性六边形蜂窝穹顶 + 树形空调柱 + A/B/C 值机岛 + 免税岛 + 航班大屏）
     const halfW = width * 0.5;
     // Iconic White Honeycomb Double-Skin Skylight Ceiling Grid (大飞鱼蜂窝穹顶)
@@ -1415,7 +1483,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
       add(0, 0.35, bz, 6.8, 0.45, 0.85, 0x475569);
       occupy(0, bz, 6.9, 0.95, 0.8);
     }
-  } else if (layout === "metroHubHall") {
+  } else if (layoutName === "metroHubHall") {
     // 🚇 深圳地铁大型换乘站厅（1/4/11号线发光导向梁 + 客服中心 + 自动售票机 + 8组进站闸机）
     add(-width * 0.28, 4.6, 0, 0.45, 0.45, depth - 2.0, 0x16a34a);
     add(0, 4.6, 0, 0.45, 0.45, depth - 2.0, 0xdc2626);
@@ -1487,6 +1555,16 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     carShowroom: "湾区新能源 4S 店 & 超跑展厅",
     esportsLounge: "赛博电竞网吧 & 桌球棋牌室",
     worldTheater: "世界之窗 · 环球演艺室内大剧场",
+    concertArena: "湾区大运中心 · 室内演唱会体育馆",
+    villageRental: "城中村出租屋（握手楼单间）",
+    recycleStation: "社区废品回收站（称重打包）",
+    secondhandWarehouse: "二手家具家电回收翻新仓库",
+    daipaidongKitchen: "大排档猛火后厨（四眼灶）",
+    milkTeaShop: "手打柠檬茶 / 奶茶店",
+    barberShop: "城中村理发店（Tony 造型）",
+    erClinic: "三甲医院急诊室",
+    airportGates: "多口候机厅（G1–G6）",
+    airportApron: "停机坪（多架客机 + 摆渡接驳车）",
     bankHall: "湾区银行网点 & 政务服务中心",
     undergroundParking: "地下超充停车场 & 车库",
     szNorthHsr: "深圳北站 · 宏伟高铁出发大厅",
@@ -1497,6 +1575,7 @@ export function placeCommercialInterior(layout: CommercialLayout, width: number,
     gzDimSumHall: "广州西关早茶楼 · 满洲窗点心大厅",
     macauCasinoHall: "澳门金碧辉煌娱乐场大厅",
     universityCampus: "湾区大学阶梯讲堂 & 校园教学楼",
+    fireStation: "119 湾区消防特勤站车库与接警室",
   }[layout];
   mesh.receiveShadow = true;
   const transform = new THREE.Object3D();

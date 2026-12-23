@@ -21,7 +21,7 @@ function pointInRing(x: number, z: number, ring: ReadonlyArray<[number, number]>
  * matching `punchRoadCorridors` in `gbaProBlocks.ts` so visual meshes and physics colliders
  * never disagree or leave invisible walls on open plazas/shoulders.
  */
-function createRoadBuildingFilter(roads: readonly SliceRoad[]): (building: SliceBuilding) => boolean {
+function* createRoadBuildingFilterSteps(roads: readonly SliceRoad[]): Generator<void, (building: SliceBuilding) => boolean, void> {
   const CELL = 32;
   const roadGrid = new Map<string, Array<[number, number, number]>>();
   const addSample = (x: number, z: number, halfW: number) => {
@@ -30,7 +30,9 @@ function createRoadBuildingFilter(roads: readonly SliceRoad[]): (building: Slice
     if (bucket) bucket.push([x, z, halfW]);
     else roadGrid.set(k, [[x, z, halfW]]);
   };
+  let samples = 0;
   for (let i = 0; i < roads.length; i++) {
+    if (i % 64 === 0) yield;
     const r = roads[i]!;
     if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || !PUBLIC_MOTOR_ROAD_RE.test(r.kind)) continue;
     const halfW = roadWidth(r.kind, r.widthM) * 0.45;
@@ -43,6 +45,7 @@ function createRoadBuildingFilter(roads: readonly SliceRoad[]): (building: Slice
       for (let s = 0; s <= steps; s++) {
         const t = s / steps;
         addSample(ax + (bx - ax) * t, az + (bz - az) * t, halfW);
+        if (++samples % 128 === 0) yield;
       }
     }
   }
@@ -160,16 +163,19 @@ export function nearbyStreetName(roads: SliceCity["roads"], x: number, z: number
 }
 
 /** Open mapped guard rails, walls, and fences that cross or intrude onto a drivable ground-level carriageway. */
-export function clearGroundRoadGuardRails(city: SliceCity): SliceCity {
+function* clearGroundRoadGuardRailsSteps(city: SliceCity): Generator<void, SliceCity, void> {
   if (!city.streetLines?.some((line) => line.kind !== "hedge")) return city;
   const cell = 64;
   type Segment = { x: number; z: number; dx: number; dz: number; width: number };
   const roads = new Map<string, Segment[]>();
+  let segments = 0;
   for (const road of city.roads) {
+    if (++segments % 64 === 0) yield;
     if (road.bridge || road.tunnel || (road.layer ?? 0) !== 0 ||
         (road.kind !== "service" && !PUBLIC_MOTOR_ROAD_RE.test(road.kind))) continue;
     const width = roadWidth(road.kind, road.widthM);
     for (let i = 1; i < road.points.length; i++) {
+      if (++segments % 128 === 0) yield;
       const [x, z] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
       if (!Number.isFinite(x + z + bx + bz)) continue;
       const segment = { x, z, dx: bx - x, dz: bz - z, width };
@@ -191,8 +197,10 @@ export function clearGroundRoadGuardRails(city: SliceCity): SliceCity {
     const rz = road.z + road.dz * t;
     return (px - rx) ** 2 + (pz - rz) ** 2;
   };
-  const streetLines = city.streetLines.map((line) => {
-    if (line.kind === "hedge") return line;
+  const streetLines: NonNullable<SliceCity["streetLines"]> = [];
+  for (const line of city.streetLines) {
+    yield;
+    if (line.kind === "hedge") { streetLines.push(line); continue; }
     type Point = [number, number];
     const runs: Point[][] = [];
     let changed = false;
@@ -266,28 +274,49 @@ export function clearGroundRoadGuardRails(city: SliceCity): SliceCity {
         emit(cursor, 1);
       }
     }
-    return changed ? { ...line, runs } : line;
-  });
+    streetLines.push(changed ? { ...line, runs } : line);
+  }
   return { ...city, streetLines };
 }
 
-export function createCitySceneSnapshot(
+function finishSnapshotSteps<T>(steps: Generator<void, T, void>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+export function clearGroundRoadGuardRails(city: SliceCity): SliceCity {
+  return finishSnapshotSteps(clearGroundRoadGuardRailsSteps(city));
+}
+
+/** Build off the published city, then publish all layers together. */
+export function* createCitySceneSnapshotSteps(
   base: SliceCity,
   detailTiles: readonly SliceCity[],
   revision: number,
   centerKey: string,
-): CitySceneSnapshot {
+): Generator<void, CitySceneSnapshot, void> {
+  yield;
   const rawDetailCity = mergeFullCityTiles(createEmptySliceCity(), detailTiles);
+  yield;
   const rawCity = mergeFullCityTiles(base, detailTiles);
-  const keepBuilding = createRoadBuildingFilter(rawCity.roads);
-  const city: SliceCity = clearGroundRoadGuardRails({
-    ...rawCity,
-    buildings: rawCity.buildings.filter(keepBuilding),
-  });
-  const detailCity: SliceCity = {
-    ...rawDetailCity,
-    buildings: rawDetailCity.buildings.filter(keepBuilding),
-  };
+  const keepBuilding = yield* createRoadBuildingFilterSteps(rawCity.roads);
+  const buildings: SliceBuilding[] = [];
+  for (let i = 0; i < rawCity.buildings.length; i++) {
+    if (i % 64 === 0) yield;
+    const building = rawCity.buildings[i]!;
+    if (keepBuilding(building)) {
+      buildings.push(building);
+    }
+  }
+  const city = yield* clearGroundRoadGuardRailsSteps({ ...rawCity, buildings });
+  const detailBuildings: SliceBuilding[] = [];
+  for (let i = 0; i < rawDetailCity.buildings.length; i++) {
+    if (i % 64 === 0) yield;
+    const building = rawDetailCity.buildings[i]!;
+    if (keepBuilding(building)) detailBuildings.push(building);
+  }
+  const detailCity: SliceCity = { ...rawDetailCity, buildings: detailBuildings };
   return Object.freeze({
     revision,
     centerKey,
@@ -300,4 +329,13 @@ export function createCitySceneSnapshot(
     waterwayIds: new Set((city.waterways ?? []).map((item) => item.id)),
     streetLineIds: new Set((city.streetLines ?? []).map((item) => item.id)),
   });
+}
+
+export function createCitySceneSnapshot(
+  base: SliceCity,
+  detailTiles: readonly SliceCity[],
+  revision: number,
+  centerKey: string,
+): CitySceneSnapshot {
+  return finishSnapshotSteps(createCitySceneSnapshotSteps(base, detailTiles, revision, centerKey));
 }

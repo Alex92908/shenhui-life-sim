@@ -36,3 +36,27 @@ mixer.clipAction(optimized.clips.walk).play();
 mixer.update(0.5);
 assert.ok(Math.abs(head.morphTargetInfluences![3]! - 0.35) < 0.00001);
 console.log("PASS street morph reduction preserves live, authored and animated targets without modifying the player rig");
+
+const zeroGeometry = geometry.clone();
+zeroGeometry.morphTargetsRelative = true;
+const zeroMesh = new THREE.Mesh(zeroGeometry);
+zeroMesh.name = "Head";
+const zeroRig = new THREE.Group().add(zeroMesh);
+const zeroOptimized = prepareStreetMorphs(zeroRig, { walk: clip });
+assert.ok(zeroOptimized);
+const zeroActor = zeroRig.clone(true);
+zeroOptimized.applyTo(zeroActor);
+const zeroActorMesh = zeroActor.children[0] as THREE.Mesh;
+assert.deepEqual(zeroActorMesh.geometry.morphAttributes, {});
+assert.equal(zeroActorMesh.morphTargetInfluences!.length, 3);
+assert.equal(zeroMesh.geometry.morphAttributes.position!.length, names.length);
+
+const liveGeometry = zeroGeometry.clone();
+liveGeometry.morphAttributes.position![0]!.setX(0, 0.01);
+const liveRig = new THREE.Group().add(new THREE.Mesh(liveGeometry));
+const liveOptimized = prepareStreetMorphs(liveRig, { walk: clip });
+assert.ok(liveOptimized);
+const liveActor = liveRig.clone(true);
+liveOptimized.applyTo(liveActor);
+assert.equal((liveActor.children[0] as THREE.Mesh).geometry.morphAttributes.position!.length, 3);
+console.log("PASS relative zero-delta primitives avoid GPU morph buffers while live deltas retain animation");

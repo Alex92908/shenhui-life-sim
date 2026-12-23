@@ -11,6 +11,16 @@ const liveExpressionTargets = new Set([
   "eyeLookOutLeft", "eyeLookInRight", "eyeLookInLeft", "eyeLookOutRight",
 ]);
 
+function hasMorphDelta(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): boolean {
+  if (attribute instanceof THREE.BufferAttribute) return attribute.array.some((value) => value !== 0);
+  for (let vertex = 0; vertex < attribute.count; vertex++) {
+    for (let component = 0; component < attribute.itemSize; component++) {
+      if (attribute.getComponent(vertex, component) !== 0) return true;
+    }
+  }
+  return false;
+}
+
 export function prepareStreetMorphs<T extends { [K in keyof T]: THREE.AnimationClip | undefined }>(source: THREE.Object3D, clips: T) {
   const meshes: THREE.Mesh[] = [];
   source.traverse((object) => {
@@ -73,10 +83,17 @@ export function prepareStreetMorphs<T extends { [K in keyof T]: THREE.AnimationC
     geometry.boundingSphere = original.boundingSphere;
     geometry.drawRange = { ...original.drawRange };
     geometry.morphTargetsRelative = original.morphTargetsRelative;
+    let hasLiveDeltas = false;
     for (const name of ["position", "normal", "color"] as const) {
       const targets = original.morphAttributes[name];
-      if (targets?.length === names.length) geometry.morphAttributes[name] = indices.map((index) => targets[index]!);
+      if (targets?.length !== names.length) continue;
+      const active = indices.map((index) => targets[index]!);
+      geometry.morphAttributes[name] = active;
+      if (original.morphTargetsRelative && !hasLiveDeltas) hasLiveDeltas = active.some(hasMorphDelta);
     }
+    // A relative delta of zero leaves the vertex unchanged for every weight.
+    // Keep the mesh's dictionary and weights so embedded clips still bind.
+    if (original.morphTargetsRelative && !hasLiveDeltas) geometry.morphAttributes = {};
     layouts.set(original, geometry);
   }
   return {

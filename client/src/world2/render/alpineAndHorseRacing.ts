@@ -326,15 +326,12 @@ function buildWingsuitRig(): {
   chutePivot: THREE.Group;
   contrails: THREE.Group;
   seat: THREE.Object3D;
+  prepare(): void;
 } {
   const group = new THREE.Group();
   group.rotation.order = "YXZ";
   const pilotPivot = new THREE.Group();
   group.add(pilotPivot);
-  void loadRealWingsuitGltf().then((tpl) => {
-    if (!tpl) return;
-    pilotPivot.add(tpl.clone(true));
-  });
   // Dynamic wingtip vapor contrails (ONLY shown during high-speed wingsuit glide; hidden immediately on chute deploy!)
   const contrails = new THREE.Group();
   const trailMat = new THREE.MeshBasicMaterial({
@@ -356,14 +353,21 @@ function buildWingsuitRig(): {
   chutePivot.visible = false;
   chutePivot.position.set(0, 0.25, 0);
   group.add(chutePivot);
-  void loadRealParachuteGltf().then((tpl) => {
-    if (!tpl) return;
-    chutePivot.add(tpl.clone(true));
-  });
   const seat = new THREE.Object3D();
   seat.position.set(0, 0.08, 0.05);
   group.add(seat);
-  return { group, pilotPivot, chutePivot, contrails, seat };
+  let requested = false;
+  return { group, pilotPivot, chutePivot, contrails, seat, prepare() {
+    if (requested) return;
+    requested = true;
+    void loadRealWingsuitGltf().then((tpl) => {
+      if (tpl && group.parent?.parent) pilotPivot.add(tpl.clone(true));
+    });
+    void loadRealParachuteGltf().then((tpl) => {
+      if (tpl && group.parent?.parent) chutePivot.add(tpl.clone(true));
+    });
+  } };
+
 }
 
 export interface AlpineAndHorseController {
@@ -452,12 +456,16 @@ export function createAlpineAndHorseController(scene: THREE.Scene): AlpineAndHor
     return { inst, laneOffset: s.lane, progress: 2.0, baseSpeed: s.speed, phase: Math.random() * 4 };
   });
 
-  // Load real animated bay-horse-street.glb once and populate all 4 thoroughbreds
-  void loadRealHorseGltf().then((tpl) => {
-    if (!tpl) return;
-    attachRealHorseModel(playerHorse, tpl);
-    for (const r of rivalHorses) attachRealHorseModel(r.inst, tpl);
-  });
+  let horseAssetsRequested = false;
+  const prepareHorses = () => {
+    if (horseAssetsRequested) return;
+    horseAssetsRequested = true;
+    void loadRealHorseGltf().then((tpl) => {
+      if (!tpl || !root.parent) return;
+      attachRealHorseModel(playerHorse, tpl);
+      for (const r of rivalHorses) attachRealHorseModel(r.inst, tpl);
+    });
+  };
 
   // Oval Racecourse Turf + White Rails (shown during horse_race)
   const raceTrackGroup = new THREE.Group();
@@ -521,10 +529,14 @@ export function createAlpineAndHorseController(scene: THREE.Scene): AlpineAndHor
   const skydivePlaneGroup = new THREE.Group();
   skydivePlaneGroup.visible = false;
   root.add(skydivePlaneGroup);
-  void loadRealSkydivePlaneGltf().then((tpl) => {
-    if (!tpl) return;
-    skydivePlaneGroup.add(tpl.clone(true));
-  });
+  let planeRequested = false;
+  const preparePlane = () => {
+    if (planeRequested) return;
+    planeRequested = true;
+    void loadRealSkydivePlaneGltf().then((tpl) => {
+      if (tpl && root.parent) skydivePlaneGroup.add(tpl.clone(true));
+    });
+  };
 
   // Glowing Ground Dropzone (DZ) Bullseye Target Ring for skydiving landing challenge
   const dropzoneGroup = new THREE.Group();
@@ -629,6 +641,7 @@ export function createAlpineAndHorseController(scene: THREE.Scene): AlpineAndHor
 
   return {
     startHorseRide(origin, startYaw) {
+      prepareHorses();
       hideAll();
       mode = "horse_ride";
       root.visible = true;
@@ -645,6 +658,7 @@ export function createAlpineAndHorseController(scene: THREE.Scene): AlpineAndHor
       playerHorse.root.rotation.set(0, yaw, 0);
     },
     startHorseRace(origin, startYaw) {
+      prepareHorses();
       hideAll();
       mode = "horse_race";
       root.visible = true;
@@ -686,6 +700,7 @@ export function createAlpineAndHorseController(scene: THREE.Scene): AlpineAndHor
       setupAerialRings(origin, startYaw, 165, 120);
     },
     startWingsuit(origin, startYaw, race = true) {
+      wingsuit.prepare();
       hideAll();
       mode = race ? "wingsuit_race" : "wingsuit_free";
       root.visible = true;
@@ -703,6 +718,8 @@ export function createAlpineAndHorseController(scene: THREE.Scene): AlpineAndHor
       if (race) setupAerialRings(origin, startYaw, 165, 125);
     },
     startPlaneSkydive(origin, startYaw, useWingsuit = false) {
+      preparePlane();
+      wingsuit.prepare();
       hideAll();
       mode = useWingsuit ? "skydive_wingsuit" : "skydive_plane";
       root.visible = true;

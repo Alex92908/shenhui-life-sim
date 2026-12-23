@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { configureGLTFRenderer, createGLTFLoader } from "../gameplay/modelLoader";
@@ -12,7 +12,7 @@ import {
   HOME_STYLE_PRESETS,
   type HomeBlueprint,
 } from "../data/homeDesignerBlueprint";
-import { getZhuyahomeShowcase, ZHUYAHOME_FLOOR_H } from "../data/zhuyahomeShowcases";
+import { cmToWorldXZ, getZhuyahomeShowcase, ZHUYAHOME_FLOOR_H } from "../data/zhuyahomeShowcases";
 import { buildZhuyahomeShowcaseScene } from "../render/zhuyahomeBuilder";
 
 export type Studio3DViewMode = "room" | "full3d" | "yard" | "exterior";
@@ -28,6 +28,10 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const roomLightRef = useRef<THREE.WebGLRenderTarget | null>(null);
+  const [controlMode, setControlMode] = useState<"orbit" | "pan">("orbit");
+  const [cutaway, setCutaway] = useState(true);
+  const controlModeRef = useRef<"orbit" | "pan">("orbit");
+  const resetViewRef = useRef<(() => void) | null>(null);
   const orbitRef = useRef({
     yaw: mode === "yard" ? -0.58 : mode === "exterior" ? 0.55 : 0.0,
     pitch: mode === "full3d" ? 0.88 : mode === "yard" ? 0.56 : 0.34,
@@ -35,6 +39,9 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     dragging: false,
     lastX: 0,
     lastY: 0,
+    pan: new THREE.Vector3(),
+    gesture: "orbit" as "orbit" | "pan",
+    pointerId: -1,
   });
 
   // Dispose the single WebGL context cleanly ONLY when the viewer unmounts (prevents Chrome 16-context loss!)
@@ -53,9 +60,10 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
   // Reset ideal camera preset when switching between 单间装修 / 全屋3D / 院子景观 / 整体外观
   useEffect(() => {
     orbitRef.current.yaw = mode === "room" ? 0.58 : mode === "yard" ? -0.52 : mode === "exterior" ? 0.62 : 0.05;
-    orbitRef.current.pitch = mode === "room" ? 0.62 : mode === "full3d" ? 0.86 : mode === "yard" ? 0.54 : 0.32;
+    orbitRef.current.pitch = mode === "room" ? 0.62 : mode === "full3d" ? (cutaway ? 1.05 : 0.65) : mode === "yard" ? 0.54 : 0.32;
     orbitRef.current.dist = mode === "room" ? 8.2 : mode === "full3d" ? 23 : mode === "yard" ? 34 : 30;
-  }, [mode, blueprint.floor, focusRoomId]);
+    orbitRef.current.pan.set(0, 0, 0);
+  }, [mode, blueprint.floor, focusRoomId, cutaway]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -130,33 +138,56 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
     const view = (target: THREE.Vector3, minDist: number, maxDist: number) => {
       draw = () => {
         const { yaw, pitch, dist } = orbitRef.current;
+        const lookAt = target.clone().add(orbitRef.current.pan);
         camera.position.set(
-          target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
-          target.y + Math.sin(pitch) * dist,
-          target.z + Math.cos(yaw) * Math.cos(pitch) * dist,
+          lookAt.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+          lookAt.y + Math.sin(pitch) * dist,
+          lookAt.z + Math.cos(yaw) * Math.cos(pitch) * dist,
         );
-        camera.lookAt(target);
+        camera.lookAt(lookAt);
         renderer.render(scene, camera);
       };
+      const initial = { yaw: orbitRef.current.yaw, pitch: orbitRef.current.pitch, dist: orbitRef.current.dist };
+      resetViewRef.current = () => {
+        Object.assign(orbitRef.current, initial);
+        orbitRef.current.pan.set(0, 0, 0);
+        invalidate();
+      };
       const onDown = (event: PointerEvent) => {
-        orbitRef.current.dragging = true;
-        orbitRef.current.lastX = event.clientX;
-        orbitRef.current.lastY = event.clientY;
+        if (orbitRef.current.dragging || (event.button !== 0 && event.button !== 1 && event.button !== 2)) return;
+        const orbit = orbitRef.current;
+        orbit.dragging = true;
+        orbit.pointerId = event.pointerId;
+        orbit.gesture = event.button !== 0 || event.shiftKey || controlModeRef.current === "pan" ? "pan" : "orbit";
+        orbit.lastX = event.clientX;
+        orbit.lastY = event.clientY;
         if (event.isTrusted) dom.setPointerCapture(event.pointerId);
       };
       const onMove = (event: PointerEvent) => {
         const orbit = orbitRef.current;
-        if (!orbit.dragging) return;
-        orbit.yaw -= (event.clientX - orbit.lastX) * 0.007;
-        orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + (event.clientY - orbit.lastY) * 0.006, 0.14, 1.42);
+        if (!orbit.dragging || event.pointerId !== orbit.pointerId) return;
+        const dx = event.clientX - orbit.lastX;
+        const dy = event.clientY - orbit.lastY;
+        if (orbit.gesture === "pan") {
+          const scale = 2 * orbit.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, el.clientHeight);
+          const right = new THREE.Vector3(Math.cos(orbit.yaw), 0, -Math.sin(orbit.yaw));
+          const up = new THREE.Vector3(-Math.sin(orbit.yaw) * Math.sin(orbit.pitch), Math.cos(orbit.pitch), -Math.cos(orbit.yaw) * Math.sin(orbit.pitch));
+          orbit.pan.addScaledVector(right, -dx * scale).addScaledVector(up, dy * scale);
+        } else {
+          orbit.yaw -= dx * 0.007;
+          orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.006, 0.14, 1.42);
+        }
         orbit.lastX = event.clientX;
         orbit.lastY = event.clientY;
         invalidate();
       };
       const onUp = (event: PointerEvent) => {
+        if (event.pointerId !== orbitRef.current.pointerId) return;
         orbitRef.current.dragging = false;
+        orbitRef.current.pointerId = -1;
         if (dom.hasPointerCapture(event.pointerId)) dom.releasePointerCapture(event.pointerId);
       };
+      const onContextMenu = (event: MouseEvent) => event.preventDefault();
       const onWheel = (event: WheelEvent) => {
         event.preventDefault();
         orbitRef.current.dist = THREE.MathUtils.clamp(orbitRef.current.dist + event.deltaY * 0.028, minDist, maxDist);
@@ -175,6 +206,7 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       dom.addEventListener("pointerup", onUp);
       dom.addEventListener("pointercancel", onUp);
       dom.addEventListener("wheel", onWheel, { passive: false });
+      dom.addEventListener("contextmenu", onContextMenu);
       invalidate(true);
       return () => {
         disposed = true;
@@ -186,70 +218,48 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
         dom.removeEventListener("pointerup", onUp);
         dom.removeEventListener("pointercancel", onUp);
         dom.removeEventListener("wheel", onWheel);
+        dom.removeEventListener("contextmenu", onContextMenu);
+        resetViewRef.current = null;
         sun.shadow.map?.dispose();
       };
     };
 
-    // ── 1:1 Zhuyahome Showcase fast-path (shared with walkable in-game interior) ──
+    // Use the same layout and furniture as the walkable interior.
     const zhShowcaseRaw = getZhuyahomeShowcase(blueprint.floorplanId, blueprint);
     if (zhShowcaseRaw) {
-      const zhShowcase =
-        (blueprint.floorplanId === "villa_pbr" || blueprint.floorplanId === "villa_glass") && blueprint.facadeStyle
-          ? {
-              ...zhShowcaseRaw,
-              exterior: {
-                ...zhShowcaseRaw.exterior,
-                facadeSystem: blueprint.facadeStyle === "glass" ? ("curtain-wall" as const) : ("punched-window" as const),
-              },
-            }
-          : zhShowcaseRaw;
+      scene.environment = roomLightRef.current.texture;
+      scene.environmentIntensity = isCinema ? 0.22 : 0.5;
+      const showcase = (blueprint.floorplanId === "villa_pbr" || blueprint.floorplanId === "villa_glass") && blueprint.facadeStyle
+        ? { ...zhShowcaseRaw, exterior: { ...zhShowcaseRaw.exterior, facadeSystem: blueprint.facadeStyle === "glass" ? "curtain-wall" as const : "punched-window" as const } }
+        : zhShowcaseRaw;
       const floorIdx = blueprint.floor === "2F" ? 1 : blueprint.floor === "rooftop" ? 2 : 0;
-      const clampedFloor = Math.min(floorIdx, zhShowcase.floors.length - 1);
-      // In single-room decor mode ("room"), isolate ONLY the chosen room so it fills the 3D viewport large & crisp!
-      let renderShowcase = zhShowcase;
-      if (mode === "room") {
-        const floorRooms = zhShowcase.floors[clampedFloor] ?? [];
-        const targetRoom = (focusRoomId ? floorRooms.find((r) => r.id === focusRoomId) : null) ?? floorRooms[0];
-        if (targetRoom) {
-          renderShowcase = {
-            ...zhShowcase,
-            floors: zhShowcase.floors.map((fl, idx) => (idx === clampedFloor ? [targetRoom] : [])),
-          };
-          const maxSpanM = Math.max(targetRoom.w, targetRoom.d) / 100;
-          orbitRef.current.dist = Math.max(5.8, Math.min(13.5, maxSpanM * 1.48));
-        }
-      }
+      const floor = Math.min(floorIdx, Math.max(0, showcase.floors.length - 1));
       const built = buildZhuyahomeShowcaseScene({
-        showcase: renderShowcase,
-        onlyFloor: mode === "full3d" || mode === "room" ? clampedFloor : undefined,
-        includeRoof: mode !== "full3d" && mode !== "room",
-        includeGround: mode !== "full3d" && mode !== "room",
-        collectPhysics: false,
+        showcase,
+        onlyFloor: mode === "room" || (mode === "full3d" && cutaway) ? floor : undefined,
+        onlyRoomId: mode === "room" ? focusRoomId ?? undefined : undefined,
+        includeRoof: mode === "exterior" || mode === "yard",
+        includeGround: mode === "exterior" || mode === "yard",
+        includeFurniture: mode === "room" || mode === "full3d" || (mode === "exterior" && Boolean(blueprint.residenceVersion)),
         studioReflectionMap: roomLightRef.current.texture,
         yard: blueprint.yard,
-        onAssetLoaded: () => invalidate(true),
+        onAssetLoaded: () => invalidate(),
       });
       root.add(built.group);
-
-      const span = Math.max(built.bounds.widthM, built.bounds.depthM);
-      if (mode === "room") {
-        // Zoom directly into the isolated single room (zhuyahome single-room decor view)
-        orbitRef.current.yaw = 0.52;
-        orbitRef.current.pitch = 0.62;
-        orbitRef.current.dist = Math.max(4.8, Math.min(13.5, span * 1.48));
-        const target = new THREE.Vector3(0, clampedFloor * ZHUYAHOME_FLOOR_H + 1.0, 0);
-        const stopView = view(target, 2.8, 28);
-        return () => { stopView(); built.dispose(); };
+      const room = mode === "room" ? showcase.floors[floor]?.find((r) => r.id === focusRoomId) : undefined;
+      const [x, z] = room ? cmToWorldXZ(room.x + room.w / 2, room.y + room.d / 2, built.bounds) : [0, 0];
+      const target = new THREE.Vector3(x, floor * ZHUYAHOME_FLOOR_H + 1.1, z);
+      if (room) {
+        orbitRef.current.dist = Math.max(4.5, Math.max(room.w, room.d) / 100 * 1.65);
+        orbitRef.current.pitch = 0.85;
       }
-      // Frame South front facade cleanly so garages, storefronts, arcades, and signboards are immediately visible
-      orbitRef.current.yaw = mode === "full3d" ? 0.08 : 0.28;
-      orbitRef.current.pitch = mode === "full3d" ? 0.88 : 0.30;
-      orbitRef.current.dist = Math.max(18, span * (mode === "full3d" ? 1.28 : 1.56));
-      const targetY = mode === "full3d" ? clampedFloor * ZHUYAHOME_FLOOR_H + 0.9 : Math.min(2.6, zhShowcase.floors.length * 1.15);
-      const target = new THREE.Vector3(0, targetY, 0);
-
-      const stopView = view(target, 8, 68);
-      return () => { stopView(); built.dispose(); };
+      const stopView = view(target, 2.5, 80);
+      return () => {
+        disposed = true;
+        stopView();
+        root.remove(built.group);
+        built.dispose();
+      };
     }
 
     const style = HOME_STYLE_PRESETS[blueprint.styleId] ?? HOME_STYLE_PRESETS.nordic;
@@ -474,7 +484,7 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
         addMesh(new THREE.BoxGeometry(arch.windowW + 0.12, 0.08, 0.26), trimMat, arch.windowCenterX, 0.68, -d / 2, false);
         // South entry door marker (1F only — matches arch-door.glb & exit trigger!)
         if (floorData.floor === "1F") {
-          loadPreviewGlb("./models/world/interiors/home-designer/arch-door.glb", arch.entryDoorX, 0.12, arch.entryDoorZ - 0.08, 1.45, 0.42, Math.min(2.05, wallH), 180);
+          loadPreviewGlb("./models/world/interiors/blender-designed/door.glb", arch.entryDoorX, 0.12, arch.entryDoorZ - 0.08, 1.45, 0.42, Math.min(2.05, wallH), 180);
         }
       } else {
         // Rooftop walnut pergola (matches interiors.ts rooftop!)
@@ -564,7 +574,7 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
           addMesh(new THREE.BoxGeometry(w + 0.7, 0.18, d + 0.7), walnutMat, 0, fy + floorH, 0);
           // Real 3D front entry door on 1F south facade (aligned with stepping stones!)
           if (f === 0) {
-            loadPreviewGlb("./models/world/interiors/home-designer/arch-door.glb", arch.entryDoorX, 0.12, arch.entryDoorZ + 0.04, 1.55, 0.44, 2.45, 0);
+            loadPreviewGlb("./models/world/interiors/blender-designed/door.glb", arch.entryDoorX, 0.12, arch.entryDoorZ + 0.04, 1.55, 0.44, 2.45, 0);
           }
         }
       }
@@ -595,34 +605,28 @@ export const HomeStudio3DViewer: React.FC<HomeStudio3DViewerProps> = ({ blueprin
       });
       for (const material of materials) material.dispose();
     };
-  }, [blueprint, mode, focusRoomId]);
+  }, [blueprint, mode, focusRoomId, cutaway]);
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100%", minHeight: 390, borderRadius: 14, overflow: "hidden", border: "1px solid rgba(148,163,184,0.22)" }}>
       <div ref={hostRef} style={{ width: "100%", height: "100%", minHeight: 390, cursor: "grab" }} />
-      <div
-        style={{
-          position: "absolute",
-          top: 10,
-          left: "50%",
-          transform: "translateX(-50%)",
-          background: "rgba(15,23,42,0.88)",
-          color: "#f8fafc",
-          padding: "5px 14px",
-          borderRadius: 999,
-          fontSize: 12,
-          fontWeight: 700,
-          pointerEvents: "none",
-          border: "1px solid rgba(255,255,255,0.16)",
-        }}
-      >
-        {mode === "room"
-          ? `🛋️ 单间 3D 精装放大视图 (${blueprint.floor ?? "1F"}) · 拖拽旋转 · 滚轮拉近查看细节`
-          : mode === "full3d"
-            ? `🏠 全屋 3D (${blueprint.floor ?? "1F"}) · 鼠标左键拖拽旋转 · 滚轮缩放`
-            : mode === "yard"
-              ? "🌳 院子景观 3D · 泳池 / 独立双车库 / 凉亭 / 景观树 · 拖拽旋转"
-              : `🏛️ 整体外观 3D (${blueprint.facadeStyle === "glass" ? "通透玻璃幕墙" : "实墙开窗立面"}) · 拖拽环视`}
+      <div style={{ position: "absolute", top: 10, left: 10, display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {(["orbit", "pan"] as const).map((value) => (
+          <button key={value} type="button" aria-pressed={controlMode === value} onClick={() => {
+            controlModeRef.current = value;
+            setControlMode(value);
+          }} style={{ background: controlMode === value ? "#2563eb" : "#1e293b", color: "#fff", border: "1px solid #64748b", borderRadius: 8, padding: "6px 12px", cursor: "pointer" }}>
+            {value === "orbit" ? "旋转" : "平移"}
+          </button>
+        ))}
+        <button type="button" onClick={() => resetViewRef.current?.()} style={{ background: "#1e293b", color: "#fff", border: "1px solid #64748b", borderRadius: 8, padding: "6px 12px", cursor: "pointer" }}>重置镜头</button>
+        {mode === "full3d" && <button type="button" aria-pressed={cutaway} onClick={() => setCutaway(!cutaway)}
+          style={{ background: cutaway ? "#2563eb" : "#1e293b", color: "#fff", border: "1px solid #64748b", borderRadius: 8, padding: "6px 12px", cursor: "pointer" }}>
+          {cutaway ? "当前楼层剖视" : "完整建筑"}
+        </button>}
+      </div>
+      <div style={{ position: "absolute", bottom: 10, left: 10, right: 10, pointerEvents: "none", color: "#f8fafc", background: "rgba(15,23,42,0.8)", borderRadius: 8, padding: "5px 10px", fontSize: 12 }}>
+        拖动{controlMode === "orbit" ? "旋转" : "平移"} · 右键或 Shift 拖动平移 · 滚轮缩放
       </div>
     </div>
   );

@@ -83,10 +83,15 @@ export async function saveParkFile(data: Blob | string, filename: string, reveal
 }
 
 export async function parkExportDirectory(): Promise<string | null> {
-  const res = await fetch("/__park-export");
-  if (!res.ok) return null;
-  const json = await res.json() as { dir?: string };
-  return json.dir ?? null;
+  if (!import.meta.env.DEV) return null;
+  try {
+    const res = await fetch("/__park-export");
+    if (!res.ok || !res.headers.get("content-type")?.includes("application/json")) return null;
+    const json = await res.json() as { dir?: string };
+    return json.dir ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export interface ParkClip {

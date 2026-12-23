@@ -79,7 +79,11 @@ try {
 }
 
 const originalLoad = GLTFLoader.prototype.loadAsync;
-GLTFLoader.prototype.loadAsync = async () => ({ scene: new THREE.Group(), animations: [] }) as unknown as Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+const waterfowlRequests: string[] = [];
+GLTFLoader.prototype.loadAsync = async (url) => {
+  waterfowlRequests.push(url);
+  return { scene: new THREE.Group(), animations: [] } as unknown as Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+};
 try {
   const square = (x: number): [number, number][] => [[x, 0], [x + 8, 0], [x + 8, 8], [x, 8], [x, 0]];
   const wildlifeCity = createEmptySliceCity();
@@ -95,6 +99,11 @@ try {
     groundHeightAt: () => 0,
   });
   try {
+    assert.equal(waterfowlRequests.length, 0, "wildlife assets are deferred until the habitat is approached");
+    wildlife.update(1 / 60, { x: 1000, z: 1000 });
+    assert.equal(waterfowlRequests.length, 0);
+    wildlife.update(1 / 60, { x: 15, z: 4 });
+    assert.ok(waterfowlRequests.some((url) => url.includes("koi")));
     await Promise.resolve();
     wildlife.update(1 / 60, { x: 15, z: 4 });
     const visibleFish = scene.children.filter((child) => child.name === "water-koi-fish" && child.visible);

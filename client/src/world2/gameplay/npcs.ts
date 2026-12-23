@@ -15,15 +15,17 @@
 // a makeFigure body with a faceSpecFor(name) face.
 
 import * as THREE from "three";
+import { actorHeading } from "./actorFacing";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { PhysicsWorld } from "../physics";
+import { setGroundedKinematicTarget } from "./kinematicGround";
 import { NPCS } from "../../data";
 import type { Npc } from "../../data";
 import { chatReply, greetLine, memOf, scheduleOf } from "../../npc";
 import type { ChatAction, ChatOutcome, DayContext, MemMap, NpcMem } from "../../npc";
 import { addAccessory } from "../../figure";
-import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
-import { applyCyclingLimbIK } from "./character";
+import type { CharacterActor, CharacterRig, CharacterVariant, Vec3Like } from "./character";
+import { applyCyclingLimbIK, loadCharacterRig } from "./character";
 import { alignRideSeat, buildRideContacts, sampleRideContacts } from "./rideContacts";
 import { createGLTFLoader } from "./modelLoader";
 import { simplifyVehicleGlass } from "./vehicleRig";
@@ -234,12 +236,11 @@ export interface NpcGroupOpts {
   physics?: PhysicsWorld;
   groundHeight?: (x: number, z: number) => number;
   roadFrames?: WorldFrameCallbacks;
+  appearanceFrames?: WorldFrameCallbacks;
   rig: CharacterRig;
   /** Prepare pedestrian and vehicle assets ahead of their first visible draw. */
   warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean | "street", prepareMorphs?: boolean) => (() => void) | void;
-  /** Optional extra rigs. NPCs select Michelle/Remy from their authored
-   *  gender profile; unknown profiles use a stable fallback. */
-  rigs?: CharacterRig[];
+  streetVariants?: readonly CharacterVariant[];
   crowd: CrowdLike | null;
   nav: NavMeshLike | null;
   /** Uses the shared streamed building index to discard paths through walls. */
@@ -347,6 +348,7 @@ interface LiveNpc {
   fleeUntil: number;
   fleeDir: { x: number; z: number } | null;
   lastRelocateMs?: number;
+  lastIdleGestureWindow?: number;
   courierScooter: THREE.Group | null;
   courierBindings: ReturnType<typeof buildRideContacts> | null;
   delivery: DeliveryState | null;
@@ -445,33 +447,6 @@ function createCourierDeliveryBox(brandColor: number) {
   return { box: g, lid, parcel, start: 0, loaded: false, stop: null, partner: null, partnerPosition: new THREE.Vector3() } satisfies DeliveryState & { box: THREE.Group };
 }
 
-/** Attach a courier safety helmet with visor onto the NPC's head bone. */
-function attachCourierHelmet(actorGroup: THREE.Object3D, brandColor: number): void {
-  const head = actorGroup.getObjectByName("mixamorig:Head") ?? actorGroup.getObjectByName("Head");
-  if (!head) return;
-  const helmet = new THREE.Group();
-  const shellMat = new THREE.MeshPhysicalMaterial({
-    color: brandColor,
-    roughness: 0.22,
-    metalness: 0.12,
-    clearcoat: 0.85,
-  });
-  const visorMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0b1220,
-    roughness: 0.08,
-    metalness: 0.45,
-    transparent: true,
-    opacity: 0.82,
-    clearcoat: 1.0,
-  });
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.128, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), shellMat);
-  dome.position.set(0, 0.108, -0.005);
-  const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.126, 0.126, 0.068, 14, 1, true, -Math.PI * 0.34, Math.PI * 0.68), visorMat);
-  visor.position.set(0, 0.088, 0.015);
-  helmet.add(dome, visor);
-  head.add(helmet);
-}
-
 const STREET_SHIRT_PALETTE = [
   0x1e293b, 0x0f766e, 0x991b1b, 0x1d4ed8, 0xd97706, 0x4f46e5, 0x374151, 0x047857, 0xbe123c, 0xf8fafc,
 ];
@@ -528,11 +503,8 @@ vec3 npcShiftHsv(vec3 c, float dh, float ds, float dv) {
   mat.needsUpdate = true;
 }
 
-/** Attach crisp, low-draw-call PBR street accessories & dynamic outfit/hair/silhouette diversity
- *  across all 3 GLB rigs (remy, athletic_man, npc_boss) so street NPCs never look like clones. */
-function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gender: "male" | "female" = "male"): void {
-  const head = actorGroup.getObjectByName("mixamorig:Head") ?? actorGroup.getObjectByName("Head");
-  const spine = actorGroup.getObjectByName("mixamorig:Spine2") ?? actorGroup.getObjectByName("Spine2");
+/** Apply street outfit variation and the accessories supported by the rig. */
+function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number): void {
   const archetype = seed % 8;
   const accentColor = DYNAMIC_OUTFIT_PALETTE[seed % DYNAMIC_OUTFIT_PALETTE.length]!;
   const hairCol = DYNAMIC_HAIR_PALETTE[(seed >> 11) % DYNAMIC_HAIR_PALETTE.length]!;
@@ -546,13 +518,14 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
   const hueRad = ((seed % 12) / 12) * Math.PI * 2;
   const satScale = 0.72 + ((seed >> 4) % 5) * 0.16;
   const valScale = 0.78 + ((seed >> 6) % 5) * 0.12;
-  let hasSculptedHair = false;
+  let hasAuthoredGlasses = false;
 
   actorGroup.traverse((child) => {
     if (!(child instanceof THREE.Mesh)) return;
     const childLower = (child.name || "").toLowerCase();
     // Randomly toggle glasses on npc_boss.glb so half wear glasses and half don't
     if (childLower.includes("glasses")) {
+      hasAuthoredGlasses = true;
       child.visible = (seed % 2) === 0;
       return;
     }
@@ -561,7 +534,6 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
       const std = m as THREE.MeshStandardMaterial;
       if (!std || !("color" in std)) return m;
       const n = (std.name || child.name || "").toLowerCase();
-      if (/hair/.test(n)) hasSculptedHair = true;
       if (/(top|shirt|torso|jacket|hoodie|sweater|cloth|outfit|avaturn_look)/i.test(n)) {
         const c = std.clone();
         if (/(outfit|avaturn_look)/i.test(n) && c.map) {
@@ -593,21 +565,17 @@ function attachStreetAccessories(actorGroup: THREE.Object3D, seed: number, gende
   });
 
   // Clean zero-clipping PBR pedestrian rule: use Blender-authored sculpted wearables bound to
-  // real Mixamo bones (Head / Spine2) in muted urban colors — never primitive Sphere/Box caps!
+  // real Mixamo bones (Spine2 / Hand / Head) in muted urban colors — never primitive Sphere/Box caps!
   const PACK_COLORS = [0x1b1f26, 0x1e2d40, 0x363a42, 0x3b4439] as const;
-  // Do not force generic baseball caps onto scanned/sculpted street NPCs (diverse hair buns
-  // and head shapes cause cap-through-hair/eye clipping); keep clean commuter backpacks only.
+  const TOTE_COLORS = [0x78350f, 0x1e293b, 0x881337, 0xd6bfa2] as const;
   if (archetype === 4 || archetype === 6) {
     attachWearableToActor(actorGroup, "backpack", PACK_COLORS[(seed >> 5) % PACK_COLORS.length]);
+  } else if (archetype === 1 || archetype === 5) {
+    attachWearableToActor(actorGroup, "tote", TOTE_COLORS[(seed >> 4) % TOTE_COLORS.length]);
   }
-  void head;
-
-  void hasSculptedHair;
-  void hairCol;
-  void accentColor;
-  void spine;
-  void gender;
-  void seed;
+  if (!hasAuthoredGlasses && (seed % 5) === 0) {
+    attachWearableToActor(actorGroup, "glasses_smart", 0x111827);
+  }
 }
 
 export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
@@ -682,6 +650,9 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   let nextPedestrianIndex = 0;
   let localCrossings: [number, number][] = [];
   const roadFrames = opts.roadFrames ?? browserFrameCallbacks;
+  const appearanceFrames = opts.appearanceFrames ?? browserFrameCallbacks;
+  let appearanceFrame = 0;
+  let appearanceFocus: Vec3Like | undefined;
   let roadBuildFrame = 0;
 
   const npcVisScratch: Array<{ n: LiveNpc; d2: number }> = [];
@@ -689,10 +660,29 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   const npcShadowSet = new Set<LiveNpc>();
   const npcAnimAcc = new WeakMap<LiveNpc, number>();
   const readyPedestrians = new WeakSet<LiveNpc>();
+  const pendingPedestrians = new WeakSet<LiveNpc>();
+  const deferredPedestrians = new WeakMap<LiveNpc, { variant: CharacterVariant; replace(rig: CharacterRig): void }>();
+  const loadedPedestrianRigs = new Map<CharacterVariant, CharacterRig>();
+  let disposed = false;
   let warmingPedestrian: LiveNpc | undefined;
   let cancelPedestrianWarmup: (() => void) | undefined;
   const pedestrianWarmRadius2 = 105 ** 2;
   const preparePedestrian = (person: LiveNpc) => {
+    const deferred = deferredPedestrians.get(person);
+    if (deferred) {
+      const rig = loadedPedestrianRigs.get(deferred.variant);
+      if (!rig) {
+        pendingPedestrians.add(person);
+        void loadCharacterRig(deferred.variant).then((loaded) => {
+          if (disposed) return;
+          loadedPedestrianRigs.set(deferred.variant, loaded);
+          pendingPedestrians.delete(person);
+        });
+        return;
+      }
+      deferredPedestrians.delete(person);
+      if (rig.kind === "glb") deferred.replace(rig);
+    }
     if (!opts.warmObject) return;
     warmingPedestrian = person;
     const cancel = opts.warmObject(person.actor.group, () => {
@@ -707,16 +697,11 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   const NPC_VIEW_RADIUS = 58;
   let perfMode = false;
 
-  const rigs = opts.rigs && opts.rigs.length > 0 ? opts.rigs : [opts.rig];
-  const isFemaleAdultVariant = (v?: string) =>
-    v === "asian_woman_coat" || v === "asian_woman_sweater" || v === "carla_street" || v === "claudia_street" || v === "athletic_woman_street" || v === "athletic_man" || v === "michelle" || v === "asian_girl_street" || v === "band_kana";
-  const isMaleAdultVariant = (v?: string) =>
-    v === "asian_male_street" || v === "asian_commuter" || v === "eric_street" || v === "band_man_street" || v === "remy";
-  const seniorAuntieRig = rigs.find((r) => r.variant === "senior_auntie");
-  const femaleRigs = rigs.filter((r) => isFemaleAdultVariant(r.variant));
-  const maleRigs = rigs.filter((r) => isMaleAdultVariant(r.variant));
-  const maleRig = maleRigs[0] ?? rigs.find((r) => !isFemaleAdultVariant(r.variant) && r.variant !== "senior_auntie" && r.variant !== "hero_exec") ?? rigs[0]!;
-  const routesByFace = new Map<string | CharacterRig, Vec3Like[][]>();
+  const variants = opts.streetVariants ?? [];
+  const femaleVariants = variants.filter((v) =>
+    v === "athletic_man" || v === "carla_street" || v === "claudia_street");
+  const maleVariants = variants.filter((v) => v === "asian_male_street" || v === "eric_street");
+  const routesByFace = new Map<CharacterVariant, Vec3Like[][]>();
   for (let i = 0; i < opts.cast.length; i++) {
     const entry = opts.cast[i]!;
     const npc = entry.npc;
@@ -726,15 +711,14 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     const isSeniorMale = gender === "male" && (/伯|叔|爷|老|船长/.test(npc.name) || /退休|老师傅|茶楼/.test(npc.job));
     const isSeniorFemale = gender === "female" && (/婶|婆|妈|姨|大芬/.test(npc.name) || /退休|阿婆/.test(npc.job));
     const route = [entry.home, ...(entry.waypoints ?? [])];
-    const ordinaryRigs = gender === "female" && femaleRigs.length ? femaleRigs : maleRigs;
-    const preferred = isSeniorFemale ? seniorAuntieRig
-      : isSeniorMale ? maleRigs.find((candidate) => candidate.variant === "eric_street") : undefined;
-    const candidates = ordinaryRigs.length ? ordinaryRigs : [maleRig];
-    let rig = preferred ?? candidates[seed % candidates.length]!;
+    const candidates = gender === "female" ? femaleVariants : maleVariants;
+    const preferred: CharacterVariant | undefined = isSeniorFemale && variants.includes("senior_auntie") ? "senior_auntie"
+      : isSeniorMale && variants.includes("eric_street") ? "eric_street" : undefined;
+    let variant = preferred ?? candidates[seed % candidates.length];
     let lowestOverlap = Infinity;
     for (let offset = 0; offset < candidates.length && !preferred; offset++) {
       const candidate = candidates[(seed + offset) % candidates.length]!;
-      const assigned = routesByFace.get(candidate.url ?? candidate) ?? [];
+      const assigned = routesByFace.get(candidate) ?? [];
       let overlap = 0;
       for (const previous of assigned) {
         const homeDistance = Math.hypot(entry.home.x - previous[0]!.x, entry.home.z - previous[0]!.z);
@@ -750,44 +734,49 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           (1 - Math.min(1, routeDistance / 120)) ** 2;
       }
       if (overlap >= lowestOverlap) continue;
-      rig = candidate;
+      variant = candidate;
       lowestOverlap = overlap;
       if (overlap === 0) break;
     }
-    const face = rig.url ?? rig;
-    const assigned = routesByFace.get(face) ?? [];
-    assigned.push(route);
-    routesByFace.set(face, assigned);
+    if (variant) {
+      const assigned = routesByFace.get(variant) ?? [];
+      assigned.push(route);
+      routesByFace.set(variant, assigned);
+    }
     const courierBrandColor = COURIER_BRAND_COLORS[seed % COURIER_BRAND_COLORS.length]!;
-    const actor = rig.createActor({
-      streetPedestrian: !isCourier,
-      shirt: isCourier ? (npc.shirt ?? courierBrandColor) : (npc.shirt ?? STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]),
-      pants: npc.pants ?? STREET_PANTS_PALETTE[(seed >> 3) % STREET_PANTS_PALETTE.length],
-      faceSeed: npc.name,
-      accessory: npc.accessory,
-      gender,
-      build: npc.build ?? (["slim", "average", "broad", "heavy"] as const)[(seed >> 5) % 4],
-      height: npc.height ?? (0.89 + ((seed >> 7) % 19) * 0.01),
-      skinTone: npc.skinTone ?? STREET_SKIN_PALETTE[(seed >> 9) % STREET_SKIN_PALETTE.length],
-      hairColor: npc.hairColor ?? STREET_HAIR_PALETTE[(seed >> 11) % STREET_HAIR_PALETTE.length],
-      faceStyle: npc.faceStyle,
-      hairStyle: npc.hairStyle,
-    });
-    // The GLB actor applies outfit colors and accessories too; primitive
-    // fallback actors still use the shared 1.0 accessory builder here.
-    if (!actor.isGlb) addAccessory(actor.group, npc.accessory);
-    else if (isCourier) attachWearableToActor(actor.group, "helmet", courierBrandColor === 0x16a34a ? 0xf1f5f9 : courierBrandColor);
-    else attachStreetAccessories(actor.group, seed, gender);
-    // Cache shadow-casting meshes once so only the closest 4 NPCs (<16m) cast shadows,
-    // cutting ~200 SkinnedMesh shadow-pass draw calls per frame on crowded avenues!
     const shadowMeshes: THREE.Mesh[] = [];
-    actor.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        if (obj.castShadow) shadowMeshes.push(obj);
-        obj.castShadow = false;
-        obj.receiveShadow = false;
-      }
-    });
+    const makeActor = (rig: CharacterRig) => {
+      const actor = rig.createActor({
+        streetPedestrian: !isCourier,
+        shirt: isCourier ? (npc.shirt ?? courierBrandColor) : (npc.shirt ?? STREET_SHIRT_PALETTE[seed % STREET_SHIRT_PALETTE.length]),
+        pants: npc.pants ?? STREET_PANTS_PALETTE[(seed >> 3) % STREET_PANTS_PALETTE.length],
+        faceSeed: npc.name,
+        accessory: npc.accessory,
+        gender,
+        build: npc.build ?? (["slim", "average", "broad", "heavy"] as const)[(seed >> 5) % 4],
+        height: npc.height ?? (0.89 + ((seed >> 7) % 19) * 0.01),
+        skinTone: npc.skinTone ?? STREET_SKIN_PALETTE[(seed >> 9) % STREET_SKIN_PALETTE.length],
+        hairColor: npc.hairColor ?? STREET_HAIR_PALETTE[(seed >> 11) % STREET_HAIR_PALETTE.length],
+        faceStyle: npc.faceStyle,
+        hairStyle: npc.hairStyle,
+      });
+      // The GLB actor applies outfit colors and accessories too; primitive
+      // fallback actors still use the shared 1.0 accessory builder here.
+      if (!actor.isGlb) addAccessory(actor.group, npc.accessory);
+      else if (isCourier) attachWearableToActor(actor.group, "helmet", courierBrandColor === 0x16a34a ? 0xf1f5f9 : courierBrandColor);
+      else attachStreetAccessories(actor.group, seed);
+      // Cache shadow-casting meshes once so only the closest 4 NPCs (<16m) cast shadows,
+      // cutting ~200 SkinnedMesh shadow-pass draw calls per frame on crowded avenues!
+      actor.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (obj.castShadow) shadowMeshes.push(obj);
+          obj.castShadow = false;
+          obj.receiveShadow = false;
+        }
+      });
+      return actor;
+    };
+    const actor = makeActor(opts.rig);
     actor.group.position.set(entry.home.x, 0, entry.home.z);
     // The shopkeeper faces out of the shop, toward the counter.
     if (entry.role === "shopkeeper") actor.setFacing(Math.PI);
@@ -854,6 +843,24 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         person.courierBindings = buildRideContacts(targetRoot, scooterModel, "电动车");
       });
     }
+    if (variant && opts.warmObject) {
+      deferredPedestrians.set(person, { variant, replace(rig) {
+        const previous = person.actor;
+        shadowMeshes.length = 0;
+        const next = makeActor(rig);
+        next.group.position.copy(previous.group.position);
+        // Copy the actual forward heading. Copying a quaternion into an
+        // XYZ Euler can introduce X/Z half turns, reversing subsequent walks.
+        next.setFacing(actorHeading(previous.group.quaternion));
+        next.group.visible = false;
+        previous.group.parent?.add(next.group);
+        previous.group.removeFromParent();
+        previous.dispose();
+        person.actor = next;
+        person.head = next.group.getObjectByName("mixamorig:Head") ?? next.group.getObjectByName("Head") ?? null;
+        person.headBaseRotation = null;
+      } });
+    }
     live.push(person);
     if (opts.physics) {
       const { rapier, world } = opts.physics;
@@ -870,7 +877,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           until: nowMs + downMs,
           x: direction.x * Math.min(4.2, speed * 0.45),
           z: direction.z * Math.min(4.2, speed * 0.45),
-          angle: Math.sign(direction.x * Math.cos(actor.group.rotation.y) - direction.z * Math.sin(actor.group.rotation.y)) || 1,
+          angle: Math.sign(direction.x * Math.cos(person.actor.group.rotation.y) - direction.z * Math.sin(person.actor.group.rotation.y)) || 1,
         };
         if (severe) {
           person.hp = Math.max(0, person.hp - Math.round(speed * 12));
@@ -890,14 +897,39 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
   }
 
   const roadNodeKey = (x: number, z: number) => `${Math.round(x / 2)}:${Math.round(z / 2)}`;
-  const nearestRoadNode = (pos: Vec3Like): string | null => {
-    let nearest: string | null = null;
+  const nearestSidewalkPoint = (pos: Vec3Like, available?: (point: Vec3Like) => boolean): Vec3Like | null => {
+    const cellX = Math.floor(pos.x / sidewalkCellSize);
+    const cellZ = Math.floor(pos.z / sidewalkCellSize);
+    let nearest: Vec3Like | null = null;
     let best = Infinity;
-    for (const [key, node] of localNodes) {
-      const d = (node.point.x - pos.x) ** 2 + (node.point.z - pos.z) ** 2;
-      if (d < best) { best = d; nearest = key; }
+    const consider = (point: Vec3Like) => {
+      const distance2 = (point.x - pos.x) ** 2 + (point.z - pos.z) ** 2;
+      if (distance2 >= best || (available && !available(point))) return;
+      best = distance2;
+      nearest = point;
+    };
+    for (let radius = 0; radius <= 3; radius++) {
+      for (let x = cellX - radius; x <= cellX + radius; x++) {
+        for (let z = cellZ - radius; z <= cellZ + radius; z++) {
+          if (Math.max(Math.abs(x - cellX), Math.abs(z - cellZ)) !== radius) continue;
+          for (const point of sidewalkCells.get(sidewalkCellKey(x, z)) ?? []) consider(point);
+        }
+      }
+      const reach = Math.min(
+        pos.x - (cellX - radius) * sidewalkCellSize,
+        (cellX + radius + 1) * sidewalkCellSize - pos.x,
+        pos.z - (cellZ - radius) * sidewalkCellSize,
+        (cellZ + radius + 1) * sidewalkCellSize - pos.z,
+      );
+      if (best < reach ** 2) return nearest;
     }
+    // A scheduled NPC can be beyond the currently streamed pavement.
+    for (const { point } of localNodes.values()) consider(point);
     return nearest;
+  };
+  const nearestRoadNode = (pos: Vec3Like): string | null => {
+    const point = nearestSidewalkPoint(pos);
+    return point ? roadNodeKey(point.x, point.z) : null;
   };
 
   const pickNextTarget = (n: LiveNpc): Vec3Like | null => {
@@ -961,15 +993,19 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         return { ...localNodes.get(nextKey)!.point };
       }
       // Disconnected node fallback: pick any other node within 12–65m so the NPC never freezes
-      const nearbyNodes = [...localNodes.entries()].filter(([k, node]) => {
-        if (k === currentKey) return false;
-        const d = Math.hypot(node.point.x - n.pos.x, node.point.z - n.pos.z);
-        return d >= 8 && d <= 65;
-      });
+      const nearbyNodes: Vec3Like[] = [];
+      for (let x = Math.floor((n.pos.x - 65) / sidewalkCellSize); x <= Math.floor((n.pos.x + 65) / sidewalkCellSize); x++) {
+        for (let z = Math.floor((n.pos.z - 65) / sidewalkCellSize); z <= Math.floor((n.pos.z + 65) / sidewalkCellSize); z++) {
+          for (const point of sidewalkCells.get(sidewalkCellKey(x, z)) ?? []) {
+            const d2 = (point.x - n.pos.x) ** 2 + (point.z - n.pos.z) ** 2;
+            if (d2 >= 8 ** 2 && d2 <= 65 ** 2 && roadNodeKey(point.x, point.z) !== currentKey) nearbyNodes.push(point);
+          }
+        }
+      }
       if (nearbyNodes.length > 0) {
         const chosen = nearbyNodes[Math.floor(Math.random() * nearbyNodes.length)]!;
         n.previousRoadNode = currentKey;
-        return { ...chosen[1].point };
+        return { ...chosen };
       }
     }
     if (role === "guard" || role === "commuter" || role === "courier") {
@@ -1206,7 +1242,10 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       perfMode = enabled;
     },
     update(dt: number, focus?: Vec3Like, visible = true) {
+      appearanceFocus = focus;
       if (!visible) {
+        if (appearanceFrame) appearanceFrames.cancel(appearanceFrame);
+        appearanceFrame = 0;
         for (let i = 0; i < live.length; i++) {
           const n = live[i]!;
           if (n.actor.group.visible) n.actor.group.visible = false;
@@ -1272,7 +1311,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           const dx = item.pos.x - focus.x;
           const dz = item.pos.z - focus.z;
           const d2 = dx * dx + dz * dz;
-          if (opts.warmObject && !warmingPedestrian && d2 < nearestColdDistance2 && !readyPedestrians.has(item)) {
+          if (opts.warmObject && !warmingPedestrian && !appearanceFrame && d2 < nearestColdDistance2 && !readyPedestrians.has(item) && !pendingPedestrians.has(item)) {
             nearestColdPedestrian = item;
             nearestColdDistance2 = d2;
           }
@@ -1294,10 +1333,19 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           if (i < 4 && entry.d2 < 16 * 16) npcShadowSet.add(entry.n);
         }
       }
-      if (!focus && opts.warmObject && !warmingPedestrian) {
-        nearestColdPedestrian = live.find((n) => !readyPedestrians.has(n));
+      if (!focus && opts.warmObject && !warmingPedestrian && !appearanceFrame) {
+        nearestColdPedestrian = live.find((n) => !readyPedestrians.has(n) && !pendingPedestrians.has(n));
       }
-      if (nearestColdPedestrian) preparePedestrian(nearestColdPedestrian);
+      if (nearestColdPedestrian) {
+        const person = nearestColdPedestrian;
+        appearanceFrame = appearanceFrames.request(() => {
+          appearanceFrame = 0;
+          const near = appearanceFocus;
+          if (!disposed && (!near || (person.pos.x - near.x) ** 2 + (person.pos.z - near.z) ** 2 <= pedestrianWarmRadius2)) {
+            preparePedestrian(person);
+          }
+        });
+      }
       const npcTickFrame = (Math.floor(nowMs / 16) & 3);
       for (let npcIdx = 0; npcIdx < live.length; npcIdx++) {
         const n = live[npcIdx]!;
@@ -1315,6 +1363,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         const beforeX = n.pos.x, beforeZ = n.pos.z;
         const previousYaw = actorGroup.rotation.y;
+        let turningForRoute = false;
         if (n.fall && n.fall.until > nowMs) {
           if (n.delivery?.start) finishDelivery(n.delivery, false);
           n.collisionBody?.setEnabled(false);
@@ -1393,7 +1442,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             }
             const gy = opts.groundHeight?.(n.pos.x, n.pos.z) ?? 0;
             n.actor.group.position.set(n.pos.x, gy, n.pos.z);
-            n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: gy + 0.79, z: n.pos.z });
+            if (n.collisionBody) setGroundedKinematicTarget(n.collisionBody, { x: n.pos.x, y: gy + 0.79, z: n.pos.z });
             n.actor.update(dt);
             continue;
           }
@@ -1435,25 +1484,31 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           const dx = n.target.x - n.pos.x;
           const dz = n.target.z - n.pos.z;
           const d = Math.hypot(dx, dz);
+          const heading = Math.atan2(dx, dz);
           const crossing = localCrossings.find(([x, z]) => Math.hypot(n.target!.x - x, n.target!.z - z) <= 1.5);
           const crossingOpen = !crossing || !opts.isPedestrianCrossingOpen ||
-            opts.isPedestrianCrossingOpen({ x: crossing[0], z: crossing[1] }, Math.atan2(dx, dz));
-          if (!crossingOpen) {
+            opts.isPedestrianCrossingOpen({ x: crossing[0], z: crossing[1] }, heading);
+          const headingDelta = heading - previousYaw;
+          turningForRoute = preVisible && !n.courierScooter && d > 0.1 && Math.cos(headingDelta) < 0.5;
+          if (turningForRoute) {
+            n.actor.setFacing(heading);
+            n.lastSpeed = 0;
+          } else if (!crossingOpen) {
             n.lastSpeed = 0;
           } else {
-          const paceFactor = (0.86 + (((n.entry.npc.name.charCodeAt(0) * 17) % 31) / 100)) * (npcRainy ? 1.28 : 1.0);
-          const moveSpeed = n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED * paceFactor;
-          const step = moveSpeed * dt;
-          if (d <= step) {
-            n.pos.x = n.target.x; n.pos.y = n.target.y; n.pos.z = n.target.z;
-            n.lastSpeed = 0;
-            finishWaypoint(n, nowMs, localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
-          } else {
-            n.pos.x += (dx / d) * step;
-            n.pos.z += (dz / d) * step;
-            n.lastSpeed = moveSpeed;
-            n.actor.setFacing(Math.atan2(dx, dz));
-          }
+            const paceFactor = (0.86 + (((n.entry.npc.name.charCodeAt(0) * 17) % 31) / 100)) * (npcRainy ? 1.28 : 1.0);
+            const moveSpeed = n.courierScooter ? COURIER_RIDE_SPEED : WALK_SPEED * paceFactor;
+            const step = moveSpeed * dt;
+            if (d <= step) {
+              n.pos.x = n.target.x; n.pos.y = n.target.y; n.pos.z = n.target.z;
+              n.lastSpeed = 0;
+              finishWaypoint(n, nowMs, localNetworkMode ? 350 + Math.random() * 800 : 2000 + Math.random() * 4000);
+            } else {
+              n.pos.x += (dx / d) * step;
+              n.pos.z += (dz / d) * step;
+              n.lastSpeed = moveSpeed;
+              n.actor.setFacing(heading);
+            }
           }
         } else {
           n.lastSpeed = 0;
@@ -1599,20 +1654,11 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         // Self-recovery: if an NPC ever spawned or got nudged inside a building wall, relocate cleanly onto the nearest clear sidewalk node
         // Throttled to once per 1.5s per NPC so panicked/fleeing crowds NEVER scan all localNodes every frame (fixes 25ms CPU spikes!)
-        if (opts.isObstaclePoint && nowMs - (n.lastRelocateMs ?? 0) > 1500 && opts.isObstaclePoint(n.pos.x, n.pos.z, 0.45) && localNodes.size > 0) {
+        if (opts.isObstaclePoint && localNodes.size > 0 && nowMs - (n.lastRelocateMs ?? 0) > 1500) {
           n.lastRelocateMs = nowMs;
-          let bestPt: Vec3Like | null = null;
-          let bestD2 = Infinity;
-          for (const node of localNodes.values()) {
-            const dx = node.point.x - n.pos.x;
-            const dz = node.point.z - n.pos.z;
-            const d2 = dx * dx + dz * dz;
-            if (d2 < bestD2 && !opts.isObstaclePoint(node.point.x, node.point.z, 0.65)) {
-              bestD2 = d2;
-              bestPt = node.point;
-              if (d2 < 64) break;
-            }
-          }
+          const bestPt = opts.isObstaclePoint(n.pos.x, n.pos.z, 0.45)
+            ? nearestSidewalkPoint(n.pos, (point) => !opts.isObstaclePoint?.(point.x, point.z, 0.65))
+            : null;
           if (bestPt) {
             n.pos.x = bestPt.x;
             n.pos.z = bestPt.z;
@@ -1622,7 +1668,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         // Apply separation as a velocity. Applying a fixed displacement per
         // neighbour made walkers jerk twice as far per second at 120 Hz.
-        if (preVisible && !n.delivery?.start && !n.courierScooter) {
+        if (preVisible && !turningForRoute && !n.delivery?.start && !n.courierScooter) {
           let separationX = 0;
           let separationZ = 0;
           for (let oi = 0; oi < npcVisScratch.length; oi++) {
@@ -1704,10 +1750,39 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           }
         }
         // --- pick the next destination when idle (after a dwell) ---
-        if (!n.target && !n.delivery?.start && nowMs >= n.dwellUntil && n.entry.role !== "shopkeeper") {
-          const next = pickNextTarget(n);
-          if (next) setTarget(n, next);
+        if (!n.target && !n.delivery?.start && n.entry.role !== "shopkeeper") {
+          if (nowMs >= n.dwellUntil) {
+            const next = pickNextTarget(n);
+            if (next) setTarget(n, next);
+          } else if (preVisible && n.fleeUntil <= nowMs && !n.courierScooter) {
+            // Start each gesture once per dwell window. Repeated calls reload
+            // and retarget the clip on every frame.
+            const window = Math.floor(nowMs / 5500 + n.pos.x * 0.13);
+            const slot = ((window % 7) + 7) % 7;
+            if (n.lastIdleGestureWindow !== window && (slot === 0 || slot === 2 || slot === 4)) {
+              n.lastIdleGestureWindow = window;
+              if (slot === 0) {
+                // Find a nearby idle partner once for this gesture window.
+                for (const other of live) {
+                  if (other === n || other.target || other.courierScooter || other.fleeUntil > nowMs) continue;
+                  const cdx = other.pos.x - n.pos.x;
+                  const cdz = other.pos.z - n.pos.z;
+                  const distanceSquared = cdx * cdx + cdz * cdz;
+                  if (distanceSquared > 0.9 ** 2 && distanceSquared < 3.6 ** 2) {
+                    n.actor.setFacing(Math.atan2(cdx, cdz));
+                    n.actor.playGesture?.("greet", false);
+                    break;
+                  }
+                }
+              } else if (slot === 2) {
+                n.actor.playGesture?.("text", false);
+              } else if (slot === 4) {
+                n.actor.playGesture?.("look", false);
+              }
+            }
+          }
         }
+        if (n.target) n.lastIdleGestureWindow = undefined;
         // --- distance culling & hard visible budget (caps SkinnedMesh draw calls on busy streets!) ---
         const distToFocus = focus ? Math.hypot(n.pos.x - focus.x, n.pos.z - focus.z) : 0;
         const barredCourier = Boolean(n.courierScooter) && isInsideTicketedScenicPark(n.pos.x, n.pos.z);
@@ -1760,7 +1835,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
             delivery.partner ??= delivery[partnerRole] ?? null;
             if (!delivery.partner && distToFocus < 26) {
               const clerk = partnerRole === "shopkeeper";
-              const partner = maleRig.createActor({
+              const partner = opts.rig.createActor({
                 faceSeed: `${n.entry.npc.name}-${partnerRole}`,
                 shirt: clerk ? 0x725648 : 0x3d536e,
                 pants: 0x242832,
@@ -1813,18 +1888,28 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         } else {
           if (n.actor.group.parent !== opts.scene) opts.scene.add(n.actor.group);
           n.actor.setBikePedaling(0);
-          const displaced = Math.hypot(n.pos.x - beforeX, n.pos.z - beforeZ) / Math.max(0.001, dt);
-          const pace = Math.min(displaced, isFleeing ? FLEE_SPEED : 2.15);
-          n.visualPace = THREE.MathUtils.damp(n.visualPace ?? pace, pace, 14, dt);
+          const dx = n.pos.x - beforeX;
+          const dz = n.pos.z - beforeZ;
+          const distance = Math.hypot(dx, dz);
+          const pace = Math.min(distance / Math.max(0.001, dt), isFleeing ? FLEE_SPEED : 2.15);
+          n.visualPace = turningForRoute ? 0 : THREE.MathUtils.damp(n.visualPace ?? pace, pace, 14, dt);
           n.walking = n.visualPace > (n.walking ? 0.10 : 0.24);
-          const yawDelta = n.actor.group.rotation.y - previousYaw;
+          // Separation and obstacle avoidance can redirect the actual step
+          // after route steering. A walking pose must face the committed step.
+          const takingStep = distance > 0.001 && pace > 0.10;
+          const heading = takingStep ? Math.atan2(dx, dz) : n.actor.group.rotation.y;
+          const yawDelta = heading - previousYaw;
           const turn = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
-          n.actor.group.rotation.y = previousYaw + THREE.MathUtils.clamp(turn, -dt * 7, dt * 7);
+          const maxLag = Math.PI / 3;
+          const turnStep = THREE.MathUtils.clamp(turn, -dt * 7, dt * 7);
+          n.actor.group.rotation.y = takingStep
+            ? heading - THREE.MathUtils.clamp(turn - turnStep, -maxLag, maxLag)
+            : previousYaw + turnStep;
           n.actor.setLocomotionSpeed?.(n.visualPace, true);
           n.actor.setState(n.walking ? (isFleeing ? "run" : "walk") : "idle");
           n.actor.group.position.set(n.pos.x, Math.max(groundY, sidewalkSurface(n.pos.x, n.pos.z)), n.pos.z);
         }
-        n.collisionBody?.setNextKinematicTranslation({ x: n.pos.x, y: groundY + 0.79, z: n.pos.z });
+        if (n.collisionBody) setGroundedKinematicTarget(n.collisionBody, { x: n.pos.x, y: groundY + 0.79, z: n.pos.z });
         if (shouldTickAnim) {
           npcAnimAcc.set(n, 0);
           n.actor.update(Math.min(0.1, acc), seatAlign);
@@ -2062,7 +2147,9 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
       return rescued.entry.npc.name;
     },
     dispose() {
+      disposed = true;
       if (roadBuildFrame) roadFrames.cancel(roadBuildFrame);
+      if (appearanceFrame) appearanceFrames.cancel(appearanceFrame);
       cancelPedestrianWarmup?.();
       for (const n of live) {
         n.delivery?.shopkeeper?.dispose();

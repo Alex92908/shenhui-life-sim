@@ -110,6 +110,17 @@ function traceInvalidGeometryBounds(scene: THREE.Scene): void {
 
 export type GraphicsQualityPreset = "performance" | "balanced" | "high" | "ultra" | "supreme";
 
+interface SlowDrawLog {
+  at: number;
+  ms: number;
+  objectPath: string[];
+  model?: string;
+  material: string;
+  programsAdded: number;
+  texturesAdded: number;
+  offscreen: boolean;
+}
+
 export interface World2Scene {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -117,6 +128,7 @@ export interface World2Scene {
   isHighRefresh(): boolean;
   update(dt: number, focus: { x: number; y?: number; z: number }, frameIntervalMs?: number, indoors?: boolean, moving?: boolean, aircraftDistance?: number, allowWarmup?: boolean, indoorAvatar?: THREE.Object3D, gpuSampleRafAt?: number): void;
   /** Prepare textures and shader programs in separate idle jobs. */
+  recentSlowDraws(): readonly SlowDrawLog[];
   warmObject(object: THREE.Object3D, onReady: () => void, priority?: boolean | "street" | "ground", prepareMorphs?: boolean): () => void;
   /** Upload a large layer's textures in small batches before making it visible. */
   warmTextures(object: THREE.Object3D, onReady: () => void): void;
@@ -158,7 +170,7 @@ export interface World2Scene {
   addCameraShake?(trauma: number, pitchKick?: number): void;
   setAimZoom?(active: boolean, scopeZoom?: boolean): void;
   setRideCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
-  setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
+  setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3; interior?: boolean } | null): void;
   setYaw(yaw: number, snap?: boolean): void;
   getYaw?(): number;
   /** GTA 6 / Sleeping Dogs gentle auto-follow camera: softly aligns behind moving character when not manually orbiting. */
@@ -178,10 +190,11 @@ export interface World2Scene {
   stats(includeGpuBreakdown?: boolean): PerfStats;
   recentAssetWork(): readonly AssetWarmupLog[];
   recentGpuWork(): readonly TimedGpuSample[];
+  renderPhases(): Readonly<Record<string, number>>;
   dispose(): void;
 }
 
-export function createWorld2Scene(container: HTMLElement, city: SliceCity, coastData?: Promise<CoastData | null>, terrainFrames?: WorldFrameCallbacks): World2Scene {
+export function createWorld2Scene(container: HTMLElement, city: SliceCity, coastData?: Promise<CoastData | null>, terrainFrames?: WorldFrameCallbacks, initialFocus?: { x: number; z: number }): World2Scene {
   const compactViewport = window.innerWidth < 900;
   const renderer = new THREE.WebGLRenderer({
     // Standard hardware 24-bit depth buffer (near=0.55) enables full GPU Early-Z & Hi-Z culling
@@ -212,9 +225,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const shadowLight = new THREE.Vector3();
   const shadowRight = new THREE.Vector3();
   const shadowUp = new THREE.Vector3();
-  let warmupFrames = 0;
-  let prevOrbitYaw = 0;
-  let prevOrbitPitch = 0;
   renderer.setPixelRatio(qualityPreset === "high" ? Math.min(deviceRatio, 1.5) : PR_LADDER[prIndex]!);
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -227,6 +237,18 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.needsUpdate = true;
+  const renderPhases = { "render.sync": 0, "render.camera": 0, "render.matrices": 0, "render.shadow": 0, "render.draw": 0 };
+  let profileRendering = false;
+  const drawShadows = renderer.shadowMap.render.bind(renderer.shadowMap);
+  renderer.shadowMap.render = (lights, scene, camera) => {
+    if (!profileRendering || !renderer.shadowMap.needsUpdate) {
+      drawShadows(lights, scene, camera);
+      return;
+    }
+    const start = performance.now();
+    drawShadows(lights, scene, camera);
+    renderPhases["render.shadow"] += performance.now() - start;
+  };
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -772,7 +794,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let terrainMesh: SrtmTerrain | null = null;
   let terrainColliderSink: ((positions: Float32Array, indices: Uint32Array) => void) | null = null;
   let streetRelief: ReturnType<typeof createStreetRelief> | null = null;
-  void buildSrtmTerrain(city, coastData, terrainFrames).then((mesh) => {
+  void buildSrtmTerrain(city, coastData, terrainFrames, initialFocus).then((mesh) => {
     if (disposed) {
       mesh?.disposeCoast();
       mesh?.traverse((object) => {
@@ -864,7 +886,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let streetCameraDistance = STREET_CAM_DIST;
   let streamer: ChunkStreamer | null = null;
   let rideCamera: { view: THREE.Vector3; target: THREE.Vector3 } | null = null;
-  let passengerCamera: { view: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  let passengerCamera: { view: THREE.Vector3; target: THREE.Vector3; interior?: boolean } | null = null;
   let disposed = false;
   const frameMs: number[] = []; // ring buffer of recent frame times (ms)
   let lastGpuBreakdownAt = -Infinity;
@@ -879,6 +901,29 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let sceneSyncMs = 0;
   let cameraRayMs = 0;
   let cameraUpdateMs = 0;
+  const slowDraws: SlowDrawLog[] = [];
+  if (new URLSearchParams(location.search).get("world2DrawTrace") === "1") {
+    const draw = renderer.renderBufferDirect.bind(renderer);
+    renderer.renderBufferDirect = (camera, renderScene, geometry, material, object, group) => {
+      const at = performance.now();
+      const programs = renderer.info.programs?.length ?? 0;
+      const textures = renderer.info.memory.textures;
+      draw(camera, renderScene, geometry, material, object, group);
+      const ms = performance.now() - at;
+      const programsAdded = (renderer.info.programs?.length ?? 0) - programs;
+      const texturesAdded = renderer.info.memory.textures - textures;
+      if (ms < 3 && !programsAdded && !texturesAdded) return;
+      const objectPath: string[] = [];
+      let model: string | undefined;
+      for (let node: THREE.Object3D | null = object; node && !(node as THREE.Scene).isScene; node = node.parent) {
+        objectPath.push(node.name || node.type);
+        model ??= node.userData.trafficRig;
+      }
+      slowDraws.push({ at, ms, objectPath, model, material: material.name || material.type,
+        programsAdded, texturesAdded, offscreen: renderer.getRenderTarget() !== null });
+      if (slowDraws.length > 160) slowDraws.shift();
+    };
+  }
   const warmupScene = new THREE.Scene();
   const warmMorphTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
   const initializedMorphs = new WeakSet<THREE.BufferGeometry>();
@@ -886,6 +931,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const warmupMaterial = new THREE.MeshBasicMaterial();
   const warmupMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(warmupGeometry, warmupMaterial);
   warmupMesh.receiveShadow = true;
+  const warmupPoints = new THREE.Points<THREE.BufferGeometry, THREE.Material>(warmupGeometry, warmupMaterial);
   const warmupInstancedMesh = new THREE.InstancedMesh(warmupGeometry, warmupMaterial, 1);
   const warmupSkinnedMesh = new THREE.SkinnedMesh(warmupGeometry, warmupMaterial);
   warmupInstancedMesh.count = 1;
@@ -901,9 +947,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const supportsBackgroundCompile = Boolean(renderer.getContext().getExtension("KHR_parallel_shader_compile"));
   type WarmupJob = (
     | { kind: "texture"; texture: THREE.Texture }
-    | { kind: "morph"; geometry: THREE.BufferGeometry }
+    | { kind: "morph"; geometry: THREE.BufferGeometry; compiled?: boolean; program?: WarmupProgram }
     | { kind: "batch"; textureBatch: THREE.Texture[]; textureIndex: number; ready: () => void }
-    | { kind: "mesh"; material: THREE.Material; key: string; geometry: THREE.BufferGeometry; castShadow: boolean; receiveShadow: boolean; instanced: boolean; instanceColor: boolean; skinned: boolean; programs: Set<WarmupProgram> }
+    | { kind: "mesh"; material: THREE.Material; key: string; geometry: THREE.BufferGeometry; castShadow: boolean; receiveShadow: boolean; instanced: boolean; instanceColor: boolean; skinned: boolean; points: boolean; programs: Set<WarmupProgram> }
     | { kind: "ready"; name: string; ready: () => void; programs: Set<WarmupProgram> }
   ) & { priority?: boolean | "street" | "ground"; owner?: object; label?: string };
   const warmupQueue: WarmupJob[] = [];
@@ -969,6 +1015,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         if (isStreetWork) nextStreetPriority = priority === "ground" ? "street" : "ground";
         const jobStart = performance.now();
         const jobProgramsBefore = renderer.info.programs?.length ?? 0;
+        const jobKind = warmup.kind === "morph" && !warmup.compiled ? "morph compile" : warmup.kind;
         const texture = warmup.kind === "texture" ? warmup.texture
           : warmup.kind === "batch" ? warmup.textureBatch[warmup.textureIndex] : undefined;
         try {
@@ -989,14 +1036,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           } else if (warmup.kind === "texture") {
             uploadTexture(warmup.texture);
           } else if (warmup.kind === "morph") {
-            primeMorphBuffers(warmup.geometry);
+            if (!primeMorphBuffers(warmup)) warmupQueue.unshift(warmup);
           } else {
             const variants = warmedMaterials.get(warmup.material) ?? new Map<string, WarmupProgram | null>();
             const cached = variants.get(warmup.key);
             if (cached !== undefined) {
               if (cached) warmup.programs.add(cached);
             } else {
-              const proxy = warmup.skinned ? warmupSkinnedMesh : warmup.instanced ? warmupInstancedMesh : warmupMesh;
+              const proxy = warmup.points ? warmupPoints : warmup.skinned ? warmupSkinnedMesh : warmup.instanced ? warmupInstancedMesh : warmupMesh;
               proxy.material = warmup.material;
               proxy.geometry = warmup.geometry;
               proxy.castShadow = warmup.castShadow;
@@ -1045,7 +1092,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           const image = texture?.image as { width?: number; height?: number } | undefined;
           const objectLabel = warmup.label ?? (warmup.kind === "mesh" ? warmup.material.name || warmup.material.type : warmup.kind);
           const label = texture?.name ? `${objectLabel} / ${texture.name}` : objectLabel;
-          assetWork.push({ kind: texture ? "texture" : warmup.kind, label, start: jobStart, end: jobEnd,
+          assetWork.push({ kind: texture ? "texture" : jobKind, label, start: jobStart, end: jobEnd,
             priority: warmup.priority, width: image?.width, height: image?.height,
             programsAdded: (renderer.info.programs?.length ?? 0) - jobProgramsBefore });
           if (assetWork.length > 80) assetWork.shift();
@@ -1078,8 +1125,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       warmupIdleHandle = (window as Window).setTimeout(() => run(), priority === "ground" ? 16 : priority === "street" ? 24 : priority ? 40 : 80);
     }
   };
-  const primeMorphBuffers = (geometry: THREE.BufferGeometry) => {
-    if (initializedMorphs.has(geometry)) return;
+  const primeMorphBuffers = (job: Extract<WarmupJob, { kind: "morph" }>): boolean => {
+    const { geometry } = job;
+    if (initializedMorphs.has(geometry)) return true;
+    if (supportsBackgroundCompile && job.program && !job.program.isReady()) return false;
     const oldTarget = renderer.getRenderTarget();
     const oldCubeFace = renderer.getActiveCubeFace();
     const oldMipmapLevel = renderer.getActiveMipmapLevel();
@@ -1089,14 +1138,23 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     warmupMesh.updateMorphTargets();
     warmupMesh.frustumCulled = false;
     warmupScene.add(warmupMesh);
-    // Three creates the morph data texture at setProgram, before submitting
-    // triangles. A zero-count draw primes it and the vertex buffers offscreen.
-    geometry.setDrawRange(0, 0);
     try {
       renderer.autoClear = false;
       renderer.setRenderTarget(warmMorphTarget);
+      if (!job.compiled) {
+        // Compile the offscreen variant separately so shader linking and
+        // Three's float array allocation/upload cannot stack on one frame.
+        renderer.compile(warmupScene, warmupCamera);
+        const props = renderer.properties.get(warmupMaterial) as { currentProgram?: WarmupProgram };
+        job.program = props.currentProgram;
+        job.compiled = true;
+        return false;
+      }
+      // Three creates the morph data texture at setProgram, before submitting triangles.
+      geometry.setDrawRange(0, 0);
       renderer.render(warmupScene, warmupCamera);
       initializedMorphs.add(geometry);
+      return true;
     } finally {
       renderer.setRenderTarget(oldTarget, oldCubeFace, oldMipmapLevel);
       renderer.autoClear = oldAutoClear;
@@ -1131,8 +1189,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const cameraRayDirection = new THREE.Vector3();
   const cameraSweepOrigin = new THREE.Vector3();
   const cameraAimDirection = new THREE.Vector3();
-  const cameraAlternateTarget = new THREE.Vector3();
-  const cameraBestTarget = new THREE.Vector3();
   let buildingCameraCast: ((origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number, radius: number) => number | null) | null = null;
 
   const cameraClearance = (origin: THREE.Vector3, target: THREE.Vector3, near = 0.24): number => {
@@ -1563,7 +1619,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           camera.near = 0.24;
           camera.updateProjectionMatrix();
         }
-        if (underwater && !passengerCamera) camera.position.copy(mountedCamera.view);
+        if (passengerCamera?.interior || (underwater && !passengerCamera)) camera.position.copy(mountedCamera.view);
         else camera.position.lerp(mountedCamera.view, 1 - Math.exp(-clampedDt * 12));
         camera.lookAt(mountedCamera.target);
       } else if (photoLook && mode === "street") {
@@ -1625,7 +1681,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         } else {
           cameraRecoilPitch = 0;
         }
-        const pitch = (indoors ? Math.min(streetCameraPitch, Math.PI / 9) : streetCameraPitch) - cameraRecoilPitch;
+        const pitch = streetCameraPitch - cameraRecoilPitch;
         if (cameraPreset === "fpp" && aircraftDistance === undefined) {
           // CF / PUBG First-Person view: eye-level camera looking cleanly along yaw + pitch
           if (camera.near !== desiredNear) {
@@ -1686,20 +1742,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           camTarget.y = Math.max(camTarget.y, terrainAtCam + 1.25);
         }
         let desiredDist = cameraClearance(cameraSweepOrigin, camTarget, indoors ? desiredNear : 0.24);
-        if (indoors && desiredDist < 0.95) {
-          cameraBestTarget.copy(camTarget);
-          for (const turn of [0.58, -0.58, 1.08, -1.08]) {
-            cameraAlternateTarget.copy(camTarget).sub(cameraSweepOrigin).applyAxisAngle(THREE.Object3D.DEFAULT_UP, turn).add(cameraSweepOrigin);
-            const clearance = cameraClearance(cameraSweepOrigin, cameraAlternateTarget, desiredNear);
-            if (clearance > desiredDist + 0.12) {
-              desiredDist = clearance;
-              cameraBestTarget.copy(cameraAlternateTarget);
-            }
-            if (desiredDist >= 1.35) break;
-          }
-          camTarget.copy(cameraBestTarget);
-          cameraRayDirection.subVectors(camTarget, cameraSweepOrigin).normalize();
-        }
         const rayLength = camTarget.distanceTo(cameraSweepOrigin);
         cameraAimDirection.subVectors(smoothLookTarget, camTarget);
         const obstructed = desiredDist < rayLength - 0.001;
@@ -1714,9 +1756,17 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           camera.near = safeNear;
           camera.updateProjectionMatrix();
         }
-        camera.position.copy(camTarget);
+        if (indoors && smoothCamDist < 0.65) {
+          // In a narrow passage keep manual look direction when the camera arm retracts.
+          camera.position.set(focus.x, fy + 0.60, focus.z);
+          const cp = Math.cos(pitch);
+          camera.lookAt(focus.x - Math.sin(yaw) * cp * 12, fy + 0.60 - Math.sin(pitch) * 12,
+            focus.z - Math.cos(yaw) * cp * 12);
+        } else {
+          camera.position.copy(camTarget);
+          camera.lookAt(camTarget.add(cameraAimDirection));
+        }
         snapStreetCamera = false;
-        camera.lookAt(camTarget.add(cameraAimDirection));
         }
         shadowFocus.set(focus.x, fy, focus.z);
         shadowLight.copy(sunDisc.visible ? sunDir : moonDir);
@@ -1769,12 +1819,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
       }
       cameraUpdateMs = performance.now() - cameraStart - cameraRayMs;
-      const isOrbitingNow =
-        pointers.size > 0 ||
-        Math.abs(yaw - prevOrbitYaw) > 0.0015 ||
-        Math.abs(streetCameraPitch - prevOrbitPitch) > 0.0015;
-      prevOrbitYaw = yaw;
-      prevOrbitPitch = streetCameraPitch;
       const canWarmup = allowWarmup && !renderer.shadowMap.needsUpdate;
       if (canWarmup) scheduleWarmupDrain();
       const programsBefore = renderer.info.programs?.length ?? 0;
@@ -1817,7 +1861,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       // Direct primary render on Ultra (90-120 FPS day & night); only engage EffectComposer + Bloom
       // when the user explicitly toggles the optional "电影泛光 Bloom" switch (bloomStrength > 0)!
       const runBloomNow = consoleUltraMode && bloomStrength > 0;
+      const matricesStart = performance.now();
       updateVisibleWorldMatrices(scene);
+      const matricesEnd = performance.now();
       const autoUpdateWorld = scene.matrixWorldAutoUpdate;
       scene.matrixWorldAutoUpdate = false;
       // The wall sweep can force the camera into the player's capsule at a
@@ -1849,10 +1895,20 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           }
         }
       }
+      const drawStarted = performance.now();
+      profileRendering = gpuSampleRafAt !== undefined;
+      renderPhases["render.shadow"] = 0;
       try {
         if (runBloomNow) ensureComposer().render();
         else renderer.render(scene, camera);
       } finally {
+        if (profileRendering) {
+          renderPhases["render.draw"] = performance.now() - drawStarted - renderPhases["render.shadow"];
+          renderPhases["render.matrices"] = matricesEnd - matricesStart;
+          renderPhases["render.camera"] = cameraRayMs + cameraUpdateMs;
+          renderPhases["render.sync"] = sceneSyncMs;
+        }
+        profileRendering = false;
         if (gpuQuery && gpuTimer && gl instanceof WebGL2RenderingContext && gpuSampleRafAt !== undefined) {
           gl.endQuery(gpuTimer.TIME_ELAPSED_EXT);
           gpuQueries.push({ query: gpuQuery, rafAt: gpuSampleRafAt });
@@ -1919,6 +1975,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       mode = m;
       applyMode();
     },
+    recentSlowDraws: () => slowDraws,
     warmObject(object: THREE.Object3D, onReady: () => void, priority: boolean | "street" | "ground" = false, prepareMorphs = false): () => void {
       const owner = {};
       const queuedAt = performance.now();
@@ -1931,7 +1988,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       let materialCount = 0;
       object.traverse((child) => {
         const mesh = child as THREE.Mesh;
-        if (!mesh.isMesh) return;
+        if (!mesh.isMesh && !(child as THREE.Points).isPoints) return;
         meshCount++;
         for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
           const standard = material as THREE.MeshStandardMaterial;
@@ -1952,7 +2009,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       }
       object.traverse((child) => {
         const mesh = child as THREE.Mesh;
-        if (!mesh.isMesh || !mesh.visible) return;
+        const points = Boolean((child as THREE.Points).isPoints);
+        if ((!mesh.isMesh && !points) || (!mesh.visible && !points)) return;
         const geometry = mesh.geometry;
         if (prepareMorphs && geometry.morphAttributes.position?.length &&
             !initializedMorphs.has(geometry) && !scheduledMorphs.has(geometry)) {
@@ -1964,7 +2022,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           const instanceColor = instanced && Boolean((mesh as THREE.InstancedMesh).instanceColor);
           const skinned = Boolean((mesh as THREE.SkinnedMesh).isSkinnedMesh);
           const morphs = Object.entries(mesh.geometry.morphAttributes).map(([name, targets]) => `${name}:${targets.length}`).join(",");
-          const key = `${Object.keys(mesh.geometry.attributes).sort().join(",")}:${morphs}:${mesh.castShadow}:${mesh.receiveShadow}:i${instanced}:c${instanceColor}:s${skinned}`;
+          const key = `${Object.keys(mesh.geometry.attributes).sort().join(",")}:${morphs}:${mesh.castShadow}:${mesh.receiveShadow}:i${instanced}:c${instanceColor}:s${skinned}:p${points}`;
           const cached = warmedMaterials.get(material)?.get(key);
           if (cached !== undefined) {
             if (cached) programs.add(cached);
@@ -1978,7 +2036,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           if (scheduled.has(key)) continue;
           scheduled.add(key);
           materialCount++;
-          jobs.push({ kind: "mesh", material, key, geometry: mesh.geometry, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow, instanced, instanceColor, skinned, programs, priority });
+          jobs.push({ kind: "mesh", material, key, geometry: mesh.geometry, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow, instanced, instanceColor, skinned, points, programs, priority });
         }
       });
       if (warmupObjects.length > 0) warmupObjects[warmupObjects.length - 1]!.materials = materialCount;
@@ -1991,10 +2049,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         onReady();
       }, programs, priority });
+      const label = object.userData.trafficRig
+        ? `${object.name} (${object.userData.trafficRig})` : object.name || object.type;
       for (const job of jobs) {
         job.owner = owner;
-        job.label = job.kind === "mesh" ? `${object.name || object.type} / ${job.material.name || job.material.type}`
-          : object.name || object.type;
+        job.label = job.kind === "mesh" ? `${label} / ${job.material.name || job.material.type}` : label;
       }
       if (priority === true) warmupQueue.unshift(...jobs);
       else if (priority === "street" || priority === "ground") {
@@ -2216,7 +2275,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       rideCamera = pose;
     },
     setPassengerCamera(pose): void {
-      if (pose && !passengerCamera) camera.position.copy(pose.view);
+      if (pose && (!passengerCamera || pose.interior !== passengerCamera.interior)) camera.position.copy(pose.view);
       passengerCamera = pose;
     },
     setYaw(y: number, snap = false): void {
@@ -2282,7 +2341,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     updateStreetGround(focus, snapshot): void {
       if (mode !== "street") return;
       terrainMesh?.updateHorizon(focus.x, focus.z);
-      streetRelief?.rebuild(focus.x, focus.z, snapshot);
+      streetRelief?.rebuild(focus.x, focus.z, snapshot, terrainMesh?.sampleRevision);
     },
     updateVisualGround(focus): void {
       if (mode === "street") terrainMesh?.updateHorizon(focus.x, focus.z);
@@ -2295,6 +2354,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     },
     recentAssetWork: () => assetWork,
     recentGpuWork: () => gpuWork,
+    renderPhases: () => renderPhases,
     stats(includeGpuBreakdown = false): PerfStats {
       const sorted = [...frameMs].sort((a, b) => a - b);
       const p95 = sorted.length > 0 ? sorted[Math.floor(sorted.length * 0.95)] ?? 0 : 0;

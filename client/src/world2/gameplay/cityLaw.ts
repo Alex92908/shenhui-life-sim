@@ -184,6 +184,8 @@ export interface CityLawSnapshot {
   wantedStars: number;
   wantedReason: string | null;
   evadeRemainingSec: number;
+  inPoliceSight: boolean;
+  helicopterActive: boolean;
   policeActiveCount: number;
   militaryActiveCount: number;
   fireActive: boolean;
@@ -211,6 +213,7 @@ export interface CityLawCallbacks {
   onCuffsLocked?: () => void;
   stoppedDriverExit?: () => { x: number; y: number; z: number } | null;
   onDriverAskedToExit?: () => void;
+  onStopBlocked?: () => void;
   onEscortStart?: (fine: number, stars: number, station: PoliceStationTarget | undefined, cruiser: THREE.Group) => void;
   onEscortTick?: (x: number, y: number, z: number, yaw: number) => void;
   /** Resolve the nearest FIXED city Police Station / Public Security Bureau (never spawn jail at arrest spot). */
@@ -267,6 +270,7 @@ export interface CityLawSystem {
   };
   /** Active police vehicle 3D roots for bullet-hole decals & explosion hitscans. */
   getVehicleRoots(): THREE.Object3D[];
+  isEmergencyActive(): boolean;
   snapshot(): CityLawSnapshot;
   update(
     dt: number,
@@ -435,7 +439,7 @@ function buildPoliceCruiser(rightHandDrive: boolean): PoliceUnit {
   return unit;
 }
 
-const POLICE_OFFICER_GLB_URL = "./models/characters/remy.glb";
+const POLICE_OFFICER_GLB_URL = "./models/characters/remy.glb?v=3";
 const POLICE_WALK_ANIM_URL = "./models/characters/anims/Walking.glb";
 const POLICE_IDLE_ANIM_URL = "./models/characters/anims/Standing_Idle.glb";
 
@@ -900,6 +904,10 @@ export function createCityLawSystem(
   let wantedStars = 0;
   let wantedReason: string | null = null;
   let evadeRemainingSec = 0;
+  let inPoliceSight = false;
+  let policeChopper: { group: THREE.Group; rotor: THREE.Object3D; beam: THREE.Mesh; orbitAngle: number } | null = null;
+  let roadblockGroup: THREE.Group | null = null;
+  let roadblockPos: { x: number; z: number } | null = null;
   let lastSpeedFineAt = -Infinity;
   let arrestCooldownUntil = 0;
   let arrestHoldSec = 0;
@@ -918,6 +926,9 @@ export function createCityLawSystem(
     cuffsSnapped: boolean;
     cuffTouchTimer: number;
     doorWaitSec: number;
+    stalledSec: number;
+    bestDistance: number;
+    waitingAnnounced: boolean;
     detourSide: -1 | 1 | null;
     remainingSec: number;
     fine: number;
@@ -1147,11 +1158,94 @@ export function createCityLawSystem(
     return { x: origin.x + Math.cos(baseAngle) * 22, z: origin.z + Math.sin(baseAngle) * 22 };
   };
 
+  const clearTacticalPursuitAssets = () => {
+    if (policeChopper) {
+      root.remove(policeChopper.group);
+      policeChopper = null;
+    }
+    if (roadblockGroup) {
+      root.remove(roadblockGroup);
+      roadblockGroup = null;
+      roadblockPos = null;
+    }
+  };
+
+  const ensurePoliceChopper = (origin: { x: number; z: number }) => {
+    if (policeChopper) return;
+    const grp = new THREE.Group();
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.55 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.12, metalness: 0.3, transparent: true, opacity: 0.72 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.5, 5.2), hullMat);
+    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.0, 1.8), glassMat);
+    cockpit.position.set(0, 0.1, 2.2);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.28, 4.6), stripeMat);
+    stripe.position.set(0, -0.1, 0);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.55, 4.4), hullMat);
+    tail.position.set(0, 0.25, -4.4);
+    const rotor = new THREE.Group();
+    rotor.position.set(0, 0.95, 0);
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 });
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.06, 0.28), bladeMat);
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 8.8), bladeMat);
+    rotor.add(b1, b2);
+    // Volumetric sweeping searchlight cone pointing down to the street
+    const beamGeo = new THREE.ConeGeometry(8.5, 44, 18, 1, true);
+    beamGeo.translate(0, -22, 0);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(0, -0.7, 1.4);
+    grp.add(body, cockpit, stripe, tail, rotor, beam);
+    grp.position.set(origin.x + 28, groundAt(origin.x, origin.z) + 42, origin.z + 28);
+    root.add(grp);
+    policeChopper = { group: grp, rotor, beam, orbitAngle: 0 };
+  };
+
+  const ensureRoadblock = (origin: { x: number; z: number }) => {
+    if (roadblockPos && Math.hypot(roadblockPos.x - origin.x, roadblockPos.z - origin.z) < 110) return;
+    if (roadblockGroup) {
+      root.remove(roadblockGroup);
+      roadblockGroup = null;
+    }
+    const pt = findDrySpawn(origin, 48, Math.random() * Math.PI * 2);
+    const grp = new THREE.Group();
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+    const orangeMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 });
+    const beaconRed = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
+    const beaconBlue = new THREE.MeshBasicMaterial({ color: 0x1e90ff });
+    for (let i = -1; i <= 1; i++) {
+      const bx = i * 2.5;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.05, 0.45), i === 0 ? orangeMat : whiteMat);
+      bar.position.set(bx, 0.52, 0);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.24, 0.48), i === 0 ? whiteMat : orangeMat);
+      stripe.position.set(bx, 0.72, 0);
+      const light = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), i % 2 === 0 ? beaconRed : beaconBlue);
+      light.position.set(bx, 1.18, 0);
+      grp.add(bar, stripe, light);
+    }
+    grp.position.set(pt.x, groundAt(pt.x, pt.z), pt.z);
+    grp.rotation.y = Math.atan2(origin.x - pt.x, origin.z - pt.z);
+    root.add(grp);
+    roadblockGroup = grp;
+    roadblockPos = pt;
+  };
+
   let deferredApcSpawn: { x: number; z: number } | null = null;
   const syncPoliceCount = (origin: { x: number; z: number }) => {
-    // 1 clean pursuit cruiser at 1-3★ (never double-stacks!), 2 separated cruisers at 4-5★, plus APC at 5★
-    const desiredPolice = wantedStars <= 0 ? 0 : wantedStars <= 3 ? 1 : 2;
+    // Escalating GTA-style response: 1★=1 cruiser, 2★=2 cruisers, 3★+=3 cruisers + roadblock, 4★+=chopper, 5★=+APC
+    const desiredPolice = wantedStars <= 0 ? 0 : wantedStars === 1 ? 1 : wantedStars === 2 ? 2 : 3;
     const desiredMilitary = wantedStars >= 5 ? 1 : 0;
+    if (wantedStars >= 3) ensureRoadblock(origin);
+    else if (roadblockGroup) { root.remove(roadblockGroup); roadblockGroup = null; roadblockPos = null; }
+    if (wantedStars >= 4) ensurePoliceChopper(origin);
+    else if (policeChopper) { root.remove(policeChopper.group); policeChopper = null; }
     deferredApcSpawn = desiredMilitary && !armoredCarrierTemplate ? { ...origin } : null;
 
     const countOf = (kind: "police" | "military") => policeUnits.filter((u) => u.kind === kind).length;
@@ -1299,7 +1393,9 @@ export function createCityLawSystem(
       wantedStars = 0;
       wantedReason = null;
       evadeRemainingSec = 0;
+      inPoliceSight = false;
       pendingDispatch = null;
+      clearTacticalPursuitAssets();
       clearPolice();
     },
     igniteFire(pos) {
@@ -1548,6 +1644,7 @@ export function createCityLawSystem(
       if (patrol110) roots.push(patrol110.unit.group);
       return roots;
     },
+    isEmergencyActive: () => wantedStars > 0 || ambulance !== null || fireEngineDispatched,
     snapshot(): CityLawSnapshot {
       const militaryActiveCount = policeUnits.filter((u) => u.kind === "military").length;
       const ambulanceEtaSec = ambulance
@@ -1557,6 +1654,8 @@ export function createCityLawSystem(
         wantedStars,
         wantedReason,
         evadeRemainingSec: Math.ceil(evadeRemainingSec),
+        inPoliceSight,
+        helicopterActive: Boolean(policeChopper),
         policeActiveCount: policeUnits.length - militaryActiveCount,
         militaryActiveCount,
         fireActive: firePos !== null,
@@ -1638,6 +1737,30 @@ export function createCityLawSystem(
         const dz = target.z - cuffing.oz;
         const dist = Math.hypot(dx, dz);
         const withinReach = dist <= 1.15 && Math.abs(groundAt(cuffing.ox, cuffing.oz) - (target.y ?? groundAt(target.x, target.z))) < 1.6;
+        // A blocked door or an inaccessible approach must not leave the
+        // encounter active forever. Keep the wanted state for a later retry.
+        if (!cuffing.cuffsSnapped) {
+          if ((!driving || exit) && dist < cuffing.bestDistance - 0.3) {
+            cuffing.bestDistance = dist;
+            cuffing.stalledSec = 0;
+          } else {
+            cuffing.stalledSec += stepDt;
+          }
+          if (cuffing.stalledSec >= 1.5 && !cuffing.waitingAnnounced) {
+            cuffing.waitingAnnounced = true;
+            callbacks.onStopBlocked?.();
+          }
+          if (cuffing.stalledSec >= 8) {
+            const { unit, officer, stars } = cuffing;
+            root.remove(officer.group);
+            cuffing = null;
+            policeUnits.push(unit);
+            wantedStars = Math.max(wantedStars, stars);
+            evadeRemainingSec = Math.max(evadeRemainingSec, 24 + wantedStars * 4);
+            arrestCooldownUntil = now + 5000;
+            return;
+          }
+        }
         let moved = false;
         let faceX = dx;
         let faceZ = dz;
@@ -1992,6 +2115,9 @@ export function createCityLawSystem(
                 cuffsSnapped: false,
                 cuffTouchTimer: 0,
                 doorWaitSec: 0,
+                stalledSec: 0,
+                bestDistance: Infinity,
+                waitingAnnounced: false,
                 detourSide: null,
                 remainingSec: 4.5,
                 fine,
@@ -2003,9 +2129,52 @@ export function createCityLawSystem(
           }
         }
         if (closestPolice >= 10.5) arrestHoldSec = Math.max(0, arrestHoldSec - dt * 1.8);
-        if (closestPolice < 28 && !indoors && !wasted) {
-          // Staying right next to police refreshes evade timer slowly
-          evadeRemainingSec = Math.max(evadeRemainingSec, 8);
+        // Update 4★+ Police Helicopter orbit & sweeping searchlight
+        let chopperSeesPlayer = false;
+        if (policeChopper) {
+          policeChopper.orbitAngle += dt * 0.42;
+          policeChopper.rotor.rotation.y += dt * 28;
+          const r = 24;
+          const hx = playerPos.x + Math.cos(policeChopper.orbitAngle) * r;
+          const hz = playerPos.z + Math.sin(policeChopper.orbitAngle) * r;
+          const hy = groundAt(playerPos.x, playerPos.z) + 42;
+          policeChopper.group.position.x = THREE.MathUtils.damp(policeChopper.group.position.x, hx, 2.2, dt);
+          policeChopper.group.position.z = THREE.MathUtils.damp(policeChopper.group.position.z, hz, 2.2, dt);
+          policeChopper.group.position.y = THREE.MathUtils.damp(policeChopper.group.position.y, hy, 2.5, dt);
+          policeChopper.group.rotation.y = Math.atan2(playerPos.x - policeChopper.group.position.x, playerPos.z - policeChopper.group.position.z);
+          if (!indoors && Math.hypot(policeChopper.group.position.x - playerPos.x, policeChopper.group.position.z - playerPos.z) < 44) {
+            chopperSeesPlayer = true;
+          }
+        }
+        // Real Line-of-Sight (LOS) sight-cone evasion: breaking sight behind buildings accelerates wanted cooldown 2.6×
+        let unitSeesPlayer = false;
+        if (!indoors && !wasted) {
+          for (const u of policeUnits) {
+            const dx = playerPos.x - u.x;
+            const dz = playerPos.z - u.z;
+            const d = Math.hypot(dx, dz);
+            if (d < 22) {
+              unitSeesPlayer = true;
+              break;
+            }
+            if (d < 72) {
+              const dot = (dx * Math.sin(u.yaw) + dz * Math.cos(u.yaw)) / Math.max(0.01, d);
+              if (dot > 0.45) {
+                const midClear = isCruiserHullClear(u.x + dx * 0.5, u.z + dz * 0.5, u.yaw, u.collisionBody);
+                if (midClear) {
+                  unitSeesPlayer = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        inPoliceSight = unitSeesPlayer || chopperSeesPlayer;
+        if (inPoliceSight) {
+          evadeRemainingSec = Math.max(evadeRemainingSec, 12);
+        } else {
+          // Out of sight! Bonus cooldown speed rewards alley/building stealth evasion
+          evadeRemainingSec = Math.max(0, evadeRemainingSec - dt * 1.6);
         }
         if (evadeRemainingSec <= 0) {
           this.clearWanted();

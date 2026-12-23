@@ -211,6 +211,7 @@ export function doorPositionFor(b: SliceBuilding): {
   z: number;
   nx: number;
   nz: number;
+  edgeLength: number;
 } {
   const [originX, originZ] = b.footprint[0]!;
   const winding = b.footprint.reduce((area, [x, z], i) => {
@@ -243,7 +244,7 @@ export function doorPositionFor(b: SliceBuilding): {
   const dx = bestB[0] - bestA[0];
   const dz = bestB[1] - bestA[1];
   const len = Math.hypot(dx, dz) || 1;
-  return { x: mx, z: mz, nx: winding * dz / len, nz: -winding * dx / len };
+  return { x: mx, z: mz, nx: winding * dz / len, nz: -winding * dx / len, edgeLength: len };
 }
 
 /* ---- facade textures (10h technique, per kind) ---- */
@@ -1391,14 +1392,16 @@ function sealStreamedFootprint(bucket: Bucket, ring: [number, number][], height:
     }
     hits.sort((a, b) => a - b);
     for (let i = 0; i + 1 < hits.length; i += 2) {
-      const start = Math.max(lo, hits[i]!), end = Math.min(hi, hits[i + 1]!);
+      // Keep the cap behind the original exterior wall and its window
+      // recesses where a chunk boundary meets the footprint perimeter.
+      const start = Math.max(lo, hits[i]! + 0.33), end = Math.min(hi, hits[i + 1]! - 0.33);
       if (end - start < 0.035) continue;
+      // A streamed cut can be seen from either side while the neighboring
+      // chunk is loading. Give the cap the same masonry depth as the facade.
       if (axis === 0) {
-        pushWall(bucket, [edge, start], [edge, end], 0, height, [outward, 0], color);
-        pushWall(bucket, [edge, end], [edge, start], 0, height, [-outward, 0], shade(color, 0.85));
+        pushWallShell(bucket, [edge, start], [edge, end], 0, height, [outward, 0], color);
       } else {
-        pushWall(bucket, [start, edge], [end, edge], 0, height, [0, outward], color);
-        pushWall(bucket, [end, edge], [start, edge], 0, height, [0, -outward], shade(color, 0.85));
+        pushWallShell(bucket, [start, edge], [end, edge], 0, height, [0, outward], color);
       }
     }
   }
@@ -1470,6 +1473,7 @@ export function* buildBuildingSteps(
   const variantBuckets: Record<string, Bucket> = {};
   const group = new THREE.Group();
   let built = 0;
+  const buildingIds = new Set<string>();
   let skipped = 0;
   const coveredWalls = opts.coveredWalls ?? facadeOwnership(city.buildings);
 
@@ -1561,6 +1565,7 @@ export function* buildBuildingSteps(
           pushBox(buckets.matte, oc[0], height + 1.1, oc[1], Math.min(5.2, (obb.maxX - obb.minX) * 0.28), 2.2, Math.min(4.6, (obb.maxZ - obb.minZ) * 0.28), shade(color, 0.78));
         }
       }
+      buildingIds.add(b.id);
       built++;
       continue;
     }
@@ -1931,6 +1936,7 @@ export function* buildBuildingSteps(
         }
       }
     }
+    buildingIds.add(b.id);
     built++;
   }
 
@@ -1970,7 +1976,7 @@ export function* buildBuildingSteps(
     mesh.matrixAutoUpdate = false;
     group.add(mesh);
   }
-  group.userData = { kind: "world2-buildings", buildingCount: built, skipped };
+  group.userData = { kind: "world2-buildings", buildingCount: built, buildingIds, skipped };
   return group;
 }
 

@@ -384,7 +384,7 @@ export function createWorldProps(
   groundHeight?: (x: number, z: number) => number,
   placementFocus?: { x: number; z: number },
   frameCallbacks = browserFrameCallbacks,
-  isReserved?: (x: number, z: number, radius: number) => boolean,
+  isReserved?: (x: number, z: number, radius: number, height: number) => boolean,
 ) {
   type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
   const actors: { group: THREE.Group; asset: number; x: number; z: number; scale: number; shadowCaster: boolean; installed: boolean; bedLength?: number; collider?: Collider }[] = [];
@@ -583,8 +583,10 @@ export function createWorldProps(
   }
   const templates = new Map<number, THREE.Object3D>();
   const templateRadii = new Map<number, number>();
+  const templateHeights = new Map<number, number>();
   const fitsLot = (actor: (typeof actors)[number]) => !isReserved?.(actor.x, actor.z,
-    (templateRadii.get(actor.asset) ?? 0) * actor.scale + (actor.bedLength ?? 0) * 0.5);
+    (templateRadii.get(actor.asset) ?? 0) * actor.scale + (actor.bedLength ?? 0) * 0.5,
+    (templateHeights.get(actor.asset) ?? 0) * actor.scale);
   const loaderTasks: Promise<void>[] = [];
   let installQueue: typeof actors = [];
   const installModel = (actor: (typeof actors)[number], template: THREE.Object3D) => {
@@ -768,6 +770,7 @@ export function createWorldProps(
         if (disposed) return;
         const fitted = new THREE.Box3().setFromObject(template).getSize(new THREE.Vector3());
         templateRadii.set(index, Math.hypot(fitted.x, fitted.z) / 2);
+        templateHeights.set(index, fitted.y);
         templates.set(index, template);
         nextVisibilityAt = 0;
       };

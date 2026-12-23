@@ -1,4 +1,5 @@
 import { closeMixamoCycle } from "./locomotionCycle";
+import { setActorHeading } from "./actorFacing";
 import { measureSoles } from "./soleContact";
 import { prepareStreetMorphs } from "./streetMorphs";
 import { disposeWearableTints, prepareToteGrip, updateToteGrip } from "./wearableAccessories";
@@ -86,21 +87,21 @@ interface VariantDef {
 
 export const VARIANT_DEFS: Record<CharacterVariant, VariantDef> = {
   michelle: { url: `${CHARACTER_DIR}/michelle.glb`, scale: MIXAMO_SCALE, mixamo: true },
-  remy: { url: `${CHARACTER_DIR}/remy.glb`, scale: MIXAMO_SCALE, mixamo: true },
+  remy: { url: `${CHARACTER_DIR}/remy.glb?v=3`, scale: MIXAMO_SCALE, mixamo: true },
   hero_exec: { url: `${CHARACTER_DIR}/hero-chinese-handsome.glb?v=5`, scale: 0.86, mixamo: true },
   hero_hoodie: { url: `${CHARACTER_DIR}/hero-chinese-hoodie.glb`, scale: 0.86, mixamo: true },
   asian_male_street: { url: `${CHARACTER_DIR}/hero-asian-male.glb`, scale: 0.88, mixamo: true },
-  eric_street: { url: `${CHARACTER_DIR}/hero-eric-realistic.glb`, scale: 0.88, mixamo: true },
+  eric_street: { url: `${CHARACTER_DIR}/hero-eric-realistic.glb?v=3`, scale: 0.88, mixamo: true },
   npc_boss: { url: `${CHARACTER_DIR}/hero-chinese-suit.glb`, scale: 0.86, mixamo: true },
-  asian_commuter: { url: `${CHARACTER_DIR}/asian-commuter-street.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
-  senior_uncle: { url: `${CHARACTER_DIR}/senior-uncle-street.glb`, scale: 1, mixamo: true, stripMixamoPrefix: true },
-  athletic_man: { url: `${CHARACTER_DIR}/athletic-woman-street.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
-  athletic_woman_street: { url: `${CHARACTER_DIR}/athletic-woman-street.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
-  senior_auntie: { url: `${CHARACTER_DIR}/senior-auntie-street.glb`, scale: QUATERNIUS_SCALE, mixamo: false },
+  asian_commuter: { url: `${CHARACTER_DIR}/asian-commuter-street.glb?v=2`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  senior_uncle: { url: `${CHARACTER_DIR}/senior-uncle-street.glb?v=2`, scale: 1, mixamo: true, stripMixamoPrefix: true },
+  athletic_man: { url: `${CHARACTER_DIR}/athletic-woman-street.glb?v=2`, scale: QUATERNIUS_SCALE, mixamo: false },
+  athletic_woman_street: { url: `${CHARACTER_DIR}/athletic-woman-street.glb?v=2`, scale: QUATERNIUS_SCALE, mixamo: false },
+  senior_auntie: { url: `${CHARACTER_DIR}/senior-auntie-street.glb?v=3`, scale: QUATERNIUS_SCALE, mixamo: false },
   asian_woman_coat: { url: `${CHARACTER_DIR}/hero-asian-female-coat.glb`, scale: 1, mixamo: true },
   asian_woman_sweater: { url: `${CHARACTER_DIR}/npc-asian-female-sweater.glb`, scale: 1, mixamo: true },
-  carla_street: { url: `${CHARACTER_DIR}/npc-carla-realistic.glb`, scale: 1, mixamo: true },
-  claudia_street: { url: `${CHARACTER_DIR}/npc-claudia-realistic.glb`, scale: 1, mixamo: true },
+  carla_street: { url: `${CHARACTER_DIR}/npc-carla-realistic.glb?v=2`, scale: 1, mixamo: true },
+  claudia_street: { url: `${CHARACTER_DIR}/npc-claudia-realistic.glb?v=3`, scale: 1, mixamo: true },
   band_man: { url: `${CHARACTER_DIR}/band_man.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
   band_man_street: { url: `${CHARACTER_DIR}/band-man-street.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
   band_asian_girl: { url: `${CHARACTER_DIR}/band_asian_girl.glb`, scale: 1, mixamo: true, stripBoneNumericSuffix: true },
@@ -190,6 +191,8 @@ export interface CharacterActor {
   setFacing(angleRad: number): void;
   /** Upper-body weapon grip & aiming posture (procedural two-bone IK over locomotion). */
   setWeaponPosture?(posture: WeaponPosture, aiming?: boolean): void;
+  /** Play procedural magazine-swap reload arm motion while firearm is reloading. */
+  setWeaponReloading?(active: boolean): void;
   /** Trigger a short procedural recoil/swing kick on attack or gunfire. */
   triggerWeaponAction?(kind: "fire" | "melee"): void;
   /** Play a real Mixamo upper-body gesture (wave/cheer/clap/greet/text/look) over locomotion. */
@@ -201,6 +204,7 @@ export interface CharacterActor {
   /** Drop a held gesture and return to idle. */
   stopGesture?(): void;
   setSelfiePose?(active: boolean): void;
+  setReadingPhone?(active: boolean): void;
   /** Play a 360° athletic tactical dodge-roll somersault. */
   playDodgeRoll?(): void;
   /** Notify actor of touchdown impact speed for realistic landing knee/hip absorption. */
@@ -344,6 +348,16 @@ export function mixamoBone(root: THREE.Object3D, name: string): THREE.Object3D |
 }
 
 let iphoneScreenTexture: THREE.CanvasTexture | null = null;
+const gestureClips = new Map<string, Promise<THREE.AnimationClip | undefined>>();
+function loadGestureClip(url: string) {
+  let clip = gestureClips.get(url);
+  if (!clip) {
+    clip = createGLTFLoader().loadAsync(url).then((gltf) => gltf.animations[0])
+      .catch(() => { gestureClips.delete(url); return undefined; });
+    gestureClips.set(url, clip);
+  }
+  return clip;
+}
 
 const SELFIE_WRIST = new THREE.Vector3(-0.21, 1.49, 0.42);
 const SELFIE_ELBOW = new THREE.Vector3(-0.54, 1.19, 0.24);
@@ -748,6 +762,9 @@ function createGlbActor(
   const model = skeletonClone(source) as THREE.Group;
   applyStreetMorphs?.(model);
   const group = new THREE.Group();
+  // Yaw must remain the first Euler axis even when the actor turns past 90°.
+  // XYZ decomposition can represent a pure yaw as simultaneous X/Z half turns.
+  group.rotation.order = "YXZ";
   group.name = `actor:${opts.faceSeed ?? "anonymous"}`;
   const identityScale = Math.max(0.9, Math.min(1.1, opts.height ?? (opts.faceSeed ? 0.96 + (hashString(opts.faceSeed) % 9) * 0.01 : 1)));
   const buildScale = ({ slim: [0.93, 1.02, 0.93], average: [1, 1, 1], broad: [1.08, 1, 1.07], heavy: [1.12, 0.97, 1.1] } as const)[opts.build ?? "average"];
@@ -1041,6 +1058,7 @@ function createGlbActor(
   };
   let groundSitBlend = 0;
   let phoneProp: THREE.Object3D | null = null;
+  let readingPhone: THREE.Group | null = null;
   let selfieHold: ReturnType<typeof createSelfieHold> | null = null;
   let weaponPosture: WeaponPosture = "none";
   let targetDuckAmount = 0;
@@ -1158,11 +1176,16 @@ function createGlbActor(
   let climbCyclePhase = 0;
   let currentDuckAmount = 0;
   let weaponAiming = false;
+  let weaponReloading = false;
+  let weaponReloadPhase = 0;
   let weaponActionTimer = 0;
   let weaponActionKind: "fire" | "melee" = "fire";
   let meleeComboParity = 0;
   let weaponAimHoldTimer = 0;
   let weaponAimBlend = 0;
+  let prevFacingRad = 0;
+  let smoothTurnBank = 0;
+  let breathClock = Math.random() * Math.PI * 2;
   let bikeCadence = 0;
   let bikeVehicleName = "自行车";
   let bikeContacts: BikeRiderContactPoints | null = null;
@@ -1375,7 +1398,7 @@ function createGlbActor(
       jumpTimer = (jump.getClip().duration || 0.6) * 0.95;
     },
     setFacing(angleRad: number) {
-      group.rotation.y = angleRad;
+      setActorHeading(group, angleRad);
     },
     setDuckAmount(amount: number) {
       targetDuckAmount = THREE.MathUtils.clamp(amount, 0, 1);
@@ -2131,6 +2154,10 @@ function createGlbActor(
       weaponPosture = posture;
       weaponAiming = aiming;
     },
+    setWeaponReloading(active: boolean) {
+      if (active && !weaponReloading) weaponReloadPhase = 0;
+      weaponReloading = active;
+    },
     triggerWeaponAction(kind: "fire" | "melee") {
       weaponActionKind = kind;
       weaponActionTimer = kind === "fire" ? 0.18 : 0.32;
@@ -2146,6 +2173,22 @@ function createGlbActor(
       }
       const hand = mixamoBone(group, "RightHand");
       if (hand) selfieHold = createSelfieHold(group, hand);
+    },
+    setReadingPhone(active) {
+      if (active && !readingPhone) {
+        readingPhone = makeIphone();
+        group.add(readingPhone);
+      } else if (!active && readingPhone) {
+        readingPhone.removeFromParent();
+        readingPhone.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            const materials = Array.isArray(o.material) ? o.material : [o.material];
+            materials.forEach((m) => m.dispose());
+          }
+        });
+        readingPhone = null;
+      }
     },
     setLyingDown(active: boolean, opts?: { inBed?: boolean; shoeSpot?: { x: number; y: number; z: number; yaw?: number } }) {
       lyingDown = active;
@@ -2222,10 +2265,8 @@ function createGlbActor(
         look: "./models/characters/anims/Looking_Around.glb",
       };
       if (gesture === "sit") return;
-      const loader = createGLTFLoader();
-      void loader.loadAsync(files[gesture]).then((gltf) => {
+      void loadGestureClip(files[gesture]).then((raw) => {
         if (serial !== gestureSerial) return;
-        const raw = gltf.animations[0];
         if (!raw) return;
         const c = raw.clone();
         const restHip = mixamoBone(model, "Hips")?.position;
@@ -2387,7 +2428,9 @@ function createGlbActor(
             group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
             group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
             if (bench?.footTarget) {
-              group.worldToLocal(sitTmpC.set(bench.footTarget.x, bench.floorY, bench.footTarget.z));
+              sitTmpC.set(bench.footTarget.x, bench.floorY, bench.footTarget.z);
+              if (bench.relativeToParent) group.parent?.localToWorld(sitTmpC);
+              group.worldToLocal(sitTmpC);
               const fz = THREE.MathUtils.clamp(sitTmpC.z, 0.42, 0.78);
               sitTmpC.set(0.12, floor + 0.08, fz);
               sitTmpD.set(-0.12, floor + 0.08, fz);
@@ -2404,9 +2447,8 @@ function createGlbActor(
             const isVehicleCabin = bench?.footZ !== undefined;
             const legPoleL = isVehicleCabin ? new THREE.Vector3(0.09, 0.58, 0.78) : sitPoleLLeg;
             const legPoleR = isVehicleCabin ? new THREE.Vector3(-0.09, 0.58, 0.78) : sitPoleRLeg;
-            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, sitTmpC, legPoleL);
-            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, sitTmpD, legPoleR);
-            group.updateMatrixWorld(true);
+            applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1, sitTmpC, legPoleL, false);
+            applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1, sitTmpD, legPoleR, false);
             if (sitLToe) {
               group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
               sitTmpC.set(sitTmpA.x, floor + 0.03, sitTmpA.z + 0.12);
@@ -2419,8 +2461,7 @@ function createGlbActor(
             }
           }
         }
-        if (gestureTimer <= 0 && !selfieHold && weaponPosture === "none") {
-          group.updateMatrixWorld(true);
+        if (gestureTimer <= 0 && !selfieHold && !readingPhone && weaponPosture === "none") {
           if (sitLHip && sitLKnee && sitRHip && sitRKnee) {
             group.worldToLocal(sitLHip.getWorldPosition(sitTmpA));
             group.worldToLocal(sitLKnee.getWorldPosition(sitTmpB));
@@ -2432,8 +2473,8 @@ function createGlbActor(
             sitTmpC.lerp(sitTmpD, 0.62);
             sitTmpC.x -= 0.055;
             sitTmpC.y += 0.125;
-            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, sitTmpA, sitPoleLArm);
-            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, sitTmpC, sitPoleRArm);
+            applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1, sitTmpA, sitPoleLArm, false);
+            applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, sitTmpC, sitPoleRArm, false);
             // Relaxed seated hands resting cleanly on top of outer thighs (leave Thumb at natural rest)
             for (let fi = 0; fi < gripFingerBones.length; fi++) {
               const entry = gripFingerBones[fi]!;
@@ -2442,6 +2483,22 @@ function createGlbActor(
               entry.bone.rotation.z = 0;
             }
           }
+        }
+      }
+      if (readingPhone) readingPhone.visible = sitActionActive && bikeCadence === 0;
+      if (readingPhone && sitActionActive && bikeCadence === 0) {
+        const hip = mixamoBone(group, "Hips");
+        if (hip) {
+          group.worldToLocal(hip.getWorldPosition(sitTmpA));
+          const phoneY = sitTmpA.y + 0.26, phoneZ = sitTmpA.z + 0.37;
+          readingPhone.position.set(0, phoneY, phoneZ);
+          readingPhone.rotation.set(0.35, Math.PI, 0);
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+            sitTmpB.set(0.07, phoneY, phoneZ), sitPoleLArm, false);
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+            sitTmpC.set(-0.07, phoneY, phoneZ), sitPoleRArm, false);
+          const head = mixamoBone(group, "Head");
+          if (head) head.rotation.x += 0.16;
         }
       }
       if (bikeCadence > 0) {
@@ -2538,6 +2595,34 @@ function createGlbActor(
         model.rotation.x = 0;
       }
       if (weaponActionTimer > 0) weaponActionTimer = Math.max(0, weaponActionTimer - dt);
+      if (weaponReloading) {
+        weaponReloadPhase = Math.min(1, weaponReloadPhase + dt / 1.02);
+      } else if (weaponReloadPhase > 0) {
+        weaponReloadPhase = Math.max(0, weaponReloadPhase - dt * 6);
+      }
+      // Smooth turn banking + organic idle chest breathing so locomotion & standing never look rigid
+      breathClock += dt * (current === "run" ? 4.4 : current === "walk" ? 2.6 : 1.55);
+      let yawDelta = group.rotation.y - prevFacingRad;
+      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+      prevFacingRad = group.rotation.y;
+      const targetBank = (current === "run" || current === "walk") && !alignSeat && bikeCadence === 0
+        ? THREE.MathUtils.clamp((yawDelta / Math.max(dt, 0.008)) * (current === "run" ? 0.032 : 0.016), -0.11, 0.11)
+        : 0;
+      smoothTurnBank += (targetBank - smoothTurnBank) * Math.min(1, dt * 8.5);
+      if (!alignSeat && bikeCadence === 0 && !lyingDown && sportsPoseMode === "none") {
+        const s1 = mixamoBone(group, "Spine1");
+        const s2 = mixamoBone(group, "Spine2");
+        const breath = Math.sin(breathClock) * (current === "idle" ? 0.015 : 0.009);
+        if (s1) {
+          s1.rotation.z += smoothTurnBank * 0.55;
+          s1.rotation.x += breath * 0.55;
+        }
+        if (s2) {
+          s2.rotation.z += smoothTurnBank * 0.45;
+          s2.rotation.x += breath * 0.45;
+        }
+      }
       // Physical head-clearance ducking / crouch posture (0 = upright, 0.5 = low-ceiling duck, 1.0 = deep crouch)
       currentDuckAmount += (targetDuckAmount - currentDuckAmount) * Math.min(1, dt * 10);
       currentSlopeDeg += (targetSlopeDeg - currentSlopeDeg) * Math.min(1, dt * 8);
@@ -3583,10 +3668,27 @@ function createGlbActor(
           }
 
           const localWeaponQuat = new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(pitchRad, yawOffsetRad, 0, "YXZ"),
+            new THREE.Euler(pitchRad + (weaponReloading ? 0.28 : 0), yawOffsetRad + (weaponReloading ? 0.34 : 0), weaponReloading ? -0.22 : 0, "YXZ"),
           );
           if (foregripLocal) {
             leftTarget = rightTarget.clone().add(foregripLocal.clone().applyQuaternion(localWeaponQuat));
+          }
+          if (weaponReloading && leftTarget) {
+            // 3-phase realistic reload: 0..0.38 drop mag to hip pouch -> 0.38..0.75 insert fresh mag -> 0.75..1.0 rack slide/bolt
+            const rp = weaponReloadPhase;
+            if (rp < 0.38) {
+              const t = rp / 0.38;
+              leftTarget.lerp(new THREE.Vector3(0.24, 0.94 * rigScaleY, 0.12), t);
+            } else if (rp < 0.75) {
+              const t = (rp - 0.38) / 0.37;
+              leftTarget.copy(new THREE.Vector3(0.24, 0.94 * rigScaleY, 0.12)).lerp(
+                rightTarget.clone().add(new THREE.Vector3(0.02, -0.06, 0.08)),
+                t,
+              );
+            } else {
+              const t = Math.sin(((rp - 0.75) / 0.25) * Math.PI);
+              leftTarget.copy(rightTarget).add(new THREE.Vector3(0.05, 0.05, 0.06 - t * 0.12));
+            }
           }
 
           applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1, rightTarget, rightPole);
@@ -4271,6 +4373,7 @@ function createGlbActor(
     },
     dispose() {
       playerShadow?.dispose();
+      this.setReadingPhone?.(false);
       if (sportsHandProp && sportsHandPropKind === "rod") disposeFishingRod(sportsHandProp);
       selfieHold?.dispose();
       mixer.stopAllAction();
@@ -4316,6 +4419,7 @@ function createPrimitiveActor(opts: CharacterActorOpts): CharacterActor {
   fig.torso.scale.x *= opts.gender === "female" ? 0.92 : 1.05;
   if (opts.hairColor && fig.mats?.hair) fig.mats.hair.color.set(opts.hairColor);
   const group = fig.g;
+  group.rotation.order = "YXZ";
   // The lightweight fallback used to give every NPC the same round cap and
   // rectangular fringe. Add a few distinct silhouettes with low-cost meshes
   // so age/gender/profile variation is still visible when a GLB is unavailable.
@@ -4384,7 +4488,7 @@ function createPrimitiveActor(opts: CharacterActorOpts): CharacterActor {
       fig.armR.rotation.x = -2.4;
     },
     setFacing(angleRad: number) {
-      group.rotation.y = angleRad;
+      setActorHeading(group, angleRad);
     },
     setDuckAmount(_amount: number) {
       // primitive fallback no-op
@@ -4697,7 +4801,7 @@ export interface CharacterControllerOpts {
 }
 
 export interface CharacterController {
-  update(dt: number, speedMultiplier?: number): void;
+  update(dt: number, speedMultiplier?: number, timings?: Record<string, number>): void;
   dispose(): void;
   setActorVisible(v: boolean): void;
   /** Sync internal locomotion facing angle when ADS aim or bench sit rotates the actor. */
@@ -4792,7 +4896,7 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
     position() {
       return opts.body.position();
     },
-    update(dt: number, speedMultiplier = 1) {
+    update(dt: number, speedMultiplier = 1, timings) {
       const enabled = opts.enabled?.() !== false;
       let ix = 0;
       let iy = 0;
@@ -4862,7 +4966,9 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
       }
       const velocity = opts.body.velocity();
       // Sketchbook / ecctrl Coyote Time + Jump Buffer + Landing Knee Absorption
+      const groundStart = timings ? performance.now() : 0;
       const grounded = opts.body.grounded();
+      if (timings) timings["player.groundQuery"] = performance.now() - groundStart;
       const jumpStep = jumpFeel.step(dt, grounded, velocity.y);
       if (enabled && jumpStep.shouldJump) {
         opts.body.jump();
@@ -4891,7 +4997,9 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
       const p = opts.body.renderPosition?.() ?? opts.body.position();
       const centerOff = opts.body.centerOffset?.() ?? BODY_CENTER_OFFSET;
       opts.actor.group.position.set(p.x, p.y - centerOff, p.z);
+      const animationStart = timings ? performance.now() : 0;
       opts.actor.update(dt);
+      if (timings) timings["player.actorPose"] = performance.now() - animationStart;
     },
     setStance(next: "stand" | "crouch" | "prone") {
       applyStance(next);

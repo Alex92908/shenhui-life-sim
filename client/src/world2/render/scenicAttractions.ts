@@ -1317,6 +1317,26 @@ export function createScenicAttractionsSystem(
   const sculptedMtnHolder = new THREE.Group();
   sculptedMtnHolder.name = "gba-lingnan-mountain-glb";
   mountainGroup.add(sculptedMtnHolder);
+  // Layered foothill boulders & lush Lingnan shrub collar so the mountain blends organically into flat terrain
+  const foothillCanopyMat = new THREE.MeshStandardMaterial({ color: 0x2f6b3c, roughness: 0.85 });
+  const foothillBoulderGeo = new THREE.DodecahedronGeometry(3.2, 1);
+  const foothillShrubGeo = new THREE.IcosahedronGeometry(2.6, 1);
+  for (let fi = 0; fi < 16; fi++) {
+    const ang = (fi / 16) * Math.PI * 2;
+    // Leave clear valley opening around +Z cableway boarding corridor
+    if (Math.cos(ang) > 0.72 && Math.abs(Math.sin(ang)) < 0.42) continue;
+    const rad = 31 + (fi % 3) * 3.8;
+    const fx = Math.sin(ang) * rad;
+    const fz = Math.cos(ang) * rad;
+    const boulder = new THREE.Mesh(foothillBoulderGeo, rockMat);
+    boulder.position.set(fx, 1.1, fz);
+    boulder.scale.set(1.4 + (fi % 3) * 0.35, 0.55 + (fi % 2) * 0.25, 1.2 + ((fi + 1) % 3) * 0.3);
+    boulder.rotation.y = ang * 1.7;
+    const shrub = new THREE.Mesh(foothillShrubGeo, foothillCanopyMat);
+    shrub.position.set(fx * 1.08, 1.65, fz * 1.08);
+    shrub.scale.set(1.25, 0.78, 1.25);
+    mountainGroup.add(boulder, shrub);
+  }
   if (typeof window !== "undefined") {
     createGLTFLoader().load(
       "./models/world/scenic/gba-lingnan-mountain.glb?v=1",

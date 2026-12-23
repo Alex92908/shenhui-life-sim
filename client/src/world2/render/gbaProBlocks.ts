@@ -1,12 +1,14 @@
 import { cutPodiumVehiclePassageSteps, overlapsPodiumVehiclePassages } from "./westKowloonVehiclePassages";
 import { browserFrameCallbacks } from "./worldFrameQueue";
 import * as THREE from "three";
+import { MeshBVH, type SerializedBVH } from "three-mesh-bvh";
 import { ensureObjectBvh, installMeshBvh } from "../gameplay/bvhAccelerator";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import type { SliceRoad, WorldRegionId } from "../cityData";
 import { roadWidth } from "./roads";
 import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
 import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
+import { FACADE_TILE, type BuildingMaterials } from "./buildings";
 
 export interface ProBlockMeta {
   id: string;
@@ -96,12 +98,16 @@ export interface GbaProBlocksLayer {
   setRoadCorridors?(roads: readonly SliceRoad[], revision: number): void;
   setExcludedBuildings?(boxes: readonly ExcludedBuildingBox[], revision: number): void;
   hasActiveBlockNear(x: number, z: number): boolean;
+  /** Prefer mapped facades while the tile index or its GPU resources load. */
+  hasPlannedBlockAt(x: number, z: number, regions?: ReadonlySet<WorldRegionId> | null): boolean;
   /** True only if an actual visible Pro-Block building mesh exists at (x, z) (prevents invisible walls on empty parcels). */
   hasVisibleMeshAt?(x: number, z: number): boolean;
+  overlapsGroundRoad(footprint: readonly [number, number][]): boolean;
   roofHeightAt(x: number, z: number): number | undefined;
   /** Bumped whenever a loaded block visually punches out more ground-level buildings. */
   readonly punchRevision?: number;
   /** Tight XZ bounds of ground-level building components that were visually removed (road-corridor punch). */
+  roofBvhStats(): { prepared: number; syncBuilds: number; maxSyncMs: number; pending: number };
   punchedGroundBoxesNear?(x: number, z: number, radius: number): PunchedGroundComponent[];
   setNightFactor(night: number): void;
   dispose(): void;
@@ -142,6 +148,10 @@ const MANUAL_PRO_BLOCK_EXCLUSIONS: readonly ProBlockExclusionBox[] = [
   { minX: 1880.9 - 330, maxX: 1880.9 + 330, minZ: 1349 - 335, maxZ: 1349 + 335 },       // Window of the World
   { minX: 22320.0 - 72, maxX: 22320.0 + 72, minZ: 28160.0, maxZ: 28405.0 },             // HK Harbour City + Ocean Terminal
   { minX: -85846.3 - 68, maxX: -85846.3 + 68, minZ: -53283.3 - 56, maxZ: -53283.3 + 56 }, // FS Lingnan Tiandi
+  { minX: -356.2 - 88, maxX: -356.2 + 88, minZ: 949.4 - 62, maxZ: 949.4 + 82 },         // Skyworth Semiconductor Design Building (创维大喇叭中庭 + 南侧裙楼)
+  { minX: -1747.8 - 68, maxX: -1747.8 + 68, minZ: 2888.8 - 58, maxZ: 2888.8 + 58 },     // Tencent Binhai
+  { minX: -1305.5 - 70, maxX: -1305.5 + 70, minZ: -3211.6 - 60, maxZ: -3211.6 + 60 },   // DJI Sky City
+  { minX: -1737.5 - 50, maxX: -1737.5 + 50, minZ: 617.8 - 46, maxZ: 617.8 + 46 },       // Hanking Center
 ];
 
 // Automatically protect every bespoke 1:1 pack100 landmark across all 11 GBA cities
@@ -178,7 +188,8 @@ function overlappingExclusions(originX: number, originZ: number, cell: number): 
 
 function punchExcludedParcels(root: THREE.Object3D, boxes: readonly ProBlockExclusionBox[]): void {
   if (boxes.length === 0) return;
-  root.updateWorldMatrix(true, true);
+  // Force-update child matrixWorlds even when gltf.scene nodes have matrixAutoUpdate = false!
+  root.updateMatrixWorld(true);
   root.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) return;
     const geom = node.geometry;
@@ -799,16 +810,19 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
  * micro-nudge (0.4–8.8 cm, taller shells nudged slightly proud of shorter ones)
  * so no two overlapping prisms ever share the exact same depth plane.
  */
-function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
+function* separateCoplanarBuildingSteps(root: THREE.Object3D): Generator<void> {
+  const meshes: THREE.Mesh[] = [];
   root.traverse((node) => {
-    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    if (node instanceof THREE.Mesh && node.visible) meshes.push(node);
+  });
+  for (const node of meshes) {
     const geom = node.geometry as THREE.BufferGeometry | undefined;
-    if (!geom) return;
+    if (!geom) continue;
     const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
-    if (!pos || pos.count < 3) return;
+    if (!pos || pos.count < 3) continue;
     const index = geom.getIndex();
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-    if (triCount <= 0) return;
+    if (triCount <= 0) continue;
 
     const mat = Array.isArray(node.material) ? node.material[0] : node.material;
     const matName = ((mat as THREE.Material | undefined)?.name || "").toLowerCase();
@@ -837,6 +851,7 @@ function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
     const cornerOwner = new Map<string, number>();
 
     for (let t = 0; t < triCount; t++) {
+      if (t % 384 === 0) yield;
       const ia = triAt(t, 0);
       const ib = triAt(t, 1);
       const ic = triAt(t, 2);
@@ -858,6 +873,7 @@ function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
     const cnt = new Map<number, number>();
     const compMaxY = new Map<number, number>();
     for (let vi = 0; vi < vCount; vi++) {
+      if (vi % 1024 === 0) yield;
       const r = find(vi);
       sumX.set(r, (sumX.get(r) ?? 0) + pos.getX(vi));
       sumZ.set(r, (sumZ.get(r) ?? 0) + pos.getZ(vi));
@@ -869,7 +885,9 @@ function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
 
     // Precompute deterministic nudge per component
     const compNudge = new Map<number, { cx: number; cz: number; radial: number; dy: number }>();
+    let components = 0;
     for (const [r, c] of cnt) {
+      if (components++ % 256 === 0) yield;
       const cx = (sumX.get(r) ?? 0) / c;
       const cz = (sumZ.get(r) ?? 0) / c;
       const maxY = compMaxY.get(r) ?? 12;
@@ -881,6 +899,7 @@ function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
     }
 
     for (let vi = 0; vi < vCount; vi++) {
+      if (vi % 1024 === 0) yield;
       const info = compNudge.get(find(vi));
       if (!info) continue;
       if (isRoof) {
@@ -900,7 +919,8 @@ function separateCoplanarBuildingComponents(root: THREE.Object3D): void {
       }
     }
     pos.needsUpdate = true;
-  });
+    yield;
+  }
 }
 
 /**
@@ -1152,6 +1172,7 @@ export function createGbaProBlocksLayer(
   scene: THREE.Scene,
   warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void,
   frameCallbacks = browserFrameCallbacks,
+  facades?: BuildingMaterials,
 ): GbaProBlocksLayer {
   const root = new THREE.Group();
   root.name = "world2-gba-pro-blocks";
@@ -1172,6 +1193,62 @@ export function createGbaProBlocksLayer(
       punchedExclRev: number;
     }
   >();
+  // One worker for all tiles. Copy only the current job so live GLB buffers stay attached.
+  type RoofJob = { geometry: THREE.BufferGeometry; index: THREE.BufferAttribute | null; done(): void };
+  let roofWorker: Worker | null = null;
+  let roofWorkerUnavailable = false;
+  let buildingRoofJob: RoofJob | undefined;
+  const pendingRoofJobs: RoofJob[] = [];
+  const roofProfile = { prepared: 0, syncBuilds: 0, maxSyncMs: 0 };
+  const pumpRoofQueue = (): void => {
+    if (!roofWorker || buildingRoofJob || pendingRoofJobs.length === 0) return;
+    const job = buildingRoofJob = pendingRoofJobs.shift()!;
+    const attribute = job.geometry.getAttribute("position");
+    const position = Float32Array.from(attribute.array);
+    const index = job.index ? Uint32Array.from(job.index.array) : null;
+    const transfers = index ? [position.buffer, index.buffer] : [position.buffer];
+    roofWorker.postMessage({ position, index, groups: job.geometry.groups }, transfers);
+  };
+  const stopRoofWorker = () => {
+    roofWorker?.terminate();
+    roofWorker = null;
+    roofWorkerUnavailable = true;
+    buildingRoofJob?.done();
+    buildingRoofJob = undefined;
+    for (const job of pendingRoofJobs.splice(0)) job.done();
+  };
+  const queueRoofBvh = (geometry: THREE.BufferGeometry): Promise<void> => {
+    const position = geometry.getAttribute("position");
+    if (!position || !(position instanceof THREE.BufferAttribute) || position.itemSize !== 3 ||
+        position.count < 24 || position.normalized || geometry.boundsTree || roofWorkerUnavailable) return Promise.resolve();
+    if (!roofWorker) {
+      try {
+        roofWorker = new Worker(new URL("./proBlockBvh.worker.ts", import.meta.url), { type: "module" });
+        roofWorker.onmessage = ({ data }: MessageEvent<SerializedBVH | null>) => {
+          const job = buildingRoofJob;
+          buildingRoofJob = undefined;
+          if (!job) return;
+          try {
+            if (data && job.geometry.index === job.index && !job.geometry.boundsTree) {
+              job.geometry.boundsTree = MeshBVH.deserialize(data, job.geometry, { setIndex: false });
+              roofProfile.prepared++;
+            }
+          } finally {
+            job.done();
+            pumpRoofQueue();
+          }
+        };
+        roofWorker.onerror = stopRoofWorker;
+      } catch {
+        roofWorkerUnavailable = true;
+        return Promise.resolve();
+      }
+    }
+    return new Promise((done) => {
+      pendingRoofJobs.push({ geometry, index: geometry.index, done });
+      pumpRoofQueue();
+    });
+  };
   let roadGrid: RoadCorridorGrid | null = null;
   let excludedBoxes: readonly ExcludedBuildingBox[] = [];
   let excludedRev = -1;
@@ -1203,18 +1280,49 @@ export function createGbaProBlocksLayer(
   };
   // Exact 1:1 real-world UV scaling for 1024x1024 Skyworth-grade GBA Pro-Block PBR maps
   // (where 1.0 UV = 16m wide x 20m tall -> ~3.1m-3.4m crisp real-world floor height):
-  const acgPacks = {
-    office: loadAcgPack("office", 0.72, 0.78),
-    commercial: loadAcgPack("commercial", 0.80, 0.92),
-    residential: loadAcgPack("residential", 0.88, 0.78),
-  };
   const sharedAcgTextures = new Set<THREE.Texture>();
-  for (const pack of Object.values(acgPacks)) {
-    if (!pack) continue;
-    sharedAcgTextures.add(pack.map);
-    sharedAcgTextures.add(pack.roughnessMap);
-    sharedAcgTextures.add(pack.normalMap);
-  }
+  const createAcgPacks = () => {
+    const packs = {
+      office: loadAcgPack("office", 0.72, 0.78),
+      commercial: loadAcgPack("commercial", 0.80, 0.92),
+      residential: loadAcgPack("residential", 0.88, 0.78),
+    };
+    for (const pack of Object.values(packs)) {
+      if (!pack) continue;
+      sharedAcgTextures.add(pack.map);
+      sharedAcgTextures.add(pack.roughnessMap);
+      sharedAcgTextures.add(pack.normalMap);
+    }
+    return packs;
+  };
+  let acgPacks: ReturnType<typeof createAcgPacks> | undefined;
+  const facadeBenchmark = typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("world2FacadeBench")
+    : null;
+  // Baked walls use 16 m horizontal and 20 m vertical UV units. Reuse the
+  // street facade tiles at their native bay size when the Hong Kong tile
+  // replaces a streamed facade. The old stone packs had no windows.
+  const streetFacadeTextures = new Set<THREE.Texture>();
+  const streetFacadePacks = new Map<THREE.MeshStandardMaterial, {
+    map: THREE.Texture | null; roughnessMap: THREE.Texture | null; bumpMap: THREE.Texture | null;
+  }>();
+  const streetFacadePack = (source: THREE.MeshStandardMaterial) => {
+    const cached = streetFacadePacks.get(source);
+    if (cached) return cached;
+    const tile = (texture: THREE.Texture | null) => {
+      if (!texture) return null;
+      const copy = texture.clone();
+      copy.wrapS = copy.wrapT = THREE.RepeatWrapping;
+      copy.repeat.set(16 / FACADE_TILE, 20 / FACADE_TILE);
+      copy.needsUpdate = true;
+      streetFacadeTextures.add(copy);
+      sharedAcgTextures.add(copy);
+      return copy;
+    };
+    const pack = { map: tile(source.map), roughnessMap: tile(source.roughnessMap), bumpMap: tile(source.bumpMap) };
+    streetFacadePacks.set(source, pack);
+    return pack;
+  };
 
   // Regional architectural color harmony across all 11 GBA cities (subtle PBR albedo tinting
   // on top of 2K ambientCG facade textures — zero extra VRAM, zero extra draw calls!)
@@ -1272,6 +1380,26 @@ export function createGbaProBlocksLayer(
           std.needsUpdate = true;
           continue;
         }
+        if (region === "hk" && facades && facadeBenchmark !== "legacy") {
+          const source = isEmerald ? facades.commercial : isGlass ? facades.office : facades.residential;
+          const pack = streetFacadePack(source);
+          if (std.map && !sharedAcgTextures.has(std.map)) std.map.dispose();
+          if (std.normalMap && !sharedAcgTextures.has(std.normalMap)) std.normalMap.dispose();
+          if (std.roughnessMap && !sharedAcgTextures.has(std.roughnessMap)) std.roughnessMap.dispose();
+          std.color.setHex(isGlass ? 0xe6f2ff : isEmerald ? 0xfaf2e4 : resTint);
+          std.map = pack.map;
+          std.roughnessMap = facadeBenchmark === "light" ? null : pack.roughnessMap;
+          std.bumpMap = facadeBenchmark === "light" ? null : pack.bumpMap;
+          std.bumpScale = 0.04;
+          std.normalMap = null;
+          std.roughness = 0.72;
+          std.metalness = isGlass ? 0.30 : 0.16;
+          std.envMapIntensity = isGlass ? 1.25 : 0.85;
+          attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry");
+          std.needsUpdate = true;
+          continue;
+        }
+        acgPacks ??= createAcgPacks();
         const pack = isEmerald ? acgPacks.commercial : isGlass ? acgPacks.office : acgPacks.residential;
         if (pack) {
           if (std.map && std.map !== pack.map) std.map.dispose();
@@ -1342,8 +1470,8 @@ export function createGbaProBlocksLayer(
       loader.load(
         next.meta.url,
         (gltf) => {
-          activeLoads = Math.max(0, activeLoads - 1);
           if (disposed || !loadedEntries.has(key)) {
+            activeLoads--;
             targetEntry.loading = false;
             disposeObject3D(gltf.scene);
             pumpQueue();
@@ -1365,19 +1493,8 @@ export function createGbaProBlocksLayer(
           // cannot synchronously upload the entire asset bundle.
           gltf.scene.visible = false;
           targetEntry.holder.add(gltf.scene);
-          const excl = overlappingExclusions(next.meta.originX, next.meta.originZ, cellSizeM);
-          if (excl.length > 0) punchExcludedParcels(targetEntry.holder, excl);
-          if (roadGrid) {
-            punchRoadCorridors(targetEntry.holder, roadGrid);
-            targetEntry.punchedRoadRev = roadGrid.revision;
-          }
-          if (excludedBoxes.length) {
-            punchExcludedBuildings(targetEntry.holder, excludedBoxes);
-            targetEntry.punchedExclRev = excludedRev;
-          }
-          separateCoplanarBuildingComponents(targetEntry.holder);
-          pruneFloatingRooftopComponents(targetEntry.holder);
           const finishLoad = () => {
+            activeLoads--;
             targetEntry.loading = false;
             if (disposed || !loadedEntries.has(key)) {
               gltf.scene.removeFromParent();
@@ -1408,20 +1525,68 @@ export function createGbaProBlocksLayer(
               original.dispose();
             }
           };
-          const work = preparePassages();
-          const prepareNext = () => {
-            if (disposed || loadedEntries.get(key) !== targetEntry) return;
-            const start = performance.now();
-            let step = work.next();
-            while (!step.done && performance.now() - start < 2) step = work.next();
-            if (!step.done) {
-              frameCallbacks.request(prepareNext);
+          const cutsAreCurrent = () => targetEntry.punchedRoadRev === (roadGrid?.revision ?? -1)
+            && targetEntry.punchedExclRev === excludedRev;
+          const updateTileCuts = function* () {
+            const grid = roadGrid;
+            if (grid && targetEntry.punchedRoadRev !== grid.revision) {
+              yield* punchRoadCorridorSteps(targetEntry.holder, grid);
+            }
+            targetEntry.punchedRoadRev = grid?.revision ?? -1;
+            const revision = excludedRev;
+            if (excludedBoxes.length && targetEntry.punchedExclRev !== revision) {
+              punchExcludedBuildings(targetEntry.holder, excludedBoxes);
+            }
+            targetEntry.punchedExclRev = revision;
+          };
+          const prepareNewTile = function* () {
+            const excl = overlappingExclusions(next.meta.originX, next.meta.originZ, cellSizeM);
+            if (excl.length > 0) punchExcludedParcels(targetEntry.holder, excl);
+            yield;
+            yield* updateTileCuts();
+            yield;
+            yield* separateCoplanarBuildingSteps(targetEntry.holder);
+            yield* pruneFloatingRooftopSteps(targetEntry.holder);
+            yield* preparePassages();
+          };
+          const runSlices = (work: Generator<void>, complete: () => void) => {
+            const advance = () => {
+              if (disposed || loadedEntries.get(key) !== targetEntry) return;
+              const deadline = performance.now() + 1.6;
+              let step = work.next();
+              while (!step.done && performance.now() < deadline) step = work.next();
+              if (step.done) complete();
+              else frameCallbacks.request(advance);
+            };
+            frameCallbacks.request(advance);
+          };
+          const prepareGpu = () => {
+            if (!cutsAreCurrent()) {
+              // Road data can stream while the tile is hidden. Apply its latest
+              // cut before publishing a building that would overlap a road.
+              const latestCuts = function* () {
+                yield* updateTileCuts();
+                yield* pruneFloatingRooftopSteps(targetEntry.holder);
+              };
+              runSlices(latestCuts(), prepareGpu);
               return;
             }
-            if (warmObject) warmObject(gltf.scene, finishLoad, true);
-            else finishLoad();
+            const geometries = new Set<THREE.BufferGeometry>();
+            gltf.scene.traverse((node) => { if (node instanceof THREE.Mesh) geometries.add(node.geometry); });
+            const roofReady = Promise.all([...geometries].map(queueRoofBvh));
+            const showTile = () => {
+              void roofReady.then(() => {
+                if (disposed) return;
+                if (cutsAreCurrent()) finishLoad();
+                else prepareGpu();
+              });
+            };
+            if (warmObject) warmObject(gltf.scene, showTile, true);
+            else showTile();
           };
-          prepareNext();
+          // Keep the load slot and the tile hidden until geometry, shaders and
+          // roof queries are ready. No partially cut tile is exposed.
+          runSlices(prepareNewTile(), prepareGpu);
         },
         undefined,
         (err) => {
@@ -1583,6 +1748,9 @@ export function createGbaProBlocksLayer(
     get punchRevision() {
       return punchCounter;
     },
+    roofBvhStats() {
+      return { ...roofProfile, pending: pendingRoofJobs.length + Number(Boolean(buildingRoofJob)) };
+    },
     punchedGroundBoxesNear(x: number, z: number, radius: number) {
       const out: PunchedGroundComponent[] = [];
       if (!root.visible) return out;
@@ -1604,8 +1772,21 @@ export function createGbaProBlocksLayer(
       const entry = loadedEntries.get(`${cx}_${cz}`);
       return Boolean(entry && entry.holder.visible && entry.loaded);
     },
+    hasPlannedBlockAt(x: number, z: number, regions?: ReadonlySet<WorldRegionId> | null): boolean {
+      if (!manifestLoaded) return true;
+      const meta = metaByCell.get(`${Math.floor(x / cellSizeM)}_${Math.floor(z / cellSizeM)}`);
+      return Boolean(meta && (!regions || regions.has(meta.region)));
+    },
     hasVisibleMeshAt(x: number, z: number): boolean {
       return this.roofHeightAt(x, z) !== undefined;
+    },
+    overlapsGroundRoad(footprint) {
+      const grid = roadGrid;
+      if (!grid) return false;
+      return footprint.some(([x, z], i) => {
+        const [nextX, nextZ] = footprint[(i + 1) % footprint.length]!;
+        return pointOnRoadCorridor(x, z, grid) || edgeCrossesRoadCorridor(x, z, nextX, nextZ, grid);
+      });
     },
     roofHeightAt(x: number, z: number): number | undefined {
       if (!root.visible || !manifestLoaded) return undefined;
@@ -1623,7 +1804,14 @@ export function createGbaProBlocksLayer(
       entry.holder.traverseVisible((node) => {
         if (!(node instanceof THREE.Mesh)) return;
         const geometry = node.geometry;
-        if (!geometry.boundsTree) ensureObjectBvh(node, true);
+        if (!geometry.boundsTree) {
+          const start = performance.now();
+          ensureObjectBvh(node, true);
+          if (geometry.boundsTree) {
+            roofProfile.syncBuilds++;
+            roofProfile.maxSyncMs = Math.max(roofProfile.maxSyncMs, performance.now() - start);
+          }
+        }
         ray.intersectObject(node, false, hits);
       });
       const found = hits[0]?.point.y;
@@ -1641,10 +1829,14 @@ export function createGbaProBlocksLayer(
     },
     dispose() {
       disposed = true;
+      stopRoofWorker();
       for (const entry of loadedEntries.values()) {
         disposeObject3D(entry.holder, sharedAcgTextures);
       }
       loadedEntries.clear();
+      for (const texture of streetFacadeTextures) texture.dispose();
+      streetFacadeTextures.clear();
+      streetFacadePacks.clear();
       for (const texture of sharedAcgTextures) texture.dispose();
       metaByCell.clear();
       root.removeFromParent();

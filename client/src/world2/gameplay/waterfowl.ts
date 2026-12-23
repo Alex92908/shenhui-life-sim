@@ -302,9 +302,12 @@ export function createWaterfowl(
     }).catch((error: unknown) => console.warn(`[world2] aquatic model unavailable: ${url}`, error));
   };
 
-  loadTemplate(DUCK_URL, 0.72, (tpl, clips) => { duckTemplate = tpl; duckClips = clips; }, "duck");
-  loadTemplate(KOI_URL, 0.58, (tpl, clips) => { koiTemplate = tpl; koiClips = clips; }, "fish");
-  loadTemplate(CRAB_URL, 0.32, (tpl, clips) => { crabTemplate = tpl; crabClips = clips; }, "crab");
+  const requestModel = {
+    duck: () => loadTemplate(DUCK_URL, 0.72, (tpl, clips) => { duckTemplate = tpl; duckClips = clips; }, "duck"),
+    fish: () => loadTemplate(KOI_URL, 0.58, (tpl, clips) => { koiTemplate = tpl; koiClips = clips; }, "fish"),
+    crab: () => loadTemplate(CRAB_URL, 0.32, (tpl, clips) => { crabTemplate = tpl; crabClips = clips; }, "crab"),
+  };
+  const requested = new Set<AquaticActor["kind"]>();
 
   return {
     get count() { return actors.length; },
@@ -316,6 +319,10 @@ export function createWaterfowl(
       for (const actor of actors) {
         actor.phase += dt;
         const distance = Math.hypot(actor.home.x - focus.x, actor.home.z - focus.z);
+        if (distance < 125 && !requested.has(actor.kind)) {
+          requested.add(actor.kind);
+          requestModel[actor.kind]();
+        }
         actor.group.visible = distance < 95 && actor.group.children.length > 0 &&
           (!actor.waterAreaId || !surface || surface.hasWaterArea(actor.waterAreaId)) &&
           (!actor.allowsPosition || actor.allowsPosition(actor.group.position.x, actor.group.position.z));

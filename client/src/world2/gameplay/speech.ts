@@ -58,6 +58,7 @@ let activeAudio: HTMLAudioElement | null = null;
 let activeAbort: AbortController | null = null;
 let activeSpeakTimer: number | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
+void activeUtterance;
 let neuralTtsDisabledUntil = 0;
 
 const audioUrlCache = new Map<string, string>();

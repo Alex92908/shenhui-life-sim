@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { metroStationLabel, railServiceCopy, type MetroGrade, type RailService } from "../data/metroAccess";
 import type { PhysicsWorld } from "../physics";
 import type { CharacterRig, Vec3Like } from "./character";
+import { loadRailAsset, instantiateRailAsset } from "../render/railAssets";
+import { getRailLineStyle } from "../data/gbaTransitLivery";
 import { createMetroBoarding } from "./metroBoarding";
 
 type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
@@ -19,7 +21,7 @@ const GATE = -3.24;
 
 export function buildMetroStationInterior(
   group: THREE.Group, physics: PhysicsWorld, origin: Vec3Like, station: string, grade: MetroGrade, colliders: Collider[], rig?: CharacterRig,
-  streetPlatform = false, service: RailService = "metro",
+  streetPlatform = false, service: RailService = "metro", metroLine?: string,
 ) {
   const copy = railServiceCopy(service);
   const direction = grade === "underground" ? -1 : grade === "elevated" ? 1 : 0;
@@ -74,7 +76,7 @@ export function buildMetroStationInterior(
   const psdRouteMap = makeStationTex(1024, 96, (ctx) => {
     ctx.fillStyle = "#08202c";
     ctx.fillRect(0, 0, 1024, 96);
-    ctx.fillStyle = service === "rail" ? "#2563eb" : "#10b981";
+    ctx.fillStyle = service === "intercity" ? "#2563eb" : "#10b981";
     ctx.fillRect(0, 0, 1024, 12);
     ctx.strokeStyle = "#38bdf8";
     ctx.lineWidth = 5;
@@ -91,7 +93,7 @@ export function buildMetroStationInterior(
   });
 
   const painted = new THREE.MeshStandardMaterial({ color: 0xe6eef0, roughness: 0.44, metalness: 0.14, side: THREE.DoubleSide });
-  const trim = new THREE.MeshStandardMaterial({ color: service === "rail" ? 0x1e3a8a : 0x0f766e, roughness: 0.36, metalness: 0.35 });
+  const trim = new THREE.MeshStandardMaterial({ color: service === "intercity" ? 0x1e3a8a : 0x0f766e, roughness: 0.36, metalness: 0.35 });
   const stone = new THREE.MeshStandardMaterial({ color: 0xd8e1e4, map: terrazzoMap, roughness: 0.28, metalness: 0.08 });
   const titanium = new THREE.MeshStandardMaterial({ color: 0xb8c7ce, roughness: 0.24, metalness: 0.78 });
   const tread = new THREE.MeshStandardMaterial({ color: 0x26353d, roughness: 0.68, metalness: 0.35 });
@@ -102,6 +104,10 @@ export function buildMetroStationInterior(
   const marker = new THREE.MeshPhysicalMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.65, transparent: true, opacity: 0.78, roughness: 0.12, clearcoat: 0.8 });
   const cube = new THREE.BoxGeometry(1, 1, 1);
   const items = new Map<THREE.Material, THREE.Matrix4[]>();
+  const concourseItems = new Map<THREE.Material, THREE.Matrix4[]>();
+  let buildingConcourse = false;
+  let disposed = false;
+  let concourseAsset: ReturnType<typeof instantiateRailAsset> | undefined;
   const setup = new THREE.Object3D();
   const escalators: { treads: THREE.InstancedMesh; front: number; back: number; top: number; bottom: number; x: number; direction: number }[] = [];
 
@@ -111,9 +117,10 @@ export function buildMetroStationInterior(
     setup.rotation.set(tilt, 0, 0);
     setup.scale.set(w, h, d);
     setup.updateMatrix();
-    const list = items.get(material) ?? [];
+    const batches = buildingConcourse ? concourseItems : items;
+    const list = batches.get(material) ?? [];
     list.push(setup.matrix.clone());
-    items.set(material, list);
+    batches.set(material, list);
     if (solid) {
       const collider = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
         .setTranslation(origin.x + x, origin.y + y, origin.z + z));
@@ -122,13 +129,22 @@ export function buildMetroStationInterior(
     }
   }
 
-  function floor(w: number, back: number, front: number, y: number) {
+  const hasConcourse = grade === "underground" && !streetPlatform;
+  function floor(w: number, back: number, front: number, y: number, concourse = false) {
     const mid = (front + back) / 2, d = front - back;
     panel(0, y - 0.12, mid, w, 0.24, d, stone, true);
     for (const side of [-1, 1]) {
       const wall = grade === "elevated" || streetPlatform ? glass : painted;
-      panel(side * (w / 2 + 0.09), y + 1.62, mid, 0.18, 3.24, d, wall, true);
-      panel(side * (w / 2 - 0.015), y + 0.20, mid, 0.11, 0.40, d, trim);
+      if (concourse && side === 1) {
+        for (const [lo, hi] of [[back, -0.9], [1.9, front]]) {
+          panel(w / 2 + 0.09, y + 1.62, (lo! + hi!) / 2, 0.18, 3.24, hi! - lo!, wall, true);
+          panel(w / 2 - 0.015, y + 0.20, (lo! + hi!) / 2, 0.11, 0.40, hi! - lo!, trim);
+        }
+        panel(w / 2 + 0.09, y + 3.02, 0.5, 0.18, 0.44, 2.8, wall, true);
+      } else {
+        panel(side * (w / 2 + 0.09), y + 1.62, mid, 0.18, 3.24, d, wall, true);
+        panel(side * (w / 2 - 0.015), y + 0.20, mid, 0.11, 0.40, d, trim);
+      }
       for (let z = back + 0.9; grade === "elevated" && z < front; z += 2.4) {
         panel(side * (w / 2 + 0.05), y + 1.6, z, 0.13, 3.2, 0.095, titanium);
       }
@@ -196,7 +212,7 @@ export function buildMetroStationInterior(
     }
   }
 
-  function sign(text: string, x: number, y: number, z: number, width: number, reverse = false) {
+  function sign(text: string, x: number, y: number, z: number, width: number, reverse = false, yaw = 0) {
     if (typeof document === "undefined") return;
     const canvas = document.createElement("canvas");
     canvas.width = 1024;
@@ -204,11 +220,11 @@ export function buildMetroStationInterior(
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const grad = ctx.createLinearGradient(0, 0, 1024, 0);
-    grad.addColorStop(0, service === "rail" ? "#0f172a" : "#0b3b3c");
-    grad.addColorStop(1, service === "rail" ? "#1e3a8a" : "#0f766e");
+    grad.addColorStop(0, service === "intercity" ? "#0f172a" : "#0b3b3c");
+    grad.addColorStop(1, service === "intercity" ? "#1e3a8a" : "#0f766e");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 1024, 144);
-    ctx.fillStyle = service === "rail" ? "#f59e0b" : "#2dd4bf";
+    ctx.fillStyle = service === "intercity" ? "#f59e0b" : "#2dd4bf";
     ctx.fillRect(0, 132, 1024, 12);
     ctx.fillStyle = "#f0fdfa";
     ctx.textAlign = "center";
@@ -220,16 +236,17 @@ export function buildMetroStationInterior(
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 144 / 1024), new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
     mesh.name = text;
     mesh.position.set(x, y, z);
-    if (reverse) mesh.rotation.y = Math.PI;
+    mesh.rotation.y = yaw + (reverse ? Math.PI : 0);
     group.add(mesh);
   }
 
   floor(6, 12, 17.2, 0);
   flight(12, 4.5, 0, hallY, 6);
-  floor(14, -4, 4.5, hallY);
+  floor(14, -4, 4.5, hallY, hasConcourse);
   flight(-4, -11.5, hallY, platformY, 6);
   floor(14, -20, -11.5, platformY);
-  panel(0, 1.5, 17.2, 6.2, 3, 0.13, painted, true);
+  // Keep the street-facing entrance open to the entry landing.
+  for (const side of [-1, 1]) panel(side * 2.32, 1.5, 17.2, 1.56, 3, 0.13, painted, true);
   for (const side of [-1, 1]) {
     panel(side * 4.98, hallY + 1.58, 4.52, 4, 3.25, 0.17, painted, true);
     panel(side * 4.98, hallY + 1.58, -4, 4, 3.25, 0.17, painted, true);
@@ -240,6 +257,41 @@ export function buildMetroStationInterior(
   sign(streetPlatform ? "沿标线前往候车区 ↓" : copy.hallSign, 0, hallY + 2.56, -2.5, 5.6);
   sign("出站 ↑", 0, 2.54, 16.94, 2.94, true);
   sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "高架站台" : grade === "surface" ? "地面站台" : "地下站台"}`, 0, platformY + 2.63, -19.045, 5.8);
+  if (hasConcourse) {
+    buildingConcourse = true;
+    // A walkable retail passage branches off the unpaid hall. Shop bays
+    // open onto the passage and share its floor elevation.
+    panel(13.5, hallY - 0.12, 0.5, 13, 0.24, 7.2, stone, true);
+    panel(13.5, hallY + 3.31, 0.5, 13, 0.14, 7.2, painted, true);
+    panel(20.0, hallY + 1.62, 0.5, 0.18, 3.24, 7.2, painted, true);
+    for (const x of [8.5, 11.5, 14.5, 17.5]) {
+      panel(x, hallY + 3.20, 0.5, 0.20, 0.06, 6.8, lamp);
+      panel(x, hallY + 0.012, 0.5, 0.08, 0.024, 2.5, trim);
+    }
+    const retailNames = ["便利店", "咖啡店", "面包店", "生活服务"];
+    let shop = 0;
+    for (const side of [-1, 1]) {
+      const edge = 0.5 + side * 3.6;
+      const back = edge + side * 2.8;
+      panel(13.5, hallY - 0.12, edge + side * 1.4, 13, 0.24, 2.8, stone, true);
+      panel(13.5, hallY + 3.31, edge + side * 1.4, 13, 0.14, 2.8, painted, true);
+      panel(13.5, hallY + 1.62, back, 13, 3.24, 0.18, painted, true);
+      for (const x of [7.1, 10.3, 13.5, 16.7, 19.9]) {
+        panel(x, hallY + 1.62, edge, 0.22, 3.24, 0.22, titanium, true);
+      }
+      for (const x of [8.7, 15.1]) {
+        panel(x, hallY + 1.62, edge, 2.95, 3.24, 0.12, glass, true);
+        panel(x, hallY + 0.48, edge - side * 0.04, 2.9, 0.95, 0.15, trim);
+      }
+      for (const x of [11.9, 18.3]) {
+        panel(x, hallY + 2.94, edge, 2.95, 0.60, 0.16, trim);
+        sign(retailNames[shop++]!, x, hallY + 2.94, edge - side * 0.10, 2.1, side > 0);
+        panel(x, hallY + 0.47, back - side * 0.42, 2.2, 0.94, 0.65, titanium, true);
+      }
+    }
+    sign("地下商业通道  ·  SHOPPING", 6.90, hallY + 2.83, 0.5, 3.0, false, -Math.PI / 2);
+    buildingConcourse = false;
+  }
   panel(0, platformY + 0.014, -18.85, 13.8, 0.028, 0.34, safety);
   panel(0, platformY + 2.77, -19.16, 14.1, 0.95, 0.16, painted, true);
   // Full-width illuminated PSD dynamic route strip & next-train arrival bar above screen doors
@@ -259,7 +311,7 @@ export function buildMetroStationInterior(
     }
     for (const z of [-17.7, -16.7, -15.7]) panel(side * 1.25, platformY + 0.013, z, 0.73, 0.024, 0.15, trim);
   }
-  const boarding = createMetroBoarding(group, physics, origin, platformY, colliders, rig, !streetPlatform);
+  const boarding = createMetroBoarding(group, physics, origin, platformY, colliders, rig, !streetPlatform, metroLine, station);
   const lifts: Partial<Record<MetroLiftFloor, Vec3Like>> = streetPlatform ? {} : {
     street: { x: 2.06, y: 0, z: 14.2 },
     hall: { x: 5.65, y: hallY, z: 2.8 },
@@ -329,6 +381,20 @@ export function buildMetroStationInterior(
     batch.instanceMatrix.needsUpdate = true;
     group.add(batch);
   }
+  const concourseFallback = new THREE.Group();
+  group.add(concourseFallback);
+  for (const [material, transforms] of concourseItems) {
+    const batch = new THREE.InstancedMesh(cube, material, transforms.length);
+    transforms.forEach((transform, index) => batch.setMatrixAt(index, transform));
+    batch.instanceMatrix.needsUpdate = true;
+    concourseFallback.add(batch);
+  }
+  if (hasConcourse) void loadRailAsset("concourse").then((template) => {
+    if (!template || disposed) return;
+    concourseAsset = instantiateRailAsset(template, getRailLineStyle("sz", metroLine ?? "").color);
+    group.add(concourseAsset.object);
+    concourseFallback.visible = false;
+  });
   const light = new THREE.HemisphereLight(0xe7fafe, 0x94a3b8, grade === "elevated" ? 1.55 : 1.25);
   group.add(light);
   const hallLight = new THREE.PointLight(0xe0f2fe, 2.2, 24, 1.3);
@@ -344,7 +410,10 @@ export function buildMetroStationInterior(
     actor.group.position.set(x, y, z);
     actor.setState("idle");
     group.add(actor.group);
-    return { id, actor, z };
+    const collider = physics.world.createCollider(physics.rapier.ColliderDesc.capsule(0.52, 0.24)
+      .setTranslation(origin.x + x, origin.y + y + 0.82, origin.z + z));
+    colliders.push(collider);
+    return { id, actor, z, collider };
   }) : [];
   const at = (z: number, y: number) => ({ x: origin.x, y: origin.y + y, z: origin.z + z });
   let open = streetPlatform;
@@ -355,11 +424,13 @@ export function buildMetroStationInterior(
     const frame = Math.floor(animationClock * 24);
     if (frame === lastTreads) return;
     lastTreads = frame;
-    for (const { id, actor, z } of staff) {
+    for (const { id, actor, z, collider } of staff) {
       if (id === "cleaner") {
         actor.group.position.z = z + Math.sin(animationClock * 0.5) * 0.81;
         actor.setFacing(Math.cos(animationClock * 0.5) > 0 ? 0 : Math.PI);
         actor.setState(Math.abs(Math.cos(animationClock * 0.5)) > 0.36 ? "walk" : "idle");
+        collider.setTranslation({ x: origin.x + actor.group.position.x,
+          y: origin.y + actor.group.position.y + 0.82, z: origin.z + actor.group.position.z });
       }
       actor.update(1 / 24);
     }
@@ -388,6 +459,8 @@ export function buildMetroStationInterior(
         position.z - origin.z - actor.group.position.z, position.y - origin.y - actor.group.position.y - 0.9) < 1.42)?.id ?? null;
     },
     dispose() {
+      disposed = true;
+      concourseAsset?.dispose();
       boarding.dispose();
       for (const { actor } of staff) { actor.group.removeFromParent(); actor.dispose(); }
     },
@@ -411,6 +484,7 @@ export function buildMetroStationInterior(
     },
     zone(position: Vec3Like): MetroStationZone {
       const z = position.z - origin.z;
+      if (hasConcourse && position.x - origin.x > 7 && z > -7 && z < 8) return "hall";
       if (z > 13.65) return "entry";
       if (streetPlatform) return z <= -11.55 ? "platform" : "hall";
       if (z > 4.55 || (z < -3.9 && z > -11.55)) return "stairs";

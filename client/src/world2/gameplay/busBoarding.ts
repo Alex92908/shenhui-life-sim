@@ -201,16 +201,22 @@ export function createBusBoarding(
   const collision = createBusCollision(physics, bus.root);
   const door = { x: pose.x + dx * FRONT_DOOR_Z + dz * side * 1.23, z: pose.z + dz * FRONT_DOOR_Z - dx * side * 1.23 };
   const waitingPoint = { x: door.x + dz * side * 1.12, z: door.z - dx * side * 1.12 };
+  // The stop coordinate is the center of the shelter bench. Reserve the
+  // curb-facing strip and keep the first passenger closest to the door.
+  const benchOffset = ((stop.x - pose.x) * dz - (stop.z - pose.z) * dx) * side;
+  const queueOffset = Math.min(1.10, Math.max(0.72, benchOffset - 1.9));
   const riders = [0, 1, 2].map((i) => {
     const actor = rig.createActor({
       faceSeed: `公交乘客 ${i + 1}`,
       shirt: [0x657a84, 0x81556d, 0x506747][i],
     });
     actor.group.name = `公交排队乘客 ${i + 1}`;
-    const x = stop.x + dx * (1.2 - i), z = stop.z + dz * (1.2 - i);
+    const x = stop.x + dx * (1.25 - i * 1.15) - dz * side * queueOffset;
+    const z = stop.z + dz * (1.25 - i * 1.15) + dx * side * queueOffset;
     actor.group.position.set(x, groundHeight(x, z), z);
     actor.setFacing(Math.atan2(door.x - x, door.z - z));
     actor.setState("idle");
+    actor.update(1 / 24);
     group.add(actor.group);
     return { actor, x, z, seated: false };
   });
@@ -225,15 +231,17 @@ export function createBusBoarding(
     update(dt: number) {
       const progress = THREE.MathUtils.smoothstep(elapsed + dt, 1.2, BUS_BOARDING_SECONDS);
       const x = pose.x - dx * approach * (1 - progress), z = pose.z - dz * approach * (1 - progress);
-      if (elapsed < BUS_BOARDING_SECONDS &&
-        collision.clearance(x, floor, z, pose.yaw, 0.3) <= approach * (progress - priorProgress) + 0.05) return;
-      elapsed += dt;
-      bus.root.visible = true;
-      bus.root.position.set(x, floor, z);
-      collision.sync();
-      bus.roll((progress - priorProgress) * approach);
-      priorProgress = progress;
-      bus.setOpen(THREE.MathUtils.smoothstep(elapsed, BUS_BOARDING_SECONDS, BUS_BOARDING_SECONDS + 0.55));
+      const blocked = elapsed < BUS_BOARDING_SECONDS &&
+        collision.clearance(x, floor, z, pose.yaw, 0.3) <= approach * (progress - priorProgress) + 0.05;
+      if (!blocked) {
+        elapsed += dt;
+        bus.root.visible = true;
+        bus.root.position.set(x, floor, z);
+        collision.sync();
+        bus.roll((progress - priorProgress) * approach);
+        priorProgress = progress;
+        bus.setOpen(THREE.MathUtils.smoothstep(elapsed, BUS_BOARDING_SECONDS, BUS_BOARDING_SECONDS + 0.55));
+      }
       animationTime += dt;
       if (animationTime < 1 / 24) return;
       riders.forEach((rider, i) => {

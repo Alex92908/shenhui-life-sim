@@ -37,46 +37,46 @@ import type { BenchSeat } from "../render/streetAmenities";
 import type { MetroBoardingStatus } from "./metroBoarding";
 
 const ROOM_MODELS = {
-  sofa: "./models/world/interiors/home-designer/modular-l-sofa.glb",
-  sofaClassic: "./models/world/interiors/sofa_02.glb",
-  table: "./models/world/interiors/coffee_table_round_01.glb",
-  desk: "./models/world/interiors/home-designer/adjustable-desk.glb",
-  metalDesk: "./models/world/interiors/metal_office_desk.glb",
-  bookshelf: "./models/world/interiors/wooden_bookshelf_worn.glb",
-  bed: "./models/world/interiors/home-designer/bed-07.glb",
-  dining: "./models/world/interiors/home-designer/dining-table.glb",
-  plant: "./models/world/interiors/home-designer/potted-plant.glb",
-  tvConsole: "./models/world/interiors/home-designer/tv-console.glb",
-  kitchenSink: "./models/world/interiors/home-designer/kitchen-sink.glb",
-  kitchenCabinet: "./models/world/interiors/home-designer/kitchen-cabinet.glb",
-  modernCoffeeTable: "./models/world/interiors/home-designer/modern-coffee-table.glb",
-  floorLamp: "./models/world/interiors/home-designer/pbr-floor-lamp.glb",
-  steelShelves: "./models/world/interiors/home-designer/steel-frame-shelves.glb",
+  sofa: "./models/world/interiors/blender-designed/sofa.glb",
+  sofaClassic: "./models/world/interiors/blender-designed/sofa.glb",
+  table: "./models/world/interiors/blender-designed/roundtable.glb",
+  desk: "./models/world/interiors/blender-designed/desk.glb",
+  metalDesk: "./models/world/interiors/blender-designed/desk.glb",
+  bookshelf: "./models/world/interiors/blender-designed/shelf.glb",
+  bed: "./models/world/interiors/blender-designed/bed.glb",
+  dining: "./models/world/interiors/blender-designed/table.glb",
+  plant: "./models/world/interiors/blender-designed/plant.glb",
+  tvConsole: "./models/world/interiors/blender-designed/tvconsole.glb",
+  kitchenSink: "./models/world/interiors/blender-designed/sink.glb",
+  kitchenCabinet: "./models/world/interiors/blender-designed/kitchen.glb",
+  modernCoffeeTable: "./models/world/interiors/blender-designed/coffee_table.glb",
+  floorLamp: "./models/world/interiors/blender-designed/floorlamp.glb",
+  steelShelves: "./models/world/interiors/blender-designed/shelf.glb",
   // Compressed HD character GLBs (from Downloads GLB + USDZ batch, Draco + resized textures)
   nurseWoman: "./models/characters/nurse_woman.glb",
   ladyBlackDress: "./models/characters/lady_black_dress.glb",
   cyberpunkHero: "./models/characters/cyberpunk_hero.glb?v=3",
   alinaWoman: "./models/characters/alina_woman.glb",
   asianWoman: "./models/characters/asian_woman.glb?v=3",
-  vanity: "./models/world/interiors/home-designer/bathroom-vanity.glb",
-  toilet: "./models/world/interiors/home-designer/bathroom-toilet.glb",
+  vanity: "./models/world/interiors/blender-designed/vanity.glb",
+  toilet: "./models/world/interiors/blender-designed/toilet.glb",
   // Curated studio-grade filmset PBR GLBs from home-designer (all audited: Draco+KTX2/WebP, multi-texture)
-  barCounterWood: "./models/world/interiors/home-designer/bar_counter_wood.glb",
-  backBarBottles: "./models/world/interiors/home-designer/back_bar_bottles.glb",
-  espressoMachine: "./models/world/interiors/home-designer/espresso_machine.glb",
-  cakeDisplay: "./models/world/interiors/home-designer/cake_display.glb",
-  dinerBooth: "./models/world/interiors/home-designer/diner_booth.glb",
-  cafeTableSet: "./models/world/interiors/home-designer/cafe_table_set.glb",
-  barStool: "./models/world/interiors/home-designer/bar_stool.glb",
-  drinkFridge: "./models/world/interiors/home-designer/drink_fridge.glb",
-  posRegister: "./models/world/interiors/home-designer/pos_register.glb",
-  menuChalkboard: "./models/world/interiors/home-designer/menu_chalkboard.glb",
-  conferenceTable: "./models/world/interiors/home-designer/conference_table.glb",
-  whiteboard: "./models/world/interiors/home-designer/whiteboard.glb",
-  waterDispenser: "./models/world/interiors/home-designer/water_dispenser.glb",
-  diningChair: "./models/world/interiors/home-designer/dining_chair_02_1k.glb",
-  officeChair: "./models/world/interiors/home-designer/office_chair.glb",
-  serverRack: "./models/world/interiors/home-designer/server_rack.glb",
+  barCounterWood: "./models/world/interiors/blender-designed/counter.glb",
+  backBarBottles: "./models/world/interiors/blender-designed/backbar.glb",
+  espressoMachine: "./models/world/interiors/blender-designed/espresso.glb",
+  cakeDisplay: "./models/world/interiors/blender-designed/display.glb",
+  dinerBooth: "./models/world/interiors/blender-designed/booth.glb",
+  cafeTableSet: "./models/world/interiors/blender-designed/cafe_set.glb",
+  barStool: "./models/world/interiors/blender-designed/stool.glb",
+  drinkFridge: "./models/world/interiors/blender-designed/display_fridge.glb",
+  posRegister: "./models/world/interiors/blender-designed/pos.glb",
+  menuChalkboard: "./models/world/interiors/blender-designed/board.glb",
+  conferenceTable: "./models/world/interiors/blender-designed/conference.glb",
+  whiteboard: "./models/world/interiors/blender-designed/board.glb",
+  waterDispenser: "./models/world/interiors/blender-designed/dispenser.glb",
+  diningChair: "./models/world/interiors/blender-designed/chair.glb",
+  officeChair: "./models/world/interiors/blender-designed/officechair.glb",
+  serverRack: "./models/world/interiors/blender-designed/rack.glb",
 } as const;
 const roomModelLoader = createGLTFLoader();
 const MAX_ROOM_FURNITURE_BYTES = 96 * 1024 * 1024;
@@ -123,6 +123,7 @@ export interface InteriorsOpts {
   pocketOrigin?: Vec3Like;
   warmObject?: (object: THREE.Object3D, onReady: () => void) => void;
   peopleRig?: CharacterRig;
+  isDoorReady?: (def: EnterableDef) => boolean;
 }
 
 export interface Interiors {
@@ -620,7 +621,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     group.position.set(origin.x, origin.y, origin.z);
     if (def.station && def.metroGrade) {
       const colliders: ActiveRoom["colliders"] = [];
-      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro");
+      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro", def.metroLine);
       opts.scene.add(group);
       return { def, group, colliders, metro, furnitureColliders: [], scheduled: new Set(), models: new Map(),
         estimatedBytes: 0, triangles: 0, airport: null, people: [], roleActors: [], swingDoors: [] };
@@ -635,16 +636,11 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       villaGlass: "villa_glass",
       apartment: "set_apartment",
       hotel: "set_hotel",
-      policeStation: "set_police",
-      courthouse: "set_courtroom",
       barLounge: "set_bar",
       gym: "set_gym",
       market: "set_market",
       convenienceStore: "set_market",
       ktv: "set_ktv",
-      clinic: "set_clinic",
-      classroom: "set_classroom",
-      library: "set_library",
       officeLobby: "set_office_lobby",
       undergroundParking: "set_parking",
     };
@@ -1998,7 +1994,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       const homeArch = getHomeArchitectureSpec(room.def.customHomeBlueprint);
       // Load real designer-home architectural entry door & ALL 1F + 2F indoor furniture FIRST (before yard trees/garage)
       // so every indoor room on both 1F and 2F is 100% furnished immediately!
-      loadRoomModel(room, "./models/world/interiors/home-designer/arch-door.glb", "custom-home:arch-door", {
+      loadRoomModel(room, "./models/world/interiors/blender-designed/door.glb", "custom-home:arch-door", {
         x: homeArch.entryDoorX,
         z: homeArch.entryDoorZ - 0.14,
         width: 1.45,
@@ -2508,7 +2504,8 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         }
         if (!queue && !patrol && !seat && player && Math.hypot(actor.group.position.x + origin.x - player.x,
           actor.group.position.z + origin.z - player.z) > 11) continue;
-        actor.update(peopleElapsed, seat ? () => alignRideSeat(actor.group, seat) : undefined);
+        actor.update(peopleElapsed, seat ? () => alignRideSeat(actor.group, seat) : undefined,
+          seat ? { seatY: seat.y - 0.13, floorY: 0, relativeToParent: true } : undefined);
       }
       peopleElapsed = 0;
     },
@@ -2582,7 +2579,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       for (const def of definitions.values()) {
         const maxR = def.doorRadius ?? DOOR_TRIGGER_RADIUS;
         const distance = Math.hypot(playerPos.x - def.door.x, playerPos.z - def.door.z);
-        if (distance > maxR || distance >= bestDist) continue;
+        if (distance > maxR || distance >= bestDist || opts.isDoorReady?.(def) === false) continue;
         nearest = def;
         bestDist = distance;
       }
@@ -2612,7 +2609,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     },
     enter(buildingId) {
       const def = definitions.get(buildingId);
-      if (!def || active) return null;
+      if (!def || active || opts.isDoorReady?.(def) === false) return null;
       const room = createRoom(def);
       active = room;
       if (room.metro) return room.metro.entry;

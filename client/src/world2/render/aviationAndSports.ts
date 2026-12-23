@@ -2378,7 +2378,7 @@ export function createAviationAndSportsSystem(
     sportsNpcLoaded = true;
     const loader = createGLTFLoader();
     void Promise.all([
-      loader.loadAsync("./models/characters/remy.glb"),
+      loader.loadAsync("./models/characters/remy.glb?v=3"),
       loader.loadAsync("./models/characters/anims/Standing_Idle.glb").catch(() => null),
       loader.loadAsync("./models/characters/anims/Walking.glb").catch(() => null),
     ]).then(([gltf, idleGltf, walkGltf]) => {
@@ -4524,9 +4524,6 @@ export function createAviationAndSportsSystem(
   };
   const keysForward = new THREE.Vector3(0, -0.22, 1);
   const downwardPalm = new THREE.Vector3(0, -1, 0);
-  const fretForward = new THREE.Vector3(-0.45, 1, 0.20);
-  const fretPalm = new THREE.Vector3(0, 0, -1);
-  const pluckForward = new THREE.Vector3(0.85, -0.50, -0.15);
   const CONCERT_ROLE_SPOTS: Record<ConcertBandRole, { x: number; y: number; z: number; yaw: number }> = {
     vocal_guitar: { x: 0, y: stageY, z: -2.15, yaw: 0 },
     drums: { x: 0, y: stageY - 0.34, z: -5.52, yaw: 0 },
@@ -5103,7 +5100,7 @@ export function createAviationAndSportsSystem(
       // models (cyberpunk_hero, alina_woman, asian_woman, lady_black_dress, nurse_woman, band_dancer)
       // so there are ZERO duplicate clones in the crowd and ZERO twins of the onstage band!
       void Promise.all([
-        loader.loadAsync("./models/characters/remy.glb"),
+        loader.loadAsync("./models/characters/remy.glb?v=3"),
         loader.loadAsync("./models/characters/band_man.glb").catch(() => null),
         loader.loadAsync("./models/characters/band_asian_girl.glb").catch(() => null),
         loader.loadAsync("./models/characters/band_kana.glb").catch(() => null),

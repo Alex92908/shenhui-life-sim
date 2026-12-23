@@ -47,6 +47,7 @@ export interface VehicleBodyLike {
   configure(spec: VehicleSpec): void;
   place(x: number, z: number, heading: number, floorY?: number): void;
   liftToFloor?(floorY: number): void;
+  snapToFloor?(floorY: number): void;
 }
 
 export const VEHICLE_TOP_SPEED_KMH = 40;
@@ -766,9 +767,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   sparksGeometry.setAttribute("position", sparksAttribute);
   const sparkMaterial = new THREE.PointsMaterial({ size: 0.07, color: 0xffb255, transparent: true, depthWrite: false });
   const sparks = new THREE.Points(sparksGeometry, sparkMaterial);
+  sparks.name = "vehicle-impact-sparks";
   sparks.frustumCulled = false;
   sparks.visible = false;
   opts.scene.add(sparks);
+  opts.warmObject?.(sparks, () => {});
   let sparksTime = 0;
   opts.scene.add(group);
   let meshKind: VehicleController["meshKind"] = "loading";
@@ -1270,6 +1273,9 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const onDeck = centerDeck !== null && centerDeck > center + 0.12 && Math.abs(floor - centerDeck) < 0.65;
       const centerSurface = onDeck ? centerDeck : center;
       if (Math.abs(floor - centerSurface) < 0.75) {
+        // A parked chassis can retain the old physics floor after terrain
+        // streams in. Anchor its visual base to the current rendered surface.
+        rawVisualY = centerSurface + (onDeck ? 0 : roadLift);
         wheelSurface = onDeck
           ? (x, z) => opts.getDeckHeightAt?.(x, z, floor) ?? ground(x, z)
           : (x, z) => ground(x, z) + roadLift;
@@ -1343,6 +1349,19 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const y = opts.exitFloor ? opts.exitFloor(x, z, deck) : floorY;
       if (y === null) continue;
       return { position: { x, y, z }, side: Math.sign(across!) };
+    }
+    // A nearby car can block the usual door positions. Try other positions
+    // just outside the vehicle footprint, keeping the same landing checks.
+    if (opts.exitFloor) {
+      const deck = floorY > (opts.groundHeightAt?.(p.x, p.z) ?? 0) + 0.35 ? floorY : 0;
+      for (const along of [ride.spec.length * 0.32, 0, -ride.spec.length * 0.32]) {
+        for (const across of [preferredSide, -preferredSide]) {
+          const x = p.x + sideX * across + forwardX * along;
+          const z = p.z + sideZ * across + forwardZ * along;
+          const y = opts.exitFloor(x, z, deck);
+          if (y !== null) return { position: { x, y, z }, side: Math.sign(across) };
+        }
+      }
     }
     return null;
   };
@@ -1753,6 +1772,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return { ...exitPos };
     },
     update(dt: number) {
+      if (stowed) return;
       if (!driving && wheelRig?.blade) {
         bladeWorking = false;
         wheelRig.blade.update(false, 0, 0, dt);
@@ -1871,10 +1891,13 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       if (!driving) {
         const position = body.position();
         const groundHeight = opts.groundHeightAt;
-        if (groundHeight) {
+        if (groundHeight && !currentRide().watercraft) {
           const spec = currentRide().spec;
           const heading = body.heading();
           const floor = groundHeight(position.x, position.z);
+          const wheelFloor = position.y - spec.height / 2;
+          const deck = opts.getDeckHeightAt?.(position.x, position.z, wheelFloor) ?? null;
+          if (wheelFloor > floor + 2 && deck === null) body.snapToFloor?.(floor);
           // A fixed parked body cannot settle when a higher slope tile streams in.
           // Only lift it, since the terrain height excludes elevated decks.
           if (floor > position.y - spec.height / 2 + 0.04) body.place(position.x, position.z, heading, floor);
@@ -2793,6 +2816,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       let postDeckY: number | null = null;
       if (!activeRide.watercraft) {
         postDeckY = opts.getDeckHeightAt?.(postPos.x, postPos.z, postFloorY) ?? null;
+        const ground = opts.groundHeightAt?.(postPos.x, postPos.z);
+        if (ground !== undefined && postFloorY > ground + 2 && postDeckY === null && body.snapToFloor) {
+          // Recover vehicles stranded on roofs or obsolete streamed surfaces.
+          // Preserve horizontal velocity when returning to supported terrain.
+          body.snapToFloor(ground);
+          postPos = body.position();
+          postFloorY = postPos.y - activeRide.spec.height * 0.5;
+        }
         // Engage anti-tunnel lift only when truly sinking > 0.09 m below the deck (not 1.5 cm,
         // which previously fought Rapier's contact solver every frame on sloped bridge ramps!).
         if (postDeckY !== null && postDeckY > postFloorY + 0.09 && postDeckY - postFloorY < 1.55) {

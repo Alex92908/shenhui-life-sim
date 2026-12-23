@@ -60,6 +60,15 @@ full.traverse(object => {
 assert.ok(hasWallBackFace, "facade shell must have a visible inner return instead of a paper-thin plane");
 const cutFace = hit([left], new THREE.Vector3(40, 5, 16), new THREE.Vector3(-1, 0, 0));
 assert.ok(cutFace !== undefined && Math.abs(cutFace - 8.007) < 0.01, "a single streamed chunk should hide the hollow building at the cut");
+let cutReturn = false;
+left.traverse(object => {
+  if (!(object instanceof THREE.Mesh)) return;
+  const p = object.geometry.getAttribute("position");
+  for (let i = 0; i < p.count; i++) {
+    if (Math.abs(p.getX(i) - 31.673) < 0.002 && p.getZ(i) >= 0 && p.getZ(i) <= 32) cutReturn = true;
+  }
+});
+assert.ok(cutReturn, "streamed cut caps must have a 32 cm return");
 const podium = { ...building, id: "podium", height: 12, footprint: [[0, 0], [64, 0], [64, 12], [0, 12], [0, 0]] } as SliceBuilding;
 const sharedFacade = buildBuildings({ buildings: [building, podium] } as SliceCity, materials, { detail: "overview" });
 sharedFacade.updateMatrixWorld(true);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createCitySceneSnapshot } from "../citySceneSnapshot";
+import { createCitySceneSnapshot, createCitySceneSnapshotSteps } from "../citySceneSnapshot";
 import { createEmptySliceCity } from "../cityData";
 import type { SliceCity } from "../cityData";
 
@@ -28,3 +28,13 @@ assert.equal(snapshot.greenAreaIds.has("park"), true);
 assert.equal(snapshot.waterwayIds.has("river"), true);
 assert.equal(snapshot.streetLineIds.has("wall"), true);
 console.log("citySceneSnapshot: one merged city view owns IDs for every outdoor layer");
+
+const steps = createCitySceneSnapshotSteps(base, [detail], 7, "2,3");
+let result = steps.next();
+let yields = 0;
+while (!result.done) {
+  yields++;
+  result = steps.next();
+}
+assert.ok(yields > 2);
+assert.deepEqual(result.value, snapshot);

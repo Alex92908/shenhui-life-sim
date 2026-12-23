@@ -5,7 +5,10 @@ import { createRemoteRideVisual } from "./vehicle";
 import { createTransportAudio } from "../../sound";
 import { createMetroRideScenes } from "../render/metroRideScenes";
 import { createCityBus } from "./busBoarding";
-import type { CharacterRig } from "./character";
+import type { CharacterActor, CharacterRig } from "./character";
+import { loadRailExterior } from "../render/railAssets";
+import { getRailLineStyle } from "../data/gbaTransitLivery";
+import type { RailCabinAction } from "./railCabinActivities";
 import { makeCoastalFerry } from "./ferryVisual";
 
 export type TripKind = "taxi" | "bus" | "metro" | "helicopter" | "plane" | "ferry";
@@ -320,121 +323,15 @@ function createPlaneCabinScene(trainRoot: THREE.Group, rig?: CharacterRig) {
   };
 }
 
-function makeMetroTrain(isHsr = false) {
-  const train = new THREE.Group();
-  const shell = new THREE.MeshPhysicalMaterial({ color: 0xf1f5f9, metalness: 0.25, roughness: 0.20, clearcoat: 0.92, clearcoatRoughness: 0.1 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.45, roughness: 0.42 });
-  const windowGlass = new THREE.MeshPhysicalMaterial({ color: 0x0f2537, roughness: 0.10, metalness: 0.35, clearcoat: 1.0 });
-  const cabinLit = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: isHsr ? 0xfef3c7 : 0xbae6fd, emissiveIntensity: 0.45, roughness: 0.18 });
-  const trim = new THREE.MeshPhysicalMaterial({ color: isHsr ? 0xdc2626 : 0x0f766e, metalness: 0.35, roughness: 0.26, clearcoat: 0.8 });
-  const goldAccent = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.75, roughness: 0.22 });
-  const black = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.58, metalness: 0.45 });
-  const headlamp = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfef08a, emissiveIntensity: 2.2, roughness: 0.1 });
-  const taillamp = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.8, roughness: 0.2 });
-
-  const profile = new THREE.Shape([
-    [-1.28, 0.52], [-1.50, 0.98], [-1.50, 2.86], [-1.16, 3.28], [1.16, 3.28],
-    [1.50, 2.86], [1.50, 0.98], [1.28, 0.52],
-  ].map(([x, y]) => new THREE.Vector2(x, y)));
-  const carGeo = new THREE.ExtrudeGeometry(profile, { depth: 15.0, bevelEnabled: true, bevelSize: 0.09, bevelThickness: 0.12, bevelSegments: 2 });
-  const box = new THREE.BoxGeometry(1, 1, 1);
-  const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.20, 16);
-
-  const buildCar = (zOffset: number, endMode: "front" | "mid" | "rear") => {
-    const car = new THREE.Group();
-    car.position.z = zOffset;
-    const carbody = new THREE.Mesh(carGeo, shell);
-    carbody.position.z = -7.5;
-    car.add(carbody);
-
-    const add = (material: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number) => {
-      const mesh = new THREE.Mesh(box, material);
-      mesh.position.set(x, y, z);
-      mesh.scale.set(w, h, d);
-      car.add(mesh);
-      return mesh;
-    };
-    // Roof HVAC pods + pantograph on center car
-    add(roofMat, 0, 3.42, -3.2, 1.65, 0.22, 3.4);
-    add(roofMat, 0, 3.42, 3.2, 1.65, 0.22, 3.4);
-    if (endMode === "mid") {
-      add(black, 0, 3.68, 0, 1.15, 0.08, 1.4);
-      add(goldAccent, 0, 3.92, 0, 1.35, 0.06, 0.14);
-    }
-    for (const side of [-1, 1]) {
-      // Livery waist stripe + gold pinstripe for Fuxing HSR
-      add(trim, side * 1.57, 1.34, 0, 0.036, 0.22, 14.8);
-      if (isHsr) add(goldAccent, side * 1.575, 1.50, 0, 0.032, 0.06, 14.8);
-      // Recessed sliding doors + illuminated panoramic windows
-      for (const z of [-5.8, -1.95, 1.95, 5.8]) {
-        add(black, side * 1.565, 1.90, z, 0.035, 2.02, 1.48);
-        for (const leaf of [-1, 1]) {
-          add(shell, side * 1.588, 1.90, z + leaf * 0.365, 0.03, 1.94, 0.70);
-          add(cabinLit, side * 1.608, 2.26, z + leaf * 0.365, 0.022, 0.82, 0.52);
-        }
-      }
-      for (const z of [-3.9, 0, 3.9]) {
-        add(windowGlass, side * 1.572, 2.26, z, 0.034, 0.96, 2.08);
-        add(cabinLit, side * 1.586, 2.26, z, 0.022, 0.84, 1.92);
-      }
-      // Bogie frame & steel wheels
-      for (const bz of [-5.2, 5.2]) {
-        add(black, side * 0.92, 0.44, bz, 0.24, 0.32, 2.1);
-      }
-      for (const z of [-5.8, -4.5, 4.5, 5.8]) {
-        const wheel = new THREE.Mesh(wheelGeo, black);
-        wheel.rotation.z = Math.PI / 2;
-        wheel.position.set(side * 0.85, 0.38, z);
-        car.add(wheel);
-      }
-    }
-    // Aerodynamic streamlined bullet nose (HSR) or modern sloped cab front (Metro)
-    if (endMode === "front" || endMode === "rear") {
-      const dir = endMode === "front" ? 1 : -1;
-      if (isHsr) {
-        const nose = new THREE.Mesh(new THREE.SphereGeometry(1.48, 20, 14, 0, Math.PI * 2, 0, Math.PI / 2), shell);
-        nose.rotation.x = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-        nose.scale.set(1.0, 2.65, 0.88);
-        nose.position.set(0, 1.62, dir * 7.52);
-        car.add(nose);
-        const noseMask = new THREE.Mesh(new THREE.SphereGeometry(1.42, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.42), windowGlass);
-        noseMask.rotation.x = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-        noseMask.scale.set(0.92, 1.55, 0.62);
-        noseMask.position.set(0, 2.28, dir * 8.2);
-        car.add(noseMask);
-        for (const x of [-0.88, 0.88]) {
-          add(dir > 0 ? headlamp : taillamp, x, 1.36, dir * 9.55, 0.38, 0.16, 0.14);
-        }
-      } else {
-        add(windowGlass, 0, 2.38, dir * 7.66, 2.52, 0.96, 0.08);
-        add(trim, 0, 1.34, dir * 7.66, 2.65, 0.24, 0.08);
-        for (const x of [-0.94, 0.94]) {
-          add(dir > 0 ? headlamp : taillamp, x, 1.48, dir * 7.70, 0.42, 0.18, 0.08);
-        }
-      }
-    }
-    train.add(car);
-  };
-
-  // 3-Car articulated consist with dark rubber gangway bellows between cars
-  buildCar(15.7, "front");
-  buildCar(0, "mid");
-  buildCar(-15.7, "rear");
-  for (const gz of [-7.85, 7.85]) {
-    const gangway = new THREE.Mesh(box, black);
-    gangway.position.set(0, 1.92, gz);
-    gangway.scale.set(2.35, 2.45, 0.72);
-    train.add(gangway);
-  }
-  return train;
-}
-
 export async function preparePassengerModel(kind: TripKind, isHsr = false) {
   if (kind === "taxi") return createRemoteRideVisual("出租车");
   if (kind === "bus") return (await createCityBus())?.root ?? null;
   if (kind === "ferry") return makeCoastalFerry();
   if (kind === "plane") return makeAirliner();
-  if (kind === "metro") return makeMetroTrain(isHsr);
+  if (kind === "metro") {
+    try { return await loadRailExterior(isHsr); }
+    catch (error) { console.warn("[world2] 列车模型加载失败", error); return null; }
+  }
   const { scene: model } = await createGLTFLoader().loadAsync("./models/world/vehicles/utility_helicopter.glb");
   const extent = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
   if (extent.x > extent.z * 1.12) model.rotation.y = -Math.PI / 2;
@@ -454,9 +351,15 @@ type TripOptions = {
   stationNames?: readonly [string, string];
   startAboard?: boolean;
   peopleRig?: CharacterRig;
+  peopleRigs?: readonly CharacterRig[];
+  playerActor?: CharacterActor | null;
+  railRegion?: string;
+  railLine?: string;
+  railStops?: readonly string[];
+  crowdTime?: () => { day: number; hour: number };
 };
 
-export function createPassengerTrip({ kind, scene, path, model, altitudes, stationNames, startAboard, peopleRig }: TripOptions) {
+export function createPassengerTrip({ kind, scene, path, model, altitudes, stationNames, startAboard, peopleRig, peopleRigs, playerActor, railRegion, railLine, railStops, crowdTime }: TripOptions) {
   const root = new THREE.Group();
   root.name = `passenger-${kind}`;
   root.add(model);
@@ -471,36 +374,54 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
   const travelDuration = seaTrip ? THREE.MathUtils.clamp(total / 165, 24, 120) : Math.max(6, total / speed);
   const platformTime = kind === "metro" ? 4.5 : 0;
   const departureTime = startAboard ? 0 : platformTime;
-  const duration = travelDuration + departureTime + platformTime;
+  const intermediateStop = kind === "metro" ? 14 : 0;
+  const duration = travelDuration + departureTime + platformTime + intermediateStop;
   const audio = createTransportAudio();
   const view = new THREE.Vector3();
   const target = new THREE.Vector3();
   const tunnel = new THREE.Group();
   const metroRide = kind === "metro";
-  const isHsr = metroRide && (
-    total > 4200 ||
-    Boolean(stationNames?.some((n) => /北站|南站|东站|西站|高铁|城际|西九龙|机场|广州|珠海|佛山|东莞|惠州|中山|江门|肇庆/.test(n)))
-  );
-  const metro = metroRide ? createMetroRideScenes(scene, root, stationNames ?? ["出发", "到达"], peopleRig, isHsr) : null;
+  const lineStyle = getRailLineStyle(railRegion ?? "sz", railLine ?? "");
+  const isHsr = metroRide && (lineStyle.isHsr || (!railLine &&
+    Boolean(stationNames?.some((n) => /高铁|城际|西九龙/.test(n)))));
+  const metro = metroRide ? createMetroRideScenes(scene, root, stationNames ?? ["出发", "到达"], peopleRig, isHsr, lineStyle, railStops, crowdTime, peopleRigs) : null;
+  const tintedExterior: THREE.Material[] = [];
+  if (metroRide) model.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    const tint = (material: THREE.Material) => {
+      if (material.name !== "Mat_LineStripe" || !(material instanceof THREE.MeshStandardMaterial)) return material;
+      const copy = material.clone();
+      copy.color.set(lineStyle.color);
+      tintedExterior.push(copy);
+      return copy;
+    };
+    node.material = Array.isArray(node.material) ? node.material.map(tint) : tint(node.material);
+  });
   const planeCabin = kind === "plane" ? createPlaneCabinScene(root, peopleRig) : null;
-  const tube = metroRide ? new THREE.CylinderGeometry(5.6, 5.6, 120, 20, 1, true, Math.PI / 2, Math.PI * 2) : null;
+  const tube = metroRide ? new THREE.CylinderGeometry(5.6, 5.6, 120, 48, 1, true, Math.PI / 2, Math.PI * 2) : null;
   const tunnelMaterial = new THREE.MeshStandardMaterial({ color: 0x26353d, roughness: 0.85, side: THREE.BackSide });
   const ribMaterial = new THREE.MeshStandardMaterial({ color: 0x3a4d57, roughness: 0.72 });
   const lightMaterial = new THREE.MeshBasicMaterial({ color: isHsr ? 0xfef08a : 0x7dd3fc });
   const lampShape = new THREE.BoxGeometry(0.28, 0.05, 3.2);
-  const ribShape = new THREE.TorusGeometry(5.52, 0.14, 6, 20);
+  const panelShape = new THREE.BoxGeometry(0.08, 0.45, 3.2);
+  const tunnelMarkers: THREE.Group[] = [];
   if (tube) {
     const lining = new THREE.Mesh(tube, tunnelMaterial);
     lining.rotation.x = -Math.PI / 2;
-    lining.rotation.y = Math.PI / 20;
     tunnel.add(lining);
     for (let i = -7; i <= 7; i++) {
+      const section = new THREE.Group();
+      section.position.z = i * 7.5;
       const lamp = new THREE.Mesh(lampShape, lightMaterial);
-      lamp.position.set(0, 5.05, i * 7.5);
-      tunnel.add(lamp);
-      const rib = new THREE.Mesh(ribShape, ribMaterial);
-      rib.position.set(0, 0, i * 7.5);
-      tunnel.add(rib);
+      lamp.position.set(0, 5.05, 0);
+      section.add(lamp);
+      for (const side of [-1, 1]) {
+        const panel = new THREE.Mesh(panelShape, ribMaterial);
+        panel.position.set(side * 5.46, 0.1, 0);
+        section.add(panel);
+      }
+      tunnel.add(section);
+      tunnelMarkers.push(section);
     }
     scene.add(tunnel);
   }
@@ -511,10 +432,17 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
   const aircraft = kind === "plane" || kind === "helicopter";
   let first = true;
   return {
-    update(dt: number) {
+    cabinAction(action: RailCabinAction): string | null { return metro?.requestAction(action) ?? null; },
+    update(dt: number, cabinInput?: { x: number; y: number; cameraYaw: number }): {
+      position: THREE.Vector3; view: THREE.Vector3; target: THREE.Vector3;
+      progress: number; done: boolean; tunnel: boolean; interior?: boolean; cabinYaw?: number; stopping?: boolean;
+    } {
       elapsed = Math.min(duration, elapsed + dt);
       const progress = elapsed / duration;
-      const travel = THREE.MathUtils.clamp((elapsed - departureTime) / travelDuration, 0, 1);
+      const travelTime = elapsed - departureTime;
+      const stopStart = travelDuration / 2;
+      const stopTime = THREE.MathUtils.clamp(travelTime - stopStart, 0, intermediateStop);
+      const travel = THREE.MathUtils.clamp((travelTime - stopTime) / travelDuration, 0, 1);
       const at = kind === "taxi" || kind === "bus" ? travel : THREE.MathUtils.smootherstep(travel, 0, 1);
       const pos = curve.getPoint(at) ?? points[0]!;
       const lookAhead = curve.getPoint(Math.min(1, at + 0.004)) ?? pos;
@@ -537,9 +465,8 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
         tunnel.position.set(pos.x, pos.y + 0.9, pos.z);
         tunnel.rotation.y = root.rotation.y;
         const speedScroll = (elapsed * (isHsr ? 32 : 19)) % 7.5;
-        for (let i = 1; i < tunnel.children.length; i++) {
-          const idx = Math.floor((i - 1) / 2);
-          tunnel.children[i]!.position.z = (idx - 7) * 7.5 - speedScroll;
+        for (let i = 0; i < tunnelMarkers.length; i++) {
+          tunnelMarkers[i]!.position.z = (i - 7) * 7.5 - speedScroll;
         }
       }
       const distance = seaTrip ? 30 : metroRide ? 18 : kind === "plane" ? 47 : aircraft ? 23 : 8.4;
@@ -557,11 +484,10 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
           tunnel.visible = false;
           metro.stage(pos, h, arriving ? 1 : 0, inTunnel,
             departing ? elapsed / departureTime : 1 - (elapsed - departureTime - travelDuration) / platformTime, view, target);
-        } else if (inTunnel || (isHsr && travel > 0.28 && travel < 0.72)) {
-          model.visible = false;
-          metro.inside(view, target, dt);
         } else {
-          metro.outside(pos, h);
+          model.visible = false;
+          metro.inside(view, target, dt, playerActor, cabinInput,
+            travelTime >= stopStart ? stopTime : undefined);
         }
       } else if (planeCabin) {
         // Showcase the sleek airliner during takeoff & approach, and switch smoothly to the
@@ -576,16 +502,20 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
       }
       audio.update(metroRide ? "rail" : seaTrip ? "boat" : kind === "taxi" || kind === "bus" ? "car" : kind,
         metroRide && (travel === 0 || travel === 1) ? 0 : seaTrip ? 26 * climb : speed * 3.6 * (kind === "taxi" || kind === "bus" ? 0.7 : 0.24 + climb * 0.76), 0.65);
-      return { position: pos, view, target, progress, done: progress === 1, tunnel: inTunnel };
+      const interior = Boolean(metro && elapsed >= departureTime && travel < 1);
+      return { position: pos, view, target, progress, done: progress === 1, tunnel: inTunnel,
+        interior, cabinYaw: root.rotation.y + Math.PI,
+        stopping: metroRide && travelTime >= stopStart && stopTime < intermediateStop };
     },
     dispose() {
       audio.dispose();
       metro?.dispose();
+      tintedExterior.forEach((material) => material.dispose());
       planeCabin?.dispose();
       root.removeFromParent();
       tunnel.removeFromParent();
-      tube?.dispose(); tunnelMaterial.dispose(); ribMaterial.dispose(); lightMaterial.dispose(); lampShape.dispose(); ribShape.dispose();
-      if (kind !== "taxi" && kind !== "bus") {
+      tube?.dispose(); tunnelMaterial.dispose(); ribMaterial.dispose(); lightMaterial.dispose(); lampShape.dispose(); panelShape.dispose();
+      if (kind !== "taxi" && kind !== "bus" && !model.userData.sharedRailAssets) {
         model.traverse((object) => {
           const mesh = object as THREE.Mesh;
           if (!mesh.isMesh) return;

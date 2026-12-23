@@ -1,6 +1,11 @@
 import * as THREE from "three";
-import type { CharacterRig } from "../gameplay/character";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { bindRideHand, mixamoBone, type CharacterActor, type CharacterRig } from "../gameplay/character";
+import { loadRailAsset, instantiateRailAsset } from "./railAssets";
+import type { TransitLineStyle } from "../data/gbaTransitLivery";
 import { alignRideSeat } from "../gameplay/rideContacts";
+import { stepRailCabin } from "../gameplay/railCabinWalk";
+import { railContacts, nearestRailContact, railApproach, sampleRailPath, railCarIndex, RAIL_CAR_LENGTH, RAIL_ACTION_LABELS, type RailCabinAction, type RailContact } from "../gameplay/railCabinActivities";
 
 function makeCanvasTexture(
   w: number,
@@ -44,16 +49,16 @@ function makeTerrazzoTexture(baseHex: string, speckA: string, speckB: string, re
   }, [repX, repY]);
 }
 
-function makeRouteStripTexture(fromName: string, toName: string, isHsr: boolean) {
+function makeRouteStripTexture(fromName: string, toName: string, isHsr: boolean, style: TransitLineStyle, routeStops?: readonly string[]) {
   return makeCanvasTexture(1024, 144, (ctx, w, h) => {
     ctx.fillStyle = isHsr ? "#0b192c" : "#071b24";
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = isHsr ? "#b91c1c" : "#0ea5a4";
+    ctx.fillStyle = style.color;
     ctx.fillRect(0, 0, w, 14);
     ctx.fillStyle = isHsr ? "#f59e0b" : "#38bdf8";
     ctx.fillRect(0, h - 8, w, 8);
     // Line badge
-    ctx.fillStyle = isHsr ? "#dc2626" : "#10b981";
+    ctx.fillStyle = style.color;
     ctx.beginPath();
     ctx.roundRect(28, 30, 168, 56, 12);
     ctx.fill();
@@ -61,29 +66,25 @@ function makeRouteStripTexture(fromName: string, toName: string, isHsr: boolean)
     ctx.font = "800 30px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(isHsr ? "CR400AF" : "湾区快线", 112, 58);
+    ctx.fillText(isHsr ? "CR400AF" : style.badge, 112, 58, 150);
 
     // Route progress dots
-    const stops = [
-      fromName.replace(/站$/, ""),
-      isHsr ? "直达运行中" : "前方换乘",
-      isHsr ? "350 km/h" : "准点运行",
-      toName.replace(/站$/, ""),
-    ];
-    ctx.strokeStyle = isHsr ? "#f59e0b" : "#22d3ee";
+    const stops = (routeStops && routeStops.length >= 2 ? routeStops : [fromName, toName])
+      .slice(0, 7).map((name) => name.replace(/站$/, ""));
+    ctx.strokeStyle = style.color;
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(260, 56);
     ctx.lineTo(940, 56);
     ctx.stroke();
     stops.forEach((label, idx) => {
-      const sx = 260 + idx * 226;
-      ctx.fillStyle = idx === 3 ? "#facc15" : idx === 0 ? "#94a3b8" : "#22d3ee";
+      const sx = 270 + idx * 660 / Math.max(1, stops.length - 1);
+      ctx.fillStyle = idx === stops.length - 1 ? "#facc15" : idx === 0 ? "#94a3b8" : "#22d3ee";
       ctx.beginPath();
       ctx.arc(sx, 56, 11, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = "#f8fafc";
-      ctx.font = idx === 3 ? "800 26px system-ui, sans-serif" : "600 23px system-ui, sans-serif";
+      ctx.font = idx === stops.length - 1 ? "800 26px system-ui, sans-serif" : "600 23px system-ui, sans-serif";
       ctx.fillText(label, sx, 102, 210);
     });
   });
@@ -118,6 +119,10 @@ export function createMetroRideScenes(
   names: readonly string[],
   rig?: CharacterRig,
   isHsr = false,
+  style: TransitLineStyle = { badge: "1号线", color: "#00AB39", accent: "#FFFFFF", isHsr: false },
+  routeStops?: readonly string[],
+  crowdTime?: () => { day: number; hour: number },
+  peopleRigs?: readonly CharacterRig[],
 ) {
   const local = new THREE.Group();
   const platform = new THREE.Group();
@@ -140,9 +145,10 @@ export function createMetroRideScenes(
 
   const floorTex = trackTex(makeTerrazzoTexture("#cbd5e1", "rgba(15,23,42,0.12)", "rgba(255,255,255,0.45)", 3, 20));
   const cabinFloorTex = trackTex(makeTerrazzoTexture(isHsr ? "#1e293b" : "#94a3b8", "rgba(255,255,255,0.18)", "rgba(15,23,42,0.16)", 2, 10));
-  const routeStripTex = trackTex(makeRouteStripTexture(names[0] ?? "出发", names[1] ?? "到达", isHsr));
+  const routeStripTex = trackTex(makeRouteStripTexture(names[0] ?? "出发", names[1] ?? "到达", isHsr, style, routeStops));
 
   const box = trackGeo(new THREE.BoxGeometry(1, 1, 1));
+  const rounded = new Map<string, THREE.BufferGeometry>();
   const cyl = trackGeo(new THREE.CylinderGeometry(1, 1, 1, 14));
   const tileMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xdbe4ea, map: floorTex, roughness: 0.34, metalness: 0.08 }));
   const wallMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xe6eef2, roughness: 0.42, metalness: 0.14 }));
@@ -152,7 +158,15 @@ export function createMetroRideScenes(
   const ballastMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3f4750, roughness: 0.92 }));
   const sleeperMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 }));
   const seatMat = trackMat(new THREE.MeshStandardMaterial({
-    color: isHsr ? 0x1d4ed8 : 0x0f766e,
+    color: isHsr ? 0x365b90 : 0x28766f,
+    map: trackTex(makeCanvasTexture(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = "#eeeeee"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "rgba(60,70,85,0.13)"; ctx.lineWidth = 1;
+      for (let i = 0; i < w; i += 4) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, h); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i + 2); ctx.lineTo(w, i + 2); ctx.stroke();
+      }
+    }, [4, 4])) ?? undefined,
     roughness: isHsr ? 0.68 : 0.36,
     metalness: isHsr ? 0.05 : 0.12,
   }));
@@ -171,8 +185,8 @@ export function createMetroRideScenes(
     roughness: 0.2,
   }));
   const ledAccentMat = trackMat(new THREE.MeshStandardMaterial({
-    color: isHsr ? 0xf59e0b : 0x22d3ee,
-    emissive: isHsr ? 0xf59e0b : 0x0ea5e9,
+    color: new THREE.Color(style.color),
+    emissive: new THREE.Color(style.color),
     emissiveIntensity: 1.2,
     roughness: 0.25,
   }));
@@ -210,6 +224,19 @@ export function createMetroRideScenes(
     mesh.scale.set(radius, height, radius);
     mesh.rotation.set(rx, 0, rz);
     group.add(mesh);
+    return mesh;
+  }
+  function upholstered(material: THREE.Material, x: number, y: number, z: number,
+    w: number, h: number, d: number, radius: number) {
+    const key = [w, h, d, radius].join(",");
+    let geometry = rounded.get(key);
+    if (!geometry) {
+      geometry = trackGeo(new RoundedBoxGeometry(w, h, d, 3, radius));
+      rounded.set(key, geometry);
+    }
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    cabin.add(mesh);
     return mesh;
   }
 
@@ -302,8 +329,10 @@ export function createMetroRideScenes(
   }
   // End bulkheads with glass gangway door & digital status screen
   for (const ez of [-7.68, 7.68]) {
-    block(cabin, isHsr ? woodTrimMat : wallMat, 0, 1.98, ez, 2.84, 2.36, 0.12);
-    block(cabin, glassMat, 0, 1.92, ez - Math.sign(ez) * 0.07, 1.05, 1.92, 0.04);
+    for (const side of [-1, 1]) block(cabin, isHsr ? woodTrimMat : wallMat, side * 0.99, 1.98, ez, 0.86, 2.36, 0.12);
+    block(cabin, wallMat, 0, 2.94, ez, 1.14, 0.44, 0.12);
+    // Open gangway between cars, with flexible side seals.
+    for (const side of [-1, 1]) block(cabin, darkAlloyMat, side * 0.53, 1.92, ez, 0.06, 2.10, 0.18);
     block(cabin, stainlessMat, -0.56, 1.92, ez - Math.sign(ez) * 0.08, 0.07, 1.98, 0.06);
     block(cabin, stainlessMat, 0.56, 1.92, ez - Math.sign(ez) * 0.08, 0.07, 1.98, 0.06);
     // Overhead illuminated LED destination & speed banner
@@ -316,19 +345,10 @@ export function createMetroRideScenes(
   cabinLight2.position.set(0, 2.85, 3.2);
   cabin.add(cabinLight1, cabinLight2);
 
-  // Exterior rushing speed-streak light strips visible outside panoramic windows
-  const speedStreaks: THREE.Mesh[] = [];
-  for (const side of [-1, 1]) {
-    for (let s = 0; s < 5; s++) {
-      const streak = block(cabin, ledAccentMat, side * 2.15, 1.85 + (s % 2) * 0.35, -6 + s * 3.0, 0.04, 0.05, 1.4);
-      speedStreaks.push(streak);
-    }
-  }
-
   for (const side of [-1, 1]) {
     const x = side * 1.40;
     // Lower side wall wainscot + upper window header
-    block(cabin, isHsr ? woodTrimMat : wallMat, x, 1.24, 0, 0.12, 0.88, 15.6);
+    block(cabin, isHsr ? woodTrimMat : wallMat, x, 1.24, side === 1 ? -0.825 : 0, 0.12, 0.88, side === 1 ? 13.95 : 15.6);
     block(cabin, wallMat, x, 2.88, 0, 0.12, 0.44, 15.6);
     block(cabin, stainlessMat, side * 1.32, 0.90, 0, 0.08, 0.10, 15.6);
 
@@ -340,17 +360,18 @@ export function createMetroRideScenes(
       // Window mullions between panoramic HSR windows
       for (let wz = -6.0; wz <= 6.0; wz += 2.0) {
         block(cabin, wallMat, x, 2.16, wz, 0.13, 1.06, 0.36);
-        block(cabin, glassMat, x - side * 0.04, 2.16, wz + 1.0, 0.03, 0.98, 1.62);
+        if (!(side === 1 && wz === 6)) block(cabin, glassMat, x - side * 0.04, 2.16, wz + 1.0, 0.03, 0.98, 1.62);
       }
       // 2+2 Forward-facing sculpted reclining seats with white headrest covers & armrests
       for (let sz = -5.4; sz <= 5.4; sz += 1.35) {
         for (const pairOff of [0.64, 1.12]) {
           const sx = side * pairOff;
-          block(cabin, seatMat, sx, 1.18, sz, 0.44, 0.12, 0.48); // seat cushion
-          const back = block(cabin, seatMat, sx, 1.62, sz - 0.22, 0.43, 0.76, 0.11);
+          upholstered(seatMat, sx, 1.18, sz, 0.44, 0.12, 0.48, 0.045);
+          const back = upholstered(seatMat, sx, 1.62, sz - 0.22, 0.43, 0.76, 0.11, 0.05);
           back.rotation.x = -0.14;
-          block(cabin, headrestMat, sx, 1.92, sz - 0.25, 0.36, 0.22, 0.12); // crisp white headrest
+          upholstered(headrestMat, sx, 1.92, sz - 0.25, 0.36, 0.22, 0.12, 0.05);
           block(cabin, darkAlloyMat, sx, 0.98, sz, 0.30, 0.28, 0.34); // pedestal
+          upholstered(darkAlloyMat, sx + Math.sign(sx) * 0.22, 1.40, sz - 0.02, 0.055, 0.065, 0.40, 0.025);
         }
         // Shared center armrest
         block(cabin, darkAlloyMat, side * 0.88, 1.34, sz - 0.04, 0.06, 0.06, 0.40);
@@ -359,6 +380,7 @@ export function createMetroRideScenes(
       // === Modern Shenzhen Metro Interior: Longitudinal Ergonomic Benches + Grab Poles + Dynamic LED Route Maps ===
       pole(cabin, stainlessMat, side * 0.74, 2.82, 0, 0.018, 14.8, Math.PI / 2, 0);
       for (const z of [-6.15, -2.05, 2.05, 6.15]) {
+        if (side === 1 && z === 6.15) continue;
         // Flush sliding door pocket + dynamic LED route strip above door
         block(cabin, stainlessMat, x, 2.16, z + 1.35, 0.11, 1.18, 1.08);
         block(cabin, glassMat, x - side * 0.05, 2.18, z + 1.35, 0.03, 0.94, 0.88);
@@ -372,8 +394,10 @@ export function createMetroRideScenes(
         block(cabin, stainlessMat, side * 1.12, 1.02, z, 0.44, 0.34, 2.22);
         block(cabin, glassMat, side * 1.08, 1.72, z + 1.16, 0.52, 0.95, 0.04);
 
+        block(cabin, glassMat, side * 1.395, 2.18, z, 0.035, 0.91, 2.22);
+        // Horizontal handrail along the bench edge.
         // Cylindrical vertical stainless grab poles + overhead hand-straps
-        pole(cabin, stainlessMat, side * 0.74, 1.98, z + 1.18, 0.022, 2.28);
+        pole(cabin, stainlessMat, side * 0.74, 1.98, z + 1.75, 0.022, 2.28);
         for (const shift of [-0.62, 0.0, 0.62]) {
           pole(cabin, darkAlloyMat, side * 0.74, 2.70, z + shift, 0.008, 0.22);
           block(cabin, seatMat, side * 0.74, 2.57, z + shift, 0.026, 0.09, 0.11);
@@ -382,9 +406,91 @@ export function createMetroRideScenes(
     }
   }
 
+  if (isHsr) {
+    for (const side of [-1, 1]) {
+      pole(cabin, stainlessMat, side * 0.54, 1.96, 6.65, 0.025, 2.14);
+      pole(cabin, stainlessMat, side * 0.54, 1.96, -6.65, 0.025, 2.14);
+      pole(cabin, stainlessMat, side * 0.54, 1.48, 6.20, 0.025, 0.70, Math.PI / 2);
+    }
+  }
+  const fallbackParts = [...cabin.children].filter((object) => object instanceof THREE.Mesh);
+  fallbackParts.forEach((object) => { object.userData.railFallback = true; });
+  // End vestibule: two sliding leaves open onto the platform at the stop.
+  const doorLeaves = [-1, 1].map((side) => {
+    const leaf = new THREE.Group();
+    leaf.position.z = 6.65 + side * 0.345;
+    cabin.add(leaf);
+    block(leaf, wallMat, 1.40, 1.30, 0, 0.10, 0.82, 0.69);
+    block(leaf, glassMat, 1.40, 2.15, 0, 0.075, 0.93, 0.60);
+    for (const z of [-0.33, 0.33]) block(leaf, stainlessMat, 1.40, 1.92, z, 0.11, 2.06, 0.045);
+    return { side, leaf };
+  });
+  block(cabin, stainlessMat, 1.40, 2.68, 6.65, 0.14, 0.12, 1.48);
+  // Share geometry and materials between three connected cars.
+  const adjacentCars = [-1, 1].map((index) => {
+    const copy = cabin.clone(true);
+    const lights: THREE.Object3D[] = [];
+    copy.traverse((object) => { if (object instanceof THREE.Light) lights.push(object); });
+    lights.forEach((light) => light.removeFromParent());
+    copy.position.z = index * RAIL_CAR_LENGTH;
+    return copy;
+  });
+  cabin.add(...adjacentCars);
+  let disposed = false;
+  const railInstances: ReturnType<typeof instantiateRailAsset>[] = [];
+  const cabDrivers: CharacterActor[] = [];
+  const cabs = adjacentCars.map((car, index) => {
+    const cab = new THREE.Group();
+    const direction = index === 0 ? -1 : 1;
+    cab.position.z = direction * 7.74;
+    cab.rotation.y = direction < 0 ? Math.PI : 0;
+    car.add(cab);
+    return cab;
+  });
+  void loadRailAsset("cab").then((template) => {
+    if (disposed) return;
+    for (const cab of cabs) {
+      if (template) {
+        const instance = instantiateRailAsset(template, style.color);
+        cab.add(instance.object);
+        railInstances.push(instance);
+      } else {
+        block(cab, wallMat, 0, 1.98, 0, 1.12, 2.22, 0.12);
+      }
+      if (rig) {
+        const driver = rig.createActor({ faceSeed: "轨道列车司机", shirt: 0x254955, streetPedestrian: true });
+        driver.group.name = "列车司机";
+        cab.add(driver.group);
+        driver.group.position.set(-0.40, 0.87, 0.76);
+        driver.setFacing(0);
+        driver.setState("sit");
+        driver.update(0.16, () => alignRideSeat(driver.group, new THREE.Vector3(-0.40, 1.29 + 0.13 * driver.group.scale.y, 0.76)),
+          { seatY: 1.29, floorY: 0.87, relativeToParent: true });
+        cabDrivers.push(driver);
+      }
+    }
+  });
+  void loadRailAsset(isHsr ? "hsr" : "metro").then((template) => {
+    if (!template || disposed) return;
+    for (const car of [cabin, ...adjacentCars]) {
+      // Hide the detailed fallback only after the Blender model is ready.
+      for (const part of car.children) if (part.userData.railFallback) part.visible = false;
+      const instance = instantiateRailAsset(template, style.color);
+      car.add(instance.object);
+      railInstances.push(instance);
+    }
+  });
+  const contacts = railContacts(isHsr);
+  const stopPlatform = new THREE.Group();
+  cabin.add(stopPlatform);
+  block(stopPlatform, tileMat, 3.20, 0.75, 5.7, 3.6, 0.22, 10);
+  block(stopPlatform, tactileMat, 1.72, 0.872, 5.7, 0.22, 0.025, 10);
+  block(stopPlatform, wallMat, 5.02, 2.12, 5.7, 0.14, 2.55, 10);
+  stopPlatform.visible = false;
+
   const offset = new THREE.Vector3();
   const _riderSeatTarget = new THREE.Vector3();
-  const inspector = rig?.createActor({ faceSeed: isHsr ? "高铁乘务员" : "地铁巡检员", shirt: isHsr ? 0x1e3a8a : 0x254955 });
+  const inspector = isHsr ? rig?.createActor({ faceSeed: "高铁乘务员", shirt: 0x1e3a8a }) : undefined;
   let inspectorClock = 0;
   if (inspector) {
     inspector.group.name = isHsr ? "高铁乘务员" : "地铁巡检员";
@@ -409,19 +515,201 @@ export function createMetroRideScenes(
         { x: -1.04, z: 5.55, seatY: 1.295, yaw: Math.PI / 2, shirt: 0x4c1d95 },
         { x: 1.04, z: -2.45, seatY: 1.295, yaw: -Math.PI / 2, shirt: 0x374151 },
       ];
+  if (!isHsr) {
+    for (const offset of [-RAIL_CAR_LENGTH, 0, RAIL_CAR_LENGTH]) {
+      for (const side of [-1, 1]) {
+        for (const z of [-6.15, -2.05, 2.05]) {
+          const candidate = { x: side * 1.04, z: offset + z, seatY: 1.295,
+            yaw: -side * Math.PI / 2, shirt: [0x475569, 0x64748b, 0x78716c, 0x166534][seatedSpecs.length % 4]! };
+          if (!seatedSpecs.some((s) => Math.abs(s.x - candidate.x) < 0.3 && Math.abs(s.z - candidate.z) < 0.65)) {
+            seatedSpecs.push(candidate);
+          }
+        }
+      }
+    }
+  }
+  for (let i = contacts.length - 1; i >= 0; i--) {
+    const c = contacts[i]!;
+    if (c.action === "seat" && Math.abs(c.position.z) < 7 &&
+      seatedSpecs.some((s) => Math.abs(s.x - c.position.x) < 0.45 && Math.abs(s.z - c.position.z) < 0.3)) contacts.splice(i, 1);
+  }
+  const passengerRig = (index: number) => peopleRigs?.length
+    ? peopleRigs[index % peopleRigs.length]! : rig;
   const seatedRiders = rig
     ? seatedSpecs.map((spec, idx) => {
-        const actor = rig.createActor({ faceSeed: `${isHsr ? "高铁" : "地铁"}乘客${idx + 1}`, shirt: spec.shirt });
+        const actor = passengerRig(idx)!.createActor({ faceSeed: `${isHsr ? "高铁" : "地铁"}乘客${idx + 1}`, shirt: spec.shirt, streetPedestrian: true });
         actor.group.name = `${isHsr ? "高铁" : "地铁"}就座乘客 ${idx + 1}`;
         actor.group.position.set(spec.x, 0.87, spec.z);
         actor.setFacing(spec.yaw);
         actor.setState("sit");
+        if (idx % 4 === 1) actor.setReadingPhone?.(true);
         cabin.add(actor.group);
         return { actor, spec };
       })
     : [];
+  const boarders = rig ? [0, 1].map((i) => {
+    const actor = rig.createActor({ faceSeed: `到站上车乘客${i + 1}` });
+    actor.group.name = `到站上车乘客 ${i + 1}`;
+    cabin.add(actor.group);
+    actor.group.visible = false;
+    return actor;
+  }) : [];
+  // Standing passengers use the crowd rig and are created only when needed.
+  const standing: Array<{ actor: CharacterActor; x: number; z: number; rank: number; enabled: boolean }> = [];
+  const crowdSpots = [-4.9, 4.8, -1.5, 1.8, -3.2, 0.1, 3.5]
+    .map((z, rank) => ({ x: rank % 2 ? -0.23 : 0.23, z }));
+  for (let row = 0; row < 17; row++) {
+    for (const side of [-1, 1]) {
+      const spot = { x: side * 0.30, z: -5.65 + row * 0.70 + (side > 0 ? 0.30 : 0) };
+      if (spot.z < 5.95 && !crowdSpots.some((s) => Math.hypot(s.x - spot.x, s.z - spot.z) < 0.55)) crowdSpots.push(spot);
+    }
+  }
+  let crowdLevel = 0;
+  let crowdOverride: number | null = null;
+  let crowdTimeCheck = 1;
+  function scheduledCrowd() {
+    const { day, hour } = crowdTime?.() ?? { day: 1, hour: 12 };
+    const weekend = (Math.max(1, Math.floor(day)) - 1) % 7 >= 5;
+    if (weekend && hour >= 10 && hour < 21) return 2;
+    if (!weekend && ((hour >= 7 && hour < 9.5) || (hour >= 17 && hour < 19.5))) return 2;
+    return hour >= 6 && hour < 22 ? 1 : 0;
+  }
+  let crowdClock = 1 / 15;
+  let seatedClock = 0.25;
+  const posedSeats = new Set<CharacterActor>();
+  let crowdPending = true;
+  function updateCrowdLevel() {
+    if (!rig || isHsr) { crowdPending = false; return; }
+    let created = 0;
+    let remaining = 0;
+    for (const offset of [-RAIL_CAR_LENGTH, 0, RAIL_CAR_LENGTH]) {
+      const count = Math.min(crowdSpots.length, [2, 7, offset === 0 ? 30 : 14][crowdLevel]!);
+      for (let rank = 0; rank < count; rank++) {
+        const z = offset + crowdSpots[rank]!.z;
+        if (standing.some((s) => s.z === z)) continue;
+        if (created >= 2) { remaining++; continue; }
+        const x = crowdSpots[rank]!.x;
+        const actor = passengerRig(rank * 3 + (offset === 0 ? 1 : offset < 0 ? 0 : 2))!.createActor({
+          faceSeed: `地铁通勤乘客 ${offset} ${rank}`, streetPedestrian: true,
+          gender: rank % 3 === 0 ? "female" : "male", height: 0.94 + (rank % 4) * 0.035,
+          shirt: [0x475569, 0x166534, 0x64748b, 0x7c2d12, 0x334155, 0x6b5571, 0x64748b][rank],
+          faceStyle: rank % 4 === 0 ? "glasses" : "none",
+        });
+        actor.group.position.set(x, 0.87, z);
+        actor.setFacing(rank % 2 ? 0 : Math.PI);
+        actor.setState("idle");
+        cabin.add(actor.group);
+        if ((rank + Math.round(offset)) % 4 === 0) actor.playGesture?.("text", true);
+        standing.push({ actor, x, z, rank, enabled: true });
+        created++;
+      }
+    }
+    standing.forEach((s) => {
+      const central = Math.abs(s.z) < 7.8;
+      s.enabled = s.rank < [2, 7, central ? 30 : 14][crowdLevel]!;
+      s.actor.group.visible = s.enabled;
+    });
+    crowdPending = remaining > 0;
+  }
+  const pathPoint = new THREE.Vector3();
+  const walkPath = (actor: CharacterActor, points: THREE.Vector3[], progress: number, dt: number) => {
+    let total = 0;
+    for (let i = 1; i < points.length; i++) total += points[i]!.distanceTo(points[i - 1]!);
+    let remaining = THREE.MathUtils.clamp(progress, 0, 1) * total;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]!, b = points[i]!;
+      const segment = a.distanceTo(b);
+      if (remaining <= segment || i === points.length - 1) {
+        pathPoint.copy(a).lerp(b, segment > 0 ? Math.min(1, remaining / segment) : 1);
+        actor.group.position.copy(pathPoint);
+        actor.setFacing(Math.atan2(b.x - a.x, b.z - a.z));
+        actor.setState("walk");
+        actor.update(dt);
+        return;
+      }
+      remaining -= segment;
+    }
+  };
+  let playerSaved: { parent: THREE.Object3D | null; position: THREE.Vector3; rotation: THREE.Quaternion; scale: THREE.Vector3 } | null = null;
+  let playerActor: CharacterActor | undefined;
+  let activity: RailCabinAction = "stand";
+  let contact: RailContact | undefined;
+  let motion: { points: THREE.Vector3[]; distance: number; finish: RailCabinAction; contact?: RailContact } | undefined;
+  const handTarget = new THREE.Vector3();
+  const localHand = new THREE.Vector3();
+  const rearward = new THREE.Vector3();
+  function requestAction(action: RailCabinAction): string | null {
+    if (!playerActor || !playerSaved) return null;
+    if (action === "crowd") {
+      if (isHsr) return "高铁采用指定座位";
+      crowdOverride = crowdOverride === null ? 0 : crowdOverride === 2 ? null : crowdOverride + 1;
+      crowdLevel = crowdOverride ?? scheduledCrowd();
+      crowdPending = true;
+      return crowdOverride === null ? "自动客流" : ["平峰客流", "繁忙客流", "高峰拥挤"][crowdLevel]!;
+    }
+    const p = playerActor.group.position;
+    if (action === "stand") {
+      activity = "stand"; contact = undefined; motion = undefined;
+      p.x = THREE.MathUtils.clamp(p.x, isHsr ? -0.32 : -0.72, isHsr ? 0.32 : 0.72);
+      return RAIL_ACTION_LABELS[action];
+    }
+    let destination: THREE.Vector3;
+    let selected: RailContact | undefined;
+    if (action === "floor") {
+      destination = new THREE.Vector3(0, 0.87, p.z);
+    } else if (action === "next" || action === "previous") {
+      const index = railCarIndex(p.z) + (action === "next" ? 1 : -1);
+      if (index < -1 || index > 1) return "已到车列尽头";
+      destination = new THREE.Vector3(0, 0.87, index * RAIL_CAR_LENGTH);
+    } else {
+      const available = action === "seat"
+        ? contacts.filter((candidate) => !seatedSpecs.some((seat) =>
+          Math.hypot(candidate.position.x - seat.x, candidate.position.z - seat.z) < 0.55))
+        : contacts;
+      selected = nearestRailContact(available, action, p);
+      if (!selected) return "本节车厢没有可用接触点";
+      destination = selected.position.clone();
+    }
+    const start = p.clone();
+    // Stand in the aisle before walking to a different contact.
+    motion = { points: railApproach(start, destination), distance: 0, finish: action, contact: selected };
+    activity = "stand"; contact = undefined;
+    return RAIL_ACTION_LABELS[action];
+  }
+  const leaveCabin = () => {
+    if (!playerSaved || !playerActor) return;
+    const group = playerActor.group;
+    group.removeFromParent();
+    playerSaved.parent?.add(group);
+    group.position.copy(playerSaved.position);
+    group.quaternion.copy(playerSaved.rotation);
+    group.scale.copy(playerSaved.scale);
+    group.visible = false;
+    playerSaved = null;
+    playerActor = undefined;
+    activity = "stand"; contact = undefined; motion = undefined;
+  };
+  const seatRider = (actor: CharacterActor, spec: typeof seatedSpecs[number], dt: number) => {
+    actor.group.position.set(spec.x, 0.87, spec.z);
+    actor.setFacing(spec.yaw);
+    actor.setState("sit");
+    actor.update(dt, () => {
+      _riderSeatTarget.set(spec.x, spec.seatY + 0.13 * actor.group.scale.y, spec.z);
+      alignRideSeat(actor.group, _riderSeatTarget);
+    }, { seatY: spec.seatY, floorY: 0.87, relativeToParent: true });
+  };
+  const routeForSeat = (spec: typeof seatedSpecs[number]) => [
+    new THREE.Vector3(spec.x, 0.87, spec.z),
+    new THREE.Vector3(0, 0.87, spec.z + (isHsr ? 0.35 : 0)),
+    new THREE.Vector3(0, 0.87, 6.65),
+    new THREE.Vector3(2.65, 0.87, 6.65),
+  ];
+  const exchangeIndices = isHsr ? [1, 2] : [0, 1];
+  const exchangePaths = exchangeIndices.map((i) => routeForSeat(seatedSpecs[i]!));
   return {
+    requestAction,
     stage(position: THREE.Vector3, yaw: number, station: number, covered: boolean, descent: number, view: THREE.Vector3, target: THREE.Vector3) {
+      leaveCabin();
       local.visible = true;
       platform.visible = true;
       route.visible = false;
@@ -437,40 +725,211 @@ export function createMetroRideScenes(
       offset.set(0.4 + (1 - ramp) * 3.85, 1.93, 1.0);
       target.copy(offset.applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw).add(position));
     },
-    inside(view: THREE.Vector3, target: THREE.Vector3, dt: number) {
+    inside(view: THREE.Vector3, target: THREE.Vector3, dt: number,
+      player?: CharacterActor | null, input?: { x: number; y: number; cameraYaw: number }, stopTime?: number) {
       local.visible = false;
       cabin.visible = true;
       inspectorClock += dt;
-      // Rush exterior speed streaks past the panoramic windows
-      for (let i = 0; i < speedStreaks.length; i++) {
-        const s = speedStreaks[i]!;
-        s.position.z = ((s.position.z - dt * (isHsr ? 42 : 24) + 7.5) % 15 + 15) % 15 - 7.5;
+      const stopped = stopTime !== undefined;
+      const doorOpen = stopped ? Math.min(THREE.MathUtils.smoothstep(stopTime, 0.3, 1.1),
+        1 - THREE.MathUtils.smoothstep(stopTime, 13, 13.8)) : 0;
+      stopPlatform.visible = stopped && stopTime < 14;
+      crowdTimeCheck += dt;
+      if (crowdTimeCheck >= 1) {
+        crowdTimeCheck = 0;
+        const next = crowdOverride ?? scheduledCrowd();
+        if (next !== crowdLevel) { crowdLevel = next; crowdPending = true; }
       }
+      if (crowdPending) updateCrowdLevel();
+      crowdClock += dt;
+      seatedClock += dt;
+      let seatedStep = 0;
+      if (seatedClock >= 0.25) {
+        seatedStep = seatedClock;
+        seatedClock = 0;
+      }
+      let crowdStep = 0;
+      if (crowdClock >= 1 / 12) {
+        crowdStep = crowdClock;
+        crowdClock = 0;
+        const playerZ = playerActor?.group.position.z ?? 0;
+        for (const s of standing) {
+          s.actor.group.visible = s.enabled && Math.abs(s.z - playerZ) < 16;
+          if (s.actor.group.visible) s.actor.update(crowdStep);
+        }
+      }
+      for (const { side, leaf } of doorLeaves) leaf.position.z = 6.65 + side * (0.345 + doorOpen * 0.72);
       if (inspector) {
-        const cycle = inspectorClock % 10;
-        inspector.group.position.set(isHsr ? 0.0 : -0.28, 0.87, cycle < 5 ? -1.1 + cycle * 1.05 : 4.15 - (cycle - 5) * 1.05);
-        inspector.setFacing(cycle < 5 ? 0 : Math.PI);
+        inspector.group.visible = true;
+        const walk = Math.min(1, inspectorClock / 18);
+        inspector.group.position.set(isHsr ? 0 : -0.28, 0.87, -2.8 + walk * 8.6);
+        inspector.setFacing(0);
+        inspector.setState(walk < 1 ? "walk" : "idle");
         inspector.update(dt);
       }
       if (seatedRiders.length) {
-        cabin.updateMatrixWorld(true);
         for (let i = 0; i < seatedRiders.length; i++) {
           const { actor, spec } = seatedRiders[i]!;
-          actor.group.position.set(spec.x, 0.87, spec.z);
-          actor.setFacing(spec.yaw);
-          actor.setState("sit");
-          actor.update(dt, () => {
-            _riderSeatTarget.set(spec.x, spec.seatY + 0.13 * actor.group.scale.y, spec.z);
-            cabin.localToWorld(_riderSeatTarget);
-            alignRideSeat(actor.group, _riderSeatTarget);
-          });
+          const exchange = exchangeIndices.indexOf(i);
+          const near = Math.abs(spec.z - (playerActor?.group.position.z ?? 0)) < 15;
+          if (exchange < 0) actor.group.visible = near;
+          if (!near && exchange < 0) { posedSeats.delete(actor); continue; }
+          if (!stopped && !seatedStep && posedSeats.has(actor)) continue;
+          if (exchange < 0 && !seatedStep && posedSeats.has(actor)) continue;
+          if (exchange >= 0 && stopped) {
+            const t = stopTime!;
+            if (t < 1.15) { actor.group.visible = true; seatRider(actor, spec, dt); }
+            else if (t < 7) {
+              actor.group.visible = true;
+              walkPath(actor, exchangePaths[exchange]!, (t - 1.15 - exchange * 0.45) / 5.4, dt);
+            } else actor.group.visible = false;
+          } else {
+            actor.group.visible = exchange < 0 || !stopped;
+            seatRider(actor, spec, seatedStep || 1 / 12);
+            posedSeats.add(actor);
+          }
         }
+      }
+      boarders.forEach((actor, i) => {
+        if (!stopped || stopTime! < 7.2 + i * 0.5) {
+          actor.group.visible = false;
+          return;
+        }
+        const index = exchangeIndices[i]!;
+        const spec = seatedSpecs[index]!;
+        const t = stopTime! - 7.2 - i * 0.5;
+        actor.group.visible = true;
+        if (t >= 5.2) seatRider(actor, spec, dt);
+        else walkPath(actor, [...exchangePaths[i]!].reverse(), t / 5.2, dt);
+      });
+      if (player && !playerSaved) {
+        playerActor = player;
+        const g = player.group;
+        playerSaved = { parent: g.parent, position: g.position.clone(), rotation: g.quaternion.clone(), scale: g.scale.clone() };
+        cabin.add(g);
+        g.position.set(0, 0.87, -5.8);
+        player.setFacing(0);
+        g.visible = true;
+      }
+      if (playerActor && playerSaved) {
+        // Clear the doorway before it closes and the train departs.
+        if (activity === "stand" && Math.abs(playerActor.group.position.z - 6.65) < 0.6 &&
+          doorOpen < 0.95 && playerActor.group.position.x > (isHsr ? 0.32 : 0.72)) {
+          playerActor.group.position.x = Math.max(isHsr ? 0.32 : 0.72, playerActor.group.position.x - dt * 1.65);
+        }
+        const p = playerActor.group.position;
+        let crowdPressure = 0;
+        if (activity === "stand") {
+          for (const s of standing) {
+            if (!s.actor.group.visible) continue;
+            const distance = Math.hypot(p.x - s.x, p.z - s.z);
+            crowdPressure = Math.max(crowdPressure, 1 - THREE.MathUtils.smoothstep(distance, 0.49, 0.85));
+          }
+        }
+        const movingInput = Boolean(input && Math.hypot(input.x, input.y) >= 0.12);
+        if (movingInput) {
+          if (activity !== "stand" || motion) {
+            activity = "stand"; contact = undefined; motion = undefined;
+            p.x = THREE.MathUtils.clamp(p.x, isHsr ? -0.32 : -0.72, isHsr ? 0.32 : 0.72);
+          }
+        }
+        let heading: number | undefined;
+        if (motion) {
+          motion.distance += 1.65 * dt;
+          const step = sampleRailPath(motion.points, motion.distance);
+          p.copy(step.position);
+          heading = step.yaw;
+          if (step.done) {
+            activity = motion.finish === "next" || motion.finish === "previous" ? "stand" : motion.finish;
+            contact = motion.contact;
+            motion = undefined;
+            if (contact) playerActor.setFacing(contact.yaw);
+            heading = undefined;
+          }
+        } else if (activity === "stand" && input) {
+          const oldX = p.x, oldZ = p.z;
+          heading = stepRailCabin(p, input, input.cameraYaw - train.rotation.y, dt, isHsr, doorOpen > 0.95, true);
+          // Allow movement away from an existing contact, and slide along nearby passengers.
+          for (const s of standing) {
+            if (!s.actor.group.visible) continue;
+            const before = Math.hypot(oldX - s.x, oldZ - s.z);
+            const proposed = Math.hypot(p.x - s.x, p.z - s.z);
+            if (crowdLevel === 2 && proposed < 0.55 && before > proposed) {
+              const side = s.x >= p.x ? 1 : -1;
+              s.x = THREE.MathUtils.clamp(s.x + side * dt * 0.55, -0.54, 0.54);
+              s.actor.group.position.x = s.x;
+            }
+            if (Math.hypot(p.x - s.x, p.z - s.z) < Math.min(0.49, before)) {
+              if (Math.hypot(p.x - s.x, oldZ - s.z) >= Math.min(0.49, before)) p.z = oldZ;
+              else if (Math.hypot(oldX - s.x, p.z - s.z) >= Math.min(0.49, before)) p.x = oldX;
+              else { p.x = oldX; p.z = oldZ; heading = undefined; }
+            }
+          }
+        }
+        if (heading !== undefined) playerActor.setFacing(heading);
+        else if (contact) playerActor.setFacing(contact.yaw);
+        if (activity === "seat" && contact) p.copy(contact.position);
+        const seated = activity === "seat" || activity === "floor";
+        playerActor.setState(seated ? "sit" : heading === undefined ? "idle" : "walk");
+        if (activity === "seat" && contact?.seatY !== undefined) {
+          const seat = contact;
+          playerActor.update(dt, () => {
+            handTarget.set(seat.position.x, seat.seatY! + 0.13 * playerActor!.group.scale.y, seat.position.z);
+            alignRideSeat(playerActor!.group, handTarget);
+          }, { seatY: seat.seatY!, floorY: 0.87, relativeToParent: true });
+        } else {
+          playerActor.update(dt, activity === "floor" ? () => {
+            handTarget.set(p.x, 0.87 + 0.13 * playerActor!.group.scale.y, p.z);
+            alignRideSeat(playerActor!.group, handTarget);
+          } : undefined);
+          if (contact && (activity === "horizontal" || activity === "vertical") && contact.hand) {
+            playerActor.group.updateWorldMatrix(true, true);
+            handTarget.copy(contact.hand);
+            cabin.localToWorld(handTarget);
+            localHand.copy(handTarget);
+            playerActor.group.worldToLocal(localHand);
+            rearward.set(0, 0, -1).transformDirection(playerActor.group.matrixWorld);
+            bindRideHand(playerActor.group, localHand.x >= 0 ? "Left" : "Right",
+              handTarget, rearward, false, true);
+          } else if (crowdPressure > 0 || activity === "wall" || activity === "joint") {
+            const spine = mixamoBone(playerActor.group, "Spine");
+            if (spine) spine.rotation.x -= crowdPressure > 0 ? crowdPressure * 0.055 : 0.12;
+          }
+        }
+        const yaw = (input?.cameraYaw ?? 0) - train.rotation.y;
+        view.copy(p).add(new THREE.Vector3(Math.sin(yaw) * 3.1, 1.35, Math.cos(yaw) * 3.1));
+        // Keep the camera in the aisle, clear of seat backs and side walls.
+        const cameraAisle = isHsr ? 0.20 : 0.54;
+        view.x = THREE.MathUtils.clamp(view.x, -cameraAisle, cameraAisle);
+        view.x = THREE.MathUtils.clamp(view.x + Math.sin(inspectorClock * 7) * crowdPressure * 0.018, -cameraAisle, cameraAisle);
+        view.z = THREE.MathUtils.clamp(view.z, -23.05, 23.05);
+        if (Math.hypot(view.x - p.x, view.z - p.z) < 0.8) {
+          view.z = p.z > 0 ? p.z - 1.2 : p.z + 1.2;
+        }
+        // A passing attendant can cross the camera's narrow aisle path.
+        // Hide the rig while the lens is inside it and restore it on exit.
+        if (inspector) {
+          const q = inspector.group.position;
+          inspector.group.visible = Math.hypot(view.x - q.x, view.z - q.z) > 1.05 &&
+            Math.hypot(p.x - q.x, p.z - q.z) > 0.60;
+        }
+        target.copy(p).y += 1.28;
+        playerActor.group.visible = activity !== "window";
+        if (activity === "window" && contact) {
+          const side = Math.sign(contact.position.x) || 1;
+          view.set(side * 0.45, 2.25, p.z);
+          target.set(side * 8, 2.20, p.z + Math.sin(yaw) * 3);
+        }
+        train.localToWorld(view);
+        train.localToWorld(target);
+        return;
       }
       train.updateMatrixWorld(true);
       view.copy(train.localToWorld(offset.set(isHsr ? 0.18 : 0.48, 2.22, -6.35)));
       target.copy(train.localToWorld(offset.set(isHsr ? -0.08 : -0.22, 1.95, 5.6)));
     },
     outside(position: THREE.Vector3, yaw: number) {
+      leaveCabin();
       local.visible = true;
       platform.visible = false;
       cabin.visible = false;
@@ -479,8 +938,14 @@ export function createMetroRideScenes(
       local.rotation.y = yaw;
     },
     dispose() {
+      disposed = true;
+      for (const driver of cabDrivers) { driver.group.removeFromParent(); driver.dispose(); }
+      for (const s of standing) { s.actor.group.removeFromParent(); s.actor.dispose(); }
+      railInstances.forEach((instance) => instance.dispose());
+      leaveCabin();
       if (inspector) { inspector.group.removeFromParent(); inspector.dispose(); }
       for (const { actor } of seatedRiders) { actor.group.removeFromParent(); actor.dispose(); }
+      for (const actor of boarders) { actor.group.removeFromParent(); actor.dispose(); }
       local.removeFromParent();
       cabin.removeFromParent();
       for (const item of disposables) item.dispose();

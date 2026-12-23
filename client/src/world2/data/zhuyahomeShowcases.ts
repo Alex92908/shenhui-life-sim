@@ -1,4 +1,5 @@
 import rawData from "./zhuyahomeShowcases.json";
+import { createResidence, residenceCatalog } from "./residenceCollection";
 import type { HomeBlueprint, HomeFloorplanId } from "./homeDesignerBlueprint";
 
 export type ZhuyahomeShowcaseId =
@@ -39,6 +40,7 @@ export interface ZhuyahomeCatalogItem {
   selfLit: boolean;
   glbUrl?: string;
   artworkUrl?: string;
+  omitted?: boolean;
 }
 
 export interface ZhuyahomeDoor {
@@ -137,6 +139,7 @@ const BUNDLE = rawData as unknown as RawShowcaseBundle;
 
 export const ZHUYAHOME_CATALOG: Record<string, ZhuyahomeCatalogItem> = {
   ...BUNDLE.catalog,
+  ...residenceCatalog(BUNDLE.catalog),
   // One model contains both benches and their shared table. Preserve its proportions.
   "seat-diner-booth": { ...BUNDLE.catalog["seat-diner-booth"]!, w: 1.18, d: 2.64, h: 0.99, fit: "contain" },
   "desk-standing": { ...BUNDLE.catalog["desk-standing"]!, h: 0.74, fit: "fill" },
@@ -284,15 +287,8 @@ export function isZhuyahomeShowcaseId(id: HomeFloorplanId | string | undefined):
 }
 
 export function isSkippedShowcaseItem(cat: ZhuyahomeCatalogItem | undefined): boolean {
-  if (!cat) return true;
-  // Remove static interior-design prop vehicles from garages so players can park real drivable in-game vehicles!
-  if (cat.category === "vehicle") return true;
-  return Boolean(
-    cat.glbUrl &&
-      /shoe_rack|curtain_brown_modern|brown_curtain_with_shear|utensils|tropic_flowers|camera_exakta|toy_robot|tape_recorder|garden_urn/i.test(
-        cat.glbUrl,
-      ),
-  );
+  if (!cat || cat.omitted || cat.category === "vehicle") return true;
+  return false;
 }
 
 /**
@@ -367,9 +363,12 @@ const preparedShowcases = new Map<string, ZhuyahomeShowcase>();
 
 export function getZhuyahomeShowcase(id: HomeFloorplanId | string | undefined, blueprint?: HomeBlueprint): ZhuyahomeShowcase | null {
   if (!isZhuyahomeShowcaseId(id)) return null;
-  let prepared = preparedShowcases.get(id);
+  const cacheKey = `${id}:${!blueprint || blueprint.residenceVersion === 1 ? "current" : "legacy"}`;
+  let prepared = preparedShowcases.get(cacheKey);
   if (!prepared) {
-    const original = ZHUYAHOME_SHOWCASES[id];
+    const legacy = ZHUYAHOME_SHOWCASES[id];
+    const original = (id === "villa_pbr" || id === "villa_glass") && (!blueprint || blueprint.residenceVersion === 1)
+      ? createResidence(legacy, id === "villa_glass") : legacy;
     prepared = {
       ...original,
       floors: original.floors.map((floor, fi) => floor.map((room) => {
@@ -410,7 +409,7 @@ export function getZhuyahomeShowcase(id: HomeFloorplanId | string | undefined, b
         };
       })),
     };
-    preparedShowcases.set(id, prepared);
+    preparedShowcases.set(cacheKey, prepared);
   }
   const moves = blueprint?.floorplanId === id ? blueprint.showcaseMoves : undefined;
   const deletedList = blueprint?.floorplanId === id ? blueprint.showcaseDeleted : undefined;
@@ -585,6 +584,10 @@ export function getShowcaseSpawnPoint(sc: ZhuyahomeShowcase): { x: number; z: nu
   const living = f0.find((r) => r.id === "living") ?? f0[0];
   if (!living) return { x: 0, z: 2.0, yaw: Math.PI };
   if (sc.id === "villa_pbr" || sc.id === "villa_glass") {
+    if (sc.sourceId.startsWith("residence-")) {
+      const [x, z] = cmToWorldXZ(living.x + living.w * 0.87, living.y + 55, bounds);
+      return { x, z, yaw: Math.PI };
+    }
     // Spawn further inside the open living/hallway zone so the trailing third-person camera starts 100% indoors
     const [wx, wz] = cmToWorldXZ(living.x + 155, living.y + living.d - 265, bounds);
     return { x: wx, z: wz, yaw: Math.PI };

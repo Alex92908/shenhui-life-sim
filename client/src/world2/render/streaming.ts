@@ -319,6 +319,7 @@ export interface ChunkStreamerOpts {
 
 export interface ChunkStreamer {
   readonly mode: "street" | "map";
+  readonly coverageRevision: number;
   /** Suspend updates and hide resident meshes without discarding the cache. */
   setActive(active: boolean): void;
   /** Toggle outer simple-tier silhouette chunks (suppressed when Pro Blocks cover the area). */
@@ -332,6 +333,7 @@ export interface ChunkStreamer {
   refreshKeys(keys: string[]): void;
   /** Replace the current local data set and rebuild its resident chunks. */
   setCityData(city: SliceCity): void;
+  hasVisibleBuildingAt(id: string, x: number, z: number): boolean;
   visitVisibleChunks(visit: (x: number, z: number, buildings: boolean, roads: boolean) => void): void;
   stats(): { loaded: number; simple: number; queued: number; inFlight: number; pending: number; total: number; maxChunkStepMs: number; maxChunkStepIndex: number };
   ledgerStats(): { chunks: number; geometryMB: number; unreferencedMB: number; budgetMB: number };
@@ -375,6 +377,7 @@ export function createChunkStreamer(
   let disposed = false;
   let active = true;
   let simpleVisible = true;
+  let coverageRevision = 0;
   let cityIndexBuildRaf = 0;
   let cityIndexBuildGeneration = 0;
   let cityIndexBuilding = false;
@@ -439,6 +442,7 @@ export function createChunkStreamer(
   }
 
   function unloadRecord(rec: ChunkRecord): void {
+    if (rec.group || rec.simpleGroup) coverageRevision++;
     cancelPartial(rec.key);
     disposeGroup(rec.group);
     disposeGroup(rec.simpleGroup);
@@ -575,6 +579,7 @@ export function createChunkStreamer(
     disposeGroup(live.simpleGroup);
     live.group = detail === "full" ? group : null;
     live.simpleGroup = detail === "simple" ? group : null;
+    coverageRevision++;
     live.detail = detail;
     live.state = "ready";
     if (group) scene.add(group);
@@ -714,6 +719,7 @@ export function createChunkStreamer(
     if (child) {
       if (partial.hasFacadePlaceholder && stepIndex === 0) {
         rec.simpleGroup = child;
+        coverageRevision++;
         scene.add(child);
       } else {
         partial.group.add(child);
@@ -731,6 +737,7 @@ export function createChunkStreamer(
     disposeGroup(rec.simpleGroup);
     rec.simpleGroup = rec.detail === "simple" ? partial.group : null;
     rec.group = rec.detail === "full" ? partial.group : null;
+    coverageRevision++;
     rec.state = "ready";
     partial.group.visible = active && (rec.detail === "full" || simpleVisible);
     scene.add(partial.group);
@@ -786,6 +793,7 @@ export function createChunkStreamer(
     if (rec?.state === "ready" && rec.detail === "simple") {
       disposeGroup(rec.simpleGroup);
       rec.simpleGroup = null;
+      coverageRevision++;
       rec.detail = "full";
     }
     if (!rec) {
@@ -798,10 +806,14 @@ export function createChunkStreamer(
   }
 
   const api: ChunkStreamer = {
+    get coverageRevision() {
+      return coverageRevision;
+    },
     get mode() {
       return mode;
     },
     setActive(value: boolean): void {
+      if (active !== value) coverageRevision++;
       active = value;
       for (const record of records.values()) {
         if (record.group) record.group.visible = value;
@@ -831,6 +843,22 @@ export function createChunkStreamer(
       return processQueue(Math.min(cap, workBudgetMs));
     },
     buildNow,
+    hasVisibleBuildingAt(id, x, z) {
+      if (!active) return false;
+      const contains = (group: THREE.Object3D): boolean => group.visible &&
+        (group.userData.buildingIds instanceof Set
+          ? group.children.length > 0 && group.userData.buildingIds.has(id)
+          : group.type === "Group" && group.children.some(contains));
+      // A facade can lie exactly on a chunk edge. Inspect the two sides of
+      // that edge instead of looking up the building by its distant centroid.
+      for (let cx = Math.floor((x - 0.1) / CHUNK); cx <= Math.floor((x + 0.1) / CHUNK); cx++) {
+        for (let cz = Math.floor((z - 0.1) / CHUNK); cz <= Math.floor((z + 0.1) / CHUNK); cz++) {
+          const record = records.get(`${cx},${cz}`);
+          if (record && ((record.group && contains(record.group)) || (record.simpleGroup && contains(record.simpleGroup)))) return true;
+        }
+      }
+      return false;
+    },
     visitVisibleChunks(visit): void {
       if (!active) return;
       for (const record of records.values()) {

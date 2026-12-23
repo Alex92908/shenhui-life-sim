@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { PhysicsWorld } from "../physics";
 import type { CharacterRig, Vec3Like } from "./character";
 import { alignRideSeat } from "./rideContacts";
+import { getRailLineStyle, getTransitLedTexture } from "../data/gbaTransitLivery";
 
 type Collider = ReturnType<PhysicsWorld["world"]["createCollider"]>;
 export type MetroBoardingStage = "waiting" | "boarding" | "closing" | "departed";
@@ -15,7 +16,7 @@ const SCREEN_Z = -19.16;
 
 export function createMetroBoarding(
   station: THREE.Group, physics: PhysicsWorld, origin: Vec3Like, floor: number, colliders: Collider[], rig?: CharacterRig,
-  screenDoors = true,
+  screenDoors = true, lineName?: string, stationLabel?: string,
 ) {
   const doors = new THREE.Group();
   const train = new THREE.Group();
@@ -25,11 +26,12 @@ export function createMetroBoarding(
   doors.visible = screenDoors;
   train.visible = false;
 
+  const lineStyle = getRailLineStyle("sz", lineName ?? "");
   const cube = new THREE.BoxGeometry(1, 1, 1);
   const steel = new THREE.MeshStandardMaterial({ color: 0xd9e0e3, metalness: 0.4, roughness: 0.38 });
   const floorMat = new THREE.MeshStandardMaterial({ color: 0x425565, roughness: 0.83 });
   const body = new THREE.MeshStandardMaterial({ color: 0xf6f7f7, metalness: 0.19, roughness: 0.42 });
-  const accent = new THREE.MeshStandardMaterial({ color: 0x189585, roughness: 0.47 });
+  const accent = new THREE.MeshStandardMaterial({ color: new THREE.Color(lineStyle.color), roughness: 0.40, metalness: 0.18 });
   const windowMat = new THREE.MeshStandardMaterial({ color: 0x94c9db, transparent: true, opacity: 0.42, depthWrite: false });
   const light = new THREE.MeshBasicMaterial({ color: 0xe2fcff });
   const box = (group: THREE.Group, material: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number) => {
@@ -76,6 +78,16 @@ export function createMetroBoarding(
     box(train, accent, side * 3.75, floor + 0.76, -22.96, 4.2, 0.48, 0.15);
     box(train, steel, side * 2.18, floor + 1.25, -21.6, 0.055, 2.50, 0.055);
     box(train, light, side * 2.3, floor + 2.22, -19.875, 0.22, 0.075, 0.03);
+  }
+  // Glowing official 11-city LED destination board above the arriving train doorway
+  const ledTex = getTransitLedTexture(lineStyle.badge, stationLabel ?? "湾区快线", lineStyle.color, "#f8fafc");
+  if (ledTex) {
+    const ledSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.15, 0.34),
+      new THREE.MeshBasicMaterial({ map: ledTex, toneMapped: false }),
+    );
+    ledSign.position.set(0, floor + 2.40, -19.86);
+    train.add(ledSign);
   }
 
   const leaves = [-1, 1].map((side) => {
@@ -143,9 +155,8 @@ export function createMetroBoarding(
           actor.update(0.16, () => {
             train.updateMatrixWorld(true);
             _seatHipTarget.set(sx, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
-            train.localToWorld(_seatHipTarget);
             alignRideSeat(actor.group, _seatHipTarget);
-          });
+          }, { seatY: BENCH_SEAT_Y, floorY: floor, relativeToParent: true });
           alighters.push({ actor, startX: sx, exitSide: a === 0 ? -1 : 1 });
         }
         // 4 platform passengers queueing on both sides who board and sit down after alighters exit
@@ -198,9 +209,8 @@ export function createMetroBoarding(
           actor.update(animationStep, () => {
             train.updateMatrixWorld(true);
             _seatHipTarget.set(startX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
-            train.localToWorld(_seatHipTarget);
             alignRideSeat(actor.group, _seatHipTarget);
-          });
+          }, { seatY: BENCH_SEAT_Y, floorY: floor, relativeToParent: true });
         } else if (stage === "boarding") {
           const t = elapsed - DOOR_SECONDS - a * 0.45;
           if (t <= 0) {
@@ -208,9 +218,8 @@ export function createMetroBoarding(
             actor.update(animationStep, () => {
               train.updateMatrixWorld(true);
               _seatHipTarget.set(startX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
-              train.localToWorld(_seatHipTarget);
               alignRideSeat(actor.group, _seatHipTarget);
-            });
+            }, { seatY: BENCH_SEAT_Y, floorY: floor, relativeToParent: true });
           } else {
             // Re-parent from train to station once stepping onto platform
             if (actor.group.parent === train) {
@@ -253,9 +262,8 @@ export function createMetroBoarding(
               actor.update(animationStep, () => {
                 station.updateMatrixWorld(true);
                 _seatHipTarget.set(seatX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
-                station.localToWorld(_seatHipTarget);
-                alignRideSeat(actor.group, _seatHipTarget);
-              });
+                  alignRideSeat(actor.group, _seatHipTarget);
+              }, { seatY: BENCH_SEAT_Y, floorY: floor, relativeToParent: true });
               return;
             }
             actor.setFacing(toSeat > 0.1 && toSeat < 0.95 ? (seatX > 0 ? Math.PI / 2 : -Math.PI / 2) : sitDown > 0.1 ? 0 : Math.PI);
@@ -271,9 +279,8 @@ export function createMetroBoarding(
           actor.update(animationStep, () => {
             station.updateMatrixWorld(true);
             _seatHipTarget.set(seatX, BENCH_SEAT_Y + 0.13 * actor.group.scale.y, BENCH_Z);
-            station.localToWorld(_seatHipTarget);
             alignRideSeat(actor.group, _seatHipTarget);
-          });
+          }, { seatY: BENCH_SEAT_Y, floorY: floor, relativeToParent: true });
         } else {
           actor.update(animationStep);
         }

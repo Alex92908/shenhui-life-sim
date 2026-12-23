@@ -24,6 +24,7 @@ const HORIZON_STEP = 100;
 const HORIZON_CELLS = 160;
 
 export interface SrtmTerrain extends THREE.Group {
+  readonly sampleRevision: number;
   elevationAt(x: number, z: number): number;
   surveyHeight(elevationM: number): number;
   updateHorizon(x: number, z: number): void;
@@ -33,7 +34,7 @@ export interface SrtmTerrain extends THREE.Group {
 }
 
 /** Load observed SRTM samples and form a lightweight terrain mesh around the playable city tile. */
-export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise<CoastData | null> = Promise.resolve(null), frameCallbacks = browserFrameCallbacks): Promise<SrtmTerrain | null> {
+export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise<CoastData | null> = Promise.resolve(null), frameCallbacks = browserFrameCallbacks, initialFocus?: { x: number; z: number }): Promise<SrtmTerrain | null> {
   const loadMetadata = async (tile: string, spacings: number[]) => {
     for (const spacing of spacings) {
       const response = await fetch(new URL(`${import.meta.env.BASE_URL}terrain/dem/${tile}.srtm${spacing}.dem.json`, document.baseURI));
@@ -61,34 +62,56 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     return await loadMetadata(tile, tile === "sz" || tile === "hk" ? [1] : [3]);
   }));
   const gba = await loadMetadata("gba", [6]);
-  const matching = candidates.filter((candidate): candidate is { tile: string; meta: DemMetadata } =>
-    candidate !== null && city.bbox.minLat >= candidate.meta.bbox.minLat &&
-    city.bbox.maxLat <= candidate.meta.bbox.maxLat && city.bbox.minLon >= candidate.meta.bbox.minLon &&
-    city.bbox.maxLon <= candidate.meta.bbox.maxLon,
-  ).sort((a, b) => {
-    const area = (meta: DemMetadata) => (meta.bbox.maxLat - meta.bbox.minLat) * (meta.bbox.maxLon - meta.bbox.minLon);
-    return area(a.meta) - area(b.meta);
-  });
-  const selected = matching[0] ?? gba;
-  if (!selected) return null;
-  const available = await Promise.all([...candidates, gba].flatMap((source) => source ? [source] : [])
-    .map(async ({ tile, meta }) => {
-      try { return { tile, meta, raster: await loadRaster(tile, meta) }; }
-      catch (error) {
-        console.warn(`[world2] SRTM ${tile} unavailable:`, error);
-        return null;
-      }
-    }));
-  const loaded = available.filter((source) => source !== null);
-  const primary = loaded.find((source) => source.tile === selected.tile) ?? loaded.find((source) => source.tile === "gba") ?? loaded[0];
-  if (!primary) return null;
-  const { tile, meta } = primary;
+  const detailed = candidates.filter((candidate) => candidate !== null);
   const bounds = {
     minLat: city.bbox.minLat - OUTER_MARGIN_M / METERS_PER_DEGREE,
     maxLat: city.bbox.maxLat + OUTER_MARGIN_M / METERS_PER_DEGREE,
     minLon: city.bbox.minLon - OUTER_MARGIN_M / (METERS_PER_DEGREE * Math.cos(city.origin.lat * Math.PI / 180)),
     maxLon: city.bbox.maxLon + OUTER_MARGIN_M / (METERS_PER_DEGREE * Math.cos(city.origin.lat * Math.PI / 180)),
   };
+  // Include the street horizon and the DEM's edge blend. Rasters fully
+  // obscured by a finer grid within this area cannot affect either surface.
+  const horizonMargin = (HORIZON_CELLS * HORIZON_STEP / 2 + 400) / METERS_PER_DEGREE;
+  const lonMargin = horizonMargin / Math.cos(city.origin.lat * Math.PI / 180);
+  const focusBounds = (lat: number, lon: number): DemMetadata["bbox"] => ({
+    minLat: lat - horizonMargin, maxLat: lat + horizonMargin,
+    minLon: lon - lonMargin, maxLon: lon + lonMargin,
+  });
+  const [spawnLat, spawnLon] = initialFocus ? enuToLatLon(initialFocus.x, initialFocus.z, city.origin) : [city.origin.lat, city.origin.lon];
+  const coverage = {
+    minLat: Math.min(bounds.minLat, spawnLat) - horizonMargin,
+    maxLat: Math.max(bounds.maxLat, spawnLat) + horizonMargin,
+    minLon: Math.min(bounds.minLon, spawnLon) - lonMargin,
+    maxLon: Math.max(bounds.maxLon, spawnLon) + lonMargin,
+  };
+  const intersects = (box: DemMetadata["bbox"], area: DemMetadata["bbox"]) =>
+    box.minLat <= area.maxLat && box.maxLat >= area.minLat &&
+    box.minLon <= area.maxLon && box.maxLon >= area.minLon;
+  const covers = (box: DemMetadata["bbox"], area: DemMetadata["bbox"], blend = 0) =>
+    box.minLat + blend <= area.minLat && box.maxLat - blend >= area.maxLat &&
+    box.minLon + blend <= area.minLon && box.maxLon - blend >= area.maxLon;
+  const sourcesByResolution = detailed.sort((a, b) => a.meta.sampleSpacingArcsec - b.meta.sampleSpacingArcsec);
+  const covering = sourcesByResolution.find(({ meta }) => covers(meta.bbox, coverage, 0.003));
+  const loadSource = async ({ tile, meta }: { tile: string; meta: DemMetadata }) => {
+    try { return { tile, meta, raster: await loadRaster(tile, meta) }; }
+    catch (error) {
+      console.warn(`[world2] SRTM ${tile} unavailable:`, error);
+      return null;
+    }
+  };
+  let regionalLoad: ReturnType<typeof loadSource> | undefined;
+  const loadRegional = () => gba ? regionalLoad ??= loadSource(gba) : Promise.resolve(null);
+  const local = await Promise.all(sourcesByResolution
+    .filter(({ meta }) => intersects(meta.bbox, coverage) && (!covering || meta.sampleSpacingArcsec <= covering.meta.sampleSpacingArcsec))
+    .map(loadSource));
+  const loaded = local.filter((source) => source !== null);
+  if (!covering || !loaded.some((source) => source.tile === covering.tile)) {
+    const regional = await loadRegional();
+    if (regional) loaded.push(regional);
+  }
+  const primary = loaded.find(({ meta }) => covers(meta.bbox, city.bbox)) ?? loaded[0];
+  if (!primary) return null;
+  const { tile, meta, raster } = primary;
   const northWest = latLonToEnu(bounds.maxLat, bounds.minLon, city.origin);
   const southEast = latLonToEnu(bounds.minLat, bounds.maxLon, city.origin);
   const minX = northWest[0];
@@ -117,12 +140,12 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
 
   // Use one datum and choose the most detailed raster at the current position.
   // The regional grid remains the source for the coarse map overview.
-  const regional = loaded.find((source) => source.tile === "gba");
-  const farMeta = regional?.meta ?? meta;
-  const sampleFar = makeSampler(farMeta, regional?.raster ?? primary.raster);
-  const useGbaForFar = Boolean(regional);
   const sources = loaded.map((source) => ({ ...source, sample: makeSampler(source.meta, source.raster) }))
     .sort((a, b) => b.meta.sampleSpacingArcsec - a.meta.sampleSpacingArcsec);
+  let sampleRevision = 0;
+  let disposed = false;
+  const requestedTiles = new Set(loaded.map((source) => source.tile));
+  const overviewBounds = (gba?.meta ?? meta).bbox;
   const sample = (lat: number, lon: number) => {
     let elevation: number | undefined;
     let coarserElevation: number | undefined;
@@ -244,6 +267,10 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   // so the shoreline reads. The near grid above still owns the tile.
   const yieldFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   async function buildOverview() {
+  const regional = await loadRegional();
+  const farMeta = regional?.meta ?? meta;
+  const sampleFar = makeSampler(farMeta, regional?.raster ?? raster);
+  const useGbaForFar = Boolean(regional);
   const farBounds = useGbaForFar ? farMeta.bbox : {
     minLat: Math.max(farMeta.bbox.minLat, city.bbox.minLat - FAR_MARGIN_M / METERS_PER_DEGREE),
     maxLat: Math.min(farMeta.bbox.maxLat, city.bbox.maxLat + FAR_MARGIN_M / METERS_PER_DEGREE),
@@ -468,11 +495,13 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   const coast = mappedData ? createMappedCoast(mappedData) : null;
   let horizonFrame = 0;
   terrain.disposeCoast = () => {
+    disposed = true;
     if (horizonFrame) frameCallbacks.cancel(horizonFrame);
     horizonFrame = 0;
     coast?.dispose();
   };
   if (coast) terrain.add(coast.group);
+  Object.defineProperty(terrain, "sampleRevision", { get: () => sampleRevision });
   terrain.elevationAt = (x, z) => {
     const [lat, lon] = enuToLatLon(x, z, city.origin);
     return Math.max(0, sample(lat, lon) - referenceElevation - 4);
@@ -569,7 +598,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     const step = 64;
     const ocean = (px: number, pz: number) => {
       const [lat, lon] = enuToLatLon(px, pz, city.origin);
-      if (lat < farMeta.bbox.minLat || lat > farMeta.bbox.maxLat || lon < farMeta.bbox.minLon || lon > farMeta.bbox.maxLon) return false;
+      if (lat < overviewBounds.minLat || lat > overviewBounds.maxLat || lon < overviewBounds.minLon || lon > overviewBounds.maxLon) return false;
       return Math.abs(sample(lat, lon)) < 0.1;
     };
     const originX = Math.floor(x / step) * step - 28 * step;
@@ -597,6 +626,27 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     surface.computeVertexNormals();
     return surface;
   }
+  const prepareTravelRasters = (x: number, z: number) => {
+    const [lat, lon] = enuToLatLon(x, z, city.origin);
+    const area = focusBounds(lat, lon);
+    if (covers(coverage, area)) return;
+    const best = sourcesByResolution.find(({ meta }) => covers(meta.bbox, area, 0.003));
+    const needed = sourcesByResolution.filter(({ meta }) =>
+      intersects(meta.bbox, area) && (!best || meta.sampleSpacingArcsec <= best.meta.sampleSpacingArcsec));
+    if (!best && gba) needed.push(gba);
+    const pending = needed.filter(({ tile }) => !requestedTiles.has(tile));
+    if (pending.length === 0) return;
+    for (const { tile } of pending) requestedTiles.add(tile);
+    void Promise.all(pending.map((source) => source.tile === "gba" ? loadRegional() : loadSource(source))).then((ready) => {
+      if (disposed || !ready.some(Boolean)) return;
+      for (const source of ready) {
+        if (source) sources.push({ ...source, sample: makeSampler(source.meta, source.raster) });
+      }
+      sources.sort((a, b) => b.meta.sampleSpacingArcsec - a.meta.sampleSpacingArcsec);
+      sampleRevision++;
+      requestedCell = "";
+    });
+  };
   terrain.updateHorizon = (x, z) => {
     if (overviewRequested) return;
     const mapped = coast?.covers(x, z) ?? false;
@@ -611,6 +661,7 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     if (key === requestedCell) return;
     if (horizonFrame) frameCallbacks.cancel(horizonFrame);
     requestedCell = key;
+    prepareTravelRasters(x, z);
     const work = prepareHorizon(x, z, cx, cz, mapped);
     const build = () => {
       horizonFrame = 0;
