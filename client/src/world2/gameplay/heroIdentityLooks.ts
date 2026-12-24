@@ -461,22 +461,13 @@ export function applyHeroIdentityProps(actorGroup: THREE.Object3D, look: HeroIde
 
   const headProps = new THREE.Group();
   headProps.name = "hero-identity-props";
-  // Remove any previously mounted Blender wearable so switching career/wardrobe stays clean.
-  for (const oldTag of [
-    "wearable-helmet",
-    "wearable-hard_hat",
-    "wearable-cap",
-    "wearable-bucket_hat",
-    "wearable-backpack",
-    "wearable-hi_vis_vest",
-    "wearable-hair",
-    "wearable-eyewear",
-    "wearable-headphones",
-    "wearable-tote",
-  ]) {
-    const oldWearable = actorGroup.getObjectByName(oldTag);
-    if (oldWearable) removeWearable(oldWearable);
-  }
+  // Remove ALL previously mounted Blender wearables (even if duplicates ever existed across bones)
+  // so switching career/wardrobe never leaves overlapping hats, hair, glasses, vests or bags.
+  const staleWearables: THREE.Object3D[] = [];
+  actorGroup.traverse((obj) => {
+    if (obj.name.startsWith("wearable-")) staleWearables.push(obj);
+  });
+  for (const oldWearable of staleWearables) removeWearable(oldWearable);
   // Attach real Blender-extracted sculpted 3D hairstyle when the user selects a non-default hairstyle
   if (head && hairStyleSwap && look.headgear === "none") {
     attachWearableToActor(actorGroup, hairStyleSwap, isCustomHairColor ? look.hairColor : undefined);

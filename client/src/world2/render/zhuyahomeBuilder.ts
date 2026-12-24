@@ -1191,6 +1191,46 @@ function buildProceduralItem(
 
 // ── Interactive fixture classification for [E] in-game actions ───────────────
 function classifyFixture(cat: ZhuyahomeCatalogItem): { id: HomeFixtureId; label: string; seatY: number } | null {
+  // Dedicated retail & commercial interactive stations (mall, supermarket, 24H convenience store)
+  if (cat.id === "life-seafood-tank") return { id: "retail_seafood", label: cat.name || "海鲜水产池", seatY: 0.5 };
+  if (cat.id === "life-produce-island") return { id: "retail_produce", label: cat.name || "生鲜蔬果中岛", seatY: 0.5 };
+  if (cat.id === "life-drink-fridge") return { id: "retail_fridge", label: cat.name || "24H发光冷饮柜", seatY: 0.5 };
+  if (cat.id === "life-oden-counter") return { id: "retail_oden", label: cat.name || "关东煮热食收银台", seatY: 0.5 };
+  if (cat.id === "life-grocery-gondola") return { id: "retail_gondola", label: cat.name || "商超零食日百货架", seatY: 0.5 };
+  if (cat.id === "life-shopping-cart") return { id: "retail_cart", label: cat.name || "商超购物车区", seatY: 0.5 };
+  if (cat.id === "pub-fashion-rack") return { id: "retail_fashion", label: cat.name || "精品成衣架", seatY: 0.5 };
+  if (cat.id === "pub-vitrine" || cat.id === "pub-dutyfree") return { id: "retail_luxury", label: cat.name || "高奢珠宝展柜", seatY: 0.5 };
+  if (cat.id === "pub-cosmetics") return { id: "retail_cosmetics", label: cat.name || "高奢美妆中岛", seatY: 0.5 };
+  if (cat.id === "pub-bookstore") return { id: "retail_bookstore", label: cat.name || "通顶实木书墙", seatY: 0.5 };
+  if (cat.id === "pub-mall-kiosk" || cat.id === "pub-mall-escalator" || cat.id === "pub-mall-elevator") {
+    return {
+      id: "retail_kiosk",
+      label: cat.id === "pub-mall-escalator" ? "双联玻璃自动扶梯" : cat.id === "pub-mall-elevator" ? "全景玻璃观光直梯" : cat.name || "商场数字导视屏",
+      seatY: 0.5,
+    };
+  }
+  if (cat.id === "pub-cashier") return { id: "retail_cashier", label: cat.name || "大理石双屏收银台", seatY: 0.5 };
+  // Public, civic, entertainment, dining, fitness & transit venue interactive stations
+  if (cat.id === "pub-triage" || cat.id === "pub-ct-scanner") return { id: "venue_clinic", label: cat.name || "医院分诊/CT中心", seatY: 0.5 };
+  if (cat.id === "pub-pharmacy") return { id: "venue_pharmacy", label: cat.name || "医院发药柜", seatY: 0.5 };
+  if (cat.id === "pub-popcorn") return { id: "venue_cinema", label: cat.name || "影城爆米花卖品吧", seatY: 0.5 };
+  if (cat.id === "pub-baccarat" || cat.id === "pub-roulette" || cat.id === "pub-slot-bank") return { id: "venue_casino", label: cat.name || "澳门娱乐桌台", seatY: 0.5 };
+  if (cat.id === "life-esports-pod") return { id: "venue_esports", label: cat.name || "赛博电竞战队舱", seatY: 0.5 };
+  if (cat.id === "life-ktv-booth") return { id: "venue_ktv", label: cat.name || "豪华KTV包厢", seatY: 0.5 };
+  if (cat.id === "life-treadmill-row" || cat.id === "life-squat-rack") return { id: "venue_gym", label: cat.name || "商业健身器械", seatY: 0.5 };
+  if (cat.id === "life-wooden-dummy") return { id: "venue_dojo", label: cat.name || "岭南咏春木人桩", seatY: 0.5 };
+  if (cat.id === "life-wok-stove") return { id: "venue_diner", label: cat.name || "明档猛火灶", seatY: 0.5 };
+  if (cat.id === "life-dimsum-cart") return { id: "venue_dimsum", label: cat.name || "早茶点心推车", seatY: 0.5 };
+  if (cat.id === "life-hotel-desk") return { id: "venue_hotel", label: cat.name || "五星级酒店前台", seatY: 0.5 };
+  if (cat.id === "life-barber-station") return { id: "venue_barber", label: cat.name || "潮牌美发造型台", seatY: 0.5 };
+  if (cat.id === "life-car-podium") return { id: "venue_showroom", label: cat.name || "4S店旋转展车台", seatY: 0.5 };
+  if (cat.id === "life-ev-charger") return { id: "venue_ev_charge", label: cat.name || "液冷新能源超充桩", seatY: 0.5 };
+  if (cat.id === "life-car-wash") return { id: "venue_car_wash", label: cat.name || "精洗美容龙门架", seatY: 0.5 };
+  if (cat.id === "life-bank-counter") return { id: "venue_bank", label: cat.name || "银行大理石柜台", seatY: 0.5 };
+  if (cat.id === "life-police-console") return { id: "venue_police", label: cat.name || "110智慧接警台", seatY: 0.5 };
+  if (cat.id === "life-judge-bench") return { id: "venue_court", label: cat.name || "审判庭法官席", seatY: 0.5 };
+  if (cat.id === "pub-lecture-podium" || cat.id === "pub-lab-bench") return { id: "venue_school", label: cat.name || "讲堂与创客实验台", seatY: 0.5 };
+  if (cat.id === "pub-checkin" || cat.id === "pub-security" || cat.id === "pub-transit-gates" || cat.id === "pub-fids") return { id: "venue_transit", label: cat.name || "智慧值机与检票闸机", seatY: 0.5 };
   switch (cat.category) {
     case "sofa":
       return { id: "sofa", label: cat.name || "沙发", seatY: 0.45 };
@@ -1643,27 +1683,51 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
     const sortedRooms = [...floorRooms].sort((a, b) => b.w * b.d - a.w * a.d);
     sortedRooms.forEach((rm, rIdx) => {
       if (rm.id === "stair" && fi > 0) return; // Stairwell opening on 2F/3F stays open!
-      const isTile = isTileFloorRoom(rm);
+      const commercialMarbleVenue =
+        showcase.id === "set_mall" ||
+        showcase.id === "set_daqianli" ||
+        showcase.id === "set_market" ||
+        showcase.id === "set_hotel" ||
+        showcase.id === "set_bank" ||
+        showcase.id === "set_airport" ||
+        showcase.id === "set_metro" ||
+        showcase.id === "set_hsr" ||
+        showcase.id === "set_clinic" ||
+        showcase.id === "set_showroom" ||
+        showcase.id === "set_casino" ||
+        showcase.id === "set_cinema" ||
+        showcase.id === "set_barber" ||
+        showcase.id === "set_police" ||
+        showcase.id === "set_courtroom" ||
+        showcase.id === "set_library" ||
+        showcase.id === "set_border" ||
+        showcase.id === "set_bus_hub" ||
+        showcase.id === "set_fire";
+      const isTile = commercialMarbleVenue || isTileFloorRoom(rm);
       const col = rm.floorColor || (isTile ? "#E6E4DF" : "#C8A882");
       const tex = getFloorTexture(col, isTile);
       const bump = getFloorBumpTexture(isTile);
-      const residence = showcase.sourceId.startsWith("residence-");
+      const pbrFloor = showcase.sourceId.startsWith("residence-") ||
+        showcase.sourceId.startsWith("flagship-") ||
+        showcase.sourceId.startsWith("everyday-");
+      const isGarageFloor = showcase.id === "set_parking";
       const finish = isTile ? "marble_01" : "wood_floor";
       const surface = (channel: string, colorSpace: THREE.ColorSpace) => {
         const texture = loadCachedTex(`/textures/residence/${finish}_${channel}.jpg`, notifyAssetLoaded, colorSpace);
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-        texture.repeat.setScalar(isTile ? 1 / 2.4 : 1 / 1.7);
+        texture.repeat.setScalar(isTile ? 1 / 2.2 : 1 / 1.7);
         texture.anisotropy = 8;
         return texture;
       };
-      const floorMat = residence ? new THREE.MeshStandardMaterial({
+      const floorMat = (pbrFloor && !isGarageFloor) ? new THREE.MeshStandardMaterial({
         map: surface("diff", THREE.SRGBColorSpace),
         normalMap: surface("nor", THREE.NoColorSpace),
-        normalScale: new THREE.Vector2(isTile ? 0.32 : 0.55, isTile ? 0.32 : 0.55),
+        normalScale: new THREE.Vector2(isTile ? 0.28 : 0.52, isTile ? 0.28 : 0.52),
         roughnessMap: surface("rough", THREE.NoColorSpace),
-        roughness: 1,
-        metalness: 0,
-        envMapIntensity: 1,
+        color: showcase.sourceId.startsWith("residence-") ? "#ffffff" : col,
+        roughness: isTile ? 0.72 : 0.94,
+        metalness: isTile ? 0.04 : 0,
+        envMapIntensity: isTile ? 1.35 : 0.95,
       }) : new THREE.MeshStandardMaterial({
         map: tex, bumpMap: bump, bumpScale: isTile ? 0.012 : 0.014,
         color: "#ffffff", roughness: isTile ? 0.30 : 0.48,
@@ -1709,6 +1773,45 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
           hz: (z1 - z0) / 2,
           label: `floor_${fi}_${rm.id}`,
         });
+      }
+      // Safety glass balustrade + solid collider around EVERY open upper-floor terrace/balcony edge
+      // so players can NEVER accidentally walk or fall off 2F/3F terraces!
+      if (fi > 0 && rm.exteriorStyle === "open" && rm.hiddenWalls.length > 0) {
+        const [rx0, rz0] = cmToWorldXZ(rm.x, rm.y, bounds);
+        const [rx1, rz1] = cmToWorldXZ(rm.x + rm.w, rm.y + rm.d, bounds);
+        const railH = 1.18;
+        const addTerraceRail = (ax: number, az: number, bx: number, bz: number) => {
+          const len = Math.hypot(bx - ax, bz - az);
+          if (len < 0.2) return;
+          const isX = Math.abs(bx - ax) >= Math.abs(bz - az);
+          const pane = new THREE.Mesh(
+            new THREE.BoxGeometry(isX ? len : 0.03, railH - 0.08, isX ? 0.03 : len),
+            glassMat,
+          );
+          pane.position.set((ax + bx) / 2, baseY + railH / 2, (az + bz) / 2);
+          floorGroup.add(pane);
+          const cap = new THREE.Mesh(
+            new THREE.BoxGeometry(isX ? len : 0.08, 0.055, isX ? 0.08 : len),
+            facadeBronze,
+          );
+          cap.position.set((ax + bx) / 2, baseY + railH, (az + bz) / 2);
+          floorGroup.add(cap);
+          if (collectPhysics) {
+            colliders.push({
+              cx: (ax + bx) / 2,
+              cy: baseY + 1.4,
+              cz: (az + bz) / 2,
+              hx: isX ? len / 2 : 0.08,
+              hy: 1.4,
+              hz: isX ? 0.08 : len / 2,
+              label: `rooftop_rail_${rm.id}`,
+            });
+          }
+        };
+        if (rm.hiddenWalls.includes("N")) addTerraceRail(rx0, rz0, rx1, rz0);
+        if (rm.hiddenWalls.includes("S")) addTerraceRail(rx0, rz1, rx1, rz1);
+        if (rm.hiddenWalls.includes("W")) addTerraceRail(rx0, rz0, rx0, rz1);
+        if (rm.hiddenWalls.includes("E")) addTerraceRail(rx1, rz0, rx1, rz1);
       }
     });
 
@@ -1797,47 +1900,77 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
       }
     }
 
-    // 2b. Inter-floor structural slab (solid 2F floor/1F ceiling with real NE stairwell cutout!)
-    if (fi === 1) {
-      const [mx0, mz0] = cmToWorldXZ(bounds.mainMinXCm, bounds.mainMinYCm, bounds);
-      const [mx1, mz1] = cmToWorldXZ(bounds.mainMaxXCm, bounds.mainMaxYCm, bounds);
+    // 2b. Inter-floor structural slab (solid 2F/3F floor & ceiling with exact stairwell cutout + zero 20cm wall gap!)
+    if (fi >= 1) {
       const bandT = 0.20;
       const slabUnderMat = new THREE.MeshStandardMaterial({ color: "#F6F4EE", roughness: 0.84 });
-      const stairRm = floorRooms.find((r) => r.id === "stair");
-      const addFloorSlab = (ax: number, az: number, bx: number, bz: number) => {
-        const pw = bx - ax;
-        const pd = bz - az;
-        if (pw <= 0.05 || pd <= 0.05) return;
-        const m = new THREE.Mesh(new THREE.BoxGeometry(pw, bandT, pd), slabUnderMat);
-        m.position.set((ax + bx) / 2, baseY - bandT / 2 - 0.004, (az + bz) / 2);
-        m.receiveShadow = true;
-        floorGroup.add(m);
-      };
-      if (stairRm) {
-        const [sx0] = cmToWorldXZ(stairRm.x, stairRm.y, bounds);
-        const [sx1, sz1] = cmToWorldXZ(stairRm.x + stairRm.w, stairRm.y + stairRm.d, bounds);
-        addFloorSlab(mx0, mz0, sx0, mz1); // West main 2F slab
-        addFloorSlab(sx0, sz1, sx1, mz1); // South of stairwell
-      } else {
-        addFloorSlab(mx0, mz0, mx1, mz1);
-      }
-
-      const bandW = mx1 - mx0 + 0.16;
-      const bandD = mz1 - mz0 + 0.16;
       const bandMat = new THREE.MeshStandardMaterial({ color: ext.roofSlabColor, roughness: 0.65 });
-      // Perimeter slab trim around 2F floor line
-      const addBand = (cx: number, cz: number, bw: number, bd: number) => {
-        const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bandT, bd), bandMat);
-        m.position.set(cx, baseY - bandT / 2, cz);
-        m.castShadow = true;
-        m.receiveShadow = true;
-        floorGroup.add(m);
-      };
-      const midX = (mx0 + mx1) / 2, midZ = (mz0 + mz1) / 2;
-      addBand(midX, mz0, bandW, 0.22);
-      addBand(midX, mz1, bandW, 0.22);
-      addBand(mx0, midZ, 0.22, bandD);
-      addBand(mx1, midZ, 0.22, bandD);
+      const isVilla = showcase.id === "villa_pbr" || showcase.id === "villa_glass";
+      if (isVilla) {
+        const [mx0, mz0] = cmToWorldXZ(bounds.mainMinXCm, bounds.mainMinYCm, bounds);
+        const [mx1, mz1] = cmToWorldXZ(bounds.mainMaxXCm, bounds.mainMaxYCm, bounds);
+        const stairRm = floorRooms.find((r) => r.id === "stair");
+        const addFloorSlab = (ax: number, az: number, bx: number, bz: number) => {
+          const pw = bx - ax;
+          const pd = bz - az;
+          if (pw <= 0.05 || pd <= 0.05) return;
+          const m = new THREE.Mesh(new THREE.BoxGeometry(pw, bandT, pd), slabUnderMat);
+          m.position.set((ax + bx) / 2, baseY - bandT / 2 - 0.004, (az + bz) / 2);
+          m.receiveShadow = true;
+          floorGroup.add(m);
+        };
+        if (stairRm) {
+          const [sx0, sz0] = cmToWorldXZ(stairRm.x, stairRm.y, bounds);
+          const [sx1, sz1] = cmToWorldXZ(stairRm.x + stairRm.w, stairRm.y + stairRm.d, bounds);
+          addFloorSlab(mx0, mz0, sx0, mz1); // West of stairwell
+          addFloorSlab(sx1, mz0, mx1, mz1); // East of stairwell
+          addFloorSlab(sx0, mz0, sx1, sz0); // North of stairwell
+          addFloorSlab(sx0, sz1, sx1, mz1); // South of stairwell
+        } else {
+          addFloorSlab(mx0, mz0, mx1, mz1);
+        }
+        const bandW = mx1 - mx0 + 0.16;
+        const bandD = mz1 - mz0 + 0.16;
+        const addBand = (cx: number, cz: number, bw: number, bd: number) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bandT, bd), bandMat);
+          m.position.set(cx, baseY - bandT / 2, cz);
+          m.castShadow = true;
+          m.receiveShadow = true;
+          floorGroup.add(m);
+        };
+        const midX = (mx0 + mx1) / 2, midZ = (mz0 + mz1) / 2;
+        addBand(midX, mz0, bandW, 0.22);
+        addBand(midX, mz1, bandW, 0.22);
+        addBand(mx0, midZ, 0.22, bandD);
+        addBand(mx1, midZ, 0.22, bandD);
+      } else {
+        // Exact per-room 20cm structural slab + seamless stairwell spandrel collar (zero gaps on 2F & 3F!)
+        for (const rm of floorRooms) {
+          const [rx0, rz0] = cmToWorldXZ(rm.x, rm.y, bounds);
+          const [rx1, rz1] = cmToWorldXZ(rm.x + rm.w, rm.y + rm.d, bounds);
+          const rw = rx1 - rx0;
+          const rd = rz1 - rz0;
+          if (rw <= 0.05 || rd <= 0.05) continue;
+          if (rm.id === "stair") {
+            // 4-sided 20cm spandrel collar sealing the exact gap between lower & upper stairwell walls
+            const addCollar = (cx: number, cz: number, bw: number, bd: number) => {
+              const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bandT + 0.02, bd), bandMat);
+              m.position.set(cx, baseY - bandT / 2, cz);
+              m.receiveShadow = true;
+              floorGroup.add(m);
+            };
+            addCollar((rx0 + rx1) / 2, rz0, rw + WALL_T, WALL_T + 0.04);
+            addCollar((rx0 + rx1) / 2, rz1, rw + WALL_T, WALL_T + 0.04);
+            addCollar(rx0, (rz0 + rz1) / 2, WALL_T + 0.04, rd + WALL_T);
+            addCollar(rx1, (rz0 + rz1) / 2, WALL_T + 0.04, rd + WALL_T);
+          } else {
+            const slab = new THREE.Mesh(new THREE.BoxGeometry(rw + WALL_T, bandT + 0.01, rd + WALL_T), slabUnderMat);
+            slab.position.set((rx0 + rx1) / 2, baseY - bandT / 2 - 0.002, (rz0 + rz1) / 2);
+            slab.receiveShadow = true;
+            floorGroup.add(slab);
+          }
+        }
+      }
     }
 
     // 2c. Walls (deduplicated per floor, with real door & window cutouts + glass curtain walls)
@@ -2407,9 +2540,9 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
       });
       const contactMatrices: THREE.Matrix4[] = [];
       for (const placed of rm.items) {
-        // Staircase handled as walkable physical U-staircase (stays on floorGroup, never culled)
+        // Staircase handled as walkable physical U-staircase (only when there IS a floor above! Never climb into the top roof slab!)
         if (placed.furnitureId === "staircase-u-shaped") {
-          if (!onlyFurniture) {
+          if (!onlyFurniture && fi < showcase.floors.length - 1) {
             buildUStaircase(rm, showcase.floors[fi + 1]?.find((room) => room.id === "stair"), baseY, bounds, floorGroup, colliders, ramps, collectPhysics);
           }
           continue;
@@ -2430,7 +2563,8 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         const isCeilingLamp =
           placed.mountCeiling ||
           (cat.category === "lamp" && (cat.id.includes("pendant") || cat.id.includes("chandelier") || cat.id.includes("ceiling")));
-        if (isCeilingLamp && (rm.exteriorStyle === "open" || (fi === 2 && ext.hasRooftop))) continue;
+        const isVillaOpenTop = (showcase.id === "villa_pbr" || showcase.id === "villa_glass") && fi === 2 && ext.hasRooftop;
+        if (isCeilingLamp && (rm.exteriorStyle === "open" || isVillaOpenTop)) continue;
         const targetH = isCeilingLamp ? Math.min(authoredHeight, WALL_H - 2.12) : authoredHeight;
         const isWallArt = cat.category === "artwork" || cat.category === "exterior_wall_decor" || cat.id === "mirror-cabinet";
         const elevM = isCeilingLamp
@@ -2722,7 +2856,8 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
     const rcx = (rx0 + rx1) / 2;
     const rcz = (rz0 + rz1) / 2;
 
-    if (ext.hasRooftop && showcase.floors.length >= 3) {
+    const isVillaRooftop = (showcase.id === "villa_pbr" || showcase.id === "villa_glass") && ext.hasRooftop && showcase.floors.length >= 3;
+    if (isVillaRooftop) {
       // Villa: 2F roof IS the 3F rooftop terrace (already built above); add cantilevered eave around 2F top + roof on 3F stair penthouse!
       const eaveY = 2 * ZHUYAHOME_FLOOR_H - 0.10;
       const eaveT = 0.16;
@@ -2755,8 +2890,37 @@ export function buildZhuyahomeShowcaseScene(opts: BuildZhuyahomeOptions): BuildZ
         cap.castShadow = true;
         group.add(cap);
       }
+    } else if (showcase.floors.length >= 2) {
+      // Multi-story commercial & public venues (2F & 3F): watertight roof slab + white ceiling over EVERY enclosed top-floor room
+      // (keeps open sky terraces like f3Terrace open to the sky!)
+      const topFloorIdx = showcase.floors.length - 1;
+      const topRooms = showcase.floors[topFloorIdx] ?? [];
+      const roofY = topFloorIdx * ZHUYAHOME_FLOOR_H + WALL_H + 0.09;
+      const ceilingMat = new THREE.MeshStandardMaterial({ color: "#F4F2EC", roughness: 0.86 });
+      const membraneMat = new THREE.MeshStandardMaterial({ color: "#8C9096", map: getPlazaTexture(), roughness: 0.90 });
+      for (const rm of topRooms) {
+        if (rm.exteriorStyle === "open") continue;
+        const [tx0, tz0] = cmToWorldXZ(rm.x, rm.y, bounds);
+        const [tx1, tz1] = cmToWorldXZ(rm.x + rm.w, rm.y + rm.d, bounds);
+        const trw = tx1 - tx0 + WALL_T + 0.12;
+        const trd = tz1 - tz0 + WALL_T + 0.12;
+        const tcx = (tx0 + tx1) / 2;
+        const tcz = (tz0 + tz1) / 2;
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(trw, 0.18, trd), slabMat);
+        roof.position.set(tcx, roofY, tcz);
+        roof.castShadow = true;
+        roof.receiveShadow = true;
+        group.add(roof);
+        const ceilUnder = new THREE.Mesh(new THREE.BoxGeometry(trw - 0.12, 0.02, trd - 0.12), ceilingMat);
+        ceilUnder.position.set(tcx, roofY - 0.095, tcz);
+        group.add(ceilUnder);
+        const mem = new THREE.Mesh(new THREE.BoxGeometry(trw - 0.22, 0.025, trd - 0.22), membraneMat);
+        mem.position.set(tcx, roofY + 0.10, tcz);
+        mem.receiveShadow = true;
+        group.add(mem);
+      }
     } else {
-      // Single-story commercial sets (Cafe / Office / Restaurant)
+      // Single-story commercial sets (Cafe / Office / Restaurant / Diner / Market)
       const roofY = ZHUYAHOME_CLEAR_H + 0.09;
       const roof = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.18, rd), slabMat);
       roof.position.set(rcx, roofY, rcz);

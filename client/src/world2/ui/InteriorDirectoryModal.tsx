@@ -18,8 +18,9 @@ export const ALL_39_INTERIORS: readonly InteriorShowcaseItem[] = [
   { layout: "busTerminal", emoji: "🚌", name: "大湾区长途汽车客运总站", subtitle: "18m 候车大厅 · 发车检票口与班次大屏", category: "hub", size: { w: 18, d: 14, h: 5.2 } },
   { layout: "borderPort", emoji: "🛂", name: "深港口岸联检通关大厅", subtitle: "自助通关 e-道 · 跨境免税通道", category: "hub", size: { w: 18, d: 14, h: 4.5 } },
 
-  // 🛍️ 商圈食肆 (10)
-  { layout: "mall", emoji: "🏬", name: "旗舰购物中心中庭（大仟里/万象城）", subtitle: "23m 挑高玻璃中庭 · 品牌橱窗与扶梯", category: "commerce", size: { w: 23, d: 17, h: 5.5 } },
+  // 🛍️ 商圈食肆 (11)
+  { layout: "mall", emoji: "🏬", name: "深圳宝安壹方城 / 万象城（B2-L5 七层）", subtitle: "B2直连宝安中心地铁1/5号线F口+超市+超充 · L1-L5扶梯观光直梯+影城露台", category: "commerce", size: { w: 42, d: 26, h: 21 } },
+  { layout: "daqianli", emoji: "🏮", name: "深圳宝安大仟里购物中心（B1-L5 六层）", subtitle: "B1直连坪洲地铁1号线A口+超市+就好潮玩 · L3上河坊国潮街区 · L4影城", category: "commerce", size: { w: 40, d: 24, h: 18 } },
   { layout: "market", emoji: "🛒", name: "盒马鲜生 / 湾区生鲜大卖场", subtitle: "海鲜水产档口 · 蔬果货架与熟食区", category: "commerce", size: { w: 18, d: 13.5, h: 4.1 } },
   { layout: "convenienceStore", emoji: "🏪", name: "24H 社区便利店", subtitle: "冰柜饮品 · 关东煮热食台与收银柜台", category: "commerce", size: { w: 13, d: 10, h: 3.5 } },
   { layout: "teahouse", emoji: "🫖", name: "岭南粤式早茶茶楼", subtitle: "红木圆桌 · 点心蒸笼与岭南花窗", category: "commerce", size: { w: 16, d: 12, h: 3.9 } },
@@ -49,12 +50,14 @@ export const ALL_39_INTERIORS: readonly InteriorShowcaseItem[] = [
   { layout: "officeLobby", emoji: "🏙️", name: "甲级写字楼挑高大堂", subtitle: "石材前台 · 电梯厅与商务会客区", category: "civic", size: { w: 18, d: 14, h: 4.8 } },
   { layout: "policeStation", emoji: "🏛️", name: "湾区智慧联防指挥大厅", subtitle: "11 城情报大屏 · 值班台与接警大厅", category: "civic", size: { w: 16, d: 12, h: 3.9 } },
   { layout: "courthouse", emoji: "⚖️", name: "大湾区庄严审判法庭", subtitle: "审判席 · 旁听席与木质护墙板", category: "civic", size: { w: 17, d: 13, h: 4.4 } },
-  { layout: "undergroundParking", emoji: "🅿️", name: "地下智慧立体车库", subtitle: "环氧地坪车位 · 充电桩与导视灯牌", category: "civic", size: { w: 20, d: 16, h: 3.6 } },
+  { layout: "undergroundParking", emoji: "🅿️", name: "地下智慧立体车库", subtitle: "B1 自动道闸超充站 · B2 精洗美容龙门架", category: "civic", size: { w: 20, d: 16, h: 3.6 } },
+  { layout: "fireStation", emoji: "🚒", name: "119 湾区消防特勤站", subtitle: "2F 战斗服装备库 · 接警调度台与体能区", category: "civic", size: { w: 18, d: 14, h: 4.5 } },
   { layout: "worldTheater", emoji: "🎭", name: "滨海大剧院演艺厅", subtitle: "阶梯观众席 · 聚光大舞台与幕布", category: "civic", size: { w: 22, d: 16, h: 5.8 } },
 
-  // 🎮 娱乐与运动 (6)
-  { layout: "hotel", emoji: "🏨", name: "五星级海景度假酒店大堂", subtitle: "水晶吊灯 · 礼宾前台与大堂酒廊", category: "leisure", size: { w: 18, d: 14, h: 4.5 } },
-  { layout: "cinema", emoji: "🎬", name: "IMAX 巨幕影院放映厅", subtitle: "巨幅银幕 · 阶梯红绒座椅与星空顶", category: "leisure", size: { w: 21, d: 16, h: 5.3 } },
+  // 🎮 娱乐与运动 (7)
+  { layout: "hotel", emoji: "🏨", name: "五星级海景度假酒店", subtitle: "2F 鎏金礼宾大堂 · 海景行政套房与酒廊", category: "leisure", size: { w: 18, d: 14, h: 4.5 } },
+  { layout: "macauCasinoHall", emoji: "🎰", name: "澳门威尼斯人旗舰娱乐场", subtitle: "2F 鎏金百家乐/轮盘厅 · 霓虹老虎机与贵宾厅", category: "leisure", size: { w: 24, d: 18, h: 5.8 } },
+  { layout: "cinema", emoji: "🎬", name: "IMAX 巨幕影城 (2层7厅)", subtitle: "巨幕红绒座椅 · 爆米花卖品吧与 VIP 厅", category: "leisure", size: { w: 21, d: 16, h: 5.3 } },
   { layout: "ktv", emoji: "🎤", name: "豪华量贩 KTV 欢唱包房", subtitle: "点歌屏 · 环绕沙发与炫彩氛围灯", category: "leisure", size: { w: 15, d: 11.5, h: 3.7 } },
   { layout: "gym", emoji: "🏋️", name: "24H 都市健身会所", subtitle: "跑步机矩阵 · 力量深蹲架与镜墙", category: "leisure", size: { w: 16, d: 12, h: 3.8 } },
   { layout: "dojo", emoji: "🥋", name: "岭南咏春木人桩武馆", subtitle: "木人桩 · 兵器架与醒狮锣鼓堂", category: "leisure", size: { w: 15, d: 11.5, h: 3.8 } },
@@ -65,13 +68,14 @@ const TABS: { id: InteriorShowcaseItem["category"]; label: string }[] = [
   { id: "hub", label: "🚆 交通枢纽 (5)" },
   { id: "commerce", label: "🛍️ 商圈食肆 (10)" },
   { id: "home", label: "🏠 精装样板间 (8)" },
-  { id: "civic", label: "🏢 公共职场 (10)" },
-  { id: "leisure", label: "🎮 娱乐酒店 (6)" },
+  { id: "civic", label: "🏢 公共职场 (11)" },
+  { id: "leisure", label: "🎮 娱乐酒店 (7)" },
 ];
 
 export interface InteriorDirectoryModalProps {
   currentLayout?: CommercialLayout | null;
   onEnter: (item: InteriorShowcaseItem) => void;
+  onTeleportOutdoorZone?: (zoneId: "open_parking" | "community_park" | "residential_compound") => void;
   onOpenHomeDesigner?: () => void;
   onExit?: () => void;
   onClose: () => void;
@@ -80,6 +84,7 @@ export interface InteriorDirectoryModalProps {
 export const InteriorDirectoryModal: React.FC<InteriorDirectoryModalProps> = ({
   currentLayout,
   onEnter,
+  onTeleportOutdoorZone,
   onOpenHomeDesigner,
   onExit,
   onClose,
@@ -176,6 +181,34 @@ export const InteriorDirectoryModal: React.FC<InteriorDirectoryModalProps> = ({
               </button>
             ))}
           </div>
+          {onTeleportOutdoorZone && (
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(148,163,184,0.16)" }}>
+              <span style={{ fontSize: 11.5, color: "#86efac", fontWeight: 700 }}>🌳 当前城市户外公共区直达：</span>
+              {([
+                { id: "open_parking", label: "🅿️ 露天智慧停车场 · 超充站" },
+                { id: "community_park", label: "🏀 社区体育休闲公园" },
+                { id: "residential_compound", label: "🏘️ 住宅小区院落 · 丰巢与夜市" },
+              ] as const).map((z) => (
+                <button
+                  key={z.id}
+                  type="button"
+                  onClick={() => { onTeleportOutdoorZone(z.id); onClose(); }}
+                  style={{
+                    padding: "4px 10px",
+                    borderRadius: 999,
+                    border: "1px solid rgba(74,222,128,0.4)",
+                    background: "rgba(22,101,52,0.35)",
+                    color: "#dcfce7",
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {z.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div style={{ flex: 1, overflowY: "auto", padding: "14px 20px 18px", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 10 }}>

@@ -38,7 +38,7 @@ export function residenceCatalog(base: Catalog): Catalog {
     ["res-cushions", "decor-books-pile", "织物靠垫组合", "residence_cushions", .74, .17, .38],
     ["res-shelf-books", "decor-books-pile", "书架藏书与瓷器", "residence_shelf_books", .88, .20, .32],
     ["res-linear-pendant", "lamp-pendant-modern", "线性黄铜吊灯", "residence_linear_light", 1.42, .16, .65],
-    ["res-drapery", "curtain-drape", "亚麻褶帘", "residence_drapery", 1.98, .12, 2.6],
+    ["res-drapery", "curtain-drape", "亚麻褶帘", "residence_drapery", 2.16, .12, 2.76],
     ["res-piano", "desk-standing", "三角钢琴与琴凳", "residence_grand_piano", 1.6, 2.5, .86],
     ["res-wine", "storage-shelving", "藏酒展示柜", "residence_wine_cabinet", 1.8, .48, 2.24],
     ["res-ottoman", "decor-ottoman", "织物软包脚凳", "residence_ottoman", 1.2, .8, .55],
@@ -79,6 +79,7 @@ export function createResidence(base: ZhuyahomeShowcase, glass: boolean): Zhuyah
   const living = room("living", glass ? "通厅景观客厅" : "景观客厅", 0, 580, glass ? 1000 : 760, 440, [], [win("S", 40, 175), win("S", 490, 200), win("W", 45, 340)], [
     item("res-rug", 360, 245), item("res-sofa", 345, 105),
     item("res-stone-table", 345, 245), item("res-chair", 100, 255, 90),
+    item("fs-peace-chandelier", 350, 245, 0, { mountCeiling: true }),
     item("res-fireplace", 350, 410, 180),
     item("res-art-ochre", 350, 405, 180, { elevationY: 150 }),
     ...(!glass ? [item("res-piano", 650, 220)] : [item("res-chair", 610, 255, 270), item("res-piano", 870, 220),
@@ -86,7 +87,8 @@ export function createResidence(base: ZhuyahomeShowcase, glass: boolean): Zhuyah
       ...[18, 66, 113, 161].map(y => item("res-shelf-books", 975, 220, 270, { elevationY: y }))]),
     item("res-plant", 55, 390), item("res-tray", 345, 245, 0, { elevationY: 49 }),
     item("res-reading-light", 75, 165),
-    item("res-drapery", 565, 431, 180),
+    item("res-drapery", 590, 431, 180),
+    item("res-drapery", 128, 431, 180),
     ...(!glass ? [item("res-art", 748, 225, 270, { elevationY: 105 })] : []),
     
   ], ["N"]);
@@ -133,17 +135,26 @@ export function createResidence(base: ZhuyahomeShowcase, glass: boolean): Zhuyah
     item("res-wardrobe", 110, 310, 90), item("res-plant", 550, 350),
     item("res-drapery", 310, 431, 180), item("res-lamp", 150, 95, 0, { elevationY: 57 }),
   ]);
-  const lounge = room("lounge", "家庭起居与衣帽", 620, 580, 620, 440, [door("N", 350)],
-    [win("S", 40, 540)], [item("res-chair", 140, 220, 90), item("res-stone-table", 290, 220),
-      item("res-wardrobe", 450, 55), item("res-plant", 540, 350),
-      item("res-ottoman", 310, 350), item("res-tray", 290, 220, 0, { elevationY: 49 }), item("res-reading-light", 75, 80),
-      item("res-drapery", 310, 431, 180)]);
+  const lounge = room("lounge", "私人影院与台球会所", 620, 580, 620, 440, [door("N", 350)],
+    [win("S", 40, 540)], [
+      item("fs-billiards", 215, 235, 0),
+      item("res-linear-pendant", 215, 235, 0, { mountCeiling: true }),
+      item("fs-cinema-wall", 585, 220, 270),
+      item("res-chair", 435, 220, 90),
+      item("res-ottoman", 485, 345),
+      item("res-wine", 145, 48, 0),
+      item("res-plant", 540, 385),
+      item("res-drapery", 310, 431, 180),
+    ]);
   const garage = room("garage", "独立车库", -700, 0, 500, 320,
     [door("S", 65, 370, "roller_shutter")], [win("W", 65, 170, 110)], [], [], "#E5E2DC");
   const roofStair = room("stair", "楼梯出口", 1000, 0, 240, 420, [], [win("N", 55, 130)], [], ["S"]);
-  const terrace = room("terrace", "屋顶观景露台", 0, 0, 1000, 1020, [], [], [
-    item("res-chair", 240, 680, 90), item("res-chair", 520, 680, 270),
+  const terrace = room("terrace", "富豪屋顶空中花园露台", 0, 0, 1000, 1020, [], [], [
+    item("res-pergola", 380, 680, 0),
+    item("res-sofa", 380, 560, 0),
+    item("res-chair", 220, 680, 90), item("res-chair", 540, 680, 270),
     item("res-stone-table", 380, 680), item("res-plant", 80, 900),
+    item("res-plant", 860, 900), item("res-plant", 80, 120),
   ], [], "#E5E2DC");
   terrace.exteriorStyle = "open";
   terrace.hiddenWalls = ["N", "S", "E", "W"];

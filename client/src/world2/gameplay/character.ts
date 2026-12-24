@@ -220,7 +220,7 @@ export interface CharacterActor {
   /** Real procedural swimming stroke skeleton animation (overrides running clip in water). */
   setSwimPose?(pose: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke"): void;
   updateTrekkingPole?(groundHeightAt: (x: number, z: number) => number, moving: boolean): void;
-  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT?: number): void;
+  setSportsPose?(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" | "park_bars" | "park_swing" | "park_walker", actionT?: number): void;
   /** Drive live facial morph targets (smile, jaw chew, eye blink, brow focus) & natural head/breathing micro-expressions. */
   setFacialExpression?(mood: FacialExpression): void;
   /** Open/close or cycle a realistic 3D umbrella held in the right hand with upper-body IK. */
@@ -1091,7 +1091,7 @@ function createGlbActor(
   const propWorldQ = new THREE.Quaternion();
   const propParentQ = new THREE.Quaternion();
   let swimPoseMode: "none" | "tread" | "freestyle" | "breaststroke" | "backstroke" = "none";
-  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" = "none";
+  let sportsPoseMode: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" | "park_bars" | "park_swing" | "park_walker" = "none";
   let facialExpression: FacialExpression = "neutral";
   let expressionClock = 0;
   let cachedFaceMorphMeshes: THREE.Mesh[] | null = null;
@@ -1103,7 +1103,9 @@ function createGlbActor(
   let raincoatStyleIdx = 0;
   let raincoatMesh: THREE.Group | null = null;
   let fitRaincoat: ((seated: boolean, elapsed: number) => void) | undefined;
+  let actorDisposed = false;
   const raincoatFitter = (visual: THREE.Group) => {
+    if (actorDisposed || !raincoatMesh || visual.parent !== raincoatMesh) return;
     fitRaincoat = createRaincoatFit(visual, (name) => mixamoBone(group, name));
   };
   let manualRainGearOverride = false;
@@ -1484,7 +1486,7 @@ function createGlbActor(
       raincoatMesh.visible = true;
       return spec.label;
     },
-    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer", actionT = 0) {
+    setSportsPose(pose: "none" | "bball_dribble" | "bball_shoot" | "bball_dunk" | "football_kick" | "football_bicycle" | "pp_ready" | "pp_swing" | "badm_ready" | "badm_smash" | "fishing_hold" | "fishing_cast" | "fishing_bait" | "fishing_fight" | "fishing_net" | "fishing_keepnet" | "archery_draw" | "guitar_play" | "bass_play" | "keys_play" | "drums_play" | "spearfishing" | "hiking_pole" | "camp_roast" | "camp_eat" | "camp_eat_steak" | "camp_eat_oyster" | "camp_eat_wing" | "camp_eat_corn" | "camp_drink_beer" | "park_bars" | "park_swing" | "park_walker", actionT = 0) {
       if ((sportsPoseMode === "guitar_play" || sportsPoseMode === "bass_play") && pose !== "guitar_play" && pose !== "bass_play") {
         for (const { bone, restX } of guitarDigits) bone.rotation.x = restX;
       }
@@ -2949,6 +2951,53 @@ function createGlbActor(
             _spTarget.set(rx, ry, rz), _spPole.set(-0.28, 1.38, 0.28));
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
             _spTarget.set(0.14, THREE.MathUtils.lerp(1.48, 1.88, releaseP), 0.30), _spPole.set(0.32, 1.32, 0.22));
+        } else if (sportsPoseMode === "park_bars") {
+          // Real parallel-bar dips: wrist placed +8cm above bar centerline (1.34m + 0.032m bar radius)
+          // so palms rest cleanly ON TOP of the yellow bars without clipping through; legs stay cleanly straight & upright (zero sticky bone curl on dismount)!
+          const barWristY = THREE.MathUtils.lerp(1.09, 0.89, t);
+          if (spineBone) spineBone.rotation.x += 0.08 * (1 - t);
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.32, barWristY, 0.02), _spPole.set(0.40, 1.42, -0.58));
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.32, barWristY, 0.02), _spPole.set(-0.40, 1.42, -0.58));
+        } else if (sportsPoseMode === "park_walker") {
+          // Space Walker: both hands stay glued to the fixed yellow front handlebar (bar at z=+0.34m, world y=1.30m),
+          // legs stay naturally extended along the smooth ±0.24 rad pendulum stride, and both feet level flat on the charcoal footplates!
+          const ang = (t - 0.5) * 2 * 0.24;
+          const L = 1.17;
+          const arcRise = L * (1 - Math.cos(ang));
+          const bodyLift = arcRise * 0.85;
+          const handY = 0.99 - bodyLift;
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.20, handY, 0.30), _spPole.set(0.32, handY - 0.07, -0.18));
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.20, handY, 0.30), _spPole.set(-0.32, handY - 0.07, -0.18));
+          poseGrip("Left", "wrap");
+          poseGrip("Right", "wrap");
+          const zL = L * Math.sin(ang);
+          const yFoot = 0.08 + (arcRise - bodyLift);
+          const zR = -zL;
+          applyCyclingLimbIK(group, "Left", "UpLeg", "Leg", "Foot", 1,
+            _spTarget.set(0.12, yFoot, zL), _spPole.set(0.12, 0.48, 0.55 + zL * 0.6), false);
+          applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
+            _spTarget.set(-0.12, yFoot, zR), _spPole.set(-0.12, 0.48, 0.55 + zR * 0.6), false);
+          // Keep both shoes level & pointing straight forward on the charcoal footplates
+          if (sitLFoot && sitLToe) {
+            group.worldToLocal(sitLFoot.getWorldPosition(sitTmpA));
+            sitTmpC.set(sitTmpA.x, Math.max(0.02, sitTmpA.y - 0.055), sitTmpA.z + 0.13);
+            rotateBoneToward(group, sitLFoot, sitLToe, group.localToWorld(sitTmpC));
+          }
+          if (sitRFoot && sitRToe) {
+            group.worldToLocal(sitRFoot.getWorldPosition(sitTmpB));
+            sitTmpD.set(sitTmpB.x, Math.max(0.02, sitTmpB.y - 0.055), sitTmpB.z + 0.13);
+            rotateBoneToward(group, sitRFoot, sitRToe, group.localToWorld(sitTmpD));
+          }
+        } else if (sportsPoseMode === "park_swing") {
+          // Both hands naturally grip the two chrome swing chains at x = ±0.17m
+          applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
+            _spTarget.set(0.17, 1.06, 0.02), _spPole.set(0.36, 0.92, -0.22));
+          applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
+            _spTarget.set(-0.17, 1.06, 0.02), _spPole.set(-0.36, 0.92, -0.22));
         } else if (sportsPoseMode === "bball_dunk") {
           // High tomahawk slam-dunk leap + full overhead arm extension!
           const leap = Math.sin(t * Math.PI);
@@ -4372,6 +4421,21 @@ function createGlbActor(
       playerShadow?.update();
     },
     dispose() {
+      actorDisposed = true;
+      group.userData.__actorDisposed = true;
+      raincoatActive = false;
+      umbrellaActive = false;
+      fitRaincoat = undefined;
+      if (raincoatMesh) {
+        raincoatMesh.visible = false;
+        raincoatMesh.removeFromParent();
+        raincoatMesh = null;
+      }
+      if (umbrellaMesh) {
+        umbrellaMesh.visible = false;
+        umbrellaMesh.removeFromParent();
+        umbrellaMesh = null;
+      }
       playerShadow?.dispose();
       this.setReadingPhone?.(false);
       if (sportsHandProp && sportsHandPropKind === "rod") disposeFishingRod(sportsHandProp);
@@ -4388,6 +4452,8 @@ function createGlbActor(
         const face = head.getObjectByName("npc-face-identity");
         if (face) disposeGroup(face as THREE.Group);
       }
+      group.visible = false;
+      group.removeFromParent();
     },
   };
 }

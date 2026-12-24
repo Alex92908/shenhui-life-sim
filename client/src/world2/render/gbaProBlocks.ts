@@ -1503,6 +1503,8 @@ export function createGbaProBlocksLayer(
               return;
             }
             gltf.scene.visible = true;
+            targetEntry.holder.updateMatrixWorld(true);
+            delete targetEntry.holder.userData.meshPresenceCache;
             targetEntry.loaded = true;
             if (targetEntry.holder.visible) punchCounter++;
             evictIfNeeded();
@@ -1794,6 +1796,10 @@ export function createGbaProBlocksLayer(
       const cz = Math.floor(z / cellSizeM);
       const entry = loadedEntries.get(`${cx}_${cz}`);
       if (!entry || !entry.holder.visible || !entry.loaded) return undefined;
+      if (!entry.holder.userData.worldMatrixSynced) {
+        entry.holder.updateMatrixWorld(true);
+        entry.holder.userData.worldMatrixSynced = true;
+      }
       const cacheKey = `${x},${z}`;
       const cached = (entry.holder.userData.meshPresenceCache as Map<string, number | undefined> | undefined);
       if (cached?.has(cacheKey)) return cached.get(cacheKey);

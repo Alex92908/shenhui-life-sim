@@ -149,6 +149,9 @@ import { createNeeds } from "./gameplay/needs";
 import type { Needs } from "./gameplay/needs";
 import { createInteriors } from "./gameplay/interiors";
 import { createStreetShowcases, type StreetShowcases } from "./gameplay/streetShowcases";
+import { isRetailFixture, RETAIL_STATIONS, type RetailProduct, type RetailStationId } from "./data/retailCatalog";
+import type { ZhuyahomeShowcaseId } from "./data/zhuyahomeShowcases";
+import { createOutdoorPublicSpaces, type OutdoorPublicSpaces } from "./render/outdoorPublicSpaces";
 import { createMappedStreetSigns } from "./render/mappedSigns";
 import { createStreetAmenities, type BenchSeat, type BusStop } from "./render/streetAmenities";
 import { createBusBoarding, createCityBus, createScheduledBusTrip, type BusLeg, type BusStopStatus } from "./gameplay/busBoarding";
@@ -615,7 +618,8 @@ function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): 
         : /幼儿园|学校|中学|大学|书院/i.test(nm) ? "classroom"
         : /大剧院|演艺|日月贝|音乐厅/i.test(nm) ? "worldTheater"
         : /山姆|盒马|开市客|Costco|超市|农贸市场|永旺|万家|永辉|卜蜂莲花|超级市场|City'super/i.test(nm) ? "market"
-        : /购物中心|大仟里|万达|万象|壹方城|华发商都|天河城|大融城|新都汇|华贸|国贸城|敏捷广场|富华里|新八佰伴|港惠|岭南站|汇一城|海港城|星湖一方|官也街/i.test(nm) ? "mall"
+        : /大仟里/i.test(nm) ? "daqianli"
+        : /购物中心|万达|万象|壹方城|华发商都|天河城|大融城|新都汇|华贸|国贸城|敏捷广场|富华里|新八佰伴|港惠|岭南站|汇一城|海港城|星湖一方|官也街/i.test(nm) ? "mall"
         : /酒店|豪生|威尼斯人|伦敦人|新葡京|度假村/i.test(nm) ? "hotel"
         : /腾讯|企鹅岛|大疆|天空之城|华为|科技/i.test(nm) ? "techOffice"
         : /财富港|中心|大厦|总部|国际|金融|大楼/i.test(nm) ? "officeLobby"
@@ -1053,6 +1057,8 @@ interface GameRef {
   pets: Pets | null;
   interiors: Interiors | null;
   streetShowcases?: StreetShowcases | null;
+  outdoorPublicSpaces?: OutdoorPublicSpaces | null;
+  parkEquipInteract?: { kind: "fitness" | "bars" | "playground" | "pavilion"; x: number; y: number; z: number; yaw: number; t: number } | null;
   vehicle: VehicleController | null;
   cityLaw?: CityLawSystem;
   character: CharacterController | null;
@@ -2294,6 +2300,10 @@ export function World2App() {
   );
   const [characterStudioOpen, setCharacterStudioOpen] = useState<boolean>(() => !playerProfile.created);
   const [interiorDirectoryOpen, setInteriorDirectoryOpen] = useState(false);
+  const [parkEquipHud, setParkEquipHud] = useState<{ kind: "fitness" | "bars" | "playground" | "pavilion"; label: string } | null>(null);
+  const [retailPanel, setRetailPanel] = useState<{ stationId: RetailStationId; label: string } | null>(null);
+  const [retailCart, setRetailCart] = useState<Array<{ product: RetailProduct; qty: number }>>([]);
+  const [retailCartActive, setRetailCartActive] = useState(false);
   const [homeDesignerOpen, setHomeDesignerOpen] = useState(false);
   const homeDesignerVisible = useRef(false);
   homeDesignerVisible.current = homeDesignerOpen;
@@ -3823,6 +3833,68 @@ export function World2App() {
             setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🛍️ 在${vName}逛街购物享下午茶 · 心情 +28` }));
             return;
           }
+          if (lay === "hkChaChaanTeng" || lay === "daipaidongKitchen") {
+            if (!game.ledger.debit(48)) {
+              setHud((h) => ({ ...h, toast: "大排档宵夜拼盘需 ¥48，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(45, 24);
+            sfx("chime");
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🍜 在${vName}点了一份干炒牛河 + 冰冻啤酒 · 饱食 +45 · 心情 +24` }));
+            return;
+          }
+          if (lay === "teahouse" || lay === "gzDimSumHall") {
+            if (!game.ledger.debit(68)) {
+              setHud((h) => ({ ...h, toast: "一盅两件粤式早茶需 ¥68，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(40, 26);
+            sfx("chime");
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🫖 在${vName}品尝虾饺皇与陈皮普洱 · 饱食 +40 · 心情 +26` }));
+            return;
+          }
+          if (lay === "market") {
+            if (!game.ledger.debit(32)) {
+              setHud((h) => ({ ...h, toast: "购买生鲜水果与热食需 ¥32，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(35, 14);
+            sfx("chime");
+            setHud((h) => ({ ...h, money: game.ledger.money, hunger: game.needs.hunger, mood: game.needs.mood, toast: `🛒 在${vName}买好鲜果与热气腾腾的关东煮 · 饱食 +35 · 心情 +14` }));
+            return;
+          }
+          if (lay === "barberShop") {
+            if (!game.ledger.debit(58)) {
+              setHud((h) => ({ ...h, toast: "总监精剪造型需 ¥58，余额不足" }));
+              return;
+            }
+            game.needs.enjoy(0, 26);
+            sfx("chime");
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `💈 Tony 总监为你完成港风精剪造型 · 颜值气质拉满 · 心情 +26` }));
+            return;
+          }
+          if (lay === "fireStation") {
+            game.ledger.credit(150);
+            game.needs.enjoy(0, 20);
+            sfx("chime");
+            setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🚒 完成 119 消防特勤站装备检视与应急演练 · 补贴 +¥150 · 心情 +20` }));
+            return;
+          }
+          if (lay === "macauCasinoHall") {
+            const win = Math.random() >= 0.42;
+            if (win) {
+              game.ledger.credit(280);
+              game.needs.enjoy(0, 30);
+              sfx("chime");
+              setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🎰 澳门旗舰娱乐场手气爆棚！赢下筹码 +¥280 · 心情 +30` }));
+            } else {
+              game.ledger.debit(100);
+              game.needs.enjoy(0, 8);
+              sfx("click");
+              setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `🎰 澳门娱乐场小试身手 -¥100 · 见好就收` }));
+            }
+            return;
+          }
           if (lay === "gym") {
             if (!game.ledger.debit(38)) {
               setHud((h) => ({ ...h, toast: "24H 铁馆单次健身与拳击私教课需 ¥38，余额不足" }));
@@ -4051,6 +4123,25 @@ export function World2App() {
       // Interactive furniture inside seamless street-level (y = 0) 1:1 showcase buildings (villas, cafe, office, restaurant)
       const streetFixture = game.streetShowcases?.nearFixture(playerPos) ?? null;
       if (streetFixture) {
+        if (isRetailFixture(streetFixture.id)) {
+          if (streetFixture.id === "retail_cart") {
+            const nextActive = !retailCartActive;
+            setRetailCartActive(nextActive);
+            game.playerActor?.playGesture?.("wave");
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              toast: nextActive
+                ? "🛒 已取用商超不锈钢购物车！去生鲜池、蔬果中岛与冷饮柜按 [E] 挑货加购，再到收银台扫码结算"
+                : "🛒 已将购物车归还至入口停放区",
+            }));
+            return;
+          }
+          game.playerActor?.playGesture?.("wave");
+          sfx("click");
+          setRetailPanel({ stationId: streetFixture.id, label: streetFixture.label });
+          return;
+        }
         if (streetFixture.id === "kitchen") {
           const isDrink = /咖啡|吧台|饮|茶/.test(streetFixture.label);
           triggerLifePose(isDrink ? "camp_drink_beer" : "camp_eat_steak", 4800);
@@ -4194,6 +4285,57 @@ export function World2App() {
           lines: greet ? [{ who: near.name, text: greet }] : [],
         });
         return;
+      }
+      const parkAct = game.outdoorPublicSpaces?.nearestActivity(playerPos);
+      if (parkAct) {
+        if (parkAct.id === "basketball" || parkAct.id === "pingpong") {
+          const res = game.aviationAndSports?.start(parkAct.id, { x: parkAct.x, z: parkAct.z });
+          if (res) {
+            setAvSnap(game.aviationAndSports!.snapshot());
+            sfx("chime");
+            setHud((h) => ({ ...h, toast: res.toast }));
+          }
+          return;
+        }
+        if (parkAct.id === "fitness" || parkAct.id === "bars" || parkAct.id === "playground" || parkAct.id === "pavilion") {
+          game.parkEquipInteract = {
+            kind: parkAct.id,
+            x: parkAct.x,
+            y: parkAct.y,
+            z: parkAct.z,
+            yaw: parkAct.yaw,
+            t: 0,
+          };
+          game.respawnPlayer?.(parkAct.x, parkAct.z, parkAct.y);
+          if (parkAct.id === "pavilion") game.needs.rest();
+          game.needs.enjoy(parkAct.id === "fitness" || parkAct.id === "bars" ? 12 : 0, parkAct.id === "playground" ? 26 : 22);
+          sfx("chime");
+          const msg =
+            parkAct.id === "fitness"
+              ? "🏃 已踏上太空漫步机热身锻炼 · 精力充沛 · 心情 +22"
+              : parkAct.id === "bars"
+                ? "💪 已上杠开始双杠臂屈伸锻炼 · 体能提升 · 心情 +22"
+                : parkAct.id === "playground"
+                  ? "🎠 已坐上社区秋千惬意摇荡 · 心情 +26"
+                  : "🍵 已坐上岭南凉亭石凳乘凉休整 · 精力全满 · 心情 +22";
+          setParkEquipHud({ kind: parkAct.id, label: parkAct.title });
+          setHud((h) => ({ ...h, energy: game.needs.energy, mood: game.needs.mood, toast: msg }));
+          return;
+        }
+        if (parkAct.id === "ev_charge") {
+          game.needs.enjoy(0, 16);
+          sfx("chime");
+          setHud((h) => ({ ...h, mood: game.needs.mood, toast: "⚡ 800V 液冷超充桩已极速补能至 100%！心情 +16" }));
+          return;
+        }
+        if (parkAct.id === "parcel") {
+          const bonus = 35 + Math.floor(Math.random() * 45);
+          game.ledger.credit(bonus);
+          game.needs.enjoy(0, 14);
+          sfx("chime");
+          setHud((h) => ({ ...h, money: game.ledger.money, mood: game.needs.mood, toast: `📦 嘀！丰巢智能快递柜已弹开，取到湾区同城包裹并获返现 +¥${bonus}` }));
+          return;
+        }
       }
       const encounter = game.urbanLife?.nearestEncounter(playerPos, 9.5);
       if (encounter && game.urbanLife) {
@@ -4938,6 +5080,7 @@ export function World2App() {
       let wantedShells = new Map<string, SliceBuilding>();
       let pendingShells: SliceBuilding[] = [];
       const fallbackShells = new Map<string, { source: SliceBuilding; group: THREE.Group }>();
+      let fallbackShellsVersion = 0;
       const emptyShells = new WeakSet<SliceBuilding>();
       let fallbackFrame = 0;
       let buildingShell: { source: SliceBuilding; work: Generator<void, THREE.Group, void> } | undefined;
@@ -4976,6 +5119,7 @@ export function World2App() {
             result.value.traverse((node) => { node.castShadow = false; });
             fallbackRoot.add(result.value);
             fallbackShells.set(source.id, { source, group: result.value });
+            fallbackShellsVersion++;
             buildingShellsChanged = true;
           } else {
             disposeBuildings(result.value);
@@ -5020,12 +5164,50 @@ export function World2App() {
               const punched = boxes.some((component) =>
                 matchesPunchedGroundComponent(bounds, building.footprint, component));
               const hasKitBody = kitBodiesVisible && Boolean(gbaBuildingKit?.hasModelFor(building));
-              const hasProBlock = collisionProDisplay.proBlocks &&
-                gbaProBlocks?.hasActiveBlockNear(centerX, centerZ) &&
-                (gbaProBlocks.hasVisibleMeshAt?.(centerX, centerZ) ?? true);
+              const proPlanned = collisionProDisplay.proBlocks &&
+                Boolean(gbaProBlocks?.hasPlannedBlockAt(centerX, centerZ, collisionProDisplay.enabledRegions));
+              const proLoaded = collisionProDisplay.proBlocks &&
+                Boolean(gbaProBlocks?.hasActiveBlockNear(centerX, centerZ));
+              let hasProMesh = false;
+              if (collisionProDisplay.proBlocks && gbaProBlocks) {
+                const probe = gbaProBlocks.hasVisibleMeshAt;
+                if (!probe) {
+                  hasProMesh = proLoaded;
+                } else {
+                  const insetX = Math.min(0.45, (bounds.maxX - bounds.minX) * 0.15);
+                  const insetZ = Math.min(0.45, (bounds.maxZ - bounds.minZ) * 0.15);
+                  const x0 = bounds.minX + insetX;
+                  const x1 = bounds.maxX - insetX;
+                  const z0 = bounds.minZ + insetZ;
+                  const z1 = bounds.maxZ - insetZ;
+                  hasProMesh =
+                    probe.call(gbaProBlocks, centerX, centerZ) ||
+                    probe.call(gbaProBlocks, x0, z0) ||
+                    probe.call(gbaProBlocks, x1, z0) ||
+                    probe.call(gbaProBlocks, x0, z1) ||
+                    probe.call(gbaProBlocks, x1, z1) ||
+                    probe.call(gbaProBlocks, centerX, z0) ||
+                    probe.call(gbaProBlocks, centerX, z1) ||
+                    probe.call(gbaProBlocks, x0, centerZ) ||
+                    probe.call(gbaProBlocks, x1, centerZ);
+                  if (!hasProMesh && building.footprint.length > 0) {
+                    for (let fi = 0; fi < building.footprint.length; fi++) {
+                      const [fx, fz] = building.footprint[fi]!;
+                      if (probe.call(gbaProBlocks, fx + (centerX - fx) * 0.12, fz + (centerZ - fz) * 0.12)) {
+                        hasProMesh = true;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+              const hasProBlock = hasProMesh;
+              const proLoadingInFlight = proPlanned && !proLoaded;
               const roadBlocked = punched || (!hasProBlock && gbaProBlocks?.overlapsGroundRoad(building.footprint));
               if (roadBlocked || (!hasKitBody && !hasProBlock)) {
-                const offerFallback = !roadBlocked && !emptyShells.has(building) &&
+                // Never spawn a temporary overview fallback shell while a planned Pro Block is still streaming in,
+                // nor when any part of the parcel is already rendered by a loaded Pro Block (prevents double-wall z-fighting!).
+                const offerFallback = !roadBlocked && !proLoadingInFlight && !emptyShells.has(building) &&
                   (collisionProDisplay.proBlocks || collisionProDisplay.kitBuildings);
                 if (offerFallback) nextShells.push({ building, distance });
                 if (!offerFallback || fallbackShells.get(building.id)?.source !== building) {
@@ -5043,6 +5225,7 @@ export function World2App() {
           if (wantedShells.get(id) === shell.source) continue;
           disposeBuildings(shell.group);
           fallbackShells.delete(id);
+          fallbackShellsVersion++;
         }
         pendingShells = [...wantedShells.values()].filter((building) =>
           building !== buildingShell?.source && !fallbackShells.has(building.id));
@@ -5502,11 +5685,60 @@ export function World2App() {
         height: initialLook.height,
       });
       applyCharacterCustomization(actor.group, initialEffectiveCfg);
+      actor.group.userData.__isPlayerActor = true;
       actor.group.position.set(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
       scene.add(actor.group);
       g.playerActor = actor;
+      let activeStudioVariant: CharacterVariant = initialLook.variant;
+      let heroSwapSeq = 0;
+      const mountReplacementPlayerActor = (
+        nextActor: CharacterActor,
+        nextVariant: CharacterVariant,
+        nextRigKind: "glb" | "primitive",
+        cfgToApply?: CharacterCustomization,
+      ) => {
+        const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
+        const prevRot = actor?.group.rotation.y ?? 0;
+        const wasVisible = actor?.group.visible ?? true;
+        // Detach previous player actor from ANY parent (scene, vehicle, bus, metro, scenic ride)
+        // and sweep any stale __isPlayerActor groups so two hero rigs can NEVER overlap!
+        vehicle.setRider(undefined);
+        if (actor) {
+          actor.group.visible = false;
+          actor.group.removeFromParent();
+          actor.dispose();
+        }
+        const stalePlayerGroups: THREE.Object3D[] = [];
+        scene.traverse((obj) => {
+          if (obj.userData?.__isPlayerActor) stalePlayerGroups.push(obj);
+        });
+        for (const stale of stalePlayerGroups) {
+          stale.visible = false;
+          stale.removeFromParent();
+        }
+        actor = nextActor;
+        actor.group.userData.__isPlayerActor = true;
+        activeStudioVariant = nextVariant;
+        if (cfgToApply) {
+          applyCharacterCustomization(actor.group, cfgToApply);
+        }
+        actor.group.position.copy(prevPos);
+        actor.group.rotation.y = prevRot;
+        actor.group.visible = wasVisible;
+        scene.add(actor.group);
+        g.playerActor = actor;
+        g.rigKind = nextRigKind;
+        vehicle.setRider(actor.group);
+        if (body) {
+          character?.dispose();
+          character = makeCharacter(body);
+          g.character = character;
+        }
+        urbanLife.setEquippedWeapon(urbanLife.getEquippedWeapon().id, actor.group);
+      };
       g.applyHeroIdentity = async (lifePathId: string) => {
         if (cancelled || !body || vehicle.driving) return;
+        const mySeq = ++heroSwapSeq;
         const latestCustom = loadCharacterCustomization();
         const mergedCfg = customizationWithCareerOverlay(
           latestCustom,
@@ -5515,15 +5747,8 @@ export function World2App() {
         );
         const look = customizationToHeroLook(mergedCfg);
         const loadedRig = await resolveHeroRig(look.variant);
-        if (cancelled || !body) return;
-        const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
-        const prevRot = actor?.group.rotation.y ?? 0;
-        const wasVisible = actor?.group.visible ?? true;
-        if (actor) {
-          scene.remove(actor.group);
-          actor.dispose();
-        }
-        actor = loadedRig.createActor({
+        if (cancelled || !body || vehicle.driving || mySeq !== heroSwapSeq) return;
+        const nextActor = loadedRig.createActor({
           playerShadow: true,
           faceSeed: look.faceSeed,
           gender: look.gender,
@@ -5535,32 +5760,15 @@ export function World2App() {
           build: look.build,
           height: look.height,
         });
-        applyCharacterCustomization(actor.group, mergedCfg);
-        actor.group.position.copy(prevPos);
-        actor.group.rotation.y = prevRot;
-        actor.group.visible = wasVisible;
-        scene.add(actor.group);
-        g.playerActor = actor;
-        g.rigKind = loadedRig.kind;
-        vehicle.setRider(actor.group);
-        character?.dispose();
-        character = makeCharacter(body);
-        g.character = character;
-        urbanLife.setEquippedWeapon(urbanLife.getEquippedWeapon().id, actor.group);
+        mountReplacementPlayerActor(nextActor, look.variant, loadedRig.kind, mergedCfg);
       };
       g.switchHeroVariant = async (nextVariant: CharacterVariant) => {
         if (cancelled || !body || vehicle.driving) return;
+        const mySeq = ++heroSwapSeq;
         const loadedRig = await resolveHeroRig(nextVariant);
-        if (cancelled || !body || vehicle.driving) return;
-        const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
-        const prevRot = actor?.group.rotation.y ?? 0;
-        const wasVisible = actor?.group.visible ?? true;
-        if (actor) {
-          scene.remove(actor.group);
-          actor.dispose();
-        }
+        if (cancelled || !body || vehicle.driving || mySeq !== heroSwapSeq) return;
         const isFemaleVariant = nextVariant === "michelle" || nextVariant === "athletic_man";
-        actor = loadedRig.createActor({
+        const nextActor = loadedRig.createActor({
           playerShadow: true,
           faceSeed: "slice-player",
           gender: isFemaleVariant ? "female" : "male",
@@ -5568,34 +5776,16 @@ export function World2App() {
           shirt: 0x4a7fb5,
           pants: 0x3a3f4a,
         });
-        actor.group.position.copy(prevPos);
-        actor.group.rotation.y = prevRot;
-        actor.group.visible = wasVisible;
-        scene.add(actor.group);
-        g.playerActor = actor;
-        g.rigKind = loadedRig.kind;
-        vehicle.setRider(actor.group);
-        character?.dispose();
-        character = makeCharacter(body);
-        g.character = character;
-        urbanLife.setEquippedWeapon(urbanLife.getEquippedWeapon().id, actor.group);
+        mountReplacementPlayerActor(nextActor, nextVariant, loadedRig.kind);
       };
-      let activeStudioVariant: CharacterVariant = initialLook.variant;
       g.applyHeroCustomization = async (cfg: CharacterCustomization) => {
         if (cancelled || !body) return;
         if (cfg.variant !== activeStudioVariant && !vehicle.driving) {
-          activeStudioVariant = cfg.variant;
+          const mySeq = ++heroSwapSeq;
           const loadedRig = await resolveHeroRig(cfg.variant);
-          if (cancelled || !body) return;
-          const prevPos = actor?.group.position.clone() ?? new THREE.Vector3(anchors.playerSpawn.x, 0, anchors.playerSpawn.z);
-          const prevRot = actor?.group.rotation.y ?? 0;
-          const wasVisible = actor?.group.visible ?? true;
-          if (actor) {
-            scene.remove(actor.group);
-            actor.dispose();
-          }
+          if (cancelled || !body || vehicle.driving || mySeq !== heroSwapSeq) return;
           const look = customizationToHeroLook(cfg);
-          actor = loadedRig.createActor({
+          const nextActor = loadedRig.createActor({
             playerShadow: true,
             faceSeed: look.faceSeed,
             gender: look.gender,
@@ -5607,17 +5797,9 @@ export function World2App() {
             build: look.build,
             height: look.height,
           });
-          actor.group.position.copy(prevPos);
-          actor.group.rotation.y = prevRot;
-          actor.group.visible = wasVisible;
-          scene.add(actor.group);
-          g.playerActor = actor;
-          g.rigKind = loadedRig.kind;
-          vehicle.setRider(actor.group);
-          character?.dispose();
-          character = makeCharacter(body);
-          g.character = character;
-          urbanLife.setEquippedWeapon(urbanLife.getEquippedWeapon().id, actor.group);
+          mountReplacementPlayerActor(nextActor, cfg.variant, loadedRig.kind, cfg);
+          vehicle.syncRiderFit();
+          return;
         }
         if (actor) {
           applyCharacterCustomization(actor.group, cfg);
@@ -6954,6 +7136,18 @@ export function World2App() {
         preferredX: VILLA_DISTRICT_LOT.x,
         preferredZ: VILLA_DISTRICT_LOT.z + 75,
       });
+      // Batch 2: Outdoor open-air smart parking lot & EV supercharger, community sports park & residential compound yard
+      // Anchors dynamically to the current city's spawn so ALL 11 GBA cities get their own walkable outdoor public spaces!
+      const outdoorPublicSpaces = createOutdoorPublicSpaces({
+        scene,
+        groundHeightAt: scene2.groundHeightAt,
+        isBlocked: (x, z, r) =>
+          Boolean(isInsideBuildingFn?.(x, z, r + 4.5)) ||
+          isNearCityRoad(x, z, r + 3.0) ||
+          isCoastalWater(coastData, x, z),
+        anchor: anchors.playerSpawn,
+      });
+      g.outdoorPublicSpaces = outdoorPublicSpaces;
       const outdoorExitFloor = (x: number, z: number, floorY: number, ignorePlayer = false) => {
         const terrain = scene2.groundHeightAt(x, z);
         if (isCoastalWater(coastData, x, z) && Math.max(terrain, floorY) < 0.45) return null;
@@ -9434,7 +9628,70 @@ export function World2App() {
           hotSpring.active ||
           dragonBoat.active;
         timed("npcs", () => {
-          if (body) streetShowcases.update(dt, body.position());
+          if (body) {
+            streetShowcases.update(dt, body.position());
+            outdoorPublicSpaces.update(body.position());
+            const curSportMode = aviationAndSports.snapshot().mode;
+            outdoorPublicSpaces.setActiveSportHide(
+              curSportMode === "basketball" || curSportMode === "pingpong" ? curSportMode : "none",
+            );
+            // Physical 3D animation when using outdoor park equipment (Space Walker, Parallel Bars, Swing, Pavilion Stone Stool)
+            // Uses body.setMounted(true) so Rapier gravity never fights the swing/bars -> 100% buttery-smooth 120 FPS!
+            const pe = g.parkEquipInteract;
+            if (pe) {
+              pe.t += dt;
+              const k = avKeysRef.current;
+              const moveExit = k.has("KeyW") || k.has("KeyS") || k.has("KeyA") || k.has("KeyD") || k.has("Space") || k.has("Escape");
+              if (moveExit) {
+                g.parkEquipInteract = null;
+                setParkEquipHud(null);
+                body.setMounted?.(false);
+                outdoorPublicSpaces.setSwingAngle(0);
+                outdoorPublicSpaces.setWalkerPhase(0);
+                if (actor) {
+                  actor.group.rotation.set(0, 0, 0);
+                  actor.setSportsPose?.("none");
+                  actor.setState("idle");
+                }
+              } else if (pe.kind === "playground") {
+                body.setMounted?.(true);
+                const swingAng = Math.sin(pe.t * 2.5) * 0.42;
+                const seatW = outdoorPublicSpaces.setSwingAngle(swingAng);
+                const riderY = seatW.y - 0.50;
+                const riderZ = seatW.z - 0.08;
+                body.setPosition?.(seatW.x, riderY, riderZ);
+                if (actor) {
+                  actor.group.position.set(seatW.x, riderY, riderZ);
+                  actor.group.rotation.set(0, 0, 0);
+                  actor.setFacing(pe.yaw);
+                  actor.setState("sit");
+                }
+              } else if (pe.kind === "bars") {
+                body.setMounted?.(true);
+                const dipPhase = 0.5 + 0.5 * Math.sin(pe.t * 3.0); // 0 = bottom (0.34m), 1 = top (0.54m)
+                const bodyY = pe.y + dipPhase * 0.20;
+                body.setPosition?.(pe.x, bodyY, pe.z);
+                if (actor) {
+                  actor.group.position.set(pe.x, bodyY, pe.z);
+                  actor.group.rotation.set(0, 0, 0);
+                  actor.setFacing(pe.yaw);
+                  actor.setState("idle");
+                }
+              } else {
+                body.setMounted?.(true);
+                const strideAng = pe.kind === "fitness" ? Math.sin(pe.t * 3.2) * 0.24 : 0;
+                if (pe.kind === "fitness") outdoorPublicSpaces.setWalkerPhase(strideAng);
+                const walkerLift = pe.kind === "fitness" ? 1.17 * (1 - Math.cos(strideAng)) * 0.85 : 0;
+                body.setPosition?.(pe.x, pe.y + walkerLift, pe.z);
+                if (actor) {
+                  actor.group.position.set(pe.x, pe.y + walkerLift, pe.z);
+                  actor.group.rotation.set(0, 0, 0);
+                  actor.setFacing(pe.yaw);
+                  actor.setState(pe.kind === "fitness" ? "idle" : "sit");
+                }
+              }
+            }
+          }
           const railFocus = vehicle.driving ? vehicle.body.position() : body?.position();
           if (railFocus) {
             railTraffic.update(dt, railFocus, undergroundOpen || Boolean(interiors.current?.station));
@@ -9954,14 +10211,38 @@ export function World2App() {
             const activeLifePose = lpNow && performance.now() < lpNow.untilMs ? lpNow : null;
             if (lpNow && !activeLifePose) lifePoseRef.current = null;
             const lifePoseT = activeLifePose ? Math.max(0, Math.min(1, 1 - (activeLifePose.untilMs - performance.now()) / activeLifePose.durationMs)) : 0;
-            const finalSportsPose = hikingPoleActive
-              ? "hiking_pole"
-              : avSportsPose !== "none"
-                ? avSportsPose
-                : scenicFishingPose !== "none"
-                  ? scenicFishingPose
-                  : (activeLifePose?.mode ?? "none");
-            const finalSportsT = avSportsPose !== "none" ? avSportsActionT : activeLifePose ? lifePoseT : 0;
+            const parkPose =
+              g.parkEquipInteract?.kind === "bars"
+                ? ("park_bars" as const)
+                : g.parkEquipInteract?.kind === "playground"
+                  ? ("park_swing" as const)
+                  : g.parkEquipInteract?.kind === "fitness"
+                    ? ("park_walker" as const)
+                    : ("none" as const);
+            const parkPoseT =
+              g.parkEquipInteract?.kind === "bars"
+                ? 0.5 + 0.5 * Math.sin(g.parkEquipInteract.t * 3.0)
+                : g.parkEquipInteract?.kind === "fitness"
+                  ? 0.5 + 0.5 * Math.sin(g.parkEquipInteract.t * 3.2)
+                  : 0.5;
+            const finalSportsPose =
+              parkPose !== "none"
+                ? parkPose
+                : hikingPoleActive
+                  ? "hiking_pole"
+                  : avSportsPose !== "none"
+                    ? avSportsPose
+                    : scenicFishingPose !== "none"
+                      ? scenicFishingPose
+                      : (activeLifePose?.mode ?? "none");
+            const finalSportsT =
+              parkPose !== "none"
+                ? parkPoseT
+                : avSportsPose !== "none"
+                  ? avSportsActionT
+                  : activeLifePose
+                    ? lifePoseT
+                    : 0;
             actor?.setSportsPose?.(finalSportsPose, finalSportsT);
             const isEatingNow =
               finalSportsPose === "camp_eat" ||
@@ -10345,21 +10626,29 @@ export function World2App() {
             proBlocksLayer.update(fullDetailFocus, proActive, disp.enabledRegions);
             if (proActive) {
               proBlocksLayer.setRoadCorridors?.(renderCity.roads, citySceneRevision);
-              if (proExcludedRev !== citySceneRevision) {
-                proExcludedRev = citySceneRevision;
+              const exclRevision = citySceneRevision * 100000 + fallbackShellsVersion;
+              if (proExcludedRev !== exclRevision) {
+                proExcludedRev = exclRevision;
                 const exclBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
-                for (const b of renderCity.buildings) {
-                  if (excludeKitBuilding(b) || b.footprint.length < 3) continue;
+                const pushFootprintBox = (fp: readonly [number, number][], pad: number) => {
+                  if (fp.length < 3) return;
                   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-                  for (const [bx, bz] of b.footprint) {
+                  for (const [bx, bz] of fp) {
                     if (bx < minX) minX = bx;
                     if (bx > maxX) maxX = bx;
                     if (bz < minZ) minZ = bz;
                     if (bz > maxZ) maxZ = bz;
                   }
-                  exclBoxes.push({ minX: minX - 0.6, maxX: maxX + 0.6, minZ: minZ - 0.6, maxZ: maxZ + 0.6 });
+                  exclBoxes.push({ minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad });
+                };
+                for (const b of renderCity.buildings) {
+                  if (excludeKitBuilding(b)) continue;
+                  pushFootprintBox(b.footprint, 0.6);
                 }
-                proBlocksLayer.setExcludedBuildings?.(exclBoxes, citySceneRevision);
+                for (const shell of fallbackShells.values()) {
+                  pushFootprintBox(shell.source.footprint, 0.8);
+                }
+                proBlocksLayer.setExcludedBuildings?.(exclBoxes, exclRevision);
               }
               proBlocksLayer.setNightFactor(nightFactor);
             }
@@ -11055,6 +11344,7 @@ export function World2App() {
         pets.dispose();
         birds.dispose();
         streetShowcases.dispose();
+        outdoorPublicSpaces.dispose();
         interiors.dispose();
         market?.dispose();
         urbanLife.dispose();
@@ -12499,16 +12789,39 @@ export function World2App() {
         <InteriorDirectoryModal
           currentLayout={gameRef.current?.interiors?.current?.layout ?? null}
           onOpenHomeDesigner={() => setHomeDesignerOpen(true)}
+          onTeleportOutdoorZone={(zoneId) => {
+            const game = gameRef.current;
+            if (!game) return;
+            if (game.vehicle?.driving) game.vehicle.exit();
+            if (game.interiors?.inside) {
+              const out = game.interiors.exit();
+              if (out) game.respawnPlayer?.(out.x, out.z);
+            }
+            const zones = game.outdoorPublicSpaces?.listZones() ?? [];
+            const target = zones.find((z) => z.id === zoneId);
+            if (target) {
+              game.respawnPlayer?.(target.x, target.z + 6);
+              sfx("chime");
+              setHud((h) => ({ ...h, inside: null, toast: `🌳 已直达当前城市户外公共区：【${target.name}】` }));
+            }
+          }}
           onEnter={(item: InteriorShowcaseItem) => {
             const game = gameRef.current;
             if (!game?.interiors) return;
+            if (game.vehicle?.driving) game.vehicle.exit();
             const curPos = game.character?.position() ?? { x: 0, y: 0, z: 0 };
             if (game.interiors.inside) {
               const out = game.interiors.exit();
               if (out) game.respawnPlayer?.(out.x, out.z);
             }
             const doorPos = game.character?.position() ?? curPos;
-            const isHomeShowcase = item.category === "home";
+            const isStyleApt =
+              item.layout === "styleNordic" ||
+              item.layout === "styleLuxury" ||
+              item.layout === "styleIndustrial" ||
+              item.layout === "styleJapanese" ||
+              item.layout === "styleChinese";
+            const isHomeShowcase = item.category === "home" && !isStyleApt;
             const filmsetFloorplanId =
               item.layout === "cafe" ? "set_cafe"
               : item.layout === "techOffice" ? "set_office"
@@ -12551,6 +12864,72 @@ export function World2App() {
               }
             }
             const showcaseTpl = showcaseBp ? HOME_FLOORPLANS[showcaseBp.floorplanId] : null;
+            // Land ALL Zhuyahome multi-floor & commercial showcases directly on the REAL city ground (y = 0)
+            // so 1F/2F/3F windows & terraces overlook the real 1:1 city streets, trees, traffic & skyline!
+            const REAL_STREET_SHOWCASE_BY_LAYOUT: Partial<Record<CommercialLayout, ZhuyahomeShowcaseId>> = {
+              mall: "set_mall",
+              daqianli: "set_daqianli",
+              clinic: "set_clinic",
+              erClinic: "set_clinic",
+              classroom: "set_classroom",
+              universityCampus: "set_classroom",
+              cinema: "set_cinema",
+              macauCasinoHall: "set_casino",
+              metroHubHall: "set_metro",
+              szNorthHsr: "set_hsr",
+              baoanAirportT3: "set_airport",
+              airportGates: "set_airport",
+              nightMarketDiner: "set_diner",
+              hkChaChaanTeng: "set_diner",
+              daipaidongKitchen: "set_diner",
+              teahouse: "set_teahouse",
+              gzDimSumHall: "set_teahouse",
+              market: "set_market",
+              convenienceStore: "set_market",
+              undergroundParking: "set_parking",
+              barberFashion: "set_barber",
+              barberShop: "set_barber",
+              carShowroom: "set_showroom",
+              esportsLounge: "set_esports",
+              dojo: "set_dojo",
+              busTerminal: "set_bus_hub",
+              hotel: "set_hotel",
+              ktv: "set_ktv",
+              gym: "set_gym",
+              barLounge: "set_bar",
+              officeLobby: "set_office_lobby",
+              apartment: "set_apartment",
+              policeStation: "set_police",
+              courthouse: "set_courtroom",
+              bankHall: "set_bank",
+              library: "set_library",
+              fireStation: "set_fire",
+              borderPort: "set_border",
+              styleNordic: "set_style_nordic",
+              styleLuxury: "set_style_luxury",
+              styleIndustrial: "set_style_industrial",
+              styleJapanese: "set_style_japanese",
+              styleChinese: "set_style_chinese",
+            };
+            const realStreetId = REAL_STREET_SHOWCASE_BY_LAYOUT[item.layout];
+            if (realStreetId && game.streetShowcases) {
+              const landed = game.streetShowcases.placeShowcase({
+                slotId: "active_public_venue",
+                showcaseId: realStreetId,
+                preferredX: doorPos.x,
+                preferredZ: doorPos.z,
+                label: item.name,
+              });
+              if (landed) {
+                game.respawnPlayer?.(landed.spawn.x, landed.spawn.z, landed.spawn.y);
+                setHud((h) => ({
+                  ...h,
+                  inside: null,
+                  toast: `${item.emoji} 已在当前城市真实街面 1:1 落成并步入：【${item.name}】（窗外即真实大湾区城市地面与街道）`,
+                }));
+                return;
+              }
+            }
             const spawn = game.interiors.enterDefinition({
               id: `showcase:${item.layout}`,
               name: item.name,
@@ -19102,17 +19481,20 @@ export function World2App() {
                     { id: "v_kitchen", name: "大排档猛火后厨", layout: "daipaidongKitchen", w: 13, d: 10, h: 4.0 },
                     { id: "v_milktea", name: "手打柠檬茶奶茶店", layout: "milkTeaShop", w: 11, d: 9, h: 3.8 },
                     { id: "v_barber", name: "城中村理发店", layout: "barberShop", w: 10.5, d: 9, h: 3.6 },
-                    { id: "v_er", name: "三甲医院急诊室", layout: "erClinic", w: 15, d: 11, h: 4.0 },
+                    { id: "v_mall", name: "万象城/K11 旗舰商场", layout: "mall", w: 35, d: 25, h: 10.8 },
+                    { id: "v_cinema", name: "IMAX 激光巨幕影院", layout: "cinema", w: 25, d: 23, h: 9.5 },
+                    { id: "v_casino", name: "澳门威尼斯人娱乐场", layout: "macauCasinoHall", w: 33, d: 25, h: 9.2 },
+                    { id: "v_er", name: "港大医院旗舰门诊/急诊", layout: "erClinic", w: 25, d: 17, h: 5.8 },
                     { id: "v_police", name: "公安局 110 指挥大厅", layout: "policeStation", w: 19, d: 15, h: 4.8 },
                     { id: "v_court", name: "高等法院审判庭", layout: "courthouse", w: 21, d: 17, h: 6.0 },
-                    { id: "v_uni", name: "湾区大学阶梯讲堂", layout: "universityCampus", w: 21, d: 17, h: 5.6 },
+                    { id: "v_uni", name: "名校阶梯大礼堂", layout: "universityCampus", w: 25, d: 19, h: 6.6 },
                     { id: "v_civic", name: "政务服务中心大厅", layout: "bankHall", w: 21, d: 15, h: 5.0 },
                     { id: "v_fire", name: "119 消防特勤站", layout: "fireStation", w: 23, d: 17, h: 5.8 },
                     { id: "v_lib", name: "现代图书馆/博物馆", layout: "library", w: 21, d: 16, h: 5.8 },
                     { id: "v_port", name: "深港/珠澳口岸大厅", layout: "borderPort", w: 23, d: 15, h: 5.2 },
-                    { id: "v_metro", name: "现代化地铁站厅", layout: "metroHubHall", w: 27, d: 15, h: 5.4 },
-                    { id: "v_hsr", name: "高铁出发大厅", layout: "szNorthHsr", w: 33, d: 23, h: 10.4 },
-                    { id: "v_t3", name: "大飞鱼机场航站楼", layout: "baoanAirportT3", w: 35, d: 25, h: 11.0 },
+                    { id: "v_metro", name: "深圳之眼超级地铁枢纽", layout: "metroHubHall", w: 31, d: 19, h: 7.4 },
+                    { id: "v_hsr", name: "高铁出发大厅(复兴号)", layout: "szNorthHsr", w: 37, d: 25, h: 11.8 },
+                    { id: "v_t3", name: "大飞鱼国际航站楼 T3", layout: "baoanAirportT3", w: 39, d: 27, h: 12.2 },
                     { id: "v_gates", name: "多口候机厅 G1-G6", layout: "airportGates", w: 39, d: 19, h: 8.2 },
                     { id: "v_apron", name: "停机坪(多飞机+接驳车)", layout: "airportApron", w: 47, d: 37, h: 12.0 },
                   ] as const).map((v) => (
@@ -20317,6 +20699,629 @@ export function World2App() {
         </div>
       </World2Popup>}
 
+      {retailCart.length > 0 && !retailPanel && (
+        <button
+          type="button"
+          onClick={() => setRetailPanel({ stationId: "retail_cashier", label: "商超购物车结算" })}
+          style={{
+            position: "fixed",
+            bottom: 84,
+            right: 22,
+            zIndex: 62,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "8px 16px",
+            borderRadius: 999,
+            background: "linear-gradient(135deg, rgba(16,185,129,0.95), rgba(5,150,105,0.95))",
+            border: "1px solid rgba(255,255,255,0.28)",
+            boxShadow: "0 10px 26px rgba(0,0,0,0.42)",
+            color: "#fff",
+            fontSize: 13,
+            fontWeight: 800,
+            cursor: "pointer",
+          }}
+        >
+          <span>🛒 购物车 ({retailCart.reduce((s, e) => s + e.qty, 0)}件)</span>
+          <span style={{ background: "rgba(0,0,0,0.22)", padding: "2px 8px", borderRadius: 999 }}>
+            ¥{retailCart.reduce((s, e) => s + e.product.price * e.qty, 0).toLocaleString()}
+          </span>
+        </button>
+      )}
+
+      {retailPanel && (() => {
+        const isCashier = retailPanel.stationId === "retail_cashier";
+        const isKiosk = retailPanel.stationId === "retail_kiosk";
+        const stationDef = retailPanel.stationId !== "retail_cashier" &&
+          retailPanel.stationId !== "retail_kiosk" &&
+          retailPanel.stationId !== "retail_cart"
+          ? RETAIL_STATIONS[retailPanel.stationId]
+          : null;
+        const cartTotal = retailCart.reduce((s, e) => s + e.product.price * e.qty, 0);
+        const cartCount = retailCart.reduce((s, e) => s + e.qty, 0);
+        const addToCart = (prod: RetailProduct) => {
+          setRetailCart((prev) => {
+            const idx = prev.findIndex((e) => e.product.id === prod.id);
+            if (idx >= 0) return prev.map((e, i) => (i === idx ? { ...e, qty: e.qty + 1 } : e));
+            return [...prev, { product: prod, qty: 1 }];
+          });
+          gameRef.current?.playerActor?.playGesture?.("wave");
+          sfx("chime");
+          setHud((h) => ({ ...h, toast: `🛒 已将【${prod.name}】加入购物车（¥${prod.price}）` }));
+        };
+        const previewProduct = (prod: RetailProduct) => {
+          const g = gameRef.current;
+          if (!g) return;
+          if (prod.previewMode === "try_outfit" && prod.outfitTint !== undefined && g.playerActor) {
+            g.playerActor.group.traverse((obj) => {
+              if (obj instanceof THREE.Mesh && obj.material && !Array.isArray(obj.material)) {
+                const m = obj.material as THREE.MeshStandardMaterial;
+                const nm = (m.name || obj.name || "").toLowerCase();
+                if (/top|shirt|dress|jacket|coat|cloth|outfit|torso/.test(nm) && m.color) {
+                  m.color.setHex(prod.outfitTint!);
+                  m.needsUpdate = true;
+                }
+              }
+            });
+            g.playerActor.playGesture?.("wave");
+            sfx("chime");
+            setHud((h) => ({ ...h, toast: `👗 已在 3D 角色上现场试穿【${prod.name}】！喜欢可加入购物车去收银台买单` }));
+            return;
+          }
+          if (prod.previewMode === "drink") {
+            triggerLifePose("camp_drink_beer", 4200);
+            g.needs.enjoy(6, 8);
+            sfx("chime");
+            setHud((h) => ({ ...h, energy: g.needs.energy, mood: g.needs.mood, toast: `🥤 现场品尝【${prod.name}】冰爽解渴！` }));
+            return;
+          }
+          if (prod.previewMode === "eat") {
+            triggerLifePose("camp_eat_steak", 4200);
+            g.needs.eat();
+            sfx("chime");
+            setHud((h) => ({ ...h, hunger: g.needs.hunger, mood: g.needs.mood, toast: `🍽️ 现场试吃【${prod.name}】鲜美可口！` }));
+            return;
+          }
+          if (prod.previewMode === "perfume") {
+            g.playerActor?.playGesture?.("wave");
+            g.needs.enjoy(0, 10);
+            sfx("chime");
+            setHud((h) => ({ ...h, mood: g.needs.mood, toast: `✨ 专柜试香【${prod.name}】，高级木质花香萦绕！心情 +10` }));
+            return;
+          }
+          if (prod.previewMode === "gamble") {
+            if (g.ledger.money < prod.price) {
+              sfx("click");
+              setHud((h) => ({ ...h, toast: `筹码余额不足（当前 ¥${g.ledger.money.toLocaleString()}，需 ¥${prod.price}）` }));
+              return;
+            }
+            g.ledger.debit(prod.price);
+            const win = Math.random() < 0.48;
+            const mult = prod.id === "cs_slot" ? 3 : prod.id === "cs_bet500" ? 2.5 : 2;
+            const payout = win ? Math.round(prod.price * mult) : 0;
+            if (payout > 0) g.ledger.credit(payout);
+            g.needs.enjoy(0, win ? 24 : 6);
+            g.playerActor?.playGesture?.("wave");
+            sfx(win ? "chime" : "click");
+            setHud((h) => ({
+              ...h,
+              money: g.ledger.money,
+              mood: g.needs.mood,
+              toast: win
+                ? `🎰 恭喜中奖！【${prod.name}】赢取 ¥${payout.toLocaleString()}（净赚 ¥${(payout - prod.price).toLocaleString()}）！`
+                : `🎲 本局惜败 ¥${prod.price}，小赌怡情，换张桌台再试试手气～`,
+            }));
+            return;
+          }
+          if (prod.previewMode === "bank_bonus") {
+            g.ledger.credit(300);
+            g.needs.enjoy(0, 18);
+            g.playerActor?.playGesture?.("wave");
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              money: g.ledger.money,
+              mood: g.needs.mood,
+              toast: `🏦 大湾区跨境理财日息到账 +¥300！当前账户余额 ¥${g.ledger.money.toLocaleString()}`,
+            }));
+            return;
+          }
+          if (prod.previewMode === "heal") {
+            if (prod.price > 0) {
+              if (g.ledger.money < prod.price) {
+                sfx("click");
+                setHud((h) => ({ ...h, toast: `余额不足（需 ¥${prod.price}）` }));
+                return;
+              }
+              g.ledger.debit(prod.price);
+            }
+            g.needs.rest();
+            g.needs.rest();
+            g.needs.enjoy(prod.energy ?? 40, prod.mood ?? 24);
+            g.playerActor?.playGesture?.("wave");
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              money: g.ledger.money,
+              energy: g.needs.energy,
+              mood: g.needs.mood,
+              toast: `${prod.emoji} 已完成【${prod.name}】${prod.price > 0 ? `（实付 ¥${prod.price}）` : ""}，精力与状态全面恢复！`,
+            }));
+            return;
+          }
+          if (prod.previewMode === "workout") {
+            if (prod.price > 0) {
+              if (g.ledger.money < prod.price) {
+                sfx("click");
+                setHud((h) => ({ ...h, toast: `余额不足（需 ¥${prod.price}）` }));
+                return;
+              }
+              g.ledger.debit(prod.price);
+            }
+            g.needs.enjoy(prod.energy ?? 10, prod.mood ?? 20);
+            g.playerActor?.playGesture?.("wave");
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              money: g.ledger.money,
+              energy: g.needs.energy,
+              mood: g.needs.mood,
+              toast: `${prod.emoji} 酣畅淋漓完成【${prod.name}】！体能与心情大幅提升`,
+            }));
+            return;
+          }
+          if (prod.previewMode === "service") {
+            if (prod.price > 0) {
+              if (g.ledger.money < prod.price) {
+                sfx("click");
+                setHud((h) => ({ ...h, toast: `余额不足（需 ¥${prod.price}）` }));
+                return;
+              }
+              g.ledger.debit(prod.price);
+            }
+            if (prod.id === "pl_clear") g.cityLaw?.clearWanted?.();
+            g.needs.enjoy(prod.energy ?? 8, prod.mood ?? 18);
+            g.playerActor?.playGesture?.("wave");
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              money: g.ledger.money,
+              energy: g.needs.energy,
+              mood: g.needs.mood,
+              toast: `${prod.emoji} 已完成【${prod.name}】${prod.price > 0 ? `（实付 ¥${prod.price}）` : ""}！`,
+            }));
+            return;
+          }
+          g.playerActor?.playGesture?.("wave");
+          g.needs.enjoy(0, 10);
+          sfx("chime");
+          setHud((h) => ({ ...h, mood: g.needs.mood, toast: `📖 正在静心翻阅【${prod.name}】，心情 +10` }));
+        };
+        const doCheckout = () => {
+          const g = gameRef.current;
+          if (!g || retailCart.length === 0) return;
+          if (g.ledger.money < cartTotal) {
+            sfx("click");
+            setHud((h) => ({ ...h, toast: `余额不足（当前 ¥${g.ledger.money.toLocaleString()}，需 ¥${cartTotal.toLocaleString()}）` }));
+            return;
+          }
+          g.ledger.debit(cartTotal);
+          let addMood = 0;
+          let addEnergy = 0;
+          let hasFood = false;
+          let hasDrink = false;
+          for (const { product, qty } of retailCart) {
+            addMood += (product.mood ?? 8) * qty;
+            addEnergy += (product.energy ?? 0) * qty;
+            if ((product.hunger ?? 0) > 0) hasFood = true;
+            if (product.previewMode === "drink") hasDrink = true;
+          }
+          if (hasFood) g.needs.eat();
+          g.needs.enjoy(Math.min(45, addEnergy), Math.min(55, addMood));
+          if (hasDrink) triggerLifePose("camp_drink_beer", 4200);
+          else if (hasFood) triggerLifePose("camp_eat_steak", 4200);
+          else g.playerActor?.playGesture?.("wave");
+          sfx("chime");
+          const summary = retailCart.map((e) => `${e.product.name}×${e.qty}`).slice(0, 3).join("、");
+          setRetailCart([]);
+          setRetailPanel(null);
+          setHud((h) => ({
+            ...h,
+            money: g.ledger.money,
+            hunger: g.needs.hunger,
+            energy: g.needs.energy,
+            mood: g.needs.mood,
+            toast: `🧾 滴滴！扫码结算成功：实付 ¥${cartTotal.toLocaleString()}（${summary}${retailCart.length > 3 ? " 等" : ""}）`,
+          }));
+        };
+        const floorInfo = isKiosk && gameRef.current?.character
+          ? gameRef.current.streetShowcases?.getActiveMultiFloorInfo(gameRef.current.character.position()) ?? null
+          : null;
+        return (
+          <div
+            style={{
+              position: "fixed",
+              right: 20,
+              bottom: 84,
+              width: 348,
+              maxHeight: "66vh",
+              overflowY: "auto",
+              zIndex: 64,
+              borderRadius: 16,
+              background: "rgba(15, 23, 42, 0.92)",
+              border: "1px solid rgba(148, 163, 184, 0.32)",
+              boxShadow: "0 18px 44px rgba(0,0,0,0.52)",
+              backdropFilter: "blur(12px)",
+              color: "#f8fafc",
+              padding: 14,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 800 }}>
+                  {isCashier ? "🧾 双屏扫码收银台" : isKiosk ? "🗺️ 商场交互数字导视屏" : `${stationDef?.emoji ?? "🛍️"} ${stationDef?.title ?? retailPanel.label}`}
+                </div>
+                <div style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 2 }}>
+                  {isCashier
+                    ? `当前购物车 ${cartCount} 件商品 · 余额 ¥${hud.money.toLocaleString()}`
+                    : isKiosk
+                      ? "点击楼层一键电梯直达各主题商区"
+                      : stationDef?.subtitle}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRetailPanel(null)}
+                style={{
+                  width: 26,
+                  height: 26,
+                  borderRadius: 999,
+                  border: "1px solid rgba(148,163,184,0.3)",
+                  background: "rgba(30,41,59,0.8)",
+                  color: "#cbd5e1",
+                  cursor: "pointer",
+                  fontSize: 13,
+                  fontWeight: 700,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {isKiosk && (
+              <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+                {(floorInfo?.labels ?? ["1F 奢品中庭与珠宝手表", "2F 精品买手与美妆香氛", "3F 影城美食与书店"]).map((lbl, idx) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() => {
+                      const g = gameRef.current;
+                      if (!g?.character) return;
+                      const dest = g.streetShowcases?.teleportActiveFloor(g.character.position(), idx);
+                      if (dest) {
+                        g.respawnPlayer?.(dest.x, dest.z, dest.y);
+                        sfx("chime");
+                        setHud((h) => ({ ...h, toast: `🛗 导视直达：已抵达 ${lbl}` }));
+                      }
+                      setRetailPanel(null);
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(56,189,248,0.35)",
+                      background: "rgba(30, 41, 59, 0.85)",
+                      color: "#f8fafc",
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <span>{lbl}</span>
+                    <span style={{ color: "#38bdf8" }}>电梯直达 →</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {stationDef && (
+              <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                {stationDef.products.map((prod) => (
+                  <div
+                    key={prod.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "8px 10px",
+                      borderRadius: 10,
+                      background: "rgba(30, 41, 59, 0.78)",
+                      border: "1px solid rgba(148, 163, 184, 0.18)",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, display: "flex", alignItems: "center", gap: 5 }}>
+                        <span>{prod.emoji}</span>
+                        <span>{prod.name}</span>
+                        <span style={{ fontSize: 10, padding: "1px 5px", borderRadius: 4, background: "rgba(245,158,11,0.22)", color: "#fcd34d" }}>
+                          {prod.tag}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>
+                        {prod.price > 0 ? `¥${prod.price.toLocaleString()}` : "免费体验"}
+                        {prod.hunger ? ` · 饱腹+${prod.hunger}` : ""}
+                        {prod.energy ? ` · 精力+${prod.energy}` : ""}
+                        {prod.mood ? ` · 心情+${prod.mood}` : ""}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
+                      {prod.previewMode && (
+                        <button
+                          type="button"
+                          onClick={() => previewProduct(prod)}
+                          style={{
+                            padding: "5px 8px",
+                            borderRadius: 8,
+                            border: "1px solid rgba(56,189,248,0.45)",
+                            background: "rgba(14,165,233,0.22)",
+                            color: "#7dd3fc",
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {prod.previewMode === "try_outfit"
+                            ? "试穿"
+                            : prod.previewMode === "perfume"
+                              ? "试香"
+                              : prod.previewMode === "read"
+                                ? "翻阅"
+                                : prod.previewMode === "gamble"
+                                  ? "下注开局"
+                                  : prod.previewMode === "bank_bonus"
+                                    ? "领分红"
+                                    : prod.previewMode === "heal"
+                                      ? "立即办理"
+                                      : prod.previewMode === "workout"
+                                        ? "开始锻炼"
+                                        : prod.previewMode === "service"
+                                          ? "立即体验"
+                                          : "即食"}
+                        </button>
+                      )}
+                      {prod.price > 0 && prod.previewMode !== "gamble" && prod.previewMode !== "heal" && prod.previewMode !== "service" && prod.previewMode !== "workout" && (
+                        <button
+                          type="button"
+                          onClick={() => addToCart(prod)}
+                          style={{
+                            padding: "5px 9px",
+                            borderRadius: 8,
+                            border: "none",
+                            background: "linear-gradient(135deg, #10b981, #059669)",
+                            color: "#fff",
+                            fontSize: 11.5,
+                            fontWeight: 800,
+                            cursor: "pointer",
+                          }}
+                        >
+                          + 加购
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {cartCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRetailPanel({ stationId: "retail_cashier", label: "商超扫码结算" })}
+                    style={{
+                      marginTop: 4,
+                      padding: "9px 12px",
+                      borderRadius: 10,
+                      border: "none",
+                      background: "linear-gradient(135deg, #f59e0b, #d97706)",
+                      color: "#fff",
+                      fontSize: 12.5,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    🧾 前往结算购物车（{cartCount} 件 · ¥{cartTotal.toLocaleString()}）
+                  </button>
+                )}
+              </div>
+            )}
+
+            {isCashier && (
+              <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                {retailCart.length === 0 ? (
+                  <div style={{ fontSize: 12, color: "#94a3b8", padding: "14px 8px", textAlign: "center" }}>
+                    购物车还是空的～ 先去海鲜水产池、蔬果中岛、冷饮柜或精品展柜按 [E] 挑货加购吧！
+                  </div>
+                ) : (
+                  <>
+                    {retailCart.map(({ product, qty }) => (
+                      <div
+                        key={product.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "7px 10px",
+                          borderRadius: 8,
+                          background: "rgba(30,41,59,0.78)",
+                        }}
+                      >
+                        <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                          {product.emoji} {product.name}
+                          <span style={{ color: "#fbbf24", marginLeft: 6 }}>¥{(product.price * qty).toLocaleString()}</span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => setRetailCart((prev) => prev.flatMap((e) => (e.product.id !== product.id ? [e] : e.qty > 1 ? [{ ...e, qty: e.qty - 1 }] : [])))}
+                            style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: "#334155", color: "#fff", cursor: "pointer" }}
+                          >
+                            -
+                          </button>
+                          <span style={{ fontSize: 12, fontWeight: 700, minWidth: 16, textAlign: "center" }}>{qty}</span>
+                          <button
+                            type="button"
+                            onClick={() => setRetailCart((prev) => prev.map((e) => (e.product.id === product.id ? { ...e, qty: e.qty + 1 } : e)))}
+                            style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: "#334155", color: "#fff", cursor: "pointer" }}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5, fontWeight: 800, paddingTop: 6, borderTop: "1px solid rgba(148,163,184,0.22)" }}>
+                      <span>合计 ({cartCount} 件)</span>
+                      <span style={{ color: "#34d399" }}>¥{cartTotal.toLocaleString()}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={doCheckout}
+                      style={{
+                        padding: "10px 14px",
+                        borderRadius: 10,
+                        border: "none",
+                        background: "linear-gradient(135deg, #10b981, #059669)",
+                        color: "#fff",
+                        fontSize: 13,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                      }}
+                    >
+                      🧾 扫码支付 ¥{cartTotal.toLocaleString()}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {parkEquipHud && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: 84,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 62,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "7px 14px",
+            borderRadius: 999,
+            background: "rgba(15, 23, 42, 0.90)",
+            border: "1px solid rgba(248, 113, 113, 0.55)",
+            boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
+            backdropFilter: "blur(8px)",
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: "#f8fafc" }}>正在使用：{parkEquipHud.label}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const g = gameRef.current;
+              if (g) {
+                const prev = g.parkEquipInteract;
+                g.parkEquipInteract = null;
+                (g.character as { setMounted?: (v: boolean) => void } | null)?.setMounted?.(false);
+                g.outdoorPublicSpaces?.setSwingAngle(0);
+                g.outdoorPublicSpaces?.setWalkerPhase(0);
+                if (g.playerActor) {
+                  g.playerActor.group.rotation.set(0, 0, 0);
+                  g.playerActor.setSportsPose?.("none");
+                  g.playerActor.setState("idle");
+                }
+                if (prev) g.respawnPlayer?.(prev.x, prev.z + 1.35);
+              }
+              setParkEquipHud(null);
+            }}
+            style={{
+              padding: "5px 14px",
+              borderRadius: 999,
+              border: "none",
+              background: "linear-gradient(135deg, #ef4444, #dc2626)",
+              color: "#fff",
+              fontSize: 12.5,
+              fontWeight: 800,
+              cursor: "pointer",
+            }}
+          >
+            ⏹ 停止 / 下器械
+          </button>
+        </div>
+      )}
+
+      {survivalSnap.biome === "none" && (() => {
+        const g = gameRef.current;
+        const pPos = g?.character?.position();
+        const interiorMf = hud.inside ? g?.interiors?.getMultiFloorInfo(pPos?.y) : null;
+        const streetMf = !interiorMf && pPos ? g?.streetShowcases?.getActiveMultiFloorInfo(pPos) : null;
+        const mf = interiorMf ?? streetMf;
+        if (!mf || mf.count < 2) return null;
+        return (
+          <div
+            style={{
+              position: "fixed",
+              top: 64,
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 59,
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "5px 10px",
+              borderRadius: 999,
+              background: "rgba(15, 23, 42, 0.86)",
+              border: "1px solid rgba(56, 189, 248, 0.45)",
+              boxShadow: "0 8px 24px rgba(0,0,0,0.42)",
+              backdropFilter: "blur(8px)",
+            }}
+          >
+            <span style={{ fontSize: 12, fontWeight: 700, color: "#7dd3fc", paddingRight: 2 }}>🛗 电梯直达</span>
+            {mf.labels.map((label, fi) => {
+              const active = fi === mf.currentFloor;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => {
+                    const pt = interiorMf
+                      ? g?.interiors?.teleportToFloor(fi)
+                      : pPos ? g?.streetShowcases?.teleportActiveFloor(pPos, fi) : null;
+                    if (!pt) return;
+                    g?.respawnPlayer?.(pt.x, pt.z, pt.y);
+                    sfx("chime");
+                    setHud((h) => ({ ...h, toast: `🛗 叮！电梯已直达【${label}】` }));
+                  }}
+                  style={{
+                    padding: "4px 10px",
+                    borderRadius: 999,
+                    border: active ? "1.5px solid #38bdf8" : "1px solid rgba(148,163,184,0.3)",
+                    background: active ? "linear-gradient(135deg, #0284c7, #2563eb)" : "rgba(30,41,59,0.75)",
+                    color: "#fff",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
+
       {hud.inside && survivalSnap.biome === "none" && (() => {
         const lay = gameRef.current?.interiors?.current?.layout;
         if (lay !== "hkChaChaanTeng" && lay !== "gzDimSumHall" && lay !== "macauCasinoHall" && lay !== "universityCampus") return null;
@@ -20589,6 +21594,7 @@ export function World2App() {
         }}
         onEnterRegionalInterior={(preset) => {
           const g = gameRef.current;
+          if (g?.vehicle?.driving) g.vehicle.exit();
           const ok = g?.enterFilmSet?.({
             id: preset.id,
             name: preset.name,
@@ -22020,7 +23026,18 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
       if (lay === "dojo") return oneCard("🥋", g.interiors.current.name, "咏春木人桩与演武堂", "演武切磋并领受独门兵器 · +¥140");
       if (lay === "policeStation") return oneCard("🚔", g.interiors.current.name, "11 城联防刑侦情报大厅", "案情研判并领用战术警棍 · +¥220");
       if (lay === "courthouse") return oneCard("⚖️", g.interiors.current.name, "跨境商事高等审判庭", "出任市民陪审员参与庭审 · +¥260");
-      if (lay === "apartment") return oneCard("🛋️", g.interiors.current.name, "精装全屋样板间（客餐厨卧）", "沉浸式体验全屋家居休整");
+      if (lay === "apartment" || lay === "styleNordic" || lay === "styleLuxury" || lay === "styleIndustrial" || lay === "styleJapanese" || lay === "styleChinese") return oneCard("🛋️", g.interiors.current.name, "精装全屋样板间（客餐厨卧）", "沉浸式体验全屋家居休整");
+      if (lay === "nightMarketDiner" || lay === "hkChaChaanTeng" || lay === "daipaidongKitchen") return oneCard("🍜", g.interiors.current.name, "明档大排档宵夜桌", "点干炒牛河 + 冰啤酒 · ¥48 [E]");
+      if (lay === "teahouse" || lay === "gzDimSumHall") return oneCard("🫖", g.interiors.current.name, "岭南红木早茶厅", "一盅两件虾饺普洱 · ¥68 [E]");
+      if (lay === "market" || lay === "convenienceStore") return oneCard("🛒", g.interiors.current.name, "生鲜海产与关东煮吧", "选购鲜果与热食 · ¥32 [E]");
+      if (lay === "undergroundParking") return oneCard("⚡", g.interiors.current.name, "800V 液冷超充与 B2 精洗", "爱车快充精洗焕新 · ¥25 [E]");
+      if (lay === "barberFashion" || lay === "barberShop") return oneCard("💈", g.interiors.current.name, "Tony 总监造型工坊", "港风精剪造型 · ¥58 [E]");
+      if (lay === "carShowroom") return oneCard("🚘", g.interiors.current.name, "旗舰新能源 4S 展厅", "试乘概念轿跑预约智驾 [E]");
+      if (lay === "esportsLounge") return oneCard("🎮", g.interiors.current.name, "赛博电竞 RGB 战队舱", "五排开黑打联赛赢奖金 · +¥120 [E]");
+      if (lay === "bankHall") return oneCard("🏦", g.interiors.current.name, "私人银行跨境财富柜台", "结算理财分红 · +¥180 [E]");
+      if (lay === "fireStation") return oneCard("🚒", g.interiors.current.name, "119 消防特勤站装备库", "装备检视与应急演练 · +¥150 [E]");
+      if (lay === "borderPort") return oneCard("🛂", g.interiors.current.name, "e-道自助通关大厅", "10 秒丝滑通关逛免税 [E]");
+      if (lay === "macauCasinoHall") return oneCard("🎰", g.interiors.current.name, "澳门威尼斯人主博彩厅", "VIP 百家乐试手气 [E]");
     }
     if (g.interiors.current?.role === "home") {
       const stairs = g.interiors.nearStairs(playerPos);
@@ -22038,6 +23055,8 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
   if (stall) return oneCard("🏮", stall.name, stall.item, `买${stall.item} · ¥${stall.price}`);
   const near = g.npcs.nearest(playerPos, 2.5);
   if (near) return oneCard(near.emoji, near.name, near.job, "聊天");
+  const parkAct = g.outdoorPublicSpaces?.nearestActivity(playerPos);
+  if (parkAct) return oneCard(parkAct.emoji, parkAct.title, parkAct.subtitle, parkAct.actionLabel);
   const encounter = g.urbanLife?.nearestEncounter(playerPos, 9.5);
   if (encounter) {
     const rewardLabel = encounter.rewardMoney > 0 ? `${encounter.actionLabel} · +¥${encounter.rewardMoney}` : encounter.actionLabel;
@@ -22146,6 +23165,8 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
   if (stall) return `E · ${stall.name}买${stall.item} · ¥${stall.price}`;
   const near = g.npcs.nearest(playerPos, 2.5);
   if (near) return `E · 和${near.name}聊天`;
+  const parkAct = g.outdoorPublicSpaces?.nearestActivity(playerPos);
+  if (parkAct) return `E · ${parkAct.title} (${parkAct.actionLabel})`;
   const encounter = g.urbanLife?.nearestEncounter(playerPos, 9.5);
   if (encounter) return `E · ${encounter.title} (${encounter.actionLabel})`;
   if (g.task.state === "accepted" && nearPoint(playerPos, shopDoor, 3.5)) return "E · 取件";

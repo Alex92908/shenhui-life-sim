@@ -1,5 +1,46 @@
 import rawData from "./zhuyahomeShowcases.json";
 import { createResidence, residenceCatalog } from "./residenceCollection";
+import {
+  createFlagshipTechOffice,
+  createGrandFlagshipBar,
+  createPeaceHotelRestaurant,
+  createStarbucksFlagshipCafe,
+  flagshipVenueCatalog,
+} from "./flagshipVenues";
+import {
+  createBaoanDaqianliShowcase,
+  createFlagshipAirportShowcase,
+  createFlagshipCasinoShowcase,
+  createFlagshipCinemaShowcase,
+  createFlagshipHospitalShowcase,
+  createFlagshipHsrShowcase,
+  createFlagshipMallShowcase,
+  createFlagshipMetroShowcase,
+  createFlagshipSchoolShowcase,
+  flagshipPublicVenueCatalog,
+} from "./flagshipPublicShowcases";
+import {
+  createBankHallShowcase,
+  createBarberSalonShowcase,
+  createBorderPortShowcase,
+  createBusTerminalShowcase,
+  createCarShowroomShowcase,
+  createCityLibraryShowcase,
+  createCourthouseShowcase,
+  createDojoShowcase,
+  createEsportsShowcase,
+  createFireStationShowcase,
+  createFitnessGymShowcase,
+  createFreshMarketShowcase,
+  createGrandHotelShowcase,
+  createKtvClubShowcase,
+  createPoliceStationShowcase,
+  createSmartParkingShowcase,
+  createStreetDinerShowcase,
+  createStyledApartmentShowcase,
+  createTeahouseShowcase,
+  everydayLifeCatalog,
+} from "./everydayLifeShowcases";
 import type { HomeBlueprint, HomeFloorplanId } from "./homeDesignerBlueprint";
 
 export type ZhuyahomeShowcaseId =
@@ -20,7 +61,29 @@ export type ZhuyahomeShowcaseId =
   | "set_classroom"
   | "set_library"
   | "set_office_lobby"
-  | "set_parking";
+  | "set_parking"
+  | "set_mall"
+  | "set_daqianli"
+  | "set_cinema"
+  | "set_casino"
+  | "set_metro"
+  | "set_hsr"
+  | "set_airport"
+  | "set_diner"
+  | "set_teahouse"
+  | "set_barber"
+  | "set_showroom"
+  | "set_esports"
+  | "set_dojo"
+  | "set_bus_hub"
+  | "set_bank"
+  | "set_fire"
+  | "set_border"
+  | "set_style_nordic"
+  | "set_style_luxury"
+  | "set_style_industrial"
+  | "set_style_japanese"
+  | "set_style_chinese";
 
 export interface ZhuyahomeCatalogItem {
   id: string;
@@ -126,6 +189,8 @@ export interface ZhuyahomeShowcase {
   badge: string;
   subtitle: string;
   areaSqm: number;
+  /** Number of underground/basement floors at the bottom of `floors` (e.g. 2 for B2+B1, 1 for B1). */
+  basementFloors?: number;
   exterior: ZhuyahomeExterior;
   floors: ZhuyahomeRoom[][];
 }
@@ -140,6 +205,9 @@ const BUNDLE = rawData as unknown as RawShowcaseBundle;
 export const ZHUYAHOME_CATALOG: Record<string, ZhuyahomeCatalogItem> = {
   ...BUNDLE.catalog,
   ...residenceCatalog(BUNDLE.catalog),
+  ...flagshipVenueCatalog(BUNDLE.catalog),
+  ...flagshipPublicVenueCatalog(BUNDLE.catalog),
+  ...everydayLifeCatalog(BUNDLE.catalog),
   // One model contains both benches and their shared table. Preserve its proportions.
   "seat-diner-booth": { ...BUNDLE.catalog["seat-diner-booth"]!, w: 1.18, d: 2.64, h: 0.99, fit: "contain" },
   "desk-standing": { ...BUNDLE.catalog["desk-standing"]!, h: 0.74, fit: "fill" },
@@ -148,132 +216,45 @@ export const ZHUYAHOME_CATALOG: Record<string, ZhuyahomeCatalogItem> = {
 
 const restaurant = BUNDLE.showcases.set_restaurant;
 const office = BUNDLE.showcases.set_office;
-const removedOfficeItems = new Set([
-  "plant-potted-pack", "plant-hanging-pothos", "decor-globe", "decor-coffee-mug",
-  "decor-books-pile", "decor-tulip", "toy-hunter", "elec-data-center-rack",
-]);
-
-function layoutOfficeRoom(room: ZhuyahomeRoom): ZhuyahomeRoom {
-  return {
-    ...room,
-    doors: room.doors.map((door) => {
-      if (door.len >= 105) return door;
-      const span = door.wall === "N" || door.wall === "S" ? room.w : room.d;
-      return { ...door, pos: Math.min(span - 120, Math.max(15, door.pos - (105 - door.len) / 2)), len: 105 };
-    }),
-    items: room.items.flatMap((item) => {
-      if (removedOfficeItems.has(item.furnitureId)) return [];
-      if (room.id !== "living") return [item];
-      if (!item.mountCeiling && item.x > 1040 && item.x < 1350 && item.z > 1060) return [];
-      if (office.floors[0]?.some((enclosed) => enclosed !== room &&
-          item.x > enclosed.x && item.x < enclosed.x + enclosed.w &&
-          item.z > enclosed.y && item.z < enclosed.y + enclosed.d)) return [];
-      // Leave gaps between banks of workstations so occupants can cross the room.
-      if (!item.mountCeiling &&
-          ((item.x < 390 && ((item.z >= 480 && item.z <= 600) || (item.z >= 920 && item.z <= 1050))) ||
-           (item.x > 1750 && item.z >= 1000 && item.z <= 1100))) return [];
-      if (!item.mountCeiling && item.x > 390 && item.x < 455 && item.z > 330 && item.z < 1130) return [];
-      return [item.x >= 100 && item.x <= 390 ? { ...item, x: item.x - 27 } : item];
-    }),
-  };
-}
-const removedRestaurantItems = new Set([
-  "dining_table-cafe-small", "outdoor-patio-set", "proc-chandelier-crystal",
-  "decor-cocktail", "decor-fruit-bowl", "decor-utensils", "decor-tea-set", "decor-restaurant-sign",
-  "decor-coffee-mug", "decor-books-pile", "decor-cutlery", "plant-hanging-pothos", "proc-lantern-pole",
-]);
-
-const restaurantTables = new Set([
-  "dining_table-mahogany", "dining-marble-round", "dining_table-round-set", "dining_table-cafe-marble",
-]);
-
-function layoutRestaurantRoom(room: ZhuyahomeRoom): ZhuyahomeRoom {
-  const items = room.items.flatMap((item) => {
-    const id = item.furnitureId;
-    if (removedRestaurantItems.has(id)) return [];
-    if (
-      (id === "decor-menu-chalkboard" || id === "decor-welcome-sign") &&
-      (item.elevationY ?? 0) > 0
-    ) return [];
-    if (room.id === "living") {
-      if (id === "seat-diner-booth" && item.x !== 2740) return [];
-      // Keep the aisle beside the two complete booths and the south entrance clear.
-      if (item.x >= 2330 && item.z >= 530 && id !== "seat-diner-booth") return [];
-      if (item.x >= 1500 && item.x <= 1680 && item.z >= 855) {
-        if (id === "electronics-pos") return [{ ...item, x: item.x + 205, z: 930, elevationY: 115 }];
-        return [{ ...item, x: item.x + 205 }];
-      }
-      if (item.x >= 1370 && item.x < 1500 && item.z >= 915) return [];
-    }
-    if (id === "dining_table-cafe-rustic") {
-      return [{ ...item, furnitureId: "dining-marble-round", scaleW: 0.75, scaleD: 0.75 }];
-    }
-    if (id === "coffee-marble-rect") return [{ ...item, furnitureId: "coffee-oak-round" }];
-    return [item];
-  });
-  const tables = items.filter((item) => restaurantTables.has(item.furnitureId));
-  return {
-    ...room,
-    items: items.map((chair) => {
-      if (!chair.furnitureId.startsWith("chair-")) return chair;
-      let table: ZhuyahomePlacedItem | undefined;
-      let nearestCm = 142;
-      for (const candidate of tables) {
-        const distanceCm = Math.hypot(candidate.x - chair.x, candidate.z - chair.z);
-        if (distanceCm >= nearestCm) continue;
-        table = candidate;
-        nearestCm = distanceCm;
-      }
-      if (!table) return chair;
-      const tableSize = ZHUYAHOME_CATALOG[table.furnitureId]!;
-      const size = ZHUYAHOME_CATALOG[chair.furnitureId]!;
-      const angle = chair.rotation * Math.PI / 180;
-      const moveOnX = Math.abs(Math.sin(angle)) > Math.abs(Math.cos(angle));
-      const axis = moveOnX ? "x" : "z";
-      const tableSpan = moveOnX ? tableSize.w * (table.scaleW ?? 1) : tableSize.d * (table.scaleD ?? 1);
-      const minGapCm = (tableSpan + size.d) * 50 + 6;
-      const offset = chair[axis] - table[axis];
-      if (Math.abs(offset) >= minGapCm) return chair;
-      const next = table[axis] + (offset < 0 ? -minGapCm : minGapCm);
-      if (next < 0 || next > (moveOnX ? room.w : room.d)) return chair;
-      return { ...chair, [axis]: next };
-    }),
-  };
-}
 
 export const ZHUYAHOME_SHOWCASES: Record<ZhuyahomeShowcaseId, ZhuyahomeShowcase> = {
   ...BUNDLE.showcases,
-  set_cafe: {
-    ...BUNDLE.showcases.set_cafe,
-    exterior: {
-      ...BUNDLE.showcases.set_cafe.exterior,
-      wallColor: "#D3C8B8",
-      roofSlabColor: "#65594F",
-      roofOverhang: 0.42,
-    },
-  },
-  set_office: {
-    ...office,
-    floors: office.floors.map((floor) => floor.map(layoutOfficeRoom)),
-    exterior: {
-      ...BUNDLE.showcases.set_office.exterior,
-      wallColor: "#C7CED3",
-      roofSlabColor: "#65717D",
-      roofOverhang: 0.26,
-      roofOverhangSouthExtra: 0.38,
-    },
-  },
-  set_restaurant: {
-    ...restaurant,
-    exterior: {
-      ...restaurant.exterior,
-      wallColor: "#C8BDA9",
-      roofSlabColor: "#745F4B",
-      roofOverhang: 0.44,
-      parapetHeight: 0.24,
-    },
-    floors: restaurant.floors.map((floor) => floor.map(layoutRestaurantRoom)),
-  },
+  set_cafe: createStarbucksFlagshipCafe(BUNDLE.showcases.set_cafe),
+  set_office: createFlagshipTechOffice(office),
+  set_restaurant: createPeaceHotelRestaurant(restaurant),
+  set_bar: createGrandFlagshipBar(BUNDLE.showcases.set_bar),
+  set_mall: createFlagshipMallShowcase(BUNDLE.showcases.set_market),
+  set_daqianli: createBaoanDaqianliShowcase(BUNDLE.showcases.set_market),
+  set_clinic: createFlagshipHospitalShowcase(BUNDLE.showcases.set_clinic),
+  set_classroom: createFlagshipSchoolShowcase(BUNDLE.showcases.set_classroom),
+  set_cinema: createFlagshipCinemaShowcase(BUNDLE.showcases.set_ktv),
+  set_casino: createFlagshipCasinoShowcase(BUNDLE.showcases.set_hotel),
+  set_metro: createFlagshipMetroShowcase(BUNDLE.showcases.set_office_lobby),
+  set_hsr: createFlagshipHsrShowcase(BUNDLE.showcases.set_office_lobby),
+  set_airport: createFlagshipAirportShowcase(BUNDLE.showcases.set_office_lobby),
+  set_diner: createStreetDinerShowcase(BUNDLE.showcases.set_restaurant),
+  set_teahouse: createTeahouseShowcase(BUNDLE.showcases.set_restaurant),
+  set_market: createFreshMarketShowcase(BUNDLE.showcases.set_market),
+  set_parking: createSmartParkingShowcase(BUNDLE.showcases.set_parking),
+  set_barber: createBarberSalonShowcase(BUNDLE.showcases.set_cafe),
+  set_showroom: createCarShowroomShowcase(BUNDLE.showcases.set_office_lobby),
+  set_esports: createEsportsShowcase(BUNDLE.showcases.set_ktv),
+  set_dojo: createDojoShowcase(BUNDLE.showcases.set_gym),
+  set_bus_hub: createBusTerminalShowcase(BUNDLE.showcases.set_office_lobby),
+  set_hotel: createGrandHotelShowcase(BUNDLE.showcases.set_hotel),
+  set_ktv: createKtvClubShowcase(BUNDLE.showcases.set_ktv),
+  set_gym: createFitnessGymShowcase(BUNDLE.showcases.set_gym),
+  set_police: createPoliceStationShowcase(BUNDLE.showcases.set_police),
+  set_courtroom: createCourthouseShowcase(BUNDLE.showcases.set_courtroom),
+  set_bank: createBankHallShowcase(BUNDLE.showcases.set_office_lobby),
+  set_library: createCityLibraryShowcase(BUNDLE.showcases.set_library),
+  set_fire: createFireStationShowcase(BUNDLE.showcases.set_police),
+  set_border: createBorderPortShowcase(BUNDLE.showcases.set_office_lobby),
+  set_style_nordic: createStyledApartmentShowcase(BUNDLE.showcases.set_apartment, "nordic"),
+  set_style_luxury: createStyledApartmentShowcase(BUNDLE.showcases.set_apartment, "luxury"),
+  set_style_industrial: createStyledApartmentShowcase(BUNDLE.showcases.set_apartment, "industrial"),
+  set_style_japanese: createStyledApartmentShowcase(BUNDLE.showcases.set_apartment, "japanese"),
+  set_style_chinese: createStyledApartmentShowcase(BUNDLE.showcases.set_apartment, "chinese"),
 };
 
 /** Standard floor-to-floor height in meters (2.80m clear ceiling + 0.20m slab, matching designer-home). */

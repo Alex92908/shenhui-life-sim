@@ -155,15 +155,15 @@ export function attachWearableToActor(
   const isHair = kind.startsWith("hair_");
   const isEyewear = kind.startsWith("glasses_");
   const tag = isHair ? "wearable-hair" : isEyewear ? "wearable-eyewear" : `wearable-${kind}`;
-  const existing = bone.getObjectByName(tag);
-  if (existing) removeWearable(existing);
+  const staleOnBone = bone.children.filter((c) => c.name === tag);
+  for (const existing of staleOnBone) removeWearable(existing);
   if (kind === "tote" && !toteBindings.has(actorGroup)) prepareToteGrip(actorGroup);
   const mount = new THREE.Group();
   mount.name = tag;
   bone.add(mount);
 
   return loadWearableTemplate(kind).then((template) => {
-    if (!template || !mount.parent) return;
+    if (!template || !mount.parent || actorGroup.userData?.__actorDisposed) return;
     const clone = template.clone(true);
     if (color !== undefined) {
       const targetMat = PRIMARY_MAT_NAME[kind];

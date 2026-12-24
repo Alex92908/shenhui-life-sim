@@ -19,7 +19,7 @@ OUT = ROOT / "client/public/models/world/interiors/blender-designed"
 OUT.mkdir(parents=True, exist_ok=True)
 
 # All dimensions are meters. Front faces point toward Blender -Y (glTF +Z).
-def material(name, color, rough, metal=0, texture=None, emission=0, alpha=1):
+def material(name, color, rough, metal=0, texture=None, emission=0, alpha=1, clearcoat=0):
     m = bpy.data.materials.new(name)
     m.diffuse_color = (*color, alpha)
     m.use_nodes = True
@@ -29,9 +29,14 @@ def material(name, color, rough, metal=0, texture=None, emission=0, alpha=1):
     p.inputs["Roughness"].default_value = rough
     p.inputs["Metallic"].default_value = metal
     p.inputs["Alpha"].default_value = alpha
+    if clearcoat > 0 and "Coat Weight" in p.inputs:
+        p.inputs["Coat Weight"].default_value = clearcoat
+        p.inputs["Coat Roughness"].default_value = 0.08
     if alpha < 1:
-        m.surface_render_method = "DITHERED"
-        p.inputs["Transmission Weight"].default_value = 0.75
+        m.surface_render_method = "BLENDED"
+        p.inputs["Transmission Weight"].default_value = 0.78
+        if "IOR" in p.inputs:
+            p.inputs["IOR"].default_value = 1.52
     if emission:
         p.inputs["Emission Color"].default_value = (*color, 1)
         p.inputs["Emission Strength"].default_value = emission
@@ -42,6 +47,31 @@ def material(name, color, rough, metal=0, texture=None, emission=0, alpha=1):
         if texture == "wood":
             grain = np.sin(110 * y + 3 * np.sin(9 * x) + 1.3 * np.sin(25 * x + 7 * y))
             noise = grain * 0.075 + np.sin(28 * y + 2 * np.sin(6 * x)) * 0.06
+        elif texture == "marble":
+            # Flowing diagonal Calacatta / Nero Marquina stone veins
+            warp = 0.55 * np.sin(x * math.tau * 3 + y * math.tau * 2) + 0.25 * np.sin(x * math.tau * 7 - y * math.tau * 5)
+            vein = np.abs(np.sin((x * 2.4 + y * 1.8 + warp) * math.pi))
+            sharp_vein = np.power(1.0 - vein, 5.5)
+            soft_cloud = 0.045 * np.sin(x * math.tau * 2 + 1.1) * np.cos(y * math.tau * 2)
+            vein_sign = -0.22 if sum(color) > 1.2 else 0.35
+            noise = soft_cloud + sharp_vein * vein_sign + rng.normal(0, 0.012, (size, size))
+        elif texture == "brushed":
+            # Fine anisotropic brushed stainless steel / champagne brass streaks
+            streak = rng.normal(0, 0.032, (size, 1)) + 0.018 * np.sin(y * math.tau * 32)
+            noise = np.broadcast_to(streak, (size, size)) + rng.normal(0, 0.008, (size, size))
+        elif texture == "terrazzo":
+            # Modern mall speckled terrazzo stone
+            noise = rng.normal(0, 0.018, (size, size))
+            for _ in range(95):
+                cx, cy = int(rng.integers(0, size)), int(rng.integers(0, size))
+                rad = int(rng.integers(2, 5))
+                tone = float(rng.choice([-0.14, -0.09, 0.08, 0.12]))
+                yy, xx = np.ogrid[:size, :size]
+                mask = (xx - cx) ** 2 + (yy - cy) ** 2 <= rad * rad
+                noise[mask] = tone
+        elif texture == "leather":
+            # Fine pebbled luxury leather grain
+            noise = 0.045 * np.sin(x * math.tau * 36) * np.sin(y * math.tau * 36) + rng.normal(0, 0.028, (size, size))
         else:
             noise = (np.sin(x * math.tau * 48) * np.sin(y * math.tau * 48) * 0.07
                      + rng.normal(0, 0.025, (size, size)))
@@ -62,7 +92,7 @@ def material(name, color, rough, metal=0, texture=None, emission=0, alpha=1):
         ni.pixels.foreach_set(normal.ravel())
         ni.pack()
         nt = nodes.new("ShaderNodeTexImage"); nt.image = ni
-        nm = nodes.new("ShaderNodeNormalMap"); nm.inputs["Strength"].default_value = 0.35
+        nm = nodes.new("ShaderNodeNormalMap"); nm.inputs["Strength"].default_value = 0.32 if texture != "marble" else 0.16
         links.new(nt.outputs["Color"], nm.inputs["Color"])
         links.new(nm.outputs["Normal"], p.inputs["Normal"])
     return m
@@ -101,7 +131,7 @@ def box(loc, size, mat="oak", bevel=.025):
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     if bevel > 0:
         b = o.modifiers.new("Machined edges", "BEVEL")
-        b.width = min(bevel, min(size) * .46); b.segments = 5
+        b.width = min(bevel, min(size) * .46); b.segments = 2
         bpy.ops.object.modifier_apply(modifier=b.name)
         for p in o.data.polygons: p.use_smooth = True
         n = o.modifiers.new("Corner normals", "WEIGHTED_NORMAL")

@@ -846,6 +846,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     if (variant && opts.warmObject) {
       deferredPedestrians.set(person, { variant, replace(rig) {
         const previous = person.actor;
+        const parent = previous.group.parent;
         shadowMeshes.length = 0;
         const next = makeActor(rig);
         next.group.position.copy(previous.group.position);
@@ -853,9 +854,11 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         // XYZ Euler can introduce X/Z half turns, reversing subsequent walks.
         next.setFacing(actorHeading(previous.group.quaternion));
         next.group.visible = false;
-        previous.group.parent?.add(next.group);
+        previous.group.visible = false;
         previous.group.removeFromParent();
         previous.dispose();
+        if (parent) parent.add(next.group);
+        else opts.scene.add(next.group);
         person.actor = next;
         person.head = next.group.getObjectByName("mixamorig:Head") ?? next.group.getObjectByName("Head") ?? null;
         person.headBaseRotation = null;

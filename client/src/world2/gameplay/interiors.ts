@@ -84,7 +84,47 @@ const MAX_ROOM_FURNITURE_TRIANGLES = 850_000;
 
 export type InteriorRole = "office" | "shop" | "lobby" | "home";
 
-export type HomeFixtureId = "kitchen" | "sofa" | "bed" | "window" | "chair" | "desk" | "bath" | "tv";
+export type HomeFixtureId =
+  | "kitchen"
+  | "sofa"
+  | "bed"
+  | "window"
+  | "chair"
+  | "desk"
+  | "bath"
+  | "tv"
+  | "retail_seafood"
+  | "retail_produce"
+  | "retail_fridge"
+  | "retail_oden"
+  | "retail_gondola"
+  | "retail_cart"
+  | "retail_fashion"
+  | "retail_luxury"
+  | "retail_cosmetics"
+  | "retail_bookstore"
+  | "retail_kiosk"
+  | "retail_cashier"
+  | "venue_clinic"
+  | "venue_pharmacy"
+  | "venue_cinema"
+  | "venue_casino"
+  | "venue_esports"
+  | "venue_ktv"
+  | "venue_gym"
+  | "venue_dojo"
+  | "venue_diner"
+  | "venue_dimsum"
+  | "venue_hotel"
+  | "venue_barber"
+  | "venue_showroom"
+  | "venue_ev_charge"
+  | "venue_car_wash"
+  | "venue_bank"
+  | "venue_police"
+  | "venue_court"
+  | "venue_school"
+  | "venue_transit";
 
 export interface HomeFixtureMatch {
   id: HomeFixtureId;
@@ -166,6 +206,10 @@ export interface Interiors {
   nearFixture(playerPos: Vec3Like): HomeFixtureMatch | null;
   /** Villa staircase floor transition when standing on/near the NE stairwell. */
   nearStairs(playerPos: Vec3Like): { targetFloor: HomeFloorLevel; label: string; autoTrigger: boolean } | null;
+  /** Multi-floor elevator info for any 2F/3F showcase interior (returns null for single-floor rooms). */
+  getMultiFloorInfo(playerY?: number): { count: number; currentFloor: number; labels: string[] } | null;
+  /** Teleport to the main hall of a specific floor (0-based) in a multi-floor showcase interior. */
+  teleportToFloor(floorIndex: number): Vec3Like | null;
   /** Toggle the interactive push-open casement window in a custom home (returns new open state). */
   toggleWindow(): boolean | null;
   readonly windowOpen: boolean;
@@ -529,6 +573,7 @@ interface ActiveRoom {
   zhuyahomeDoors?: ReturnType<typeof connectShowcaseDoors>;
   zhuyahomeFloorFurniture?: THREE.Group[];
   zhuyahomeSpawn?: { x: number; y: number; z: number };
+  zhuyahomeFloorSpawns?: { x: number; y: number; z: number; label: string }[];
   zhuyahomeExit?: { x: number; z: number };
   zhuyahomeAutoExitBox?: { minX: number; maxX: number; minZ: number; maxZ: number };
   zhuyahomeDispose?: () => void;
@@ -627,7 +672,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         estimatedBytes: 0, triangles: 0, airport: null, people: [], roleActors: [], swingDoors: [] };
     }
 
-    // ── 1:1 Zhuyahome Showcase walkable 3D interior (wired to ALL 18 high-res 1:1 PBR interiors!) ──
+    // ── 1:1 Zhuyahome Showcase walkable 3D interior (wired to all flagship multi-floor PBR interiors!) ──
     const LAYOUT_TO_ZHUYAHOME: Record<string, string> = {
       cafe: "set_cafe",
       techOffice: "set_office",
@@ -643,6 +688,40 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       ktv: "set_ktv",
       officeLobby: "set_office_lobby",
       undergroundParking: "set_parking",
+      mall: "set_mall",
+      daqianli: "set_daqianli",
+      clinic: "set_clinic",
+      erClinic: "set_clinic",
+      classroom: "set_classroom",
+      universityCampus: "set_classroom",
+      cinema: "set_cinema",
+      macauCasinoHall: "set_casino",
+      metroHubHall: "set_metro",
+      szNorthHsr: "set_hsr",
+      baoanAirportT3: "set_airport",
+      airportGates: "set_airport",
+      nightMarketDiner: "set_diner",
+      hkChaChaanTeng: "set_diner",
+      daipaidongKitchen: "set_diner",
+      teahouse: "set_teahouse",
+      gzDimSumHall: "set_teahouse",
+      barberFashion: "set_barber",
+      barberShop: "set_barber",
+      carShowroom: "set_showroom",
+      esportsLounge: "set_esports",
+      dojo: "set_dojo",
+      busTerminal: "set_bus_hub",
+      policeStation: "set_police",
+      courthouse: "set_courtroom",
+      bankHall: "set_bank",
+      library: "set_library",
+      fireStation: "set_fire",
+      borderPort: "set_border",
+      styleNordic: "set_style_nordic",
+      styleLuxury: "set_style_luxury",
+      styleIndustrial: "set_style_industrial",
+      styleJapanese: "set_style_japanese",
+      styleChinese: "set_style_chinese",
     };
     const resolvedShowcaseId =
       def.customHomeBlueprint?.floorplanId
@@ -722,19 +801,47 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           : bp && (bp.floorplanId === "villa_pbr" || bp.floorplanId === "villa_glass") && bp.floor === "rooftop"
             ? ZHUYAHOME_FLOOR_H * 2
             : 0;
-      const zhuyahomeSpawn =
-        spawnFloorY > 0
-          ? { x: origin.x + 0.0, y: origin.y + spawnFloorY, z: origin.z - 0.1 }
-          : { x: origin.x + sp.x, y: origin.y, z: origin.z + sp.z };
-
       const minXM = (built.bounds.minXCm - built.bounds.centerXCm) / 100;
       const maxXM = (built.bounds.maxXCm - built.bounds.centerXCm) / 100;
       const minZM = (built.bounds.minYCm - built.bounds.centerYCm) / 100;
       const maxZM = (built.bounds.maxYCm - built.bounds.centerYCm) / 100;
 
+      const bCount = zhShowcase.basementFloors ?? 0;
+      const zhuyahomeFloorSpawns = zhShowcase.floors.map((floorRooms, fi) => {
+        const candidates = floorRooms.filter((r) => r.id !== "stair");
+        const mainRoom =
+          candidates.find((r) => r.id === "living" || r.id === "hallway") ??
+          candidates.sort((a, b) => b.w * b.d - a.w * a.d)[0] ??
+          floorRooms[0];
+        const rx = mainRoom ? (mainRoom.x + mainRoom.w / 2 - built.bounds.centerXCm) / 100 : sp.x;
+        const rz = mainRoom ? (mainRoom.y + mainRoom.d * 0.68 - built.bounds.centerYCm) / 100 : sp.z;
+        const defaultTag = zhShowcase.id === "set_parking"
+          ? `B${fi + 1}`
+          : fi < bCount
+            ? `B${bCount - fi}`
+            : bCount > 0
+              ? `L${fi - bCount + 1}`
+              : `${fi + 1}F`;
+        const cleanName = mainRoom?.name?.replace(/^(?:[1-9]F|L[1-9]|B[1-9])\s*/i, "").slice(0, 8) ?? "";
+        const useEntry = fi === 0 && bCount === 0;
+        return {
+          x: origin.x + (useEntry ? sp.x : rx),
+          y: origin.y + fi * ZHUYAHOME_FLOOR_H + 0.06,
+          z: origin.z + (useEntry ? sp.z : Math.min(rz, maxZM - 1.2)),
+          label: cleanName ? `${defaultTag} ${cleanName}` : defaultTag,
+        };
+      });
+      const defaultL1Spawn = bCount > 0 ? zhuyahomeFloorSpawns[Math.min(bCount, zhuyahomeFloorSpawns.length - 1)] : null;
+      const zhuyahomeSpawn =
+        spawnFloorY > 0
+          ? { x: origin.x + 0.0, y: origin.y + spawnFloorY, z: origin.z - 0.1 }
+          : defaultL1Spawn
+            ? { x: defaultL1Spawn.x, y: defaultL1Spawn.y, z: defaultL1Spawn.z }
+            : { x: origin.x + sp.x, y: origin.y, z: origin.z + sp.z };
+
       opts.scene.add(group);
       const zhuyahomeDoors = connectShowcaseDoors(opts.physics, built.doors, colliders);
-      return {
+      const zhRoom: ActiveRoom = {
         def,
         group,
         colliders,
@@ -752,6 +859,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         zhuyahomeDoors,
         zhuyahomeFloorFurniture: built.floorFurnitureGroups,
         zhuyahomeSpawn,
+        zhuyahomeFloorSpawns,
         zhuyahomeExit: { x: sp.x, z: maxZM },
         zhuyahomeAutoExitBox: {
           minX: minXM - 1.2,
@@ -761,6 +869,47 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         },
         zhuyahomeDispose: built.dispose,
       };
+      // Populate 4 lively venue-matched animated NPCs using clean optimized `remy.glb` rig (AGENTS.md Rule 1: zero A-pose/corrupted Sketchfab rigs!)
+      const isPrivateHome =
+        zhShowcase.id === "villa_pbr" ||
+        zhShowcase.id === "villa_glass" ||
+        zhShowcase.id === "set_apartment" ||
+        zhShowcase.id.startsWith("set_style_");
+      if (!isPrivateHome && opts.peopleRig) {
+        const uniformByVenue: Record<string, number> = {
+          set_clinic: 0xe2f1f8,
+          set_police: 0x1d3557,
+          set_fire: 0xc1121f,
+          set_casino: 0x4a1525,
+          set_airport: 0x1e3a5f,
+          set_hsr: 0x264653,
+          set_metro: 0x2a6f97,
+          set_diner: 0xb5442e,
+          set_teahouse: 0x7f4f24,
+          set_hotel: 0x3b2f2f,
+          set_bank: 0x243447,
+        };
+        const staffUniform = uniformByVenue[zhShowcase.id] ?? 0x334155;
+        const crowdSpecs = [
+          { name: `${zhShowcase.id}-staff-1`, dx: -2.1, dz: -1.6, dir: 0.45, shirt: staffUniform },
+          { name: `${zhShowcase.id}-guest-1`, dx: 2.2, dz: -1.4, dir: -0.55, shirt: 0x475569 },
+          { name: `${zhShowcase.id}-guest-2`, dx: -1.7, dz: -3.1, dir: 0.2, shirt: 0x6b4f4f },
+          { name: `${zhShowcase.id}-staff-2`, dx: 1.8, dz: -2.9, dir: -0.35, shirt: staffUniform },
+        ];
+        for (const c of crowdSpecs) {
+          const ax = Math.max(minXM + 1.2, Math.min(maxXM - 1.2, sp.x + c.dx));
+          const az = Math.max(minZM + 1.2, Math.min(maxZM - 1.4, sp.z + c.dz));
+          const actor = opts.peopleRig.createActor({ faceSeed: c.name, shirt: c.shirt });
+          actor.group.name = c.name;
+          actor.group.position.set(ax, 0, az);
+          actor.setFacing(c.dir);
+          actor.setState("idle");
+          actor.group.traverse((object: THREE.Object3D) => { if (object instanceof THREE.Mesh) object.castShadow = false; });
+          group.add(actor.group);
+          zhRoom.people.push({ actor });
+        }
+      }
+      return zhRoom;
     }
     const customWallHex = def.customHomeBlueprint ? new THREE.Color(HOME_STYLE_PRESETS[def.customHomeBlueprint.styleId].wallHex).getHex() : null;
     const wallColor = customWallHex ?? (def.transit ? 0xdae4e9 : def.role === "shop" ? 0xf3e2c8 : def.role === "office" ? 0xdfe6ee : 0xe8e0d0);
@@ -2455,7 +2604,8 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       }
       if (active?.zhuyahomeFloorFurniture?.length) {
         const py = player ? player.y - active.group.position.y : 0;
-        const curFloor = py >= ZHUYAHOME_FLOOR_H * 1.65 ? 2 : py >= ZHUYAHOME_FLOOR_H * 0.65 ? 1 : 0;
+        const maxFl = Math.max(0, active.zhuyahomeFloorFurniture.length - 1);
+        const curFloor = Math.max(0, Math.min(maxFl, Math.floor((py + ZHUYAHOME_FLOOR_H * 0.35) / ZHUYAHOME_FLOOR_H)));
         for (let fi = 0; fi < active.zhuyahomeFloorFurniture.length; fi++) {
           const fg = active.zhuyahomeFloorFurniture[fi];
           if (fg) fg.visible = fi === curFloor;
@@ -2864,6 +3014,24 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       addBuildings(buildings);
     },
     streetExit,
+    getMultiFloorInfo(playerY) {
+      const spawns = active?.zhuyahomeFloorSpawns;
+      if (!spawns || spawns.length < 2) return null;
+      const y = playerY ?? spawns[0]!.y;
+      const relY = Math.max(0, y - origin.y);
+      const currentFloor = Math.max(0, Math.min(spawns.length - 1, Math.round(relY / ZHUYAHOME_FLOOR_H)));
+      return {
+        count: spawns.length,
+        currentFloor,
+        labels: spawns.map((s) => s.label),
+      };
+    },
+    teleportToFloor(floorIndex) {
+      const spawns = active?.zhuyahomeFloorSpawns;
+      if (!spawns || floorIndex < 0 || floorIndex >= spawns.length) return null;
+      const target = spawns[floorIndex]!;
+      return { x: target.x, y: target.y, z: target.z };
+    },
     exit() {
       const point = streetExit();
       releaseRoom();

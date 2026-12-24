@@ -222,7 +222,7 @@ def curtain_panel(center, width):
             u=i/nx
             x=center+(u-.5)*width*(1+.035*(1-t))
             y=.045*math.sin(u*math.tau*6)+.012*math.sin(u*math.tau*12)
-            z=.025+t*2.55+.012*(1-t)*math.cos(u*math.tau*6)
+            z=.01+t*2.71+.010*(1-t)*math.cos(u*math.tau*6)
             verts.append((x,y,z))
     for j in range(nz):
         for i in range(nx):
@@ -235,8 +235,8 @@ def curtain_panel(center, width):
         for li in p.loop_indices:
             v=mesh.vertices[mesh.loops[li].vertex_index].co
             uv.data[li].uv=(v.x*2,v.z*2)
-curtain_panel(-.75,.48); curtain_panel(.75,.48)
-rod((-.99,0,2.59),(.99,0,2.59),.018,"brass")
+curtain_panel(-.84,.48); curtain_panel(.84,.48)
+rod((-1.08,0,2.74),(1.08,0,2.74),.018,"brass")
 export("residence_drapery")
 
 # Grand piano and matching bench. A shaped lacquer case surrounds the keyboard.
@@ -274,6 +274,11 @@ for i in range(52):
     box((x,-.89,.747),(1.43/52-.0015,.21,.035),"white",.003)
     if i%7 in (0,1,3,4,5) and i<51:
         box((x+1.43/104,-.846,.775),(.014,.12,.035),"black",.003)
+# Classic twin-post pedal lyre connecting pedals cleanly to the underside of the piano case.
+box((0,-.60,.11),(.26,.09,.07),"black",.012)
+for x in (-.085,.085):
+    rod((x,-.60,.12),(x,-.58,.65),.019,"black")
+    rod((x,-.59,.13),(x*1.6,-.34,.65),.011,"black")
 for x in (-.06,0,.06):
     rod((x,-.58,.23),(x,-.68,.09),.012,"brass")
     box((x,-.71,.09),(.035,.075,.018),"brass",.008)
@@ -312,37 +317,59 @@ for x in (-.32,0,.32):
     for y in (-.19,.19): oval((x,y,.545),(.022,.022,.009),"teal")
 export("residence_ottoman")
 
-# Architectural fireplace surround with an inset hearth and warm flame ribbons.
+# Architectural fireplace surround with an inset hearth, charred oak logs, glowing embers & organic layered flames.
 reset()
 M=kit["setup"].__globals__["M"]
-M["ember"]=kit["material"]("Amber ember",(.65,.12,.012),.42,emission=1.1)
-M["flame"]=kit["material"]("Warm flame",(.95,.32,.035),.36,emission=1.7)
+M["ember"]=kit["material"]("Amber ember",(.72,.14,.012),.42,emission=1.3)
+M["flame"]=kit["material"]("Warm flame",(.98,.38,.045),.32,emission=2.2)
+M["flame_core"]=kit["material"]("Golden core",(1.0,.78,.24),.25,emission=2.8)
 box((0,0,.085),(2.28,.48,.17),"stone",.03)
 box((0,.16,1.38),(2.20,.18,2.57),"stone",.025)
 box((0,-.025,.69),(1.76,.06,.53),"black",.02)
 for x in (-.98,.98): box((x,-.06,.67),(.16,.32,1.1),"stone",.025)
 box((0,-.045,1.16),(2.2,.37,.15),"stone",.025)
-box((0,-.075,.46),(1.68,.21,.025),"dark",.01)
-for i in range(35):
-    x=-.78+i*1.56/34
-    oval((x,-.09,.49),(.035,.043,.016),"ember" if i%3 else "brass")
-# Each flame is a tapered, curved volume with a different height.
-for i in range(17):
-    x=-.75+i*1.5/16
-    height=.045+random.random()*.105
+# Subtle brushed brass architectural reveal along mantel lip & firebox surround
+box((0,-.232,1.16),(2.16,.012,.018),"brass",.004)
+box((0,-.075,.45),(1.68,.22,.028),"dark",.01)
+# Charred ceramic/oak fireplace logs nestled across the linear hearth
+for lx, ly, lz, lrot, llen in (
+    (-.52,-.08,.50,.18,.44), (-.16,-.06,.51,-.22,.48), (.22,-.09,.50,.14,.46),
+    (.54,-.07,.51,-.19,.42), (-.32,-.09,.54,-.35,.36), (.05,-.08,.55,.28,.38), (.36,-.08,.54,-.26,.34),
+):
+    c=math.cos(lrot); s=math.sin(lrot)
+    rod((lx-c*llen*.5, ly-s*llen*.5, lz), (lx+c*llen*.5, ly+s*llen*.5, lz+.02), .028, "dark", .022)
+# Glowing ember pebbles & warm coal bed under the logs
+for i in range(42):
+    x=-.78+i*1.56/41
+    y=-.085+math.sin(i*1.7)*.045
+    oval((x,y,.475),(.032+0.012*(i%3),.038,.015),"ember" if i%4 else "flame")
+# Organic 3-layer volumetric flames (tallest in center, naturally waving & overlapping)
+random.seed(42)
+for i in range(28):
+    u=i/27.0
+    x=-.74+u*1.48+(random.random()-.5)*.035
+    bell=math.sin(math.pi*(0.12+0.76*u))**0.8
+    layer=i%3  # 0=core yellow, 1=mid orange, 2=outer amber
+    base_h=(.12 if layer==0 else .21 if layer==1 else .17)*bell
+    height=max(.045, base_h*(0.72+random.random()*0.55))
+    sway=(random.random()-.5)*.055
+    y_off=-.075+(random.random()-.5)*.04
+    base_r=(.026 if layer==0 else .036 if layer==1 else .030)*(0.8+0.4*bell)
     verts=[]; faces=[]; seg=10
-    for j in range(7):
-        t=j/6
-        radius=.018*math.sin(math.pi*(.06+.93*t))**.7
+    for j in range(8):
+        t=j/7
+        radius=base_r*math.sin(math.pi*(0.08+0.91*t))**0.65*(1-0.35*t)
+        cx=x+sway*t*t+math.sin(t*math.pi*1.5+i)*.012*t
+        cy=y_off+math.cos(t*math.pi+i)*.008*t
         for k in range(seg):
             a=math.tau*k/seg
-            verts.append((x+.022*t*t+radius*math.cos(a),-.075+radius*.6*math.sin(a),.49+height*t))
-    for j in range(6):
+            verts.append((cx+radius*math.cos(a),cy+radius*.58*math.sin(a),.48+height*t))
+    for j in range(7):
         for k in range(seg):
             a=j*seg+k; b=j*seg+(k+1)%seg
             faces.append((a,b,b+seg,a+seg))
-    mesh=bpy.data.meshes.new("Flame ribbon"); mesh.from_pydata(verts,[],faces); mesh.update()
-    obj=bpy.data.objects.new("Flame ribbon",mesh); bpy.context.collection.objects.link(obj)
+    mesh=bpy.data.meshes.new("Flame tongue"); mesh.from_pydata(verts,[],faces); mesh.update()
+    obj=bpy.data.objects.new("Flame tongue",mesh); bpy.context.collection.objects.link(obj)
     for p in mesh.polygons: p.use_smooth=True
-    kit["assign"](obj,"flame" if i%3 else "ember")
+    kit["assign"](obj,"flame_core" if layer==0 else "flame" if layer==1 else "ember")
 export("residence_fireplace")

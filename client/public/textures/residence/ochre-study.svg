@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 900 600">
 <defs>
  <linearGradient id="paper" x2=".8" y2="1"><stop stop-color="#d4bf9e"/><stop offset="1" stop-color="#a68b69"/></linearGradient>
  <linearGradient id="ink" x2=".2" y2="1"><stop stop-color="#554538"/><stop offset="1" stop-color="#302b26"/></linearGradient>

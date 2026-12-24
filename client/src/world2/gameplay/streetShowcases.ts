@@ -97,12 +97,16 @@ export interface StreetShowcases {
   nearFixture(playerPos: Vec3Like): HomeFixtureMatch | null;
   /** Get spawn point inside an existing slot (if placed). */
   getSlotSpawn(slotId: string, floor?: HomeFloorLevel): Vec3Like | null;
+  /** Multi-floor elevator info when player is standing inside a real-street 2F/3F showcase building. */
+  getActiveMultiFloorInfo(playerPos: Vec3Like): { count: number; currentFloor: number; labels: string[] } | null;
+  /** Teleport to a specific floor (0-based) of the real-street showcase building the player is currently inside. */
+  teleportActiveFloor(playerPos: Vec3Like, floorIndex: number): Vec3Like | null;
   /** List all active street-level showcase lots (for minimap / teleport / debugging). */
   listSlots(): StreetShowcasePlacement[];
   dispose(): void;
 }
 
-const STREAM_FURNITURE_RADIUS_M = 34;
+const STREAM_FURNITURE_RADIUS_M = 54;
 /** Use the authored meter dimensions with the game's 1.80 m player capsule. */
 const SHOWCASE_WORLD_SCALE = 1;
 
@@ -390,8 +394,12 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       shellWarmQueued: warmAtStartup,
     });
 
+    const bCount = sc.basementFloors ?? 0;
+    const entrySpawn = bCount > 0
+      ? { x: lotPos.x, y: lotPos.y + bCount * ZHUYAHOME_FLOOR_H * S + 0.08, z: lotPos.z + 2.6 }
+      : { x: lotPos.x + entry.x * S, y: lotPos.y + 0.05, z: lotPos.z + entry.z * S };
     return {
-      spawn: { x: lotPos.x + entry.x * S, y: lotPos.y + 0.05, z: lotPos.z + entry.z * S },
+      spawn: entrySpawn,
       lot: placement,
     };
   }
@@ -494,8 +502,9 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
       if (furnSource) {
         furnSource.group.visible = near;
         const py = playerPos.y - placement.y;
+        const maxFloor = Math.max(0, (active.showcaseData?.floors.length ?? 1) - 1);
         const curFloor = near
-          ? (py >= floorH * 1.65 ? 2 : py >= floorH * 0.65 ? 1 : 0)
+          ? Math.max(0, Math.min(maxFloor, Math.floor((py + floorH * 0.35) / floorH)))
           : -1;
         if (curFloor !== active.lastStreamedFloor) {
           active.lastStreamedFloor = curFloor;
@@ -511,7 +520,7 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
             if (bucket.floorIndex !== curFloor) continue;
             const dx = lx < bucket.minX ? bucket.minX - lx : lx > bucket.maxX ? lx - bucket.maxX : 0;
             const dz = lz < bucket.minZ ? bucket.minZ - lz : lz > bucket.maxZ ? lz - bucket.maxZ : 0;
-            bucket.group.visible = dx * dx + dz * dz <= 2.4 * 2.4;
+            bucket.group.visible = dx * dx + dz * dz <= 38.0 * 38.0;
           }
         }
       }
@@ -621,6 +630,70 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
           bestMatch = { id: "bath", label: fx.label, emoji: "🛁", actionLabel: "使用卫浴" };
         } else if (fx.id === "tv") {
           bestMatch = { id: "tv", label: fx.label, emoji: "📺", actionLabel: "观看影音" };
+        } else if (fx.id === "retail_seafood") {
+          bestMatch = { id: "retail_seafood", label: fx.label, emoji: "🦞", actionLabel: "挑选生猛海鲜" };
+        } else if (fx.id === "retail_produce") {
+          bestMatch = { id: "retail_produce", label: fx.label, emoji: "🍎", actionLabel: "挑选生鲜蔬果" };
+        } else if (fx.id === "retail_fridge") {
+          bestMatch = { id: "retail_fridge", label: fx.label, emoji: "🥤", actionLabel: "拿取冰镇冷饮" };
+        } else if (fx.id === "retail_oden") {
+          bestMatch = { id: "retail_oden", label: fx.label, emoji: "🍢", actionLabel: "选购关东煮 / 结账" };
+        } else if (fx.id === "retail_gondola") {
+          bestMatch = { id: "retail_gondola", label: fx.label, emoji: "🛍️", actionLabel: "选购零食日百" };
+        } else if (fx.id === "retail_cart") {
+          bestMatch = { id: "retail_cart", label: fx.label, emoji: "🛒", actionLabel: "取用 / 归还购物车" };
+        } else if (fx.id === "retail_fashion") {
+          bestMatch = { id: "retail_fashion", label: fx.label, emoji: "👗", actionLabel: "试穿与选购成衣" };
+        } else if (fx.id === "retail_luxury") {
+          bestMatch = { id: "retail_luxury", label: fx.label, emoji: "💎", actionLabel: "鉴赏高奢珠宝腕表" };
+        } else if (fx.id === "retail_cosmetics") {
+          bestMatch = { id: "retail_cosmetics", label: fx.label, emoji: "💄", actionLabel: "专柜试香与选购" };
+        } else if (fx.id === "retail_bookstore") {
+          bestMatch = { id: "retail_bookstore", label: fx.label, emoji: "📚", actionLabel: "翻阅与选购好书" };
+        } else if (fx.id === "retail_kiosk") {
+          bestMatch = { id: "retail_kiosk", label: fx.label, emoji: "🗺️", actionLabel: "查看商场楼层导视" };
+        } else if (fx.id === "retail_cashier") {
+          bestMatch = { id: "retail_cashier", label: fx.label, emoji: "🧾", actionLabel: "扫码结算购物车" };
+        } else if (fx.id === "venue_clinic") {
+          bestMatch = { id: "venue_clinic", label: fx.label, emoji: "🏥", actionLabel: "挂号体检 / 诊疗回血" };
+        } else if (fx.id === "venue_pharmacy") {
+          bestMatch = { id: "venue_pharmacy", label: fx.label, emoji: "💊", actionLabel: "处方取药 / 营养补给" };
+        } else if (fx.id === "venue_cinema") {
+          bestMatch = { id: "venue_cinema", label: fx.label, emoji: "🍿", actionLabel: "购影票 / 买爆米花套餐" };
+        } else if (fx.id === "venue_casino") {
+          bestMatch = { id: "venue_casino", label: fx.label, emoji: "🎰", actionLabel: "筹码下注开局" };
+        } else if (fx.id === "venue_esports") {
+          bestMatch = { id: "venue_esports", label: fx.label, emoji: "🎮", actionLabel: "上机开黑排位" };
+        } else if (fx.id === "venue_ktv") {
+          bestMatch = { id: "venue_ktv", label: fx.label, emoji: "🎤", actionLabel: "点歌欢唱粤语金曲" };
+        } else if (fx.id === "venue_gym") {
+          bestMatch = { id: "venue_gym", label: fx.label, emoji: "🏋️", actionLabel: "有氧/力量燃脂训练" };
+        } else if (fx.id === "venue_dojo") {
+          bestMatch = { id: "venue_dojo", label: fx.label, emoji: "🥋", actionLabel: "咏春木人桩对练" };
+        } else if (fx.id === "venue_diner") {
+          bestMatch = { id: "venue_diner", label: fx.label, emoji: "🔥", actionLabel: "点现炒镬气粤菜" };
+        } else if (fx.id === "venue_dimsum") {
+          bestMatch = { id: "venue_dimsum", label: fx.label, emoji: "🥟", actionLabel: "推车自选广式点心" };
+        } else if (fx.id === "venue_hotel") {
+          bestMatch = { id: "venue_hotel", label: fx.label, emoji: "🛎️", actionLabel: "办理五星级酒店入住" };
+        } else if (fx.id === "venue_barber") {
+          bestMatch = { id: "venue_barber", label: fx.label, emoji: "💈", actionLabel: "洗剪吹与潮流造型" };
+        } else if (fx.id === "venue_showroom") {
+          bestMatch = { id: "venue_showroom", label: fx.label, emoji: "🏎️", actionLabel: "赏车与预约试驾" };
+        } else if (fx.id === "venue_ev_charge") {
+          bestMatch = { id: "venue_ev_charge", label: fx.label, emoji: "⚡", actionLabel: "新能源 800V 极速超充" };
+        } else if (fx.id === "venue_car_wash") {
+          bestMatch = { id: "venue_car_wash", label: fx.label, emoji: "🚿", actionLabel: "全自动精洗打蜡" };
+        } else if (fx.id === "venue_bank") {
+          bestMatch = { id: "venue_bank", label: fx.label, emoji: "🏦", actionLabel: "银行柜台 / 领理财分红" };
+        } else if (fx.id === "venue_police") {
+          bestMatch = { id: "venue_police", label: fx.label, emoji: "🚓", actionLabel: "110 便民咨询 / 缴罚" };
+        } else if (fx.id === "venue_court") {
+          bestMatch = { id: "venue_court", label: fx.label, emoji: "⚖️", actionLabel: "旁听公开庭审" };
+        } else if (fx.id === "venue_school") {
+          bestMatch = { id: "venue_school", label: fx.label, emoji: "🎓", actionLabel: "听公开课 / 创客实验" };
+        } else if (fx.id === "venue_transit") {
+          bestMatch = { id: "venue_transit", label: fx.label, emoji: "✈️", actionLabel: "自助值机 / 刷卡过闸" };
         }
       }
     }
@@ -633,10 +706,89 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
     if (!active) return null;
     const sc = active.showcaseData;
     if (!sc) return null;
-    if (floor === "2F") return { x: active.placement.x, y: active.placement.y + ZHUYAHOME_FLOOR_H * S + 0.05, z: active.placement.z - 0.1 };
-    if (floor === "rooftop") return { x: active.placement.x, y: active.placement.y + ZHUYAHOME_FLOOR_H * 2 * S + 0.05, z: active.placement.z - 0.1 };
+    const bCount = sc.basementFloors ?? 0;
+    const defaultEntryFloor = bCount > 0 ? Math.min(bCount, sc.floors.length - 1) : 0;
+    if (floor === "2F") return { x: active.placement.x, y: active.placement.y + (defaultEntryFloor + 1) * ZHUYAHOME_FLOOR_H * S + 0.08, z: active.placement.z + 2.2 };
+    if (floor === "rooftop") return { x: active.placement.x, y: active.placement.y + (sc.floors.length - 1) * ZHUYAHOME_FLOOR_H * S + 0.08, z: active.placement.z + 2.2 };
+    if (defaultEntryFloor > 0) {
+      return {
+        x: active.placement.x,
+        y: active.placement.y + defaultEntryFloor * ZHUYAHOME_FLOOR_H * S + 0.08,
+        z: active.placement.z + 2.6,
+      };
+    }
     const entry = findEntryPoint(sc, active.built);
     return entry ? { x: active.placement.x + entry.x * S, y: active.placement.y + 0.05, z: active.placement.z + entry.z * S } : null;
+  }
+
+  function findActiveInside(playerPos: Vec3Like): ActiveStreetShowcase | null {
+    for (const active of slots.values()) {
+      const b = active.boundsWorld;
+      if (
+        playerPos.x >= b.minX - 0.5 &&
+        playerPos.x <= b.maxX + 0.5 &&
+        playerPos.z >= b.minZ - 0.5 &&
+        playerPos.z <= b.maxZ + 0.5 &&
+        playerPos.y >= active.placement.y - 1.0 &&
+        playerPos.y <= b.maxY + 1.5
+      ) {
+        return active;
+      }
+    }
+    return null;
+  }
+
+  function getActiveMultiFloorInfo(playerPos: Vec3Like) {
+    const active = findActiveInside(playerPos);
+    const sc = active?.showcaseData;
+    if (!active || !sc || sc.floors.length < 2) return null;
+    const relY = Math.max(0, playerPos.y - active.placement.y);
+    const currentFloor = Math.max(0, Math.min(sc.floors.length - 1, Math.round(relY / (ZHUYAHOME_FLOOR_H * SHOWCASE_WORLD_SCALE))));
+    const labels = sc.floors.map((floorRooms, fi) => {
+      const candidates = floorRooms.filter((r) => r.id !== "stair");
+      const mainRoom =
+        candidates.find((r) => r.id === "living" || r.id === "hallway") ??
+        candidates.sort((a, b) => b.w * b.d - a.w * a.d)[0] ??
+        floorRooms[0];
+      const bCount = sc.basementFloors ?? 0;
+      const defaultTag = sc.id === "set_parking"
+        ? `B${fi + 1}`
+        : fi < bCount
+          ? `B${bCount - fi}`
+          : bCount > 0
+            ? `L${fi - bCount + 1}`
+            : `${fi + 1}F`;
+      const cleanName = mainRoom?.name?.replace(/^(?:[1-9]F|L[1-9]|B[1-9])\s*/i, "").slice(0, 7) ?? "";
+      return cleanName ? `${defaultTag} ${cleanName}` : defaultTag;
+    });
+    return { count: sc.floors.length, currentFloor, labels };
+  }
+
+  function teleportActiveFloor(playerPos: Vec3Like, floorIndex: number): Vec3Like | null {
+    const active = findActiveInside(playerPos);
+    const sc = active?.showcaseData;
+    if (!active || !sc || floorIndex < 0 || floorIndex >= sc.floors.length) return null;
+    const S = SHOWCASE_WORLD_SCALE;
+    if (floorIndex === 0 && !(sc.basementFloors && sc.basementFloors > 0)) {
+      const entry = findEntryPoint(sc, active.built);
+      return entry
+        ? { x: active.placement.x + entry.x * S, y: active.placement.y + 0.06, z: active.placement.z + entry.z * S }
+        : { x: active.placement.x, y: active.placement.y + 0.06, z: active.placement.z };
+    }
+    const floorRooms = sc.floors[floorIndex]!;
+    const candidates = floorRooms.filter((r) => r.id !== "stair");
+    const mainRoom =
+      candidates.find((r) => r.id === "living" || r.id === "hallway") ??
+      candidates.sort((a, b) => b.w * b.d - a.w * a.d)[0] ??
+      floorRooms[0];
+    const bounds = active.built.bounds;
+    const rx = mainRoom ? (mainRoom.x + mainRoom.w / 2 - bounds.centerXCm) / 100 : 0;
+    const rz = mainRoom ? (mainRoom.y + mainRoom.d * 0.68 - bounds.centerYCm) / 100 : 2.2;
+    return {
+      x: active.placement.x + rx * S,
+      y: active.placement.y + floorIndex * ZHUYAHOME_FLOOR_H * S + 0.08,
+      z: active.placement.z + rz * S,
+    };
   }
 
   return {
@@ -648,6 +800,8 @@ export function createStreetShowcases(opts: StreetShowcasesOpts): StreetShowcase
     blocksPedestrian,
     nearFixture,
     getSlotSpawn,
+    getActiveMultiFloorInfo,
+    teleportActiveFloor,
     listSlots: () => [...slots.values()].map((s) => s.placement),
     dispose() {
       for (const id of [...slots.keys()]) removeSlot(id);
