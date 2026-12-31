@@ -128,6 +128,8 @@ export function createMetroRideScenes(
   const platform = new THREE.Group();
   platform.name = isHsr ? "高铁站台" : "地铁站台";
   const cabin = new THREE.Group();
+  cabin.userData.sheltered = true;
+  platform.userData.sheltered = true;
   cabin.name = isHsr ? "复兴号高铁车厢内景" : "地铁车厢内景";
   const route = new THREE.Group();
   route.name = isHsr ? "高铁高架专线轨道" : "地面及高架轨道";
@@ -483,9 +485,15 @@ export function createMetroRideScenes(
   const contacts = railContacts(isHsr);
   const stopPlatform = new THREE.Group();
   cabin.add(stopPlatform);
-  block(stopPlatform, tileMat, 3.20, 0.75, 5.7, 3.6, 0.22, 10);
-  block(stopPlatform, tactileMat, 1.72, 0.872, 5.7, 0.22, 0.025, 10);
-  block(stopPlatform, wallMat, 5.02, 2.12, 5.7, 0.14, 2.55, 10);
+  block(stopPlatform, tileMat, 3.20, 0.75, 0, 3.6, 0.22, 140);
+  block(stopPlatform, tactileMat, 1.72, 0.872, 0, 0.22, 0.025, 140);
+  block(stopPlatform, wallMat, 5.02, 2.36, 0, 0.14, 3.1, 140);
+  block(stopPlatform, wallMat, 0, 3.95, 0, 10.2, .14, 140);
+  block(stopPlatform, wallMat, -4, 1.55, 0, .14, 4.8, 140);
+  for (let z=-66;z<70;z+=6) {
+    block(stopPlatform, ledCoolMat, 2.75, 3.84, z, .22, .06, 4.8);
+    block(stopPlatform, ledAccentMat, 4.93, 2.25, z, .025, .12, 6);
+  }
   stopPlatform.visible = false;
 
   const offset = new THREE.Vector3();
@@ -708,6 +716,7 @@ export function createMetroRideScenes(
   const exchangePaths = exchangeIndices.map((i) => routeForSeat(seatedSpecs[i]!));
   return {
     requestAction,
+    stationRoot: local,
     stage(position: THREE.Vector3, yaw: number, station: number, covered: boolean, descent: number, view: THREE.Vector3, target: THREE.Vector3) {
       leaveCabin();
       local.visible = true;
@@ -889,8 +898,16 @@ export function createMetroRideScenes(
             localHand.copy(handTarget);
             playerActor.group.worldToLocal(localHand);
             rearward.set(0, 0, -1).transformDirection(playerActor.group.matrixWorld);
-            bindRideHand(playerActor.group, localHand.x >= 0 ? "Left" : "Right",
-              handTarget, rearward, false, true);
+            bindRideHand(
+              playerActor.group,
+              localHand.x >= 0 ? "Left" : "Right",
+              handTarget,
+              rearward,
+              false,
+              activity === "vertical",
+              undefined,
+              activity === "horizontal" ? "bar_overhead" : "bar_vertical",
+            );
           } else if (crowdPressure > 0 || activity === "wall" || activity === "joint") {
             const spine = mixamoBone(playerActor.group, "Spine");
             if (spine) spine.rotation.x -= crowdPressure > 0 ? crowdPressure * 0.055 : 0.12;
@@ -903,6 +920,8 @@ export function createMetroRideScenes(
         view.x = THREE.MathUtils.clamp(view.x, -cameraAisle, cameraAisle);
         view.x = THREE.MathUtils.clamp(view.x + Math.sin(inspectorClock * 7) * crowdPressure * 0.018, -cameraAisle, cameraAisle);
         view.z = THREE.MathUtils.clamp(view.z, -23.05, 23.05);
+        // Avoid the end vestibule when standing just inside the carriage.
+        if (Math.abs(p.z) < 7.25 && Math.abs(view.z)>7.35) view.z = p.z - Math.sign(p.z)*2.1;
         if (Math.hypot(view.x - p.x, view.z - p.z) < 0.8) {
           view.z = p.z > 0 ? p.z - 1.2 : p.z + 1.2;
         }

@@ -31,6 +31,7 @@ const ARCH_NIGHT_FRAG_DECL = /* glsl */ `
 uniform float uArchNight;
 uniform float uArchIntensity;
 uniform float uArchMappedFrontage;
+uniform vec2 uArchGrid;
 varying vec3 vArchWorldPos;
 varying vec3 vArchWorldNormal;
 
@@ -40,95 +41,50 @@ float archHash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-// Evaluates realistic room/suite night illumination along horizontal coordinate u
-// and world height y. Masked strictly by PBR glass roughness in the fragment shader
-// so concrete walls, spandrels, mullions, and AC louvers NEVER glow.
-vec3 evalArchWallWindows(float u, float y, vec2 bldgId, float bldgSeed) {
-  // Ground-floor lobby / commercial glazing (y < 4.5m): only illuminates actual glass panes
-  if (y < 4.5) {
-    float bay = floor(u / 4.2);
-    float litProb = uArchMappedFrontage == 2.0 ? 0.30 : 0.62;
-    float lit = step(litProb, archHash21(vec2(bay + 1.7, bldgSeed * 71.0)));
-    if (lit < 0.01) return vec3(0.0);
-    float fy = clamp(y / 4.5, 0.0, 1.0);
-    float depthGrad = mix(0.62, 1.05, fy);
-    vec3 lobbyCol = mix(vec3(1.0, 0.80, 0.48), vec3(0.96, 0.88, 0.72), archHash21(vec2(bay + 3.0, bldgSeed * 19.0)));
-    return lobbyCol * (lit * depthGrad * 0.95);
-  }
+`;
 
-  // Standard floor & suite occupancy rhythm (no hardcoded fake grid borders that clash with PBR mullions)
-  float floorH = 3.5;
-  float floorIdx = floor(y / floorH);
-  float fy = fract(y / floorH);
-
-  // Dark refuge / mechanical floor every 16 floors on tall towers
-  if (floorIdx > 6.0 && mod(floorIdx, 16.0) > 14.5) {
-    return vec3(0.0);
-  }
-
-  // Coherent apartment / office-suite grouping (rooms 3.8m wide, suites 2-3 rooms)
-  float bayIdx = floor(u / 3.8);
-  float suiteIdx = floor(bayIdx / 2.0);
-  float floorOcc = archHash21(bldgId + vec2(floorIdx * 0.73, 13.7));
-  float suiteRand = archHash21(bldgId + vec2(suiteIdx * 1.31 + floorIdx * 0.17, floorIdx * 2.13));
-  float bayRand = archHash21(vec2(bayIdx * 1.19 + bldgSeed * 37.0, floorIdx * 3.11));
-
-  // Realistic urban night occupancy (~28% average lit ratio)
-  float threshold = floorOcc > 0.72 ? 0.36 : (floorOcc > 0.40 ? 0.68 : 0.88);
-  float isLit = step(threshold, suiteRand);
-  if (isLit > 0.5 && bayRand < 0.22) isLit = 0.0;
-  if (isLit < 0.01) return vec3(0.0);
-
-  // Subtle interior ceiling-to-floor light falloff inside each lit room
-  float interiorGrad = mix(0.60, 1.18, smoothstep(0.10, 0.88, fy));
-
-  // Rich, photographic GBA night color temperatures: warm tungsten homes + crisp office white
-  float tempMix = clamp(bldgSeed * 0.55 + suiteRand * 0.50, 0.0, 1.0);
-  vec3 coolOffice = vec3(0.76, 0.88, 1.0);
-  vec3 warmWhite = vec3(1.0, 0.90, 0.70);
-  vec3 warmAmber = vec3(1.0, 0.74, 0.38);
-  vec3 col = tempMix < 0.38
-    ? mix(coolOffice, warmWhite, tempMix / 0.38)
-    : mix(warmWhite, warmAmber, (tempMix - 0.38) / 0.62);
-
-  float luma = mix(0.58, 1.12, bayRand);
-  return col * (isLit * interiorGrad * luma);
-}
+// Baked Draco UVs can start part-way through a window. Align rows to the
+// floor and select a complete room per bay, using identical UVs for all PBR
+// channels. Derivatives come from the unwrapped surface, never the random cell.
+const ROOM_UV = /* glsl */ `
+vec2 room = vec2(vMapUv.x * uArchGrid.x, vArchWorldPos.y * uArchRows);
+vec2 roomDx = dFdx(room) / uArchGrid;
+vec2 roomDy = dFdy(room) / uArchGrid;
+float wallId = floor(dot(vArchWorldPos.xz, vArchWorldNormal.xz) * 0.25 + 0.5);
+float roomSeed = archHash21(floor(room) + vec2(wallId, 3.71));
+vec2 atlasCell = floor(vec2(roomSeed, fract(roomSeed * 13.731)) * uArchGrid);
+vec2 roomUV = (atlasCell + fract(room)) / uArchGrid;
 `;
 
 const ARCH_NIGHT_FRAG_MAIN = /* glsl */ `
 #include <emissivemap_fragment>
-if (uArchNight > 0.01) {
-  vec3 wn = normalize(vArchWorldNormal);
-  // Mask out roofs and downward soffits strictly
-  float wallMask = 1.0 - smoothstep(0.42, 0.70, abs(wn.y));
-  if (wallMask > 0.01 && vArchWorldPos.y > 0.2) {
-    // Deep, clean night architectural contrast so unlit concrete/aluminum stays crisp cool slate (never muddy brown)
-    diffuseColor.rgb *= mix(1.0, 0.32, uArchNight * wallMask);
-
-    // Pixel-exact PBR glass mask from roughnessMap: ONLY low-roughness window glass panes (<0.36) can emit light;
-    // matte concrete walls, mullions, spandrels, and AC louvers (>0.50) remain 100% solid & unlit!
-    float glassMask = smoothstep(0.48, 0.24, roughnessFactor);
-
-    vec2 bldgId = floor(vArchWorldPos.xz / 28.0);
-    float bldgSeed = archHash21(bldgId + vec2(4.7, 9.2));
-
-    // Seamless triplanar horizontal blend (works on box towers AND curved cylinders)
-    float wx = pow(abs(wn.x), 4.0);
-    float wz = pow(abs(wn.z), 4.0);
-    float wSum = max(wx + wz, 0.0001);
-    vec3 winZ = evalArchWallWindows(vArchWorldPos.x, vArchWorldPos.y, bldgId, bldgSeed);
-    vec3 winX = evalArchWallWindows(vArchWorldPos.z, vArchWorldPos.y, bldgId, bldgSeed);
-    vec3 winGlow = ((winZ * wz + winX * wx) / wSum) * glassMask;
-
-    // Soft-knee filmic rolloff so lit windows glow richly without clipping
-    vec3 softGlow = winGlow / (vec3(1.0) + winGlow * 0.42);
-
-    // Gentle skyline architectural crown wash on tall skyscrapers only (>48m)
-    float crownBand = smoothstep(48.0, 104.0, vArchWorldPos.y) * 0.06;
-    vec3 crownCol = mix(vec3(0.46, 0.70, 0.96), vec3(0.96, 0.78, 0.48), bldgSeed) * crownBand;
-
-    totalEmissiveRadiance += (softGlow * 1.15 + crownCol) * (uArchNight * uArchIntensity * wallMask);
+{
+  float wall = 1.0 - smoothstep(0.45, 0.72, abs(vArchWorldNormal.y));
+  float h = vArchWorldPos.y;
+  if (wall > 0.01 && h >= 0.0) {
+    #ifndef ARCH_ROOMS
+      vec2 room = vec2(dot(vArchWorldPos.xz, vec2(-vArchWorldNormal.z, vArchWorldNormal.x)) / 3.6, h / 3.5);
+      float roomSeed = archHash21(floor(room));
+    #endif
+    float glass = (1.0 - smoothstep(0.18, 0.36, roughnessFactor)) * wall;
+    float base = 1.0 - smoothstep(0.0, 1.7, h);
+    diffuseColor.rgb *= 1.0 - 0.25 * base * wall;
+    if (glass > 0.001) {
+      // Roller shades, reflected daylight and occupied rooms share the glass
+      // mask. Door geometry is supplied exclusively by the street layer.
+      float shade = smoothstep(0.58, 0.94, roomSeed);
+      float blind = smoothstep(0.96 - 0.82 * shade, 0.99 - 0.82 * shade, fract(room.y));
+      vec3 pane = diffuseColor.rgb * mix(0.65, 1.03, roomSeed);
+      pane = mix(pane, vec3(0.27, 0.285, 0.295), blind * 0.72);
+      float grazing = 1.0 - abs(dot(normal, normalize(vViewPosition)));
+      pane += vec3(0.068, 0.092, 0.123) * grazing * grazing * (1.0 - uArchNight);
+      diffuseColor.rgb = mix(diffuseColor.rgb, pane, glass);
+      if (uArchNight > 0.01) {
+        float lit = step(uArchMappedFrontage == 2.0 ? 0.42 : 0.67, fract(roomSeed * 7.91));
+        vec3 warmth = mix(vec3(1.0,0.70,0.42), vec3(0.82,0.91,1.0), roomSeed);
+        totalEmissiveRadiance += warmth * (0.18 + pane) * (lit * uArchNight * uArchIntensity * glass);
+      }
+    }
   }
 }
 `;
@@ -142,16 +98,29 @@ export function attachWorldSpaceNightWindows(
   nightUniform: NightWindowUniform,
   intensity = 1.05,
   mappedFrontage?: "entry" | "shop",
+  grid?: [number, number],
 ): void {
   if (material.userData.__archNightInjected) return;
   material.userData.__archNightInjected = true;
   const prevCompile = material.onBeforeCompile;
-  material.customProgramCacheKey = () => `arch-night-win-v3-${intensity.toFixed(2)}-${mappedFrontage ?? "default"}`;
+
+  material.customProgramCacheKey = () => `arch-room-v1-${grid ? "tile" : "native"}`;
   material.onBeforeCompile = (shader, renderer) => {
     prevCompile?.call(material, shader, renderer);
     shader.uniforms.uArchNight = nightUniform;
     shader.uniforms.uArchIntensity = { value: intensity };
     shader.uniforms.uArchMappedFrontage = { value: mappedFrontage === "entry" ? 1 : mappedFrontage === "shop" ? 2 : 0 };
+    if (grid && material.map && material.normalMap && material.roughnessMap) {
+      shader.uniforms.uArchGrid = { value: new THREE.Vector2(...grid) };
+      shader.uniforms.uArchRows = { value: material.map.repeat.y * grid[1] / 20 };
+      shader.fragmentShader = "#define ARCH_ROOMS\nuniform float uArchRows;\n" + shader.fragmentShader
+        .replace("#include <map_fragment>", ROOM_UV + THREE.ShaderChunk.map_fragment.replace(
+          "texture2D( map, vMapUv )", "textureGrad(map, roomUV, roomDx, roomDy)"))
+        .replace("#include <roughnessmap_fragment>", THREE.ShaderChunk.roughnessmap_fragment.replace(
+          "texture2D( roughnessMap, vRoughnessMapUv )", "textureGrad(roughnessMap, roomUV, roomDx, roomDy)"))
+        .replace("#include <normal_fragment_maps>", THREE.ShaderChunk.normal_fragment_maps.replaceAll(
+          "texture2D( normalMap, vNormalMapUv )", "textureGrad(normalMap, roomUV, roomDx, roomDy)"));
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ARCH_NIGHT_VERT_DECL}`)

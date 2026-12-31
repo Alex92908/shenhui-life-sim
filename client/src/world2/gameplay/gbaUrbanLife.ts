@@ -37,17 +37,110 @@ import type { SliceCity, SliceGreenArea, SliceRoad } from "../cityData";
 import { mixamoBone, type CharacterActor, type CharacterRig } from "./character";
 import { createGLTFLoader } from "./modelLoader";
 
-const WEAPON_GLB_MAP: Partial<Record<GbaWeaponId, { url: string; muzzle: [number, number, number]; scale?: number; dual?: boolean }>> = {
-  pistol_9mm: { url: "./models/weapons/pistol-glock.glb", muzzle: [0, 0.072, 0.20] },
-  smg_mp5: { url: "./models/weapons/smg-mp5.glb", muzzle: [0, 0.070, 0.50] },
-  shotgun_m870: { url: "./models/weapons/shotgun-m870.glb", muzzle: [0, 0.078, 0.76] },
-  minigun_m134: { url: "./models/weapons/minigun-m134.glb", muzzle: [0, 0.045, 0.91] },
-  rpg_7: { url: "./models/weapons/rpg7-launcher.glb", muzzle: [0, 0.085, 0.95] },
-  butterfly_swords: { url: "./models/weapons/butterfly-sword.glb", muzzle: [0, 0.0, 0.46], dual: true },
-  tactical_baton: { url: "./models/weapons/tactical-baton.glb", muzzle: [0, 0.0, 0.58] },
-  taser_gun: { url: "./models/weapons/taser-gun.glb", muzzle: [0, 0.062, 0.20] },
-  grenade_he: { url: "./models/weapons/grenade-he.glb", muzzle: [0, 0.04, 0.05] },
-  dragon_staff: { url: "./models/weapons/dragon-staff.glb", muzzle: [0, 0.0, 1.26] },
+interface WeaponGlbSpec {
+  url: string;
+  muzzle: [number, number, number];
+  /** Optical sight / iron-sight centerline in weapon space (+Z barrel forward, +Y top). */
+  optic: [number, number, number];
+  /** Primary right-hand palm grip center in weapon space. */
+  rightGrip: [number, number, number];
+  /** Support left-hand palm grip center in weapon space (forend / foregrip / offhand). */
+  leftGrip?: [number, number, number];
+  /** Optional X-axis rotation applied to raw GLB (AK47 & AWM are authored +Y barrel, -Z up -> +pi/2). */
+  rotX?: number;
+  scale?: number;
+  dual?: boolean;
+}
+
+export const WEAPON_GLB_MAP: Partial<Record<GbaWeaponId, WeaponGlbSpec>> = {
+  pistol_9mm: {
+    url: "./models/weapons/pistol-glock.glb",
+    scale: 0.84,
+    muzzle: [0, 0.062, 0.168],
+    optic: [0, 0.078, 0.125],
+    rightGrip: [0, -0.023, -0.018],
+    leftGrip: [0.014, -0.026, -0.003],
+  },
+  taser_gun: {
+    url: "./models/weapons/taser-gun.glb",
+    scale: 0.88,
+    muzzle: [0, 0.055, 0.176],
+    optic: [0, 0.076, 0.110],
+    rightGrip: [0, -0.022, -0.015],
+    leftGrip: [0.014, -0.025, -0.002],
+  },
+  smg_mp5: {
+    url: "./models/weapons/smg-mp5.glb",
+    muzzle: [0, 0.070, 0.50],
+    optic: [0, 0.126, 0.052],
+    rightGrip: [0, -0.036, -0.018],
+    leftGrip: [0.018, 0.058, 0.250],
+  },
+  rifle_ak47: {
+    url: "./models/weapons/rifle-ak47.glb",
+    muzzle: [0, 0.062, 0.68],
+    optic: [0, 0.125, 0.050],
+    rightGrip: [0, -0.045, -0.022],
+    leftGrip: [0.018, 0.032, 0.265],
+    rotX: Math.PI / 2,
+  },
+  shotgun_m870: {
+    url: "./models/weapons/shotgun-m870.glb",
+    muzzle: [0, 0.078, 0.76],
+    optic: [0, 0.104, 0.24],
+    rightGrip: [0, -0.015, -0.065],
+    leftGrip: [0.018, 0.042, 0.320],
+  },
+  sniper_awm: {
+    url: "./models/weapons/sniper-awm.glb",
+    muzzle: [0, 0.076, 0.99],
+    optic: [0, 0.146, -0.04],
+    rightGrip: [0, -0.035, -0.022],
+    leftGrip: [0.018, 0.018, 0.285],
+    rotX: Math.PI / 2,
+  },
+  minigun_m134: {
+    url: "./models/weapons/minigun-m134.glb",
+    muzzle: [0, 0.045, 0.91],
+    optic: [0, 0.195, 0.18],
+    rightGrip: [0, 0.025, -0.085],
+    leftGrip: [0.010, 0.166, 0.165],
+  },
+  rpg_7: {
+    url: "./models/weapons/rpg7-launcher.glb",
+    muzzle: [0, 0.085, 0.95],
+    optic: [0.050, 0.148, 0.131],
+    rightGrip: [0, -0.004, 0.000],
+    leftGrip: [0, -0.004, 0.220],
+  },
+  butterfly_swords: {
+    url: "./models/weapons/butterfly-sword.glb",
+    muzzle: [0, 0.0, 0.46],
+    optic: [0, 0.06, 0.25],
+    rightGrip: [0, 0, -0.014],
+    leftGrip: [0, 0, -0.014],
+    dual: true,
+  },
+  tactical_baton: {
+    url: "./models/weapons/tactical-baton.glb",
+    muzzle: [0, 0.0, 0.58],
+    optic: [0, 0.05, 0.30],
+    rightGrip: [0, 0, 0.0],
+  },
+  grenade_he: {
+    url: "./models/weapons/grenade-he.glb",
+    muzzle: [0, 0.04, 0.05],
+    optic: [0, 0.05, 0.02],
+    rightGrip: [0, 0.008, 0.010],
+    leftGrip: [0.012, 0.058, 0.012],
+  },
+  dragon_staff: {
+    url: "./models/weapons/dragon-staff.glb",
+    muzzle: [0, 0.0, 1.26],
+    optic: [0, 0.04, 0.40],
+    rightGrip: [0, 0, -0.26],
+    leftGrip: [0, 0, 0.28],
+  },
 };
 const weaponGlbCache = new Map<string, Promise<THREE.Group | null>>();
 function loadWeaponGlbTemplate(url: string): Promise<THREE.Group | null> {
@@ -879,7 +972,9 @@ export type GbaWeaponId =
   | "wing_chun"
   | "pistol_9mm"
   | "smg_mp5"
+  | "rifle_ak47"
   | "shotgun_m870"
+  | "sniper_awm"
   | "butterfly_swords"
   | "dragon_staff"
   | "tactical_baton"
@@ -944,35 +1039,69 @@ export const GBA_WEAPONS: readonly GbaWeaponSpec[] = [
     id: "smg_mp5",
     emoji: "🔫",
     name: "MP5 战术冲锋枪",
-    origin: "香港飞虎队 SDU 制式",
-    description: "30 发高射速微冲，极快射速压制中近距离目标，带炙热曳光弹道。",
+    origin: "三角洲 CQB / 飞虎队 SDU 制式",
+    description: "30 发高射速微冲，配备全息红点瞄具与战术 C-Clamp 护木握法，中近距压制极稳。",
     category: "firearm",
-    damage: 22,
+    damage: 24,
     magSize: 30,
-    fireRateMs: 110,
+    fireRateMs: 105,
     pellets: 1,
-    reachM: 45,
+    reachM: 48,
     comboMoves: ["三发点射", "快速连发扫射", "全自动火力压制"],
     trailColor: 0xff9f1c,
     bonusPay: 30,
     bonusMood: 10,
   },
   {
+    id: "rifle_ak47",
+    emoji: "🔫",
+    name: "AKM 突击步枪",
+    origin: "三角洲行动 / 绝地求生主力步枪",
+    description: "7.62mm 实木护木重型突击步枪，配备红点反射镜与镀铬制退器，单点爆头与中远距点射威力凶猛。",
+    category: "firearm",
+    damage: 42,
+    magSize: 30,
+    fireRateMs: 135,
+    pellets: 1,
+    reachM: 64,
+    comboMoves: ["红点精准单点", "7.62mm 短点射", "全自动压枪扫射"],
+    trailColor: 0xffb703,
+    bonusPay: 38,
+    bonusMood: 12,
+  },
+  {
     id: "shotgun_m870",
     emoji: "💥",
     name: "M870 泵动霰弹枪",
-    origin: "重火力近战清场装备",
-    description: "每次发射 5 颗扇形扩散弹丸，近距离一枪击飞目标，爆发力极强。",
+    origin: "重火力近战破门装备",
+    description: "胡桃木护木每次射击后真实拉栓退壳，发射 6 颗扇形扩散弹丸，近距一枪破防。",
     category: "firearm",
-    damage: 68,
+    damage: 72,
     magSize: 6,
     fireRateMs: 620,
-    pellets: 5,
-    reachM: 24,
-    comboMoves: ["近距散射轰击", "重击破门喷射", "满膛雷霆齐射"],
+    pellets: 6,
+    reachM: 25,
+    comboMoves: ["近距散射轰击", "拉栓破门喷射", "满膛雷霆齐射"],
     trailColor: 0xff4d4f,
     bonusPay: 36,
     bonusMood: 12,
+  },
+  {
+    id: "sniper_awm",
+    emoji: "🎯",
+    name: "AWM 马格南狙击步枪",
+    origin: "绝地求生空投之王 · 8倍光学狙击镜",
+    description: ".300 马格南栓动重狙，右键开启 8× 密位光学狙击镜，开火后真实拉栓抛壳，超远距一击必杀。",
+    category: "firearm",
+    damage: 135,
+    magSize: 5,
+    fireRateMs: 1120,
+    pellets: 1,
+    reachM: 95,
+    comboMoves: ["8倍镜屏息狙杀", "栓动马格南穿甲弹", "超视距爆头终结"],
+    trailColor: 0xfff3b0,
+    bonusPay: 55,
+    bonusMood: 16,
   },
   {
     id: "butterfly_swords",
@@ -1136,9 +1265,21 @@ export interface StrikeResult {
   ammoState: WeaponAmmoState;
 }
 
+export interface FppViewmodelOpts {
+  active: boolean;
+  aiming: boolean;
+  sprinting: boolean;
+  movingSpeed: number;
+  crouched?: boolean;
+  prone?: boolean;
+  cameraYaw: number;
+  cameraPitch: number;
+}
+
 export interface GbaUrbanLife {
   setCity(city: SliceCity): void;
   update(dt: number, focus: { x: number; z: number }, hour: number, visible: boolean): void;
+  updateFppViewmodel?(camera: THREE.PerspectiveCamera, dt: number, opts: FppViewmodelOpts): { scopeOverlayActive: boolean; adsBlend: number };
   nearestEncounter(pos: { x: number; z: number }, radius?: number): StreetEncounter | null;
   completeEncounter(id: string): StreetEncounter | null;
   getEquippedWeapon(): GbaWeaponSpec;
@@ -1148,8 +1289,23 @@ export interface GbaUrbanLife {
   /** Police arrest: confiscates all firearms & explosives, zeroes their ammo, and strips 3D held weapons. */
   confiscateWeapons(playerActorGroup?: THREE.Object3D | null): number;
   cycleWeapon(playerActorGroup?: THREE.Object3D | null): GbaWeaponSpec;
-  spawnBloodBurst(pos: { x: number; y?: number; z: number }, intensity?: number): void;
+  spawnBloodBurst(
+    pos: { x: number; y?: number; z: number },
+    intensity?: number,
+    opts?: { lethal?: boolean; dirX?: number; dirZ?: number; headshot?: boolean },
+  ): void;
   spawnHitSparks(pos: { x: number; y?: number; z: number }, color?: number): void;
+  /** Stamp 3D concrete crater / glass facade shatter + flying masonry chunks & dust on Rapier building walls. */
+  spawnBuildingImpact?(
+    hit: { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } },
+    kind: "bullet" | "shotgun" | "explosive",
+  ): "glass" | "concrete";
+  /** Render full 3D star muzzle flash, dynamic light, tracer & cover-block sparks for armed NPC/Police gunfire. */
+  spawnExternalGunshotFx?(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    opts?: { blockedByCover?: "metal" | "concrete" | "none"; heavy?: boolean },
+  ): void;
   triggerKungFuStrike(
     pos: { x: number; y?: number; z: number },
     yaw: number,
@@ -1554,6 +1710,32 @@ export function createGbaUrbanLife(
   }
   let attachedWeaponMesh: THREE.Group | null = null;
   let attachedOffhandMesh: THREE.Group | null = null;
+  let isPlayerAimingAds = false;
+  let minigunSpinAngle = 0;
+  let minigunSpinSpeed = 0;
+
+  // Delta Force / PUBG First-Person (FPP) Tactical Viewmodel state
+  const fppViewRoot = new THREE.Group();
+  fppViewRoot.name = "fpp-tactical-viewmodel-root";
+  fppViewRoot.visible = false;
+  fppViewRoot.frustumCulled = false;
+  scene.add(fppViewRoot);
+  const fppWeaponPivot = new THREE.Group();
+  fppWeaponPivot.name = "fpp-weapon-pivot";
+  fppViewRoot.add(fppWeaponPivot);
+  let fppBuiltWeaponId: GbaWeaponId | null = null;
+  let fppMainGunGroup: THREE.Group | null = null;
+  let fppOffhandGroup: THREE.Group | null = null;
+  let fppLeftHandRig: THREE.Group | null = null;
+  let fppAdsBlend = 0;
+  let fppSprintBlend = 0;
+  let fppBobPhase = 0;
+  let fppSwayX = 0;
+  let fppSwayY = 0;
+  let fppPrevYaw = 0;
+  let fppPrevPitch = 0;
+  let fppYawInit = false;
+  let fppViewActiveNow = false;
 
   const getAmmoState = (): WeaponAmmoState => {
     const spec = GBA_WEAPONS[equippedWeaponIndex]!;
@@ -1601,26 +1783,31 @@ export function createGbaUrbanLife(
       roughness: 0.2,
     }));
 
-    // Mixamo RightHand bone local axes (arm hanging at side, palm inward):
-    //   +Y = down along fingers, +X = forward (thumb side), +Z = inward out of palm.
-    //   rotation.set(0, Math.PI / 2, Math.PI) maps weapon +Z (barrel/tip) -> +X (forward)
-    //   and weapon +Y (top) -> -Y (up).
-    // Mixamo LeftHand is mirrored (+Y = down, -X = forward):
-    //   rotation.set(0, -Math.PI / 2, Math.PI) maps weapon +Z -> -X (forward), +Y -> -Y (up).
-    const isFirearmSocket =
+    // All equipped 3D weapons mount into character-space sockets (`firearm-aim-socket` +
+    // `offhand-weapon-socket`) driven every frame by CharacterActor's calibrated palm-tunnel
+    // solver — 100% immune to per-rig RightHand/LeftHand local bone-axis differences!
+    const isFirearmOrTaser =
       weaponId === "pistol_9mm" ||
       weaponId === "taser_gun" ||
       weaponId === "smg_mp5" ||
+      weaponId === "rifle_ak47" ||
       weaponId === "shotgun_m870" ||
+      weaponId === "sniper_awm" ||
       weaponId === "minigun_m134" ||
       weaponId === "rpg_7";
+    const supportsTacticalLaser =
+      weaponId === "pistol_9mm" ||
+      weaponId === "taser_gun" ||
+      weaponId === "smg_mp5" ||
+      weaponId === "rifle_ak47";
 
-    // High-detail Blender-baked PBR Draco GLB weapons (firearms, sculpted Wing Chun butterfly swords,
-    // tactical baton, taser, M67 grenade, waxed dragon staff — all exported with +Z forward, +Y up).
+    // High-detail Blender-baked PBR Draco GLB weapons (firearms, AKM, AWM, Wing Chun butterfly swords,
+    // tactical baton, taser, M67 grenade, waxed dragon staff — normalized to +Z forward, +Y up).
     const glbSpec = WEAPON_GLB_MAP[weaponId];
     if (glbSpec) {
       const mountSingle = (isLeft: boolean) => {
         const gun = new THREE.Group();
+        gun.name = isLeft ? "weapon-mesh-offhand" : "weapon-mesh-main";
         const muzzleTip = new THREE.Object3D();
         muzzleTip.name = "weapon-muzzle";
         muzzleTip.position.set(glbSpec.muzzle[0], glbSpec.muzzle[1], glbSpec.muzzle[2]);
@@ -1628,67 +1815,175 @@ export function createGbaUrbanLife(
         void loadWeaponGlbTemplate(glbSpec.url).then((tpl) => {
           if (!tpl) return;
           const clone = tpl.clone(true);
+          clone.name = "weapon-glb-body";
           if (glbSpec.scale) clone.scale.setScalar(glbSpec.scale);
-          // Upgrade weapon GLB materials to crisp metallic PBR (gunmetal clearcoat + micro-roughness)
+          if (glbSpec.rotX) clone.rotation.x = glbSpec.rotX;
+          // Upgrade weapon GLB materials cleanly & hollow out solid baked optic bricks on AKM/MP5
+          // so FPP ADS looks straight through a real open-frame holographic reflex sight window!
+          const stripSolidOpticWindow = weaponId === "rifle_ak47" || weaponId === "smg_mp5";
           clone.traverse((c) => {
             const m = c as THREE.Mesh;
             if (!m.isMesh) return;
-            const std = m.material as THREE.MeshStandardMaterial;
-            if (std && "metalness" in std) {
-              std.metalness = Math.max(std.metalness ?? 0.35, 0.68);
-              std.roughness = Math.min(std.roughness ?? 0.55, 0.32);
-              std.envMapIntensity = 1.45;
+            m.frustumCulled = false;
+            // Cast & receive real sun shadows on TPS equipped weapon (skipped on FPP camera-near viewmodel)
+            m.castShadow = handLocal;
+            m.receiveShadow = handLocal;
+            const orig = m.material as THREE.MeshStandardMaterial;
+            const matName = orig?.name || "";
+            if (stripSolidOpticWindow && /OpticRed/i.test(matName)) {
+              m.visible = false;
+              return;
             }
+            if (stripSolidOpticWindow && m.geometry?.index && m.geometry.attributes.position) {
+              const geo = m.geometry.clone();
+              const posAttr = geo.attributes.position!;
+              const idxArr = geo.index!.array;
+              const kept: number[] = [];
+              const readWeaponY = (vi: number) => (weaponId === "rifle_ak47" ? -posAttr.getZ(vi) : posAttr.getY(vi));
+              const readWeaponZ = (vi: number) => (weaponId === "rifle_ak47" ? posAttr.getY(vi) : posAttr.getZ(vi));
+              for (let ti = 0; ti < idxArr.length; ti += 3) {
+                const i0 = idxArr[ti]!, i1 = idxArr[ti + 1]!, i2 = idxArr[ti + 2]!;
+                const cy = (readWeaponY(i0) + readWeaponY(i1) + readWeaponY(i2)) / 3;
+                const cz = (readWeaponZ(i0) + readWeaponZ(i1) + readWeaponZ(i2)) / 3;
+                const cx = (posAttr.getX(i0) + posAttr.getX(i1) + posAttr.getX(i2)) / 3;
+                // Remove only the opaque solid optic block sitting on the upper rail (z = 0.00..0.115, y > 0.104),
+                // preserving front iron sight post (z > 0.30), rear stock (z < -0.10), and receiver body (y <= 0.104)!
+                if (cy > 0.104 && cz > -0.005 && cz < 0.115 && Math.abs(cx) < 0.020) continue;
+                kept.push(i0, i1, i2);
+              }
+              geo.setIndex(kept);
+              m.geometry = geo;
+            }
+            if (!orig || !("metalness" in orig)) return;
+            const std = orig.clone();
+            if (/OpticRed|TritiumGreen|ArcCyan/i.test(matName)) {
+              std.emissive = std.color.clone();
+              std.emissiveIntensity = 2.4;
+              std.roughness = 0.12;
+            } else if (/Wood|Walnut|Olive|Crimson|Polymer/i.test(matName)) {
+              std.metalness = Math.min(std.metalness ?? 0.15, 0.22);
+              std.roughness = Math.max(std.roughness ?? 0.52, 0.46);
+              std.envMapIntensity = 1.15;
+              if (weaponId === "rpg_7" && /Olive/i.test(matName)) {
+                m.name = "rpg-warhead-mesh";
+              }
+            } else {
+              std.metalness = Math.max(std.metalness ?? 0.65, 0.78);
+              std.roughness = Math.min(std.roughness ?? 0.35, 0.28);
+              std.envMapIntensity = 1.5;
+            }
+            m.material = std;
           });
-          gun.add(clone);
-          // Attach high-detail tactical holographic red-dot optic + muzzle brake + underbarrel laser on firearms
-          if (isFirearmSocket) {
-            const opticMat = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.85, roughness: 0.24 });
-            const dotMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
-            const brakeMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.92, roughness: 0.2 });
-            const optic = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.024, 0.048), opticMat);
-            optic.position.set(0, glbSpec.muzzle[1] + 0.026, Math.min(0.12, glbSpec.muzzle[2] * 0.35));
-            const redDot = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 8, 8), dotMat);
-            redDot.position.set(0, glbSpec.muzzle[1] + 0.028, optic.position.z - 0.01);
-            const brake = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.045, 12), brakeMat);
-            brake.rotation.x = Math.PI / 2;
-            brake.position.set(glbSpec.muzzle[0], glbSpec.muzzle[1], glbSpec.muzzle[2] - 0.015);
-            const laser = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.0022, 0.0022, 1.4, 6),
-              new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.42 }),
+          if (stripSolidOpticWindow) {
+            // True Open-Frame Delta Force / PUBG EOTech Holographic Reflex Sight:
+            // Hollow machined anodized hood + anti-reflective glass + glowing 2-MOA red dot & 65-MOA reticle ring!
+            const ox = glbSpec.optic[0], oy = glbSpec.optic[1], oz = glbSpec.optic[2];
+            const holo = new THREE.Group();
+            holo.name = "open-holographic-sight";
+            const hoodMat = new THREE.MeshStandardMaterial({ color: 0x161b22, metalness: 0.86, roughness: 0.26 });
+            const baseClamp = new THREE.Mesh(new THREE.BoxGeometry(0.030, 0.008, 0.056), hoodMat);
+            baseClamp.position.set(ox, oy - 0.020, oz);
+            const leftPost = new THREE.Mesh(new THREE.BoxGeometry(0.0034, 0.034, 0.044), hoodMat);
+            leftPost.position.set(ox + 0.0145, oy, oz);
+            const rightPost = new THREE.Mesh(new THREE.BoxGeometry(0.0034, 0.034, 0.044), hoodMat);
+            rightPost.position.set(ox - 0.0145, oy, oz);
+            const topArch = new THREE.Mesh(new THREE.BoxGeometry(0.0324, 0.0036, 0.046), hoodMat);
+            topArch.position.set(ox, oy + 0.0175, oz);
+            const glassPane = new THREE.Mesh(
+              new THREE.PlaneGeometry(0.0256, 0.030),
+              new THREE.MeshBasicMaterial({
+                color: 0x38bdf8,
+                transparent: true,
+                opacity: 0.09,
+                depthWrite: false,
+                side: THREE.DoubleSide,
+              }),
             );
+            glassPane.position.set(ox, oy, oz);
+            const reticleMat = new THREE.MeshBasicMaterial({
+              color: 0xff2424,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.96,
+              depthWrite: false,
+              toneMapped: false,
+            });
+            const centerDot = new THREE.Mesh(new THREE.CircleGeometry(0.0011, 12), reticleMat);
+            centerDot.position.set(ox, oy, oz - 0.0005);
+            const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.0056, 0.0063, 28), reticleMat);
+            outerRing.position.set(ox, oy, oz - 0.0005);
+            holo.add(baseClamp, leftPost, rightPost, topArch, glassPane, centerDot, outerRing);
+            for (const [tx, ty, tw, th] of [
+              [0, 0.0072, 0.0007, 0.0022],
+              [0, -0.0072, 0.0007, 0.0022],
+              [0.0072, 0, 0.0022, 0.0007],
+              [-0.0072, 0, 0.0022, 0.0007],
+            ] as const) {
+              const tick = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), reticleMat);
+              tick.position.set(ox + tx, oy + ty, oz - 0.0005);
+              holo.add(tick);
+            }
+            gun.add(holo);
+          }
+          if (weaponId === "minigun_m134") {
+            const rotor = new THREE.Group();
+            rotor.name = "minigun-rotor-pivot";
+            rotor.position.set(0, 0.032, 0);
+            clone.position.set(0, -0.032, 0);
+            rotor.add(clone);
+            gun.add(rotor);
+          } else {
+            gun.add(clone);
+          }
+          if (weaponId === "sniper_awm") {
+            // Multi-coated emerald/cyan optical sniper glass lenses inside front & rear scope bells
+            const lensMat = new THREE.MeshPhysicalMaterial({
+              color: 0x0ea5e9,
+              emissive: new THREE.Color(0x0369a1),
+              emissiveIntensity: 0.35,
+              metalness: 0.15,
+              roughness: 0.06,
+              clearcoat: 1.0,
+            });
+            const frontLens = new THREE.Mesh(new THREE.CircleGeometry(0.021, 18), lensMat);
+            frontLens.position.set(0, 0.146, 0.378);
+            const rearLens = new THREE.Mesh(new THREE.CircleGeometry(0.017, 18), lensMat);
+            rearLens.rotation.y = Math.PI;
+            rearLens.position.set(0, 0.146, -0.286);
+            gun.add(frontLens, rearLens);
+          }
+          if (supportsTacticalLaser) {
+            // Clean 0.9mm underbarrel tactical laser sight (shown only when ADS aiming!)
+            const laser = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.0009, 0.0009, 1.8, 6),
+              new THREE.MeshBasicMaterial({
+                color: weaponId === "taser_gun" ? 0x00f0ff : 0xff2e2e,
+                transparent: true,
+                opacity: 0.48,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending,
+              }),
+            );
+            laser.name = "tactical-ads-laser";
+            laser.visible = false;
             laser.rotation.x = Math.PI / 2;
-            laser.position.set(glbSpec.muzzle[0], glbSpec.muzzle[1] - 0.016, glbSpec.muzzle[2] + 0.7);
-            gun.add(optic, redDot, brake, laser);
+            laser.position.set(glbSpec.muzzle[0], glbSpec.muzzle[1] - 0.020, glbSpec.muzzle[2] + 0.88);
+            gun.add(laser);
           }
         });
-        if (isFirearmSocket) {
-          // Industry-standard TPS character-space socket: character.ts positions & aims `firearm-aim-socket`
-          // directly along the crosshair aim line (+Z forward, +Y up) and locks both hands via IK!
+        if (handLocal) {
           gun.position.set(0, 0, 0);
           gun.rotation.set(0, 0, 0);
-        } else if (handLocal) {
-          if (weaponId === "dragon_staff") {
-            gun.position.set(0.02, 0.08, -0.01);
-            gun.rotation.order = "YZX";
-            gun.rotation.set(0, Math.PI / 2, Math.PI - 0.14);
-          } else if (isLeft) {
-            gun.position.set(-0.02, 0.075, 0.01);
-            gun.rotation.set(0, -Math.PI / 2, Math.PI);
-          } else {
-            gun.position.set(0.02, 0.075, 0.01);
-            gun.rotation.set(0, Math.PI / 2, Math.PI);
-          }
         } else {
-          gun.position.set(isLeft ? -0.26 : 0.26, 1.15, 0.24);
+          gun.position.set(isLeft ? -0.26 : 0.26, isFirearmOrTaser ? 1.15 : 1.02, 0.24);
         }
         return gun;
       };
-      if (isFirearmSocket) g.name = "firearm-aim-socket";
+      g.name = "firearm-aim-socket";
       g.add(mountSingle(false));
       if (glbSpec.dual && handLocal) {
         const off = new THREE.Group();
-        off.name = "player-equipped-3d-offhand";
+        off.name = "offhand-weapon-socket";
         off.add(mountSingle(true));
         return { main: g, offhand: off };
       } else if (glbSpec.dual) {
@@ -1935,9 +2230,9 @@ export function createGbaUrbanLife(
       const sGrp = new THREE.Group();
       sGrp.add(shield, rim);
       if (handLocal) {
-        sGrp.position.set(0, 0.06, 0.08);
+        sGrp.position.set(0, 0, 0.045);
         const off = new THREE.Group();
-        off.name = "player-equipped-3d-offhand";
+        off.name = "offhand-weapon-socket";
         off.add(sGrp);
         return { main: g, offhand: off };
       } else {
@@ -1972,9 +2267,11 @@ export function createGbaUrbanLife(
     const leftHand = mixamoBone(playerActorGroup, "LeftHand");
     const built = buildHighDetailWeaponModel(spec.id, Boolean(rightHand));
     if (built.main.name === "firearm-aim-socket") {
-      // Mount firearms directly in character space so barrel aim is 100% bone-roll-proof!
-      playerActorGroup.add(built.main);
-      attachedWeaponMesh = built.main;
+      // Mount directly in character space so CharacterActor locks handles 1:1 to solved palm channels!
+      if (built.main.children.length > 0) {
+        playerActorGroup.add(built.main);
+        attachedWeaponMesh = built.main;
+      }
     } else if (rightHand && built.main.children.length > 0) {
       attachScaledToBone(rightHand, built.main);
       attachedWeaponMesh = built.main;
@@ -1983,7 +2280,9 @@ export function createGbaUrbanLife(
       attachedWeaponMesh = built.main;
     }
     if (built.offhand) {
-      if (leftHand) {
+      if (built.offhand.name === "offhand-weapon-socket") {
+        playerActorGroup.add(built.offhand);
+      } else if (leftHand) {
         attachScaledToBone(leftHand, built.offhand);
       } else {
         playerActorGroup.add(built.offhand);
@@ -1992,11 +2291,194 @@ export function createGbaUrbanLife(
     }
   };
 
+  // Shared PBR materials & geometries for Delta Force / PUBG First-Person Tactical Operator Gloves & Sleeves
+  const fppGloveMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.58, metalness: 0.12 }));
+  const fppKnuckleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c5346, roughness: 0.42, metalness: 0.25 }));
+  const fppSleeveMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x283548, roughness: 0.72, metalness: 0.06 }));
+  const fppCuffMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.55, metalness: 0.2 }));
+  const fppPalmGeo = trackGeo(new THREE.BoxGeometry(0.032, 0.074, 0.062));
+  const fppKnuckleGeo = trackGeo(new THREE.BoxGeometry(0.014, 0.068, 0.022));
+  const fppFingerGeo = trackGeo(new THREE.CapsuleGeometry(0.0085, 0.038, 4, 8));
+  const fppThumbGeo = trackGeo(new THREE.CapsuleGeometry(0.0095, 0.034, 4, 8));
+  const fppForearmGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.048, 0.34, 14));
+  fppForearmGeo.rotateX(Math.PI / 2);
+  const fppCuffGeo = trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 0.036, 14));
+  fppCuffGeo.rotateX(Math.PI / 2);
+
+  const createFppOperatorArm = (side: "left" | "right"): THREE.Group => {
+    // Origin = closed palm tunnel center in weapon-local space (+Z barrel forward, +Y up, +X left side, -X right side).
+    const s = side === "left" ? 1 : -1;
+    const arm = new THREE.Group();
+    arm.name = `fpp-operator-arm-${side}`;
+    const palm = new THREE.Mesh(fppPalmGeo, fppGloveMat);
+    palm.position.set(s * 0.020, -0.006, -0.008);
+    const knuckleGuard = new THREE.Mesh(fppKnuckleGeo, fppKnuckleMat);
+    knuckleGuard.position.set(s * 0.031, -0.004, 0.008);
+    arm.add(palm, knuckleGuard);
+    // 4 wrapped tactical glove fingers curling cleanly around the grip/forend
+    for (let f = 0; f < 4; f++) {
+      const fy = 0.022 - f * 0.017;
+      const finger = new THREE.Mesh(fppFingerGeo, fppGloveMat);
+      finger.rotation.z = Math.PI / 2;
+      finger.rotation.y = s * 0.25;
+      finger.position.set(s * 0.002, fy, 0.024 - (f === 0 ? 0.004 : 0));
+      arm.add(finger);
+    }
+    // Opposed tactical thumb pointing forward-upward (Thumbs-Forward / C-Clamp operator grip!)
+    const thumb = new THREE.Mesh(fppThumbGeo, fppGloveMat);
+    thumb.rotation.x = Math.PI * 0.42;
+    thumb.rotation.z = -s * 0.22;
+    thumb.position.set(s * 0.018, 0.032, 0.018);
+    arm.add(thumb);
+    // Cuff & tactical jacket forearm extending backward toward operator shoulder (-Z in weapon space)
+    const cuff = new THREE.Mesh(fppCuffGeo, fppCuffMat);
+    cuff.position.set(s * 0.028, -0.016, -0.052);
+    const sleeve = new THREE.Mesh(fppForearmGeo, fppSleeveMat);
+    sleeve.position.set(s * 0.068, -0.058, -0.215);
+    sleeve.rotation.y = -s * 0.22;
+    sleeve.rotation.x = 0.22;
+    arm.add(cuff, sleeve);
+    arm.traverse((o) => {
+      o.frustumCulled = false;
+    });
+    return arm;
+  };
+
+  const rebuildFppViewmodel = (weaponId: GbaWeaponId) => {
+    clearChildren(fppWeaponPivot);
+    fppMainGunGroup = null;
+    fppOffhandGroup = null;
+    fppLeftHandRig = null;
+    fppBuiltWeaponId = weaponId;
+
+    if (weaponId === "wing_chun") {
+      // Bare-hand CQC guard fists in FPP
+      const rightFist = createFppOperatorArm("right");
+      const leftFist = createFppOperatorArm("left");
+      rightFist.rotation.y = Math.PI;
+      leftFist.rotation.y = Math.PI;
+      rightFist.position.set(0.14, -0.14, -0.34);
+      leftFist.position.set(-0.14, -0.13, -0.38);
+      fppWeaponPivot.add(rightFist, leftFist);
+      fppLeftHandRig = leftFist;
+      return;
+    }
+
+    const built = buildHighDetailWeaponModel(weaponId, true);
+    built.main.traverse((c) => {
+      if ((c as THREE.Mesh).isMesh) {
+        c.castShadow = false;
+        c.receiveShadow = false;
+      }
+    });
+    if (built.offhand) {
+      built.offhand.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          c.castShadow = false;
+          c.receiveShadow = false;
+        }
+      });
+    }
+    const mainWrap = new THREE.Group();
+    // Weapon GLB has +Z barrel forward & +Y up; rotating PI around Y aligns barrel with camera -Z!
+    mainWrap.rotation.y = Math.PI;
+    mainWrap.add(built.main);
+    const glbSpec = WEAPON_GLB_MAP[weaponId];
+    if (glbSpec) {
+      const rArm = createFppOperatorArm("right");
+      rArm.position.set(glbSpec.rightGrip[0], glbSpec.rightGrip[1], glbSpec.rightGrip[2]);
+      if (weaponId === "butterfly_swords" || weaponId === "tactical_baton") {
+        // Align operator fist perpendicular to blade/baton hilt (+Z shaft runs out thumb side!)
+        rArm.rotation.x = -Math.PI * 0.36;
+      }
+      built.main.add(rArm);
+
+      if (glbSpec.dual && built.offhand) {
+        const offWrap = new THREE.Group();
+        offWrap.rotation.y = Math.PI;
+        offWrap.add(built.offhand);
+        const lArm = createFppOperatorArm("left");
+        const lg = glbSpec.leftGrip ?? glbSpec.rightGrip;
+        lArm.position.set(lg[0], lg[1], lg[2]);
+        lArm.rotation.x = -Math.PI * 0.36;
+        built.offhand.add(lArm);
+        fppLeftHandRig = lArm;
+        fppWeaponPivot.add(offWrap);
+        fppOffhandGroup = offWrap;
+      } else if (glbSpec.leftGrip) {
+        const lArm = createFppOperatorArm("left");
+        lArm.position.set(glbSpec.leftGrip[0], glbSpec.leftGrip[1], glbSpec.leftGrip[2]);
+        if (weaponId === "smg_mp5" || weaponId === "rifle_ak47") {
+          // Delta Force C-Clamp thumb-over-bore forend grip roll
+          lArm.rotation.z = -0.34;
+        } else if (weaponId === "shotgun_m870" || weaponId === "sniper_awm") {
+          // Supinated under-forend cradle
+          lArm.rotation.z = 0.42;
+        } else if (weaponId === "minigun_m134") {
+          // Pronated overhand chainsaw top-bar grip
+          lArm.rotation.z = -1.25;
+        }
+        built.main.add(lArm);
+        fppLeftHandRig = lArm;
+      }
+    } else if (built.offhand) {
+      const offWrap = new THREE.Group();
+      offWrap.rotation.y = Math.PI;
+      offWrap.add(built.offhand);
+      fppWeaponPivot.add(offWrap);
+      fppOffhandGroup = offWrap;
+    }
+    fppWeaponPivot.add(mainWrap);
+    fppMainGunGroup = mainWrap;
+  };
+
+  const syncMechanicalWeaponParts = (dt: number, ammo: WeaponAmmoState, weaponId: GbaWeaponId) => {
+    const firingMinigun = weaponId === "minigun_m134" && weaponRecoil > 0.15;
+    minigunSpinSpeed = THREE.MathUtils.damp(minigunSpinSpeed, firingMinigun ? 36 : 0, firingMinigun ? 14 : 4.5, dt);
+    if (minigunSpinSpeed > 0.01) {
+      minigunSpinAngle = (minigunSpinAngle + minigunSpinSpeed * dt) % (Math.PI * 2);
+    }
+    const hideRpgWarhead = weaponId === "rpg_7" && (ammo.ammo <= 0 || ammo.reloading);
+    // Live mechanical firearm blowback / bolt-carrier / pump-action impulse in weapon local Z
+    const isPistol = weaponId === "pistol_9mm" || weaponId === "taser_gun";
+    const isAutoRifle = weaponId === "rifle_ak47" || weaponId === "smg_mp5";
+    const isShotgun = weaponId === "shotgun_m870";
+    const isSniper = weaponId === "sniper_awm";
+    const blowbackZ = isPistol
+      ? -Math.min(1, weaponRecoil * 1.4) * 0.032
+      : isAutoRifle
+        ? -Math.sin(Math.min(1, weaponRecoil) * Math.PI) * 0.022
+        : isShotgun && weaponRecoil > 0.06
+          ? -Math.sin(Math.min(1, weaponRecoil) * Math.PI) * 0.038
+          : isSniper && weaponRecoil > 0.08
+            ? -Math.sin(Math.min(1, weaponRecoil) * Math.PI) * 0.034
+            : 0;
+    const boltRoll = (isSniper && weaponRecoil > 0.15 && weaponRecoil < 0.85)
+      ? Math.sin(((weaponRecoil - 0.15) / 0.7) * Math.PI) * 0.12
+      : 0;
+    const updateTree = (grp: THREE.Object3D | null) => {
+      if (!grp) return;
+      const rotor = grp.getObjectByName("minigun-rotor-pivot");
+      if (rotor) rotor.rotation.z = minigunSpinAngle;
+      const warhead = grp.getObjectByName("rpg-warhead-mesh");
+      if (warhead) warhead.visible = !hideRpgWarhead;
+      const laser = grp.getObjectByName("tactical-ads-laser");
+      if (laser) laser.visible = isPlayerAimingAds && !ammo.reloading;
+      const glbBody = grp.getObjectByName("weapon-glb-body");
+      if (glbBody && weaponId !== "minigun_m134") {
+        glbBody.position.z = blowbackZ;
+        glbBody.rotation.z = boltRoll;
+      }
+    };
+    updateTree(attachedWeaponMesh);
+    updateTree(fppMainGunGroup);
+  };
+
   const activeBursts: Array<{
     mesh: THREE.Object3D;
     age: number;
     duration: number;
-    kind: "kungfu" | "firework" | "slash" | "beam" | "blood" | "sparks" | "decal" | "flash" | "tracer" | "shell" | "smoke";
+    kind: "kungfu" | "firework" | "slash" | "beam" | "blood" | "blood_pool" | "sparks" | "decal" | "flash" | "tracer" | "shell" | "smoke";
     velocities?: Float32Array;
     vx?: number;
     vy?: number;
@@ -2182,49 +2664,371 @@ export function createGbaUrbanLife(
 
   const bloodDecalGeo = trackGeo(new THREE.CircleGeometry(0.78, 16));
   bloodDecalGeo.rotateX(-Math.PI / 2);
+  const bloodPoolTex = makeRadialFxTex([
+    [0, "rgba(44,2,6,0.97)"],
+    [0.48, "rgba(96,6,14,0.93)"],
+    [0.82, "rgba(138,11,21,0.72)"],
+    [0.95, "rgba(90,4,10,0.25)"],
+    [1, "rgba(40,0,0,0)"],
+  ]);
 
-  const spawnBloodBurst = (pos: { x: number; y?: number; z: number }, intensity = 1) => {
+  // Pooled 64-slot architectural wall/glass damage ring buffer (zero draw-call leak!)
+  const MAX_WALL_DECALS = 64;
+  const wallDamageDecals: THREE.Mesh[] = [];
+  const wallHoleGeo = trackGeo(new THREE.PlaneGeometry(0.30, 0.30));
+  const wallGlassGeo = trackGeo(new THREE.PlaneGeometry(0.68, 0.68));
+  const wallBlastGeo = trackGeo(new THREE.PlaneGeometry(2.9, 2.9));
+
+  const concreteCraterTex = (() => {
+    if (typeof document === "undefined") return null;
+    const cv = document.createElement("canvas");
+    cv.width = 128;
+    cv.height = 128;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return null;
+    // Outer spalled concrete chip halo
+    const spall = ctx.createRadialGradient(64, 64, 8, 64, 64, 58);
+    spall.addColorStop(0, "rgba(18,18,22,0.98)");
+    spall.addColorStop(0.28, "rgba(46,44,42,0.92)");
+    spall.addColorStop(0.56, "rgba(148,142,134,0.74)");
+    spall.addColorStop(0.84, "rgba(188,184,176,0.28)");
+    spall.addColorStop(1, "rgba(180,180,180,0)");
+    ctx.fillStyle = spall;
+    ctx.beginPath();
+    ctx.arc(64, 64, 58, 0, Math.PI * 2);
+    ctx.fill();
+    // Radial masonry fracture cracks
+    ctx.strokeStyle = "rgba(24,22,20,0.82)";
+    ctx.lineWidth = 2.2;
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + (i % 2) * 0.21;
+      ctx.beginPath();
+      ctx.moveTo(64 + Math.cos(a) * 10, 64 + Math.sin(a) * 10);
+      ctx.lineTo(64 + Math.cos(a + 0.14) * (28 + (i % 3) * 10), 64 + Math.sin(a + 0.14) * (28 + (i % 3) * 10));
+      ctx.stroke();
+    }
+    // Deep dark lead bullet cavity core
+    ctx.fillStyle = "rgba(8,8,10,0.98)";
+    ctx.beginPath();
+    ctx.arc(64, 64, 13, 0, Math.PI * 2);
+    ctx.fill();
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return trackTex(t);
+  })();
+
+  const glassCrackTex = (() => {
+    if (typeof document === "undefined") return null;
+    const cv = document.createElement("canvas");
+    cv.width = 128;
+    cv.height = 128;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return null;
+    // Frosted spiderweb shatter pattern + dark punched void center
+    ctx.strokeStyle = "rgba(226,244,255,0.90)";
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const rEnd = 36 + (i % 3) * 13;
+      ctx.beginPath();
+      ctx.moveTo(64, 64);
+      ctx.lineTo(64 + Math.cos(a) * rEnd, 64 + Math.sin(a) * rEnd);
+      ctx.stroke();
+    }
+    for (const r of [16, 28, 42]) {
+      ctx.strokeStyle = "rgba(200,234,255,0.62)";
+      ctx.beginPath();
+      ctx.arc(64, 64, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(8,14,22,0.95)";
+    ctx.beginPath();
+    ctx.arc(64, 64, 10, 0, Math.PI * 2);
+    ctx.fill();
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return trackTex(t);
+  })();
+
+  const concreteCraterMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: concreteCraterTex,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    }),
+  );
+  const glassCrackMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: glassCrackTex,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    }),
+  );
+  const wallBlastMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: scorchTex,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    }),
+  );
+
+  const pushWallDecal = (mesh: THREE.Mesh) => {
+    while (wallDamageDecals.length >= MAX_WALL_DECALS) {
+      const oldest = wallDamageDecals.shift()!;
+      fxGroup.remove(oldest);
+    }
+    fxGroup.add(mesh);
+    wallDamageDecals.push(mesh);
+  };
+
+  const spawnBuildingImpact = (
+    hit: { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } },
+    kind: "bullet" | "shotgun" | "explosive",
+  ): "glass" | "concrete" => {
+    const floorY = groundAt(hit.point.x, hit.point.z);
+    const relY = hit.point.y - floorY;
+    const nVec = new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z);
+    if (nVec.lengthSq() < 1e-4) nVec.set(0, 0, 1);
+    else nVec.normalize();
+    // Detect storefront glazing (0.8..3.4m) & curtain-wall window bands vs solid concrete mullions/slabs
+    const inFloorWindowBand = relY > 0.85 && Math.abs(nVec.y) < 0.35 && ((relY % 3.5) > 0.85 && (relY % 3.5) < 3.05);
+    const isGlass = kind !== "explosive" && inFloorWindowBand && ((Math.floor((hit.point.x + hit.point.z) * 0.9) & 1) === 0);
+
+    const stamp = (offsetRight: number, offsetUp: number, scaleMul: number) => {
+      const geo = kind === "explosive" ? wallBlastGeo : isGlass ? wallGlassGeo : wallHoleGeo;
+      const mat = kind === "explosive" ? wallBlastMat : isGlass ? glassCrackMat : concreteCraterMat;
+      const decal = new THREE.Mesh(geo, mat);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
+      decal.quaternion.copy(q);
+      decal.rotateZ(Math.random() * Math.PI * 2);
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+      decal.position.set(
+        hit.point.x + nVec.x * 0.026 + right.x * offsetRight + up.x * offsetUp,
+        hit.point.y + nVec.y * 0.026 + right.y * offsetRight + up.y * offsetUp,
+        hit.point.z + nVec.z * 0.026 + right.z * offsetRight + up.z * offsetUp,
+      );
+      decal.scale.setScalar(scaleMul);
+      pushWallDecal(decal);
+    };
+
+    if (kind === "shotgun") {
+      for (let p = 0; p < 4; p++) {
+        stamp((Math.random() - 0.5) * 0.48, (Math.random() - 0.5) * 0.42, 0.78 + Math.random() * 0.4);
+      }
+    } else {
+      stamp(0, 0, kind === "explosive" ? 1.15 : 0.88 + Math.random() * 0.36);
+    }
+
+    // Outward 3D debris chips (glittering cyan-white tempered glass shards OR grey masonry concrete chunks!)
+    const chipCount = kind === "explosive" ? 36 : kind === "shotgun" ? 24 : 16;
+    const positions = new Float32Array(chipCount * 3);
+    const velocities = new Float32Array(chipCount * 3);
+    for (let i = 0; i < chipCount; i++) {
+      positions[i * 3] = hit.point.x + nVec.x * 0.05;
+      positions[i * 3 + 1] = hit.point.y + nVec.y * 0.05;
+      positions[i * 3 + 2] = hit.point.z + nVec.z * 0.05;
+      const outSpd = (kind === "explosive" ? 5.5 : 2.4) + Math.random() * (kind === "explosive" ? 7.5 : 3.8);
+      velocities[i * 3] = nVec.x * outSpd + (Math.random() - 0.5) * 3.2;
+      velocities[i * 3 + 1] = Math.abs(nVec.y) * outSpd + 1.2 + Math.random() * 2.8;
+      velocities[i * 3 + 2] = nVec.z * outSpd + (Math.random() - 0.5) * 3.2;
+    }
+    const chipGeo = new THREE.BufferGeometry();
+    chipGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const chipMat = new THREE.PointsMaterial({
+      color: isGlass ? 0xdcf4ff : kind === "explosive" ? 0x57534e : 0xa8a29e,
+      size: isGlass ? 0.16 : kind === "explosive" ? 0.28 : 0.15,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+    });
+    const chips = new THREE.Points(chipGeo, chipMat);
+    fxGroup.add(chips);
+    pushBurst({ mesh: chips, age: 0, duration: kind === "explosive" ? 1.15 : 0.68, kind: "sparks", velocities });
+
+    // Concrete dust puff + metallic ricochet spark flash
+    spawnSmokePuff(
+      { x: hit.point.x + nVec.x * 0.14, y: hit.point.y + nVec.y * 0.14, z: hit.point.z + nVec.z * 0.14 },
+      isGlass ? 0xe0f2fe : kind === "explosive" ? 0x292524 : 0xc7c2ba,
+      kind === "explosive" ? 1.2 : 0.22,
+      kind === "explosive" ? 4.8 : isGlass ? 0.85 : 1.25,
+      kind === "explosive" ? 1.45 : 0.48,
+      kind === "explosive" ? 1.8 : 0.55,
+      false,
+    );
+    if (!isGlass) {
+      spawnHitSparks(
+        { x: hit.point.x + nVec.x * 0.08, y: hit.point.y + nVec.y * 0.08, z: hit.point.z + nVec.z * 0.08 },
+        0xffd97d,
+      );
+    }
+    return isGlass ? "glass" : "concrete";
+  };
+
+  const spawnBloodBurst = (
+    pos: { x: number; y?: number; z: number },
+    intensity = 1,
+    bloodOpts?: { lethal?: boolean; dirX?: number; dirZ?: number; headshot?: boolean },
+  ) => {
     const baseY = pos.y ?? groundAt(pos.x, pos.z) + 1.0;
-    const count = Math.min(44, Math.max(18, Math.round(24 * intensity)));
+    const count = Math.min(52, Math.max(20, Math.round(26 * intensity)));
     const positions = new Float32Array(count * 3);
     const velocities = new Float32Array(count * 3);
+    const hasDir = bloodOpts?.dirX !== undefined && bloodOpts?.dirZ !== undefined;
+    const bx = bloodOpts?.dirX ?? 0;
+    const bz = bloodOpts?.dirZ ?? 0;
     for (let i = 0; i < count; i++) {
       positions[i * 3] = pos.x;
       positions[i * 3 + 1] = baseY;
       positions[i * 3 + 2] = pos.z;
       const theta = Math.random() * Math.PI * 2;
-      const spd = 1.8 + Math.random() * 4.2 * intensity;
-      velocities[i * 3] = Math.cos(theta) * spd;
-      velocities[i * 3 + 1] = 1.6 + Math.random() * 3.0;
-      velocities[i * 3 + 2] = Math.sin(theta) * spd;
+      const spd = 1.6 + Math.random() * 4.4 * intensity;
+      // Directional arterial exit-wound spray cone + fine back-spatter!
+      const dirWeight = hasDir && i < count * 0.72 ? 2.6 * intensity : 0;
+      velocities[i * 3] = Math.cos(theta) * spd * (hasDir ? 0.55 : 1) + bx * dirWeight;
+      velocities[i * 3 + 1] = (bloodOpts?.headshot ? 2.2 : 1.3) + Math.random() * 2.8;
+      velocities[i * 3 + 2] = Math.sin(theta) * spd * (hasDir ? 0.55 : 1) + bz * dirWeight;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
-      color: 0xd90b18,
-      size: 0.42,
+      color: bloodOpts?.headshot ? 0xb80612 : 0xc90a16,
+      size: bloodOpts?.headshot ? 0.36 : 0.32,
       transparent: true,
       opacity: 0.98,
       depthWrite: false,
     });
     const pts = new THREE.Points(geo, mat);
     fxGroup.add(pts);
-    activeBursts.push({ mesh: pts, age: 0, duration: 0.95, kind: "blood", velocities });
+    pushBurst({ mesh: pts, age: 0, duration: 0.95, kind: "blood", velocities });
 
-    // Ground blood splatter decal
-    const decalMat = new THREE.MeshBasicMaterial({
-      color: 0x8a0912,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-    });
-    const decal = new THREE.Mesh(bloodDecalGeo, decalMat);
+    // Fine arterial red mist cloud on gunshot/heavy hit
+    if (intensity >= 0.9 || bloodOpts?.headshot) {
+      spawnSmokePuff({ x: pos.x, y: baseY, z: pos.z }, 0x7a0710, 0.24, 0.98 * Math.min(1.6, intensity), 0.36, 0.35, false);
+    }
+
     const floorY = groundAt(pos.x, pos.z);
-    decal.position.set(pos.x + (Math.random() - 0.5) * 0.3, floorY + 0.065, pos.z + (Math.random() - 0.5) * 0.3);
-    const s = 0.8 + Math.random() * 0.8 * intensity;
-    decal.scale.set(s, 1, s * (0.8 + Math.random() * 0.4));
-    fxGroup.add(decal);
-    activeBursts.push({ mesh: decal, age: 0, duration: 16.0, kind: "decal" });
+    if (bloodOpts?.lethal || intensity >= 1.35) {
+      // Viscous dark-crimson blood pool that slowly expands from 0.16m -> 0.92m under downed body!
+      const poolMat = new THREE.MeshBasicMaterial({
+        map: bloodPoolTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      const pool = new THREE.Mesh(bloodDecalGeo, poolMat);
+      pool.position.set(
+        pos.x + bx * 0.28 + (Math.random() - 0.5) * 0.16,
+        floorY + 0.058,
+        pos.z + bz * 0.28 + (Math.random() - 0.5) * 0.16,
+      );
+      pool.scale.set(0.18, 1, 0.18);
+      fxGroup.add(pool);
+      pushBurst({
+        mesh: pool,
+        age: 0,
+        duration: 19.0,
+        kind: "blood_pool",
+        startScale: 0.18,
+        endScale: 0.88 + Math.random() * 0.26,
+      });
+    } else {
+      // Directional pavement blood spatter drops
+      const decalMat = new THREE.MeshBasicMaterial({
+        map: bloodPoolTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+      });
+      const decal = new THREE.Mesh(bloodDecalGeo, decalMat);
+      decal.position.set(
+        pos.x + bx * 0.22 + (Math.random() - 0.5) * 0.28,
+        floorY + 0.056,
+        pos.z + bz * 0.22 + (Math.random() - 0.5) * 0.28,
+      );
+      const s = 0.34 + Math.random() * 0.32 * intensity;
+      decal.scale.set(s, 1, s * (0.75 + Math.random() * 0.45));
+      fxGroup.add(decal);
+      pushBurst({ mesh: decal, age: 0, duration: 15.0, kind: "decal" });
+    }
+  };
+
+  const spawnExternalGunshotFx = (
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    extOpts?: { blockedByCover?: "metal" | "concrete" | "none"; heavy?: boolean },
+  ) => {
+    const isHeavy = Boolean(extOpts?.heavy);
+    triggerImpactLight(from, 0xffc45c, isHeavy ? 12 : 7, 11, 0.07);
+    const flashGrp = new THREE.Group();
+    flashGrp.position.set(from.x, from.y, from.z);
+    const flashMat = new THREE.MeshBasicMaterial({
+      map: muzzleStarTex,
+      color: 0xffe89e,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const p1 = new THREE.Mesh(flashPlaneGeo, flashMat);
+    const p2 = new THREE.Mesh(flashPlaneGeo, flashMat);
+    p2.rotation.y = Math.PI / 2;
+    p1.rotation.z = Math.random() * Math.PI;
+    flashGrp.scale.setScalar(isHeavy ? 0.88 : 0.54);
+    flashGrp.add(p1, p2);
+    fxGroup.add(flashGrp);
+    pushBurst({ mesh: flashGrp, age: 0, duration: 0.065, kind: "flash" });
+    spawnSmokePuff(from, 0x9aa4b2, 0.12, 0.48, 0.32, 0.7, false);
+
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const dist = Math.max(0.5, Math.hypot(dx, dy, dz));
+    const spd = 145;
+    const tracer = new THREE.Mesh(
+      sharedTracerGeo,
+      new THREE.MeshBasicMaterial({
+        color: isHeavy ? 0xff5a1f : 0xffdf85,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    tracer.position.set(from.x + (dx / dist) * 0.5, from.y + (dy / dist) * 0.5, from.z + (dz / dist) * 0.5);
+    tracer.rotation.y = Math.atan2(-dx, -dz);
+    fxGroup.add(tracer);
+    pushBurst({
+      mesh: tracer,
+      age: 0,
+      duration: Math.max(0.04, Math.min(0.22, dist / spd)),
+      kind: "tracer",
+      vx: (dx / dist) * spd,
+      vy: (dy / dist) * spd,
+      vz: (dz / dist) * spd,
+    });
+    if (extOpts?.blockedByCover === "metal") {
+      spawnHitSparks(to, 0xffe066);
+    } else if (extOpts?.blockedByCover === "concrete") {
+      spawnHitSparks(to, 0xffd166);
+      spawnSmokePuff(to, 0xc7c2ba, 0.18, 0.95, 0.42, 0.5, false);
+    }
   };
 
   const spawnHitSparks = (pos: { x: number; y?: number; z: number }, color = 0xffd166) => {
@@ -2291,6 +3095,7 @@ export function createGbaUrbanLife(
       if (weaponRecoil > 0.001) {
         weaponRecoil = Math.max(0, weaponRecoil - dt * 6.5);
       }
+      syncMechanicalWeaponParts(dt, getAmmoState(), GBA_WEAPONS[equippedWeaponIndex]!.id);
 
       // Dynamic impact / muzzle flash PointLight decay (keep visible=true to avoid shader recompile!)
       if (impactLightPeak > 0) {
@@ -2359,6 +3164,13 @@ export function createGbaUrbanLife(
           if (sm) sm.opacity = Math.max(0, (1 - t) * (1 - t) * 0.85);
         } else if (b.kind === "flash") {
           b.mesh.scale.setScalar(1.25 - t * 0.95);
+        } else if (b.kind === "blood_pool") {
+          const growT = Math.min(1, b.age / 3.4);
+          const eased = 1 - Math.pow(1 - growT, 2.4);
+          const sc = THREE.MathUtils.lerp(b.startScale ?? 0.18, b.endScale ?? 0.92, eased);
+          b.mesh.scale.set(sc, 1, sc * 0.92);
+          const mat = (b.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial;
+          if (t > 0.82) mat.opacity = 0.94 * (1 - (t - 0.82) / 0.18);
         } else if (b.kind === "decal") {
           const mat = (b.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial;
           if (t > 0.75) mat.opacity = 0.82 * (1 - (t - 0.75) / 0.25);
@@ -2444,6 +3256,165 @@ export function createGbaUrbanLife(
         }
       }
     },
+    updateFppViewmodel(camera, dt, opts) {
+      isPlayerAimingAds = opts.aiming;
+      fppViewActiveNow = opts.active;
+      if (!opts.active) {
+        fppViewRoot.visible = false;
+        fppYawInit = false;
+        fppAdsBlend = 0;
+        fppSprintBlend = 0;
+        return { scopeOverlayActive: false, adsBlend: 0 };
+      }
+
+      const curSpec = GBA_WEAPONS[equippedWeaponIndex]!;
+      if (fppBuiltWeaponId !== curSpec.id) {
+        rebuildFppViewmodel(curSpec.id);
+      }
+      const ammo = getAmmoState();
+      syncMechanicalWeaponParts(dt, ammo, curSpec.id);
+
+      camera.updateMatrixWorld();
+      fppViewRoot.position.copy(camera.position);
+      fppViewRoot.quaternion.copy(camera.quaternion);
+      fppViewRoot.visible = true;
+
+      // Mouse-turn angular inertia sway (clamped so 180° turns stay snappy)
+      if (!fppYawInit) {
+        fppPrevYaw = opts.cameraYaw;
+        fppPrevPitch = opts.cameraPitch;
+        fppYawInit = true;
+      }
+      let dYaw = opts.cameraYaw - fppPrevYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const dPitch = opts.cameraPitch - fppPrevPitch;
+      fppPrevYaw = opts.cameraYaw;
+      fppPrevPitch = opts.cameraPitch;
+
+      const adsTarget = opts.aiming && !ammo.reloading && curSpec.category === "firearm" ? 1 : 0;
+      fppAdsBlend = THREE.MathUtils.damp(fppAdsBlend, adsTarget, 16, dt);
+      const sprintTarget = opts.sprinting && !opts.aiming && !ammo.reloading && weaponRecoil < 0.05 ? 1 : 0;
+      fppSprintBlend = THREE.MathUtils.damp(fppSprintBlend, sprintTarget, 11, dt);
+
+      const swayMult = THREE.MathUtils.lerp(1.0, 0.22, fppAdsBlend);
+      fppSwayX = THREE.MathUtils.damp(fppSwayX + THREE.MathUtils.clamp(dYaw * 0.22, -0.032, 0.032) * swayMult, 0, 12, dt);
+      fppSwayY = THREE.MathUtils.damp(fppSwayY + THREE.MathUtils.clamp(-dPitch * 0.20, -0.026, 0.026) * swayMult, 0, 12, dt);
+
+      // Figure-8 tactical locomotion bob + subtle breathing micro-sway
+      const moveNorm = THREE.MathUtils.clamp(opts.movingSpeed / 6.2, 0, 1.35);
+      fppBobPhase += dt * (moveNorm > 0.08 ? THREE.MathUtils.lerp(5.8, 11.4, Math.min(1, moveNorm)) : 1.8);
+      const bobAmp = moveNorm > 0.08
+        ? 0.011 * moveNorm * THREE.MathUtils.lerp(1.0, 0.18, fppAdsBlend)
+        : 0.0016 * THREE.MathUtils.lerp(1.0, 0.25, fppAdsBlend);
+      const bobX = Math.cos(fppBobPhase) * bobAmp;
+      const bobY = Math.abs(Math.sin(fppBobPhase)) * -bobAmp * 1.15;
+
+      const glbSpec = WEAPON_GLB_MAP[curSpec.id];
+      const ox = glbSpec ? glbSpec.optic[0] : 0;
+      const oy = glbSpec ? glbSpec.optic[1] : 0.10;
+
+      // Hip-fire baseline vs exact 0.0mm optical sight centerline ADS alignment!
+      const isPistol = curSpec.id === "pistol_9mm" || curSpec.id === "taser_gun";
+      const isMinigun = curSpec.id === "minigun_m134";
+      const isRpg = curSpec.id === "rpg_7";
+      const isSniper = curSpec.id === "sniper_awm";
+      const isShotgun = curSpec.id === "shotgun_m870";
+
+      const hipX = isMinigun ? 0.23 : isRpg ? 0.21 : isPistol ? 0.15 : 0.185;
+      const hipY = isMinigun ? -0.25 : isRpg ? -0.155 : isPistol ? -0.155 : -0.175;
+      const hipZ = isMinigun ? -0.46 : isRpg ? -0.26 : isPistol ? -0.35 : isSniper ? -0.34 : -0.36;
+
+      const adsX = isMinigun ? 0.12 : ox;
+      const adsY = isMinigun ? -0.20 : -oy;
+      const adsZ = isPistol ? -0.32 : isRpg ? -0.19 : isSniper ? -0.24 : isShotgun ? -0.25 : -0.185;
+
+      const recoilKick = Math.sin(Math.min(1, weaponRecoil) * Math.PI * 0.5);
+      const isMeleeSwing = curSpec.category !== "firearm" && curSpec.id !== "taser_gun" && weaponRecoil > 0.02;
+      const swingArc = isMeleeSwing ? Math.sin((1 - Math.min(1, weaponRecoil)) * Math.PI) : 0;
+
+      // Delta Force across-chest Tactical Sprint pose offset
+      const sprintOffX = -0.075 * fppSprintBlend;
+      const sprintOffY = -0.035 * fppSprintBlend;
+      const sprintOffZ = 0.03 * fppSprintBlend;
+
+      fppWeaponPivot.position.set(
+        THREE.MathUtils.lerp(hipX, adsX, fppAdsBlend) + fppSwayX + bobX + sprintOffX - swingArc * 0.14,
+        THREE.MathUtils.lerp(hipY, adsY, fppAdsBlend) + fppSwayY + bobY + sprintOffY + recoilKick * (isMeleeSwing ? 0.05 : 0.008),
+        THREE.MathUtils.lerp(hipZ, adsZ, fppAdsBlend) + sprintOffZ + recoilKick * (isMeleeSwing ? -0.14 : isShotgun || isRpg || isSniper ? 0.052 : 0.026),
+      );
+
+      const reloadProg = ammo.reloading ? 1 - Math.max(0, Math.min(1, (reloadUntil - performance.now()) / 1050)) : 0;
+      const reloadTilt = ammo.reloading ? Math.sin(Math.min(1, reloadProg * 1.4) * Math.PI * 0.7) : 0;
+
+      fppWeaponPivot.rotation.set(
+        recoilKick * (isMeleeSwing ? -0.58 : isShotgun || isRpg || isSniper ? 0.13 : 0.055) + fppSprintBlend * 0.30 + reloadTilt * 0.24,
+        THREE.MathUtils.lerp(0.032, 0.0, fppAdsBlend) + fppSprintBlend * 0.56 + swingArc * 0.62 - reloadTilt * 0.28,
+        fppSwayX * -1.4 - fppSprintBlend * 0.26 - reloadTilt * 0.32 - swingArc * 0.42,
+      );
+
+      // Dual-blade symmetric offhand position + alternating X-slash in FPP
+      if (fppOffhandGroup && fppMainGunGroup) {
+        if (curSpec.id === "butterfly_swords") {
+          fppMainGunGroup.position.set(0.03 - swingArc * 0.09, -0.02, -0.02 - swingArc * 0.08);
+          fppMainGunGroup.rotation.set(0.42 - swingArc * 0.45, Math.PI + 0.18 + swingArc * 0.45, -0.24);
+          fppOffhandGroup.position.set(-0.34 + swingArc * 0.11, -0.02, -0.04 - swingArc * 0.05);
+          fppOffhandGroup.rotation.set(0.48 - swingArc * 0.35, Math.PI - 0.24 - swingArc * 0.38, 0.26);
+        } else if (curSpec.id === "lion_shield") {
+          fppOffhandGroup.position.set(-0.30, -0.06, -0.08);
+        }
+      } else if (fppMainGunGroup) {
+        if (curSpec.id === "tactical_baton") {
+          fppMainGunGroup.rotation.set(0.46 - swingArc * 0.55, Math.PI + 0.16 + swingArc * 0.50, -0.18);
+        } else if (curSpec.id === "dragon_staff") {
+          fppMainGunGroup.position.set(-0.08, -0.04, -0.10 - swingArc * 0.16);
+          fppMainGunGroup.rotation.set(0.24 - swingArc * 0.25, Math.PI + 0.34 - swingArc * 0.65, -0.22);
+        } else if (curSpec.id === "grenade_he") {
+          fppMainGunGroup.position.set(0.02, 0.04 + swingArc * 0.08, -0.02 - swingArc * 0.18);
+          fppMainGunGroup.rotation.set(-swingArc * 0.65, Math.PI, 0);
+        } else {
+          fppMainGunGroup.position.set(0, 0, 0);
+          fppMainGunGroup.rotation.set(0, Math.PI, 0);
+        }
+      }
+
+      // Live FPP left-hand mechanical animations: M870 pump rack & 3-stage magazine swap!
+      if (fppLeftHandRig && glbSpec?.leftGrip) {
+        const baseL = glbSpec.leftGrip;
+        if (ammo.reloading) {
+          if (reloadProg < 0.42) {
+            const p = reloadProg / 0.42;
+            fppLeftHandRig.position.set(
+              THREE.MathUtils.lerp(baseL[0], 0.06, p),
+              THREE.MathUtils.lerp(baseL[1], -0.26, p),
+              THREE.MathUtils.lerp(baseL[2], 0.08, p),
+            );
+          } else if (reloadProg < 0.78) {
+            const p = (reloadProg - 0.42) / 0.36;
+            fppLeftHandRig.position.set(
+              THREE.MathUtils.lerp(0.06, 0.02, p),
+              THREE.MathUtils.lerp(-0.26, -0.08, p),
+              THREE.MathUtils.lerp(0.08, isPistol ? -0.01 : 0.14, p),
+            );
+          } else {
+            const p = Math.sin(((reloadProg - 0.78) / 0.22) * Math.PI);
+            fppLeftHandRig.position.set(0.035, 0.075, (isPistol ? 0.06 : 0.18) - p * 0.09);
+          }
+        } else if (isShotgun && weaponRecoil > 0.05 && weaponRecoil < 0.95) {
+          const pumpPull = Math.sin(weaponRecoil * Math.PI) * 0.095;
+          fppLeftHandRig.position.set(baseL[0], baseL[1], baseL[2] - pumpPull);
+        } else {
+          fppLeftHandRig.position.set(baseL[0], baseL[1], baseL[2]);
+        }
+      }
+
+      // AWM 8x Sniper Scope engagement: hide close mesh cleanly once zoomed into optical mil-dot scope!
+      const scopeOverlayActive = isSniper && fppAdsBlend > 0.76;
+      if (fppMainGunGroup) {
+        fppMainGunGroup.visible = !scopeOverlayActive;
+      }
+      return { scopeOverlayActive, adsBlend: fppAdsBlend };
+    },
     getEquippedWeapon() {
       return GBA_WEAPONS[equippedWeaponIndex]!;
     },
@@ -2492,6 +3463,8 @@ export function createGbaUrbanLife(
     },
     spawnBloodBurst,
     spawnHitSparks,
+    spawnBuildingImpact,
+    spawnExternalGunshotFx,
     spawnDodgeDust(pos: { x: number; y?: number; z: number }) {
       const gy = pos.y ?? groundAt(pos.x, pos.z);
       for (let i = 0; i < 4; i++) {
@@ -2549,7 +3522,8 @@ export function createGbaUrbanLife(
       const currentStep = (comboStep % 3) + 1;
       comboStep = (comboStep + 1) % 3;
       lastStrikeAt = now;
-      weaponRecoil = weapon.category === "firearm" ? (weapon.id === "shotgun_m870" ? 1.3 : 0.85) : 1.0;
+      isPlayerAimingAds = isAiming;
+      weaponRecoil = weapon.category === "firearm" ? (weapon.id === "shotgun_m870" || weapon.id === "sniper_awm" || weapon.id === "rpg_7" ? 1.3 : 0.85) : 1.0;
 
       const y = (pos.y ?? groundAt(pos.x, pos.z)) + 1.36;
       const fwdX = -Math.sin(yaw);
@@ -2557,19 +3531,20 @@ export function createGbaUrbanLife(
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
 
-      // Resolve exact muzzle tip world position from the equipped 3D firearm if attached
+      // Resolve exact muzzle tip world position from FPP viewmodel (when in FPP) or TPS equipped firearm
       const muzzlePos = new THREE.Vector3(
         pos.x + fwdX * 0.78 + rightX * 0.14,
         y,
         pos.z + fwdZ * 0.78 + rightZ * 0.14,
       );
-      if (attachedWeaponMesh) {
-        const muzzleObj = attachedWeaponMesh.getObjectByName("weapon-muzzle");
+      const activeWeaponVisual = fppViewActiveNow && fppMainGunGroup ? fppMainGunGroup : attachedWeaponMesh;
+      if (activeWeaponVisual) {
+        const muzzleObj = activeWeaponVisual.getObjectByName("weapon-muzzle");
         if (muzzleObj) {
           muzzleObj.updateWorldMatrix(true, false);
           const wp = muzzleObj.getWorldPosition(new THREE.Vector3());
           // Only trust the bone muzzle position when it is reasonably close to the player
-          if (Math.hypot(wp.x - pos.x, wp.z - pos.z) < 2.2) {
+          if (Math.hypot(wp.x - pos.x, wp.z - pos.z) < 2.6) {
             muzzlePos.copy(wp);
           }
         }
@@ -2627,6 +3602,31 @@ export function createGbaUrbanLife(
         }
         // Multi-layered volumetric explosion: dynamic orange PointLight + blinding core + billowing fire/smoke plumes + charred road crater
         const isRpg = weapon.id === "rpg_7";
+        if (isRpg) {
+          // Authentic RPG-7 rear venturi backblast smoke behind right shoulder + rocket propellant trail!
+          const backblastPos = {
+            x: pos.x - fwdX * 0.85 + rightX * 0.18,
+            y: y + 0.08,
+            z: pos.z - fwdZ * 0.85 + rightZ * 0.18,
+          };
+          spawnSmokePuff(backblastPos, 0xd1d5db, 0.45, 2.2, 0.65, 0.9, false);
+          for (let s = 1; s <= 5; s++) {
+            const frac = s / 6;
+            spawnSmokePuff(
+              {
+                x: THREE.MathUtils.lerp(muzzlePos.x, blastCenter.x, frac),
+                y: THREE.MathUtils.lerp(muzzlePos.y, blastCenter.y + 0.4, frac),
+                z: THREE.MathUtils.lerp(muzzlePos.z, blastCenter.z, frac),
+              },
+              0xe2e8f0,
+              0.28,
+              1.45,
+              0.52,
+              0.55,
+              false,
+            );
+          }
+        }
         const floorY = groundAt(blastCenter.x, blastCenter.z);
         triggerImpactLight({ x: blastCenter.x, y: blastCenter.y + 1.8, z: blastCenter.z }, 0xff7b29, isRpg ? 26 : 18, 28, 0.34);
 
@@ -2743,7 +3743,12 @@ export function createGbaUrbanLife(
           });
         }
         if (hitPoint) {
-          spawnBloodBurst(hitPoint, isShotgun ? 1.5 : 1.0);
+          spawnBloodBurst(hitPoint, isShotgun ? 1.5 : 1.05, {
+            dirX: fwdX,
+            dirZ: fwdZ,
+            headshot,
+            lethal: headshot || weapon.damage >= 65,
+          });
           spawnHitSparks(hitPoint, 0xffd166);
         } else {
           // Concrete/asphalt ricochet spark at range end
@@ -2904,7 +3909,9 @@ export function createGbaUrbanLife(
       clearChildren(venueGroup);
       clearChildren(nightMarketGroup);
       clearChildren(encounterGroup);
+      wallDamageDecals.length = 0;
       root.removeFromParent();
+      fppViewRoot.removeFromParent();
       impactLight.removeFromParent();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());

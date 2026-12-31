@@ -7,7 +7,8 @@ import { createGLTFLoader } from "./modelLoader";
 import { simplifyVehicleGlass } from "./vehicleRig";
 import { DETAILED_SEDAN_URL } from "./sedanFinish";
 import type { PhysicsWorld } from "../physics";
-import type { CharacterActor, CharacterRig, Vec3Like } from "./character";
+import { loadCharacterRig, type CharacterActor, type CharacterActorOpts, type CharacterRig, type CharacterVariant, type Vec3Like } from "./character";
+import { attachWearableToActor, type WearableKind } from "./wearableAccessories";
 import { alignRideSeat } from "./rideContacts";
 import { buildAirportServices, nearestAirportService, type AirportBoardingStatus, type AirportService, type AirportStage } from "./terminalServices";
 import { elementsCirculation, placeCommercialInterior, type CommercialLayout } from "./commercialInteriors";
@@ -31,6 +32,7 @@ import {
 import {
   buildZhuyahomeShowcaseScene,
   type ShowcaseFixturePoint,
+  type ShowcaseRoomFurnitureBucket,
 } from "../render/zhuyahomeBuilder";
 import { connectShowcaseDoors } from "./showcaseDoors";
 import type { BenchSeat } from "../render/streetAmenities";
@@ -210,6 +212,8 @@ export interface Interiors {
   getMultiFloorInfo(playerY?: number): { count: number; currentFloor: number; labels: string[] } | null;
   /** Teleport to the main hall of a specific floor (0-based) in a multi-floor showcase interior. */
   teleportToFloor(floorIndex: number): Vec3Like | null;
+  /** Detect when the player steps onto a 3D mall escalator and return the next floor target. */
+  checkEscalatorRide(playerPos: Vec3Like): { targetFloor: number; direction: "up" | "down"; label: string; spawn: Vec3Like } | null;
   /** Toggle the interactive push-open casement window in a custom home (returns new open state). */
   toggleWindow(): boolean | null;
   readonly windowOpen: boolean;
@@ -542,7 +546,15 @@ interface ActiveRoom {
   triangles: number;
   airport: ReturnType<typeof buildAirportServices> | null;
   metro: ReturnType<typeof buildMetroStationInterior> | null;
-  people: { actor: CharacterActor; seat?: THREE.Vector3; queue?: boolean; patrol?: { x: number; z: number } }[];
+  people: {
+    actor: CharacterActor;
+    seat?: THREE.Vector3;
+    queue?: boolean;
+    patrol?: { x: number; z: number; spanZ?: number };
+    baseYaw?: number;
+    phase?: number;
+    greetPlayer?: boolean;
+  }[];
   roleActors: Array<{
     wrapper: THREE.Group;
     role: RoleActorKind;
@@ -571,9 +583,12 @@ interface ActiveRoom {
   }>;
   zhuyahomeFixtures?: ShowcaseFixturePoint[];
   zhuyahomeDoors?: ReturnType<typeof connectShowcaseDoors>;
+  zhuyahomeFloorShells?: THREE.Group[];
   zhuyahomeFloorFurniture?: THREE.Group[];
+  zhuyahomeRoomBuckets?: ShowcaseRoomFurnitureBucket[];
   zhuyahomeSpawn?: { x: number; y: number; z: number };
   zhuyahomeFloorSpawns?: { x: number; y: number; z: number; label: string }[];
+  zhuyahomeGroundY?: number;
   zhuyahomeExit?: { x: number; z: number };
   zhuyahomeAutoExitBox?: { minX: number; maxX: number; minZ: number; maxZ: number };
   zhuyahomeDispose?: () => void;
@@ -631,10 +646,42 @@ function limitFurnitureMipSize(model: THREE.Object3D, size: number) {
   });
 }
 
+const INDOOR_FULL_TROUSER_VARIANTS: readonly CharacterVariant[] = [
+  "asian_commuter",
+  "asian_male_street",
+  "eric_street",
+  "band_man_street",
+  "carla_street",
+  "claudia_street",
+  "asian_girl_street",
+  "senior_auntie",
+];
+
+function hashIndoorSeed(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
 export function createInteriors(opts: InteriorsOpts): Interiors {
   const origin = opts.pocketOrigin ?? DEFAULT_POCKET_ORIGIN;
   const definitions = new Map<string, EnterableDef>();
   const homeSigns = new Map<string, THREE.Mesh>();
+  const loadedVariantRigs = new Map<CharacterVariant, CharacterRig>();
+  let indoorRigsWarmed = false;
+  const ensureIndoorVariantRigs = () => {
+    if (indoorRigsWarmed || !opts.peopleRig) return;
+    indoorRigsWarmed = true;
+    for (const v of INDOOR_FULL_TROUSER_VARIANTS) {
+      void loadCharacterRig(v).then((rig) => {
+        loadedVariantRigs.set(v, rig);
+      }).catch(() => {});
+    }
+  };
+  ensureIndoorVariantRigs();
   let active: ActiveRoom | null = null;
   let lastKnownPlayerPos: Vec3Like | null = null;
   let assetQueue = Promise.resolve();
@@ -857,57 +904,339 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
         swingDoors: [],
         zhuyahomeFixtures: built.fixtures,
         zhuyahomeDoors,
+        zhuyahomeFloorShells: built.floorShellGroups,
         zhuyahomeFloorFurniture: built.floorFurnitureGroups,
+        zhuyahomeRoomBuckets: built.roomFurnitureBuckets,
         zhuyahomeSpawn,
         zhuyahomeFloorSpawns,
+        zhuyahomeGroundY: bCount * ZHUYAHOME_FLOOR_H,
         zhuyahomeExit: { x: sp.x, z: maxZM },
         zhuyahomeAutoExitBox: {
           minX: minXM - 1.2,
           maxX: maxXM + 1.2,
           minZ: minZM - 1.2,
-          maxZ: maxZM + 0.9,
+          maxZ: maxZM - 0.3,
         },
         zhuyahomeDispose: built.dispose,
       };
-      // Populate 4 lively venue-matched animated NPCs using clean optimized `remy.glb` rig (AGENTS.md Rule 1: zero A-pose/corrupted Sketchfab rigs!)
+      // Populate venue-authentic multi-rig GBA East Asian NPCs (zero untinted blonde-shorts clones, zero counter clipping, zero A-pose!)
       const isPrivateHome =
         zhShowcase.id === "villa_pbr" ||
         zhShowcase.id === "villa_glass" ||
         zhShowcase.id === "set_apartment" ||
         zhShowcase.id.startsWith("set_style_");
       if (!isPrivateHome && opts.peopleRig) {
-        const uniformByVenue: Record<string, number> = {
-          set_clinic: 0xe2f1f8,
-          set_police: 0x1d3557,
-          set_fire: 0xc1121f,
-          set_casino: 0x4a1525,
-          set_airport: 0x1e3a5f,
-          set_hsr: 0x264653,
-          set_metro: 0x2a6f97,
-          set_diner: 0xb5442e,
-          set_teahouse: 0x7f4f24,
-          set_hotel: 0x3b2f2f,
-          set_bank: 0x243447,
+        ensureIndoorVariantRigs();
+        const isHkVenue = /香港|尖沙咀|油麻地|旺角|中环|铜锣湾|湾仔|西九龙|九龙|港鐵|警务处|警署/.test(def.name);
+        const floorBaseY = bCount * ZHUYAHOME_FLOOR_H;
+        // Extract all 1F/ground-hall solid obstacles (counters, consoles, benches, stairs, partition walls)
+        const obstacleBoxes = built.colliders.filter((col) => {
+          if (col.label?.startsWith("floor_") || col.label === "rooftop_slab") return false;
+          const minY = col.cy - col.hy;
+          const maxY = col.cy + col.hy;
+          return maxY > floorBaseY + 0.16 && minY < floorBaseY + 1.95;
+        });
+        const placedSpots: { x: number; z: number }[] = [];
+        const entryLocalX = zhuyahomeSpawn.x - origin.x;
+        const entryLocalZ = zhuyahomeSpawn.z - origin.z;
+        const isIndoorSpotClear = (x: number, z: number, pad = 0.56): boolean => {
+          if (x < minXM + 0.95 || x > maxXM - 0.95 || z < minZM + 0.95 || z > maxZM - 1.05) return false;
+          if (Math.hypot(x - entryLocalX, z - entryLocalZ) < 1.35) return false;
+          for (const prev of placedSpots) {
+            if (Math.hypot(x - prev.x, z - prev.z) < 1.15) return false;
+          }
+          for (const ob of obstacleBoxes) {
+            const dx = x - ob.cx;
+            const dz = z - ob.cz;
+            const yaw = ob.yaw ?? 0;
+            const cos = Math.cos(-yaw);
+            const sin = Math.sin(-yaw);
+            const lx = Math.abs(dx * cos - dz * sin);
+            const lz = Math.abs(dx * sin + dz * cos);
+            if (lx < ob.hx + pad && lz < ob.hz + pad) return false;
+          }
+          return true;
         };
-        const staffUniform = uniformByVenue[zhShowcase.id] ?? 0x334155;
-        const crowdSpecs = [
-          { name: `${zhShowcase.id}-staff-1`, dx: -2.1, dz: -1.6, dir: 0.45, shirt: staffUniform },
-          { name: `${zhShowcase.id}-guest-1`, dx: 2.2, dz: -1.4, dir: -0.55, shirt: 0x475569 },
-          { name: `${zhShowcase.id}-guest-2`, dx: -1.7, dz: -3.1, dir: 0.2, shirt: 0x6b4f4f },
-          { name: `${zhShowcase.id}-staff-2`, dx: 1.8, dz: -2.9, dir: -0.35, shirt: staffUniform },
+        const findClearIndoorSpot = (prefX: number, prefZ: number): { x: number; z: number } => {
+          const cx = Math.max(minXM + 1.0, Math.min(maxXM - 1.0, prefX));
+          const cz = Math.max(minZM + 1.0, Math.min(maxZM - 1.1, prefZ));
+          if (isIndoorSpotClear(cx, cz)) return { x: cx, z: cz };
+          for (const r of [0.55, 1.05, 1.55, 2.1, 2.7, 3.4, 4.2]) {
+            const steps = 16;
+            for (let s = 0; s < steps; s++) {
+              const ang = (s / steps) * Math.PI * 2;
+              const tx = cx + Math.cos(ang) * r;
+              const tz = cz + Math.sin(ang) * r;
+              if (isIndoorSpotClear(tx, tz)) return { x: tx, z: tz };
+            }
+          }
+          return { x: cx, z: cz };
+        };
+
+        const uniformByVenue: Record<string, { shirt: number; pants: number; capColor?: number }> = {
+          set_police: isHkVenue
+            ? { shirt: 0x6fa4c8, pants: 0x0f172a, capColor: 0x0f172a } // HK Police tactical sky-blue shirt + dark navy duty trousers & peaked cap
+            : { shirt: 0x4d7ea8, pants: 0x111827, capColor: 0x111827 }, // Mainland 110 Police sky-blue shirt + dark police trousers & cap
+          set_fire: { shirt: 0xb91c1c, pants: 0x172033, capColor: 0xd97706 },
+          set_clinic: { shirt: 0xe2f1f8, pants: 0xdbeafe },
+          set_courtroom: { shirt: 0x1e293b, pants: 0x0f172a },
+          set_bank: { shirt: 0x1e293b, pants: 0x0f172a },
+          set_border: { shirt: 0x1e3a5f, pants: 0x0f172a, capColor: 0x0f172a },
+          set_casino: { shirt: 0x581c2c, pants: 0x18181b },
+          set_airport: { shirt: 0x1e3a5f, pants: 0x0f172a },
+          set_hsr: { shirt: 0x1e3a5f, pants: 0x172554, capColor: 0x172554 },
+          set_metro: { shirt: 0x1d4ed8, pants: 0x1e293b },
+          set_diner: { shirt: 0xb5442e, pants: 0x1f2937 },
+          set_teahouse: { shirt: 0x7f4f24, pants: 0x27272a },
+          set_hotel: { shirt: 0x292524, pants: 0x18181b },
+        };
+        const staffStyle = uniformByVenue[zhShowcase.id] ?? { shirt: 0x334155, pants: 0x1e293b };
+        const citizenPalette: ReadonlyArray<{
+          variant: CharacterVariant;
+          gender: "male" | "female";
+          shirt: number;
+          pants: number;
+          hair: number;
+          skin: number;
+          height: number;
+          build: "slim" | "average" | "broad";
+          wearable?: { kind: WearableKind; color?: number };
+        }> = [
+          { variant: "claudia_street", gender: "female", shirt: 0xd97757, pants: 0x1e293b, hair: 0x181412, skin: 0xf0caa3, height: 0.97, build: "slim", wearable: { kind: "tote", color: 0x3f2e24 } },
+          { variant: "eric_street", gender: "male", shirt: 0x3b5978, pants: 0x1f242d, hair: 0x121318, skin: 0xdfb186, height: 1.03, build: "average", wearable: { kind: "glasses_smart", color: 0x1e293b } },
+          { variant: "asian_girl_street", gender: "female", shirt: 0x64748b, pants: 0x27272a, hair: 0x231a16, skin: 0xf2ccb0, height: 0.95, build: "slim" },
+          { variant: "band_man_street", gender: "male", shirt: 0x4b5563, pants: 0x18181b, hair: 0x16171c, skin: 0xd8a578, height: 1.05, build: "broad", wearable: { kind: "backpack", color: 0x27272a } },
+          { variant: "senior_auntie", gender: "female", shirt: 0x7c4a58, pants: 0x27272a, hair: 0x2a2422, skin: 0xe2b388, height: 0.94, build: "average" },
         ];
-        for (const c of crowdSpecs) {
-          const ax = Math.max(minXM + 1.2, Math.min(maxXM - 1.2, sp.x + c.dx));
-          const az = Math.max(minZM + 1.2, Math.min(maxZM - 1.4, sp.z + c.dz));
-          const actor = opts.peopleRig.createActor({ faceSeed: c.name, shirt: c.shirt });
-          actor.group.name = c.name;
-          actor.group.position.set(ax, 0, az);
-          actor.setFacing(c.dir);
-          actor.setState("idle");
-          actor.group.traverse((object: THREE.Object3D) => { if (object instanceof THREE.Mesh) object.castShadow = false; });
-          group.add(actor.group);
-          zhRoom.people.push({ actor });
-        }
+
+        const venueSeed = hashIndoorSeed(`${def.id}:${zhShowcase.id}`);
+        const c1 = citizenPalette[venueSeed % citizenPalette.length]!;
+        const c2 = citizenPalette[(venueSeed + 2) % citizenPalette.length]!;
+
+        const crowdSpecs: Array<{
+          name: string;
+          variant: CharacterVariant;
+          gender: "male" | "female";
+          prefX: number;
+          prefZ: number;
+          dir: number;
+          shirt: number;
+          pants: number;
+          hairColor: number;
+          skinTone: number;
+          height: number;
+          build: "slim" | "average" | "broad";
+          wearable?: { kind: WearableKind; color?: number };
+          canPatrol?: boolean;
+          greetPlayer?: boolean;
+        }> = zhShowcase.id === "set_police"
+          ? [
+              {
+                name: `${def.id}-duty-sergeant`,
+                variant: "asian_commuter",
+                gender: "male",
+                prefX: -3.35,
+                prefZ: 1.85, // Stationed cleanly behind the white reception desk facing incoming citizens
+                dir: 0.12,
+                shirt: staffStyle.shirt,
+                pants: staffStyle.pants,
+                hairColor: 0x111216,
+                skinTone: 0xe1b287,
+                height: 1.02,
+                build: "broad",
+                wearable: { kind: "cap", color: staffStyle.capColor },
+                greetPlayer: true,
+              },
+              {
+                name: `${def.id}-command-inspector`,
+                variant: "asian_male_street",
+                gender: "male",
+                prefX: -2.45,
+                prefZ: 0.95, // At the left 110 dispatch command console
+                dir: 0.25,
+                shirt: isHkVenue ? 0x16243b : staffStyle.shirt,
+                pants: staffStyle.pants,
+                hairColor: 0x191615,
+                skinTone: 0xd9a679,
+                height: 1.04,
+                build: "average",
+                wearable: { kind: "cap", color: staffStyle.capColor },
+              },
+              {
+                name: `${def.id}-duty-officer-female`,
+                variant: "carla_street",
+                gender: "female",
+                prefX: 2.65,
+                prefZ: 0.95, // At the right 110 dispatch command console
+                dir: -0.28,
+                shirt: staffStyle.shirt,
+                pants: staffStyle.pants,
+                hairColor: 0x151314,
+                skinTone: 0xeec6a0,
+                height: 0.98,
+                build: "slim",
+                wearable: { kind: "cap", color: staffStyle.capColor },
+                canPatrol: true,
+              },
+              {
+                name: `${def.id}-reporting-citizen-1`,
+                variant: c1.variant,
+                gender: c1.gender,
+                prefX: -1.65,
+                prefZ: 3.15, // Standing in the open hall in front of reception
+                dir: -1.15,
+                shirt: c1.shirt,
+                pants: c1.pants,
+                hairColor: c1.hair,
+                skinTone: c1.skin,
+                height: c1.height,
+                build: c1.build,
+                wearable: c1.wearable,
+              },
+              {
+                name: `${def.id}-waiting-citizen-2`,
+                variant: c2.variant,
+                gender: c2.gender,
+                prefX: 2.15,
+                prefZ: 2.55, // Waiting near the right hall seating area
+                dir: -0.45,
+                shirt: c2.shirt,
+                pants: c2.pants,
+                hairColor: c2.hair,
+                skinTone: c2.skin,
+                height: c2.height,
+                build: c2.build,
+                wearable: c2.wearable,
+              },
+            ]
+          : [
+              {
+                name: `${def.id}-staff-1`,
+                variant: "asian_commuter",
+                gender: "male",
+                prefX: sp.x - 2.1,
+                prefZ: sp.z - 1.7,
+                dir: 0.38,
+                shirt: staffStyle.shirt,
+                pants: staffStyle.pants,
+                hairColor: 0x121318,
+                skinTone: 0xe2b388,
+                height: 1.01,
+                build: "average",
+                wearable: staffStyle.capColor !== undefined ? { kind: "cap", color: staffStyle.capColor } : undefined,
+                greetPlayer: true,
+              },
+              {
+                name: `${def.id}-guest-1`,
+                variant: c1.variant,
+                gender: c1.gender,
+                prefX: sp.x + 2.2,
+                prefZ: sp.z - 1.5,
+                dir: -0.55,
+                shirt: c1.shirt,
+                pants: c1.pants,
+                hairColor: c1.hair,
+                skinTone: c1.skin,
+                height: c1.height,
+                build: c1.build,
+                wearable: c1.wearable,
+              },
+              {
+                name: `${def.id}-guest-2`,
+                variant: c2.variant,
+                gender: c2.gender,
+                prefX: sp.x - 1.7,
+                prefZ: sp.z - 3.1,
+                dir: 0.22,
+                shirt: c2.shirt,
+                pants: c2.pants,
+                hairColor: c2.hair,
+                skinTone: c2.skin,
+                height: c2.height,
+                build: c2.build,
+                wearable: c2.wearable,
+                canPatrol: true,
+              },
+              {
+                name: `${def.id}-staff-2`,
+                variant: "carla_street",
+                gender: "female",
+                prefX: sp.x + 1.85,
+                prefZ: sp.z - 2.9,
+                dir: -0.35,
+                shirt: staffStyle.shirt,
+                pants: staffStyle.pants,
+                hairColor: 0x1a1615,
+                skinTone: 0xeec6a0,
+                height: 0.97,
+                build: "slim",
+                wearable: staffStyle.capColor !== undefined ? { kind: "cap", color: staffStyle.capColor } : undefined,
+              },
+            ];
+
+        const baseRig = opts.peopleRig;
+        crowdSpecs.forEach((c, idx) => {
+          const spot = findClearIndoorSpot(c.prefX, c.prefZ);
+          placedSpots.push(spot);
+          let patrolSpanZ = 0;
+          if (c.canPatrol) {
+            if (isIndoorSpotClear(spot.x, spot.z - 1.1, 0.5) && isIndoorSpotClear(spot.x, spot.z + 1.1, 0.5)) {
+              patrolSpanZ = 1.05;
+            }
+          }
+          const actorOpts: CharacterActorOpts = {
+            streetPedestrian: true,
+            faceSeed: c.name,
+            gender: c.gender,
+            shirt: c.shirt,
+            pants: c.pants,
+            hairColor: c.hairColor,
+            skinTone: c.skinTone,
+            height: c.height,
+            build: c.build,
+          };
+          const mountConfiguredActor = (rigToUse: CharacterRig): CharacterActor => {
+            const builtActor = rigToUse.createActor(actorOpts);
+            builtActor.group.name = c.name;
+            builtActor.group.position.set(spot.x, floorBaseY, spot.z);
+            builtActor.setFacing(c.dir);
+            builtActor.setState("idle");
+            // Advance skeleton mixer immediately so no indoor NPC EVER appears in bind/A-pose on entry!
+            builtActor.update(0.28 + idx * 0.41);
+            if (c.wearable && builtActor.isGlb) {
+              attachWearableToActor(builtActor.group, c.wearable.kind, c.wearable.color);
+            }
+            builtActor.group.traverse((object: THREE.Object3D) => {
+              if (object instanceof THREE.Mesh) object.castShadow = false;
+            });
+            return builtActor;
+          };
+
+          const cachedVariantRig = loadedVariantRigs.get(c.variant);
+          const initialActor = mountConfiguredActor(cachedVariantRig ?? baseRig);
+          group.add(initialActor.group);
+          const personEntry: ActiveRoom["people"][number] = {
+            actor: initialActor,
+            baseYaw: c.dir,
+            phase: idx * 1.37,
+            greetPlayer: c.greetPlayer,
+            patrol: patrolSpanZ > 0 ? { x: spot.x, z: spot.z, spanZ: patrolSpanZ } : undefined,
+          };
+          zhRoom.people.push(personEntry);
+
+          if (!cachedVariantRig) {
+            void loadCharacterRig(c.variant).then((readyRig) => {
+              loadedVariantRigs.set(c.variant, readyRig);
+              if (active !== zhRoom || !initialActor.group.parent) return;
+              const upgraded = mountConfiguredActor(readyRig);
+              upgraded.group.position.copy(initialActor.group.position);
+              initialActor.group.removeFromParent();
+              initialActor.dispose?.();
+              group.add(upgraded.group);
+              personEntry.actor = upgraded;
+            }).catch(() => {});
+          }
+        });
       }
       return zhRoom;
     }
@@ -1036,11 +1365,21 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           { name: "候机旅客 02", x: 2.58, z: -6.36, direction: 0, sitting: true },
           { name: "航站楼保洁", x: 8.48, z: -6.28, direction: 0, patrol: true, uniform: 0x3f7e73 },
         ]) {
-          const actor = rig.createActor({ faceSeed: entry.name, shirt: entry.uniform });
+          const variantChoice = INDOOR_FULL_TROUSER_VARIANTS[hashIndoorSeed(entry.name) % INDOOR_FULL_TROUSER_VARIANTS.length]!;
+          const chosenRig = loadedVariantRigs.get(variantChoice) ?? rig;
+          const actor = chosenRig.createActor({
+            streetPedestrian: true,
+            faceSeed: entry.name,
+            shirt: entry.uniform ?? 0x3b5978,
+            pants: entry.uniform ? 0x0f172a : 0x1f2937,
+            hairColor: 0x14151a,
+            skinTone: 0xe3b58a,
+          });
           actor.group.name = entry.name;
           actor.group.position.set(entry.x, 0, entry.z);
           actor.setFacing(entry.direction);
           actor.setState(entry.sitting ? "sit" : entry.queue ? "walk" : "idle");
+          actor.update(0.24 + (hashIndoorSeed(entry.name) % 7) * 0.13);
           actor.group.traverse((object) => { if (object instanceof THREE.Mesh) object.castShadow = false; });
           group.add(actor.group);
           people.push({ actor, seat: entry.sitting ? new THREE.Vector3(entry.x, 0.58, entry.z) : undefined, queue: entry.queue,
@@ -2610,6 +2949,32 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           const fg = active.zhuyahomeFloorFurniture[fi];
           if (fg) fg.visible = fi === curFloor;
         }
+        // On 4+ floor complexes (malls/hospitals/offices), keep curFloor ± 1 shells visible
+        // for full multi-level atrium sightlines while culling floors hidden behind 2+ solid slabs.
+        const shells = active.zhuyahomeFloorShells;
+        if (shells && shells.length >= 4) {
+          for (let fi = 0; fi < shells.length; fi++) {
+            const sg = shells[fi];
+            if (sg) sg.visible = Math.abs(fi - curFloor) <= 1;
+          }
+        }
+        // Per-room behind-wall furniture culling on large multi-room floors (>6 rooms)
+        const buckets = active.zhuyahomeRoomBuckets;
+        if (buckets && buckets.length > 6 && player) {
+          const lx = player.x - active.group.position.x;
+          const lz = player.z - active.group.position.z;
+          for (const b of buckets) {
+            if (b.floorIndex !== curFloor) continue;
+            const isOpenHall = /^(living|hallway|atrium|corridor|lobby|terrace|concourse)/i.test(b.roomId);
+            if (isOpenHall) {
+              b.group.visible = true;
+              continue;
+            }
+            const dx = lx < b.minX ? b.minX - lx : lx > b.maxX ? lx - b.maxX : 0;
+            const dz = lz < b.minZ ? b.minZ - lz : lz > b.maxZ ? lz - b.maxZ : 0;
+            b.group.visible = dx * dx + dz * dz <= 28 * 28;
+          }
+        }
       }
       active?.zhuyahomeDoors?.update(dt, player);
       if (active?.roleActors.length) {
@@ -2639,21 +3004,32 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       peopleElapsed += dt;
       if (peopleElapsed < 1 / 24) return;
       peopleClock += peopleElapsed;
-      for (const { actor, seat, queue, patrol } of active.people) {
+      for (const person of active.people) {
+        const { actor, seat, queue, patrol, baseYaw, phase, greetPlayer } = person;
         if (queue) {
-          const phase = peopleClock % 7;
-          actor.group.position.z = phase < 2.2 ? 3.95 - phase * 0.81 : phase < 4.4 ? 2.17 : 2.17 + (phase - 4.4) * 0.685;
-          actor.setFacing(phase >= 4.4 ? 0 : Math.PI);
-          actor.setState(phase >= 2.2 && phase < 4.4 ? "idle" : "walk");
-        }
-        if (patrol) {
-          const progress = peopleClock * 0.55;
-          actor.group.position.set(patrol.x, 0, patrol.z + Math.sin(progress) * 1.72);
+          const qPhase = peopleClock % 7;
+          actor.group.position.z = qPhase < 2.2 ? 3.95 - qPhase * 0.81 : qPhase < 4.4 ? 2.17 : 2.17 + (qPhase - 4.4) * 0.685;
+          actor.setFacing(qPhase >= 4.4 ? 0 : Math.PI);
+          actor.setState(qPhase >= 2.2 && qPhase < 4.4 ? "idle" : "walk");
+        } else if (patrol) {
+          const span = patrol.spanZ ?? 1.72;
+          const progress = peopleClock * 0.55 + (phase ?? 0);
+          actor.group.position.set(patrol.x, actor.group.position.y, patrol.z + Math.sin(progress) * span);
           actor.setFacing(Math.cos(progress) > 0 ? 0 : Math.PI);
-          actor.setState(Math.abs(Math.cos(progress)) > 0.2 ? "walk" : "idle");
+          actor.setState(Math.abs(Math.cos(progress)) > 0.22 ? "walk" : "idle");
+        } else if (!seat && baseYaw !== undefined) {
+          let targetYaw = baseYaw + Math.sin(peopleClock * 0.65 + (phase ?? 0)) * 0.14;
+          if (greetPlayer && player) {
+            const dx = player.x - (actor.group.position.x + origin.x);
+            const dz = player.z - (actor.group.position.z + origin.z);
+            if (dx * dx + dz * dz < 4.5 * 4.5) {
+              targetYaw = Math.atan2(dx, dz);
+            }
+          }
+          actor.setFacing(targetYaw);
         }
         if (!queue && !patrol && !seat && player && Math.hypot(actor.group.position.x + origin.x - player.x,
-          actor.group.position.z + origin.z - player.z) > 11) continue;
+          actor.group.position.z + origin.z - player.z) > 42) continue;
         actor.update(peopleElapsed, seat ? () => alignRideSeat(actor.group, seat) : undefined,
           seat ? { seatY: seat.y - 0.13, floorY: 0, relativeToParent: true } : undefined);
       }
@@ -2729,6 +3105,9 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       for (const def of definitions.values()) {
         const maxR = def.doorRadius ?? DOOR_TRIGGER_RADIUS;
         const distance = Math.hypot(playerPos.x - def.door.x, playerPos.z - def.door.z);
+        if (def.id.startsWith("commercial:pack:") && def.normal &&
+            ((playerPos.x-def.door.x)*def.normal.x + (playerPos.z-def.door.z)*def.normal.z < -0.8 ||
+             Math.abs(playerPos.y-def.door.y) > 2.5)) continue;
         if (distance > maxR || distance >= bestDist || opts.isDoorReady?.(def) === false) continue;
         nearest = def;
         bestDist = distance;
@@ -2739,9 +3118,10 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       if (active?.metro) return playerPos.z - origin.z > 15.3 && Math.abs(playerPos.x - origin.x) < 2.9;
       if (!active) return false;
       if (active.zhuyahomeExit) {
+        const groundY = origin.y + (active.zhuyahomeGroundY ?? 0);
         return (
-          Math.abs(playerPos.y - origin.y) < 1.5 &&
-          Math.hypot(playerPos.x - (origin.x + active.zhuyahomeExit.x), playerPos.z - (origin.z + active.zhuyahomeExit.z)) <= DOOR_TRIGGER_RADIUS
+          Math.abs(playerPos.y - groundY) < 1.8 &&
+          Math.hypot(playerPos.x - (origin.x + active.zhuyahomeExit.x), playerPos.z - (origin.z + active.zhuyahomeExit.z)) <= DOOR_TRIGGER_RADIUS + 1.0
         );
       }
       const exitX = active.def.customHomeBlueprint
@@ -2750,12 +3130,22 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       return Math.hypot(playerPos.x - (origin.x + exitX), playerPos.z - (origin.z + active.def.size.d / 2)) <= DOOR_TRIGGER_RADIUS;
     },
     shouldAutoExit(playerPos) {
-      if (!active?.zhuyahomeAutoExitBox) return false;
-      if (Math.abs(playerPos.y - origin.y) > 1.8) return false; // Only auto-exit on ground floor
+      if (!active || active.metro || active.airport) return false;
       const lx = playerPos.x - origin.x;
       const lz = playerPos.z - origin.z;
-      const b = active.zhuyahomeAutoExitBox;
-      return lx < b.minX || lx > b.maxX || lz < b.minZ || lz > b.maxZ;
+      if (active.zhuyahomeAutoExitBox) {
+        const groundY = origin.y + (active.zhuyahomeGroundY ?? 0);
+        if (playerPos.y > groundY + 1.8) return false; // Also catch a missed edge below the street floor.
+        const b = active.zhuyahomeAutoExitBox;
+        return lx < b.minX || lx > b.maxX || lz < b.minZ || lz > b.maxZ;
+      }
+      // Universal seamless walk-out for all procedural/custom rooms (residences, villas, shops, offices, civic venues)
+      if (Math.abs(playerPos.y - origin.y) > 1.8) return false;
+      const exitX = active.def.customHomeBlueprint
+        ? getHomeArchitectureSpec(active.def.customHomeBlueprint).entryDoorX
+        : 0;
+      const halfD = active.def.size.d / 2;
+      return lz >= halfD - 0.45 && Math.abs(lx - exitX) <= 2.4;
     },
     enter(buildingId) {
       const def = definitions.get(buildingId);
@@ -3031,6 +3421,34 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       if (!spawns || floorIndex < 0 || floorIndex >= spawns.length) return null;
       const target = spawns[floorIndex]!;
       return { x: target.x, y: target.y, z: target.z };
+    },
+    checkEscalatorRide(playerPos) {
+      const spawns = active?.zhuyahomeFloorSpawns;
+      const fixtures = active?.zhuyahomeFixtures;
+      if (!active || !spawns || spawns.length < 2 || !fixtures?.length) return null;
+      const lx = playerPos.x - origin.x;
+      const ly = playerPos.y - origin.y;
+      const lz = playerPos.z - origin.z;
+      const curFloor = Math.max(0, Math.min(spawns.length - 1, Math.round(Math.max(0, ly) / ZHUYAHOME_FLOOR_H)));
+      for (const fx of fixtures) {
+        if (fx.label !== "双联玻璃自动扶梯") continue;
+        if (Math.abs(ly - fx.y) > 1.7) continue;
+        if (Math.hypot(lx - fx.x, lz - fx.z) > 2.45) continue;
+        // Left escalator (x < 0) rides UP; right escalator (x >= 0) rides DOWN (flip at top/bottom floor)
+        let direction: "up" | "down" = fx.x < 0 ? "up" : "down";
+        if (direction === "up" && curFloor >= spawns.length - 1) direction = "down";
+        if (direction === "down" && curFloor <= 0) direction = "up";
+        const targetFloor = direction === "up" ? curFloor + 1 : curFloor - 1;
+        const target = spawns[targetFloor];
+        if (!target) return null;
+        return {
+          targetFloor,
+          direction,
+          label: target.label,
+          spawn: { x: target.x, y: target.y, z: target.z },
+        };
+      }
+      return null;
     },
     exit() {
       const point = streetExit();

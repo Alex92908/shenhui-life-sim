@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import type { SliceCity } from "../cityData";
 import { footprintBBox } from "./buildings";
-import { roadWidth, sidewalkWidth } from "./roads";
+import { chongxiPad, inXijiang } from "./xijiang";
+import { mappedChain } from "./mappedBores";
+import { isElevatedRoad, roadWidth, sidewalkWidth, tunnelConnectorWidth } from "./roads";
 import { surfaceCanvas } from "./surfaceKit";
 import { ringContains, ringDistance } from "./shoreGeometry";
 
@@ -67,7 +69,8 @@ export function createStreetRelief(
     elevations = new Float32Array(SIZE * SIZE);
     let hasRelief = false;
     for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
-      const height = sample(west + col * STEP, north + row * STEP);
+      const px = west + col * STEP, pz = north + row * STEP;
+      const height = inXijiang(px,pz) ? 0 : sample(px,pz);
       hasRelief ||= height > 0.25;
       elevations[row * SIZE + col] = height;
     }
@@ -140,9 +143,25 @@ export function createStreetRelief(
           grade[id] = Math.min(grade[id]!, Math.max(0, distance(west + col * STEP, north + row * STEP)));
         }
       };
+      // The terrain mesh and collider share this clearance. Protect the
+      // end rings only, never cut a channel across the ridge above a bore.
+      for (const feature of snapshot.underground ?? []) {
+        if (feature.kind !== "road_tunnel") continue;
+        const chain = mappedChain(feature);
+        if (!chain || chain.ids[0] !== feature.osmId && chain.ids.at(-1) !== feature.osmId) continue;
+        const pad = chain.lanes*1.7 + STEP*Math.SQRT2 + 8;
+        const margin = pad + CUT;
+        for (const [px,pz] of [chain.points[0]!,chain.points.at(-1)!] as [number,number][]) {
+          limit(px-margin,pz-margin,px+margin,pz+margin,(x,z)=>Math.hypot(x-px,z-pz)-pad,true);
+        }
+      }
       const roadMargin = CUT + SHOULDER;
       for (const road of snapshot.roads) {
-        if (road.bridge || (road.layer ?? 0) !== 0) continue;
+        if (((road.layer ?? 0) < 0 && tunnelConnectorWidth(road)===null) || (road.tunnel && road.tunnel !== "no")) continue;
+        // DEM includes the deck and tall approach ramps. Remove that return
+        // under the entire motor carriageway before both mesh and collider bake.
+        const elevated = isElevatedRoad(road);
+        if (elevated && !/^(motorway|trunk|primary|secondary|tertiary|residential|service|unclassified|living_street)(_link)?$/.test(road.kind)) continue;
         const trail = /^(path|footway|steps|bridleway|track)$/.test(road.kind);
         const padding = roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + SHOULDER;
         for (let i = 1; i < road.points.length; i++) {
@@ -154,7 +173,7 @@ export function createStreetRelief(
           if (Math.max(ax, bx) < west - roadMargin || Math.min(ax, bx) > west + WIDTH + roadMargin ||
             Math.max(az, bz) < north - roadMargin || Math.min(az, bz) > north + WIDTH + roadMargin) continue;
           const centreHeight = sample((ax + bx) / 2, (az + bz) / 2);
-          if (centreHeight > 16 || Math.max(sample(ax, az), sample(bx, bz)) > 16) {
+          if (!elevated && (centreHeight > 16 || Math.max(sample(ax, az), sample(bx, bz)) > 16)) {
             const width = roadWidth(road.kind, road.widthM);
             hillPaths.push({ ax, az, bx, bz, width: trail ? Math.min(3.5, width) : width, trail });
             if (trail) continue;
@@ -172,6 +191,7 @@ export function createStreetRelief(
         limit(minX - roadMargin, minZ - roadMargin, maxX + roadMargin, maxZ + roadMargin, (x, z) =>
           Math.hypot(Math.max(minX - x, x - maxX, 0), Math.max(minZ - z, z - maxZ, 0)) - SHOULDER, true);
       };
+      flattenFootprint(chongxiPad);
       for (const building of snapshot.buildings) flattenFootprint(building.footprint);
       for (const area of snapshot.greenAreas ?? []) {
         if (/water|aquaculture/i.test(area.kind) && area.footprint.length > 3) {
@@ -219,8 +239,9 @@ export function createStreetRelief(
       }
       for (let row = 0; row < SIZE; row++) for (let col = 0; col < SIZE; col++) {
         const id = row * SIZE + col;
-        const height = elevations[id]!;
         const px = west + col * STEP, pz = north + row * STEP;
+        if (inXijiang(px,pz)) elevations[id] = 0;
+        const height = elevations[id]!;
         positions.set([px, height, pz], id * 3);
         uvs.set([px / 24, pz / 24], id * 2);
         const right = elevations[row * SIZE + Math.min(CELLS, col + 1)]!;

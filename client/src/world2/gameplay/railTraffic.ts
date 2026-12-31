@@ -106,6 +106,10 @@ const GBA_HSR_FALLBACK_CORRIDORS: Record<string, Array<{
 };
 
 const _trainProtoCache = new Map<string, Promise<THREE.Object3D | null>>();
+const NOSE_SIGN_GEO = new THREE.PlaneGeometry(1.55, 0.30);
+const SIDE_SIGN_GEO = new THREE.PlaneGeometry(2.1, 0.34);
+const VIADUCT_DRAW_RADIUS_M = 1100;
+const TRAIN_VISIBLE_RADIUS_M = 580;
 
 function loadTrainPrototype(url: string): Promise<THREE.Object3D | null> {
   const cached = _trainProtoCache.get(url);
@@ -186,7 +190,7 @@ function sampleTrack(samples: TrackSample[], dist: number, outPos: THREE.Vector3
   outYaw.pitch = -Math.atan2(ty, horiz);
 }
 
-function buildViaductGeometry(corridors: RailCorridor[]) {
+function buildViaductGeometry(corridors: RailCorridor[], fx: number, fz: number) {
   const group = new THREE.Group();
   group.name = "world2-live-rail-tracks";
 
@@ -198,16 +202,10 @@ function buildViaductGeometry(corridors: RailCorridor[]) {
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   type Part = keyof typeof materials;
   type Placement = [x: number, y: number, z: number, yaw: number, width: number, height: number, length: number];
-  const cells = new Map<string, { part: Part; placements: Placement[] }>();
-  const place = (part: Part, placement: Placement) => {
-    const [x, , z] = placement;
-    const key = `${part}:${Math.floor(x / 128)},${Math.floor(z / 128)}`;
-    const cell = cells.get(key);
-    if (cell) cell.placements.push(placement);
-    else cells.set(key, { part, placements: [placement] });
-  };
+  const buckets: Record<Part, Placement[]> = { deck: [], rail: [], pier: [] };
+  const maxDistSq = VIADUCT_DRAW_RADIUS_M * VIADUCT_DRAW_RADIUS_M;
 
-  // Build lightweight viaduct deck & twin steel rail ribbons for elevated & HSR tracks
+  // Build consolidated viaduct deck, pier & twin steel rail InstancedMeshes (max 3 draw calls total!)
   for (const c of corridors) {
     if (c.tier === "underground") continue;
     const isElev = c.tier === "elevated" || c.tier === "hsr";
@@ -216,19 +214,21 @@ function buildViaductGeometry(corridors: RailCorridor[]) {
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i]!;
       const b = pts[i + 1]!;
-      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-      if (segLen < 2.0) continue;
       const midX = (a.x + b.x) * 0.5;
       const midY = (a.y + b.y) * 0.5;
       const midZ = (a.z + b.z) * 0.5;
+      // Skip deep tunnel sections (e.g. West Kowloon HSR underground portal) and far-off track spans
+      if (midY < -1.0) continue;
+      if ((midX - fx) ** 2 + (midZ - fz) ** 2 > maxDistSq) continue;
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      if (segLen < 2.0) continue;
       const yaw = Math.atan2(b.x - a.x, b.z - a.z);
 
       if (isElev && midY > 2.2) {
-        place("deck", [midX, midY - 0.42, midZ, yaw, deckW, 0.72, segLen + 0.4]);
+        buckets.deck.push([midX, midY - 0.42, midZ, yaw, deckW, 0.72, segLen + 0.4]);
 
-        // Support piers use the same positions and dimensions as the deck assembly.
         if (i % 3 === 0 && midY > 3.5) {
-          place("pier", [a.x, (midY - 0.7) * 0.5, a.z, yaw, 1.4, midY - 0.7, 1.4]);
+          buckets.pier.push([a.x, (midY - 0.7) * 0.5, a.z, yaw, 1.4, midY - 0.7, 1.4]);
         }
       }
 
@@ -236,14 +236,15 @@ function buildViaductGeometry(corridors: RailCorridor[]) {
       const nx = Math.cos(yaw);
       const nz = -Math.sin(yaw);
       for (const side of [-0.72, 0.72]) {
-        place("rail", [midX + nx * side, midY + 0.04, midZ + nz * side, yaw, 0.11, 0.14, segLen + 0.1]);
+        buckets.rail.push([midX + nx * side, midY + 0.04, midZ + nz * side, yaw, 0.11, 0.14, segLen + 0.1]);
       }
     }
   }
 
-  // Each cell has its own bounds so off-screen stretches of track stay culled.
   const transform = new THREE.Object3D();
-  for (const { part, placements } of cells.values()) {
+  for (const part of ["deck", "rail", "pier"] as const) {
+    const placements = buckets[part];
+    if (placements.length === 0) continue;
     const mesh = new THREE.InstancedMesh(geometry, materials[part], placements.length);
     mesh.name = `rail-viaduct-${part}`;
     for (let i = 0; i < placements.length; i++) {
@@ -289,7 +290,9 @@ function buildTrainset(
     corridor.style.color,
     "#f8fafc",
   );
-  const ledMat = ledTex ? new THREE.MeshBasicMaterial({ map: ledTex, toneMapped: false }) : null;
+    const ledMat = ledTex ? new THREE.MeshBasicMaterial({ map: ledTex, toneMapped: false }) : null;
+  if (ledMat) ledMat.userData.ownedByLiveTrain = true;
+  const stripeMatCache = new Map<THREE.Material, THREE.Material>();
 
   for (let i = 0; i < carCount; i++) {
     const isEndCar = i === 0 || i === carCount - 1;
@@ -299,16 +302,17 @@ function buildTrainset(
       const mats = Array.isArray(node.material) ? node.material : [node.material];
       const next = mats.map((m) => {
         if (!m) return m;
-        if (m.name === "Mat_LineStripe") {
-          const cloned = m.clone() as THREE.MeshStandardMaterial;
-          cloned.color.copy(lineColor);
-          if (corridor.tier === "underground") cloned.depthTest = false;
-          return cloned;
-        }
-        if (corridor.tier === "underground") {
-          const cloned = m.clone();
-          cloned.depthTest = false;
-          return cloned;
+        if (m.name === "Mat_LineStripe" || corridor.tier === "underground") {
+          let cached = stripeMatCache.get(m);
+          if (!cached) {
+            const cloned = m.clone() as THREE.MeshStandardMaterial;
+            if (m.name === "Mat_LineStripe") cloned.color.copy(lineColor);
+            if (corridor.tier === "underground") cloned.depthTest = false;
+            cloned.userData.ownedByLiveTrain = true;
+            stripeMatCache.set(m, cloned);
+            cached = cloned;
+          }
+          return cached;
         }
         return m;
       });
@@ -318,15 +322,15 @@ function buildTrainset(
     // Reverse the rear lead car so both ends have aerodynamic noses!
     if (i === carCount - 1) car.rotation.y = Math.PI;
 
-    // Mount glowing LED line badge on lead car nose & side of every car
+    // Mount glowing LED line badge on lead car nose & side of every car (using shared static PlaneGeometry)
     if (ledMat) {
       if (i === 0) {
-        const noseSign = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 0.30), ledMat);
+        const noseSign = new THREE.Mesh(NOSE_SIGN_GEO, ledMat);
         noseSign.position.set(0, isHsr ? 3.15 : 3.20, isHsr ? 5.6 : 7.05);
         car.add(noseSign);
       }
       for (const side of [-1, 1]) {
-        const sideSign = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.34), ledMat);
+        const sideSign = new THREE.Mesh(SIDE_SIGN_GEO, ledMat);
         sideSign.position.set(side * (isHsr ? 1.69 : 1.53), isHsr ? 2.95 : 2.95, 0);
         sideSign.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
         car.add(sideSign);
@@ -373,6 +377,7 @@ export function createRailTrafficSystem(
   const _bogieFront = new THREE.Vector3();
   const _bogieRear = new THREE.Vector3();
   const _bogieMid = new THREE.Vector3();
+  const _centerSample = new THREE.Vector3();
   const _tmpAng = { yaw: 0, pitch: 0 };
 
   const clearActive = () => {
@@ -381,7 +386,20 @@ export function createRailTrafficSystem(
       activeTracks.dispose();
       activeTracks = null;
     }
-    for (const t of activeTrains) rootGroup.remove(t.root);
+    const disposedMats = new Set<THREE.Material>();
+    for (const t of activeTrains) {
+      rootGroup.remove(t.root);
+      t.root.traverse((node) => {
+        if (!(node instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        for (const m of mats) {
+          if (m && m.userData?.ownedByLiveTrain && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      });
+    }
     activeTrains = [];
   };
 
@@ -419,10 +437,10 @@ export function createRailTrafficSystem(
     if (!allCorridors.length) return;
     const gen = ++rebuildGen;
 
-    // Select up to 12 closest corridors within 3,200 m (mix of elevated/HSR/surface + underground)
+    // Select up to 6 closest corridors within 2,000 m (up to 3 elevated/HSR/surface + up to 3 underground)
     const ranked = allCorridors
       .map((c) => ({ c, d: corridorDistance(c, fx, fz) }))
-      .filter((item) => item.d <= 3200)
+      .filter((item) => item.d <= 2000)
       .sort((a, b) => a.d - b.d);
 
     const chosen: RailCorridor[] = [];
@@ -430,20 +448,20 @@ export function createRailTrafficSystem(
     let underCount = 0;
     for (const { c } of ranked) {
       if (c.tier === "underground") {
-        if (underCount >= 5) continue;
+        if (underCount >= 3) continue;
         underCount++;
       } else {
-        if (elevCount >= 7) continue;
+        if (elevCount >= 3) continue;
         elevCount++;
       }
       chosen.push(c);
-      if (chosen.length >= 12) break;
+      if (chosen.length >= 6) break;
     }
 
     clearActive();
     if (!chosen.length) return;
 
-    activeTracks = buildViaductGeometry(chosen);
+    activeTracks = buildViaductGeometry(chosen, fx, fz);
     rootGroup.add(activeTracks.group);
 
     void Promise.all([
@@ -457,9 +475,11 @@ export function createRailTrafficSystem(
         const leadProto = c.style.isHsr ? (hsrLead ?? metroLead) : (metroLead ?? hsrLead);
         const midProto = c.style.isHsr ? (hsrMid ?? metroMid) : (metroMid ?? hsrMid);
         if (!leadProto) continue;
-        const dirs: Array<1 | -1> = c.totalLength > 450 ? [1, -1] : [1];
+        // One articulated 6-car trainset per active corridor keeps rail motion vivid while eliminating 1,000+ redundant car draw calls
+        const dirs: Array<1 | -1> = c.style.isHsr && c.totalLength > 1200 ? [1, -1] : [1];
         for (const dir of dirs) {
           const train = buildTrainset(leadProto, midProto, c, dir);
+          train.root.visible = false;
           rootGroup.add(train.root);
           activeTrains.push(train);
         }
@@ -480,12 +500,19 @@ export function createRailTrafficSystem(
           if (!rawPts || rawPts.length < 2) continue;
           const [fromStation = "", toStation = ""] = key.split("|");
           const style = getRailLineStyle(regionId, line);
+          const isSurfaceLightRail = /轻轨|輕鐵|有轨|有軌|電車|电车|tram|light\s*rail/i.test(line);
           const raw3d: [number, number, number][] = [];
           let maxY = -Infinity;
           let minY = Infinity;
+          let hasExplicitY = false;
           for (let i = 0; i < rawPts.length; i++) {
             const [px, pz, pyRaw] = rawPts[i]!;
-            const py = Number.isFinite(pyRaw) ? pyRaw : groundHeightAt(px, pz);
+            const explicit = Number.isFinite(pyRaw);
+            if (explicit) hasExplicitY = true;
+            // Metro connections without explicit 3D elevation are underground subway tunnels (-12.5m),
+            // NOT surface streetcars cutting through ground-level streets and buildings!
+            const defaultOffset = style.isHsr || isSurfaceLightRail ? 0 : -12.5;
+            const py = explicit ? (pyRaw as number) : groundHeightAt(px, pz) + defaultOffset;
             if (py > maxY) maxY = py;
             if (py < minY) minY = py;
             raw3d.push([px, py, pz]);
@@ -496,7 +523,7 @@ export function createRailTrafficSystem(
             ? "hsr"
             : maxY > 2.5
               ? "elevated"
-              : minY < -2.0
+              : (!hasExplicitY && !isSurfaceLightRail) || minY < -2.0
                 ? "underground"
                 : "surface";
           const mid = samples[Math.floor(samples.length / 2)]!;
@@ -549,11 +576,13 @@ export function createRailTrafficSystem(
       // so the entire 6-car trainset glides continuously as one rigid-coupled articulated
       // train with ZERO car telescoping, ZERO slope-pitch mismatch, and ZERO vertex snapping.
       const stepDt = Math.min(0.033, Math.max(0.001, dt));
+      const visRadiusSq = TRAIN_VISIBLE_RADIUS_M * TRAIN_VISIBLE_RADIUS_M;
       for (const train of activeTrains) {
         const isUnderground = train.corridor.tier === "underground";
-        train.root.visible = !isUnderground || undergroundVisible;
-        if (!train.root.visible) continue;
-        if (isUnderground) setTrainXray(train, undergroundVisible);
+        if (isUnderground && !undergroundVisible) {
+          train.root.visible = false;
+          continue;
+        }
 
         const totalLen = train.corridor.totalLength;
         const halfTrainLen = ((train.cars.length - 1) * train.carSpacing) * 0.5;
@@ -581,6 +610,17 @@ export function createRailTrafficSystem(
             train.dwell = 2.6;
           }
         }
+
+        // Distance-cull distant trains & tunnel-portal trains (>580m or deep below ground when X-ray is off)
+        sampleTrack(train.corridor.samples, train.centerDist, _centerSample, _tmpAng);
+        const distSq = (_centerSample.x - focus.x) ** 2 + (_centerSample.z - focus.z) ** 2;
+        const inTunnelBelowStreet = !isUnderground && !undergroundVisible && _centerSample.y < -3.0;
+        if (distSq > visRadiusSq || inTunnelBelowStreet) {
+          train.root.visible = false;
+          continue;
+        }
+        train.root.visible = true;
+        if (isUnderground) setTrainXray(train, undergroundVisible);
 
         // Place every car by sampling its exact front & rear bogie positions on the smooth spline!
         // Both bogies sit 100% flush on the rails regardless of slope, curve, or travel direction.

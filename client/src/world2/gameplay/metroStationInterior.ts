@@ -405,10 +405,18 @@ export function buildMetroStationInterior(
   const staff = rig ? ([
     ["security", 3.45, hallY, -1.25], ["cashier", -4.18, hallY, 0.56], ["cleaner", 4.66, platformY, -16.92],
   ] as const).filter(([id]) => !streetPlatform || id === "cleaner").map(([id, x, y, z]) => {
-    const actor = rig.createActor({ faceSeed: METRO_STAFF[id].name, shirt: id === "cleaner" ? 0x317b72 : 0x254955 });
+    const actor = rig.createActor({
+      streetPedestrian: true,
+      faceSeed: METRO_STAFF[id].name,
+      shirt: id === "cleaner" ? 0x317b72 : 0x254955,
+      pants: 0x0f172a,
+      hairColor: 0x131419,
+      skinTone: 0xe2b388,
+    });
     actor.group.name = METRO_STAFF[id].name;
     actor.group.position.set(x, y, z);
     actor.setState("idle");
+    actor.update(0.25);
     group.add(actor.group);
     const collider = physics.world.createCollider(physics.rapier.ColliderDesc.capsule(0.52, 0.24)
       .setTranslation(origin.x + x, origin.y + y + 0.82, origin.z + z));

@@ -1,8 +1,13 @@
+import { alignLiedeDeck, isLiedeSpan } from "./liedeDeck";
+import { surfaceCanvas } from "./surfaceKit";
+import { createBridgeArchitecture } from "./bridgeArchitecture";
+import { yuejiangWays, yuejiang } from "./xijiang";
+import { crossingPart } from "./crossingGarden";
 import * as THREE from "three";
 import type { SliceRoad } from "../cityData";
 import bridgeClearanceProfiles from "../data/bridgeClearanceProfiles.json";
 import type { PhysicsWorld } from "../physics";
-import { isElevatedRoad, ROAD_Y, roadWidth, sidewalkWidth } from "./roads";
+import { isElevatedRoad, ROAD_Y, carriagewayWidth, sidewalkWidth } from "./roads";
 import { registerWetPavement } from "./wetPavement";
 
 type Point = [number, number];
@@ -15,7 +20,7 @@ const layer = (road: SliceRoad) => Math.max(1, road.layer ?? 0);
 export const PEDESTRIAN_STEP_HEIGHT = 0.18;
 const PEDESTRIAN_UNDERPASS_CLEARANCE = 2.65;
 const pedestrian = (road: SliceRoad) => /^(footway|steps|cycleway|path|pedestrian|corridor)$/.test(road.kind);
-const widthOf = (road: SliceRoad) => roadWidth(road.kind, road.widthM);
+const widthOf = carriagewayWidth;
 const crossingHeight = (road: SliceRoad) => 5.3 + (layer(road) - 1) * 4.8;
 const horizontalLength = (points: Point[]) => points.slice(1).reduce((sum, [x, z], i) => sum + Math.hypot(x - points[i]![0], z - points[i]![1]), 0);
 
@@ -122,6 +127,94 @@ function stairNetwork(roads: SliceRoad[], decks: SliceRoad[]) {
 const DECK_CROSSING_CLEARANCE = 5.7;
 const APPROACH_MAX_GRADE = 0.085;
 const SHORT_APPROACH_MAX_GRADE = 0.12;
+
+// Layer changes can be tagged on just the last few metres of a long bridge.
+// Spread an otherwise impassable drop back along the connected approach. Only
+// constrain steep runs, leaving normal grades, underpasses and footways alone.
+function foldedJunction(points: readonly Point[], i: number) {
+  if (!i || i === points.length - 1) return false;
+  const [x,z] = points[i]!, [a,b] = points[i-1]!, [c,d] = points[i+1]!;
+  return (a-x)*(c-x)+(b-z)*(d-z) > 0.5*Math.hypot(a-x,b-z)*Math.hypot(c-x,d-z);
+}
+
+function easeShortMotorApproaches(profiles: Profile[], sources: ReadonlyMap<string, SliceRoad>) {
+  const endpoints = new Map<string, {profile: Profile; index: number}[]>();
+  const queue = new Set<Profile>();
+  const limit = 0.16;
+  for (const profile of profiles) {
+    const {road, heights} = profile;
+    if (pedestrian(road)) continue;
+    for (const index of [0, heights.length - 1]) {
+      const key = nodeKey(road.points[index]!);
+      const group = endpoints.get(key) ?? [];
+      group.push({profile,index});
+      endpoints.set(key,group);
+    }
+    for (let i=1; i<heights.length; i++) {
+      const a=road.points[i-1]!, b=road.points[i]!;
+      if (Math.abs(heights[i]!-heights[i-1]!) > limit * Math.hypot(b[0]-a[0],b[1]-a[1])) {
+        queue.add(profile);
+        break;
+      }
+    }
+  }
+  if (!queue.size) return;
+  // Include a branch meeting an interior mapped vertex, but never a coincident
+  // interpolation sample from an unrelated flyover.
+  const interior = new Map<Profile, number[]>();
+  for (const profile of profiles) {
+    if (pedestrian(profile.road)) continue;
+    const source = sources.get(profile.road.id);
+    if (!source) continue;
+    for (let i=1; i<source.points.length-1; i++) {
+      const vertex = source.points[i]!;
+      const group = endpoints.get(nodeKey(vertex));
+      if (!group) continue;
+      const index = profile.road.points.indexOf(vertex);
+      if (index < 0) continue;
+      group.push({profile,index});
+      const indices = interior.get(profile) ?? [];
+      indices.push(index);
+      interior.set(profile,indices);
+    }
+  }
+  for (const profile of queue) {
+    queue.delete(profile);
+    const {road, heights} = profile;
+    const last = heights.length - 1;
+    const joints = [0, last, ...(interior.get(profile) ?? [])];
+    const before = joints.map(i => heights[i]!);
+    // A mapped slip road can fold back at the junction (SkyPier).
+    // Both halves occupy the same pavement until their widths separate.
+    const flat = new Set<number>();
+    for (const at of interior.get(profile) ?? []) {
+      if (!foldedJunction(road.points, at)) continue;
+      const [x,z] = road.points[at]!;
+      let lo = at, hi = at;
+      const near = ([px,pz]: Point) => Math.hypot(px-x,pz-z) < profile.widths[at]! * 1.45;
+      while (lo > 0 && near(road.points[lo-1]!)) lo--;
+      while (hi < last && near(road.points[hi+1]!)) hi++;
+      for (let i = lo; i < hi; i++) flat.add(i);
+    }
+    for (const step of [1, -1]) {
+      const end = step === 1 ? last : 0;
+      for (let i=last-end; i!==end; i+=step) {
+        const a=road.points[i]!, b=road.points[i+step]!;
+        const cap = heights[i]! + (flat.has(Math.min(i, i+step)) ? 0 : limit * Math.hypot(b[0]-a[0],b[1]-a[1]));
+        if (heights[i+step]! > cap) heights[i+step] = cap;
+      }
+    }
+    joints.forEach((at,k) => {
+      if (before[k]! - heights[at]! < 0.001) return;
+      for (const {profile: peer,index} of endpoints.get(nodeKey(road.points[at]!))!) {
+        if (peer === profile || Math.abs(peer.heights[index]! - before[k]!) > 0.1 ||
+            peer.heights[index]! <= heights[at]!) continue;
+        peer.heights[index] = heights[at]!;
+        queue.add(peer);
+      }
+    });
+  }
+}
 
 function separateCrossingMotorDecks(profiles: readonly Profile[], sources: ReadonlyMap<string, SliceRoad>) {
   type Deck = { profile: Profile; source: SliceRoad; distance: number[]; base: number[]; ceiling: number[]; halfWidth: number; grade: number };
@@ -488,7 +581,7 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
   const elevatedMotorGrid = new Map<string, MotorSeg[]>();
   const groundMotorByNode = new Map<string, Set<string>>();
   for (const r of valid) {
-    if (pedestrian(r) || (r.layer ?? 0) < 0 || r.tunnel) continue;
+    if (pedestrian(r) || (r.tunnel && r.tunnel !== "no")) continue;
     const elevated = isElevatedRoad(r);
     if (!elevated && (r.layer ?? 0) !== 0) continue;
     const clearR = widthOf(r) * 0.5 + 2.8;
@@ -830,6 +923,41 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
   }
 
   separateCrossingMotorDecks(profiles, sourceById);
+  // A fork shares a level throat. Independent easing on the two exit ramps
+  // otherwise exposes the underside of the longer branch across the shorter one.
+  const forks = new Map<string, { profile: Profile; start: boolean }[]>();
+  for (const profile of profiles) {
+    if (pedestrian(profile.road)) continue;
+    for (const start of [true, false]) {
+      const key = nodeKey(profile.road.points.at(start ? 0 : -1)!);
+      const arms = forks.get(key) ?? [];
+      arms.push({ profile, start });
+      forks.set(key, arms);
+    }
+  }
+  for (const arms of forks.values()) {
+    if (arms.length < 3) continue;
+    const height = Math.max(...arms.map(({profile,start}) => profile.heights.at(start ? 0 : -1)!));
+    if (height < 1) continue;
+    const throat = Math.max(...arms.map(({profile}) => widthOf(profile.road)));
+    for (const { profile, start } of arms) {
+      const { points } = profile.road;
+      const end = start ? points.length-1 : 0;
+      const step = start ? 1 : -1;
+      const origin = start ? 0 : points.length-1;
+      const last = profile.heights[end]!;
+      const length = points.reduce((sum,p,i) => i ? sum + Math.hypot(p[0]-points[i-1]![0],p[1]-points[i-1]![1]) : 0, 0);
+      const flat = Math.min(throat, length * 0.22);
+      if (length < 1 || Math.abs(profile.heights[origin]! - height) > 0.1) continue;
+      let run = 0;
+      for (let i=origin;i!==end;i+=step) {
+        const a = points[i]!, b = points[i+step]!;
+        const floor = height - Math.max(0,run-flat)*Math.max(0.14,(height-last)/(length-flat));
+        profile.heights[i] = Math.max(profile.heights[i]!,floor);
+        run += Math.hypot(b[0]-a[0],b[1]-a[1]);
+      }
+    }
+  }
   for (const meta of deckMetas) {
     const profile = profiles[meta.profileIdx]!;
     if (meta.foot) {
@@ -838,6 +966,49 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     }
     applyBridgeClearanceProfile(profile);
     extendShaheClearance(profile, sourceById);
+  }
+  // Apply after precomputed clearances too, or the next way can meet a cliff.
+  easeShortMotorApproaches(profiles, sourceById);
+  // Lowering a steep fork can leave a hump on its longer exit. Where
+  // the two ramps still share pavement, match the descending grade.
+  for (const arms of forks.values()) {
+    if (arms.length < 3) continue;
+    const exits = arms.filter(({profile, start}) =>
+      profile.heights.at(start ? 0 : -1)! > profile.heights.at(start ? -1 : 0)! + 1);
+    // A crossing or T-junction has independent grades, unlike two
+    // outbound lanes which overlap for several metres after a split.
+    if (exits.length < 2) continue;
+    const directions = exits.map(({profile, start}) => {
+      const points = profile.road.points;
+      const a = points.at(start ? 0 : -1)!, b = points.at(start ? 1 : -2)!;
+      return new THREE.Vector2(b[0]-a[0], b[1]-a[1]).normalize();
+    });
+    for (const [k, {profile, start}] of exits.entries()) {
+      const adjacentDescent = exits.some(({profile: peer, start: fromStart}, n) => {
+        if (k === n || directions[k]!.dot(directions[n]!) < 0.5) return false;
+        const i = fromStart ? 0 : peer.heights.length - 1, j = i + (fromStart ? 1 : -1);
+        const a = peer.road.points[i]!, b = peer.road.points[j]!;
+        return peer.heights[i]! - peer.heights[j]! >= 0.15 * Math.hypot(a[0]-b[0], a[1]-b[1]);
+      });
+      if (!adjacentDescent) continue;
+      const { heights, road } = profile;
+      const origin = start ? 0 : heights.length-1, step = start ? 1 : -1;
+      if (heights[origin+step]! <= heights[origin]!) continue;
+      const drop = heights[origin]! - heights.at(start ? -1 : 0)!;
+      const width = Math.min(widthOf(road), drop / 0.16);
+      let run = 0;
+      for (let i=origin+step; i>0 && i<heights.length-1; i+=step) {
+        const a = road.points[i-step]!, b = road.points[i]!;
+        run += Math.hypot(a[0]-b[0],a[1]-b[1]);
+        const cap = heights[origin]! - Math.min(width, run)*0.16 + Math.max(0,run-width)*0.16;
+        if (run > width && cap >= heights[i]!) break;
+        heights[i] = Math.min(heights[i]!, cap);
+      }
+    }
+  }
+  for (const meta of deckMetas) {
+    if (meta.foot) continue;
+    const profile = profiles[meta.profileIdx]!;
     const heightAtNode = new Map(profile.road.points.map((point, i) => [point, profile.heights[i]!]));
     const previous = heightsByRoad.get(meta.road)!;
     heightsByRoad.set(meta.road, meta.road.points.map((point, i) => heightAtNode.get(point) ?? previous[i]!));
@@ -1001,6 +1172,7 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     profile.heights = adjusted.heights;
     profile.widths = adjusted.heights.map(() => width);
   }
+  for (const { road, widths } of profiles) alignLiedeDeck(road.osmId, road.points, widths);
   return profiles;
 }
 
@@ -1133,21 +1305,44 @@ function deckHeightOnProfile(profile: Profile, x: number, z: number, pad = 0.35)
   return bestY;
 }
 
+/** Resolve a coastal or elevated save against the actual road grade before
+ * shore snapping. Ground-level saves under a flyover must remain below it. */
+export function bridgeSpawnFloor(roads: readonly SliceRoad[], x: number, z: number, savedY?: number) {
+  const nearby = roads.some(road => {
+    if (!isElevatedRoad(road) || pedestrian(road)) return false;
+    const radius = widthOf(road) / 2 + 2;
+    return road.points.some(([ax, az], i) => {
+      if (!i) return false;
+      const [bx, bz] = road.points[i-1]!;
+      const dx = bx - ax, dz = bz - az;
+      const t = THREE.MathUtils.clamp(((x-ax)*dx + (z-az)*dz)/(dx*dx+dz*dz || 1),0,1);
+      return (ax+t*dx-x)**2 + (az+t*dz-z)**2 <= radius**2;
+    });
+  });
+  if (!nearby) return undefined;
+  let best: number | undefined;
+  for (const profile of planElevatedRoads(roads)) {
+    if (pedestrian(profile.road)) continue;
+    const y = deckHeightOnProfile(profile,x,z,0);
+    if (y === null || y < 0.25 || (savedY !== undefined && Math.abs(y-savedY)>1.45)) continue;
+    if (best === undefined || (savedY === undefined ? y > best : Math.abs(y-savedY)<Math.abs(best-savedY))) best = y;
+  }
+  return best;
+}
+
+// Profiles are immutable once published. Cache node keys across all adjacent
+// ramp checks so long spans are not rescanned for every pair of neighboring ways.
+const profileNodes = new WeakMap<Profile, Set<string>>();
 function sharesNodeWith(a: Profile, b: Profile): boolean {
-  const a0 = nodeKey(a.road.points[0]!);
-  const a1 = nodeKey(a.road.points.at(-1)!);
-  const b0 = nodeKey(b.road.points[0]!);
-  const b1 = nodeKey(b.road.points.at(-1)!);
-  if (a0 === b0 || a0 === b1 || a1 === b0 || a1 === b1) return true;
-  for (let i = 0; i < b.road.points.length; i++) {
-    const bk = nodeKey(b.road.points[i]!);
-    if (bk === a0 || bk === a1) return true;
-  }
-  for (let i = 0; i < a.road.points.length; i++) {
-    const ak = nodeKey(a.road.points[i]!);
-    if (ak === b0 || ak === b1) return true;
-  }
-  return false;
+  const touchesEnd = (p: Profile, other: Profile) => {
+    let keys = profileNodes.get(p);
+    if (!keys) {
+      keys = new Set(p.road.points.map(nodeKey));
+      profileNodes.set(p, keys);
+    }
+    return keys.has(nodeKey(other.road.points[0]!)) || keys.has(nodeKey(other.road.points.at(-1)!));
+  };
+  return touchesEnd(a,b) || touchesEnd(b,a);
 }
 
 function overlapsVehicleDeck(
@@ -1318,8 +1513,11 @@ function* buildElevatedRoadGeometrySteps(
 ) {
   const { road, widths, approaches, stairs } = profile;
   const vehicleDecks = (allProfiles ?? []).filter((other) => other.road.id !== road.id && !pedestrian(other.road));
-  const connectedVehicleDecks = vehicleDecks.filter((other) => sharesNodeWith(profile, other));
-  const unconnectedVehicleDecks = vehicleDecks.filter((other) => !sharesNodeWith(profile, other));
+  const connectedVehicleDecks: Profile[] = [];
+  const unconnectedVehicleDecks: Profile[] = [];
+  for (const other of vehicleDecks) {
+    (sharesNodeWith(profile, other) ? connectedVehicleDecks : unconnectedVehicleDecks).push(other);
+  }
   const points = road.points;
   const support: Support[] = [];
   const foot = pedestrian(road);
@@ -1327,6 +1525,7 @@ function* buildElevatedRoadGeometrySteps(
   const profiles = allProfiles ?? [];
   const connectedDecks = foot ? pedestrianPeers(profile, profiles) : connectedVehicleDecks;
   const { left, right, seams } = deckEdges(profile, connectedDecks);
+  const folded = !foot && points.some((_,i) => foldedJunction(points,i));
   const neighboringEdges = connectedDecks.map((peer) => {
     const neighbors = foot ? pedestrianPeers(peer, profiles)
       : vehicleDecks.filter((candidate) => candidate !== peer && sharesNodeWith(peer, candidate));
@@ -1357,26 +1556,53 @@ function* buildElevatedRoadGeometrySteps(
     return along > 0.05 && along < approach.length + 0.15 && across < approach.width / 2;
   });
   const topOffset = ((road.osmId || 0) % 11) * 0.0007;
-  let nextSupport = 17;
+  let nextSupport = foot ? 9 : 15;
   let along = 0;
   for (let i = 0; i < points.length; i++) {
     const a = points[Math.max(0, i - 1)]!;
     const p = points[i]!;
     const y = left[i]!.y;
     along += Math.hypot(p[0] - a[0], p[1] - a[1]);
-    if (!stairs && along >= nextSupport && y > 2.7) {
-      support.push({ x: p[0], z: p[1], height: y - 0.35 });
-      nextSupport = along + 19;
+    if (!stairs && along >= nextSupport && y > 2.3) {
+      support.push({ x: p[0], z: p[1], height: y - 0.34 });
+      nextSupport = along + (foot ? 14 : 18);
     }
   }
-  const buffers = { deck: [] as number[], floor: [] as number[], rim: [] as number[], ramp: [] as number[], rails: [] as number[], railColliders: [] as number[], paint: [] as number[] };
+  // Anchor elevated footbridge/viaduct terminal landings (even short <15m spans) so cantilevers never float in thin air
+  if (!stairs && points.length >= 2) {
+    for (const endIdx of [0, points.length - 1]) {
+      const endY = left[endIdx]!.y;
+      if (endY > 2.4) {
+        const p = points[endIdx]!;
+        const nb = points[endIdx === 0 ? 1 : points.length - 2]!;
+        const d = Math.hypot(nb[0] - p[0], nb[1] - p[1]) || 1;
+        const inset = Math.min(1.1, d * 0.35);
+        const sx = p[0] + ((nb[0] - p[0]) / d) * inset;
+        const sz = p[1] + ((nb[1] - p[1]) / d) * inset;
+        if (!support.some((s) => Math.hypot(s.x - sx, s.z - sz) < 4.5)) {
+          support.push({ x: sx, z: sz, height: endY - 0.34 });
+        }
+      }
+    }
+  }
+  const buffers = { deck: [] as number[], floor: [] as number[], floorBacking: [] as number[], rim: [] as number[], ramp: [] as number[], rails: [] as number[], railColliders: [] as number[], paint: [] as number[] };
   const offset = (p: THREE.Vector3, y: number) => p.clone().setY(p.y + y);
+  let paintAlong = 0;
   for (let i = 1; i < left.length; i++) {
     yield;
     const a = left[i - 1]!, b = left[i]!, c = right[i]!, d = right[i - 1]!;
+    const segMidLen = 0.5 * (a.distanceTo(b) + d.distanceTo(c));
+    const prevPaintAlong = paintAlong;
+    paintAlong += segMidLen;
     const startOffset = seams.has(i - 1) ? 0 : topOffset;
     const endOffset = seams.has(i) ? 0 : topOffset;
     quad(buffers.floor, a, b, c, d);
+    // Solid anti-tunneling backing planes beneath sloped/steep ramp decks (e.g. Hong Kong Lin Cheung Road)
+    // kept in a separate collider buffer so top deck weld vertices remain exact.
+    if (Math.max(a.y, b.y) > 0.25 && Math.abs(b.y - a.y) > 0.12) {
+      quad(buffers.floorBacking, offset(a, -0.24), offset(b, -0.24), offset(c, -0.24), offset(d, -0.24));
+      quad(buffers.floorBacking, offset(a, -0.48), offset(b, -0.48), offset(c, -0.48), offset(d, -0.48));
+    }
     if (foot && road.kind !== "cycleway" && Math.abs(a.y - b.y) > (stairs ? 0.001 : 0.04)) {
       // The visible treads have real risers. The walk collider follows the
       // nosings, so the same capsule can climb and descend without jumping.
@@ -1459,6 +1685,11 @@ function* buildElevatedRoadGeometrySteps(
       quad(buffers.rim, a, offset(a, -0.32), offset(b, -0.32), b);
       quad(buffers.rim, d, c, offset(c, -0.32), offset(d, -0.32));
     }
+    // 3D box-girder / stair-stringer underside soffit so bridges and stairs have solid structural thickness from below
+    if (Math.min(a.y, b.y) > ROAD_Y + 0.36) {
+      const soffitDrop = stairs ? -0.28 : -0.32;
+      quad(buffers.rim, offset(a, soffitDrop), offset(b, soffitDrop), offset(c, soffitDrop), offset(d, soffitDrop));
+    }
     // The road edge, barrier and collision all use the same clipped run.
     // A small probe beyond the edge keeps the outer barrier where two
     // decks share a boundary, while removing it inside a connected ramp.
@@ -1468,6 +1699,17 @@ function* buildElevatedRoadGeometrySteps(
         .normalize().multiplyScalar(outer * 0.035);
       const probe = new THREE.Vector3();
       const blocksMotorDeck = (point: THREE.Vector3) => {
+        // Trim only where another segment of this same folded road
+        // covers the rail, keeping the outer guard and its collider.
+        if (folded) {
+          probe.copy(point).add(side);
+          for (const j of indexedDeckSegments(profile, point.x, point.z)) {
+            if (Math.abs(j-i) <= 1) continue;
+            const l = left[j-1]!, r = right[j-1]!, u = left[j]!, v = right[j]!;
+            if (insideDeckTriangle(probe,l,u,v,1.11,0.5) ||
+                insideDeckTriangle(probe,l,v,r,1.11,0.5)) return true;
+          }
+        }
         // A parapet can reach another carriageway even when its base is
         // below that deck. Test the whole wall against the branch surface.
         if (connectedDecks.length &&
@@ -1533,13 +1775,28 @@ function* buildElevatedRoadGeometrySteps(
       }
     }
     if (!foot) {
-      for (const lane of road.oneway === 1 || road.oneway === -1 ? [0.035, 0.965] : [0.035, 0.5, 0.965]) {
-        const half = 0.065 / widths[i]!;
+      const segW = widths[i]!;
+      const isOneway = road.oneway === 1 || road.oneway === -1;
+      const laneCount = Math.max(1, Math.min(6, Math.floor(Number(road.lanes ?? 0)) || Math.round(segW / 3.5)));
+      const emitLaneMark = (lane: number, lineHalfW: number) => {
+        const half = lineHalfW / segW;
         const center = a.clone().lerp(d, lane).lerp(b.clone().lerp(c, lane), 0.5);
-        if (insideApproach(approaches, center) || overlapsVehicleDeck(vehicleDecks, center.x, center.y, center.z, 0.22, -0.25)) continue;
+        if (insideApproach(approaches, center) || overlapsVehicleDeck(vehicleDecks, center.x, center.y, center.z, 0.22, -0.25)) return;
         quad(buffers.paint,
           offset(a.clone().lerp(d, lane - half), 0.009), offset(b.clone().lerp(c, lane - half), 0.009),
           offset(b.clone().lerp(c, lane + half), 0.009), offset(a.clone().lerp(d, lane + half), 0.009));
+      };
+      // Continuous outer edge lines
+      emitLaneMark(0.04, 0.065);
+      emitLaneMark(0.96, 0.065);
+      // Internal lane dividers: solid center line on two-way decks, crisp 3.2m dashed dividers between same-direction lanes
+      const dashOn = Math.floor(((prevPaintAlong + paintAlong) * 0.5) / 3.2) % 2 === 0;
+      for (let k = 1; k < laneCount; k++) {
+        const frac = k / laneCount;
+        const isTwoWayCenter = !isOneway && Math.abs(frac - 0.5) < 0.02;
+        if (isTwoWayCenter || dashOn) {
+          emitLaneMark(frac, isTwoWayCenter ? 0.07 : 0.055);
+        }
       }
     }
   }
@@ -1557,80 +1814,109 @@ export function createElevatedRoads(
   const root = new THREE.Group();
   root.name = "OSM elevated roads";
   scene.add(root);
-  const asphalt = new THREE.MeshStandardMaterial({ color: 0x3b414a, roughness: 0.92, side: THREE.DoubleSide });
-  const concrete = new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.86, side: THREE.DoubleSide });
+  const asphalt = new THREE.MeshStandardMaterial({
+    color: 0x31353b,
+    roughness: 0.88,
+    metalness: 0.08,
+    envMapIntensity: 0.95,
+    side: THREE.DoubleSide,
+  });
+  // World-space dark asphalt aggregate grain, subtle lane tire-wear sheen & 24m steel bridge expansion joints
+  // so viaduct ramps match ground asphalt roads seamlessly with zero plastic-grey flatness!
+  asphalt.onBeforeCompile = (shader) => {
+    shader.uniforms.uDeckAggregate = { value: surfaceCanvas("asphalt") };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vElevAsphaltWp;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvElevAsphaltWp = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+uniform sampler2D uDeckAggregate;
+varying vec3 vElevAsphaltWp;
+float elevAsphaltHash(vec2 p) {
+  p = fract(p * vec2(233.34, 851.73));
+  p += dot(p, p + 23.45);
+  return fract(p.x * p.y);
+}`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+{
+  float dCam = distance(cameraPosition.xz, vElevAsphaltWp.xz);
+  float fineFade = 1.0 - smoothstep(10.0, 46.0, dCam);
+  float midFade = 1.0 - smoothstep(32.0, 125.0, dCam);
+  float grain = (elevAsphaltHash(floor(vElevAsphaltWp.xz * 26.0)) - 0.5) * 0.12 * fineFade;
+  // Sample the same asphalt as the streets. Attenuate detail toward
+  // the horizon so the repeat pattern and joints do not shimmer.
+  vec2 pavingUV = vElevAsphaltWp.xz / 8.0;
+  float stone = dot(texture2D(uDeckAggregate, pavingUV).rgb, vec3(.25,.65,.1));
+  float macro = clamp((stone - .102) * 5.3, -.34, .28) * midFade;
+  // Steel bridge deck expansion joint every 24m
+  float joint = smoothstep(0.493, 0.499, abs(fract((vElevAsphaltWp.x + vElevAsphaltWp.z) / 24.0) - 0.5)) * midFade;
+  diffuseColor.rgb = diffuseColor.rgb * (1.0 + grain + macro) * (1.0 - joint * 0.35);
+}`,
+      );
+  };
+  asphalt.customProgramCacheKey = () => "world2-elevated-asphalt-v3";
+
+  const concrete = new THREE.MeshStandardMaterial({
+    color: 0xb7bdc4,
+    roughness: 0.85,
+    metalness: 0.04,
+    envMapIntensity: 0.72,
+    side: THREE.DoubleSide,
+  });
+  // World-space precast concrete parapet & box-girder panel joints + soffit ambient darkening
+  concrete.onBeforeCompile = (shader) => {
+    shader.uniforms.uDeckConcrete = { value: surfaceCanvas("concrete") };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform sampler2D uDeckConcrete;\nvarying vec3 vElevConcWp;\nvarying vec3 vElevConcWn;")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvElevConcWp = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvElevConcWn = normalize(mat3(modelMatrix) * objectNormal);",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform sampler2D uDeckConcrete;\nvarying vec3 vElevConcWp;\nvarying vec3 vElevConcWn;")
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+{
+  float dCam = distance(cameraPosition.xz, vElevConcWp.xz);
+  float seamFade = 1.0 - smoothstep(24.0, 110.0, dCam);
+  float panelSeam = max(
+    smoothstep(0.486, 0.498, abs(fract(vElevConcWp.x / 3.0) - 0.5)),
+    smoothstep(0.486, 0.498, abs(fract(vElevConcWp.z / 3.0) - 0.5))
+  ) * (1.0 - abs(vElevConcWn.y)) * seamFade;
+  // Subtle underside soffit occlusion + ground splash weathering near y=0..1.5m
+  float soffitAo = vElevConcWn.y < -0.35 ? 0.68 : 1.0;
+  float baseAo = mix(0.84, 1.0, smoothstep(0.0, 1.8, vElevConcWp.y));
+  vec2 panelUV = abs(vElevConcWn.y) > .7 ? vElevConcWp.xz :
+    vec2(abs(vElevConcWn.x) > abs(vElevConcWn.z) ? vElevConcWp.z : vElevConcWp.x, vElevConcWp.y);
+  float patina = dot(texture2D(uDeckConcrete, panelUV / 4.).rgb, vec3(.25,.65,.1));
+  float finish = 1. + clamp((patina - .24) * 1.65, -.25, .17) * seamFade;
+  diffuseColor.rgb *= finish * soffitAo * baseAo * (1.0 - panelSeam * 0.14);
+}`,
+      );
+  };
+  concrete.customProgramCacheKey = () => "world2-elevated-concrete-v3";
   registerWetPavement(asphalt, false);
   registerWetPavement(concrete, true);
   const guard = new THREE.MeshStandardMaterial({ color: 0x7c8789, metalness: 0.42, roughness: 0.55 });
   const white = new THREE.MeshStandardMaterial({ color: 0xf6f7f8, roughness: 0.78 });
   const planterLeafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.04 });
   const planterBloomMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.04 });
-  const pier = new THREE.BoxGeometry(1, 1, 1);
+  // Bearings have their own profile. Never stretch their GLB across thin steel tubes.
+  const railTube = new THREE.CylinderGeometry(0.5, 0.5, 1, 16);
+  let pier: THREE.BufferGeometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
 
-  // Build organic sculpted multi-lobe Shenzhen bougainvillea planter & blossom geometries once
-  // (replaces blocky pink/green bricks while staying 2 InstancedMesh draw calls total!)
-  const mergeColoredParts = (parts: Array<{ geo: THREE.BufferGeometry; color: THREE.Color }>): THREE.BufferGeometry => {
-    let totalVerts = 0;
-    const expanded = parts.map(({ geo, color }) => {
-      const g = geo.index ? geo.toNonIndexed() : geo;
-      const pos = g.getAttribute("position") as THREE.BufferAttribute;
-      totalVerts += pos.count;
-      return { g, pos, color };
-    });
-    const positions = new Float32Array(totalVerts * 3);
-    const colors = new Float32Array(totalVerts * 3);
-    let offset = 0;
-    for (const { g, pos, color } of expanded) {
-      for (let i = 0; i < pos.count; i++) {
-        const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
-        positions[(offset + i) * 3] = px;
-        positions[(offset + i) * 3 + 1] = py;
-        positions[(offset + i) * 3 + 2] = pz;
-        const shade = 0.86 + Math.max(0, Math.min(0.28, (py + 0.3) * 0.45));
-        colors[(offset + i) * 3] = Math.min(1, color.r * shade);
-        colors[(offset + i) * 3 + 1] = Math.min(1, color.g * shade);
-        colors[(offset + i) * 3 + 2] = Math.min(1, color.b * shade);
-      }
-      offset += pos.count;
-      g.dispose();
-    }
-    const out = new THREE.BufferGeometry();
-    out.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    out.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    out.computeVertexNormals();
-    return out;
-  };
-  const makeOrganicLobe = (rx: number, ry: number, rz: number, ox: number, oy: number, oz: number, seed: number) => {
-    const g = new THREE.IcosahedronGeometry(1, 0);
-    const p = g.getAttribute("position") as THREE.BufferAttribute;
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      const n = 1 + 0.16 * Math.sin(x * 4.7 + seed) * Math.cos(z * 5.3 - seed) + 0.10 * Math.sin(y * 6.1 + seed * 1.7);
-      p.setXYZ(i, x * rx * n + ox, y * ry * n + oy, z * rz * n + oz);
-    }
-    return g;
-  };
-  const troughGeo = new THREE.BoxGeometry(0.32, 0.18, 0.88);
-  troughGeo.translate(0, -0.08, 0);
-  const planterClips = [-0.27, 0.27].map((z) => {
-    const geo = new THREE.BoxGeometry(0.18, 0.07, 0.065);
-    geo.translate(0.187, 0.024, z);
-    return { geo, color: new THREE.Color(0x56616b) };
-  });
-  const bougainvilleaLeafGeo = mergeColoredParts([
-    ...planterClips,
-    { geo: troughGeo, color: new THREE.Color(0x363d45) },
-    { geo: makeOrganicLobe(0.25, 0.19, 0.30, 0, 0.09, -0.28, 1.1), color: new THREE.Color(0x285e30) },
-    { geo: makeOrganicLobe(0.27, 0.21, 0.32, 0.02, 0.11, 0.01, 2.3), color: new THREE.Color(0x326f39) },
-    { geo: makeOrganicLobe(0.24, 0.18, 0.29, -0.01, 0.09, 0.29, 3.7), color: new THREE.Color(0x2b6532) },
-  ]);
-  const bougainvilleaBloomGeo = mergeColoredParts([
-    { geo: makeOrganicLobe(0.16, 0.11, 0.17, 0.07, 0.20, -0.28, 1.4), color: new THREE.Color(0xd91c63) },
-    { geo: makeOrganicLobe(0.17, 0.12, 0.18, -0.05, 0.23, -0.05, 3.2), color: new THREE.Color(0xec3378) },
-    { geo: makeOrganicLobe(0.16, 0.12, 0.17, 0.08, 0.21, 0.14, 5.6), color: new THREE.Color(0xc81557) },
-    { geo: makeOrganicLobe(0.15, 0.10, 0.16, -0.04, 0.20, 0.32, 6.8), color: new THREE.Color(0xf04182) },
-  ]);
-  const PLANTER_CULL_RADIUS_M = 260;
+  const bougainvilleaLeafGeo = new THREE.BufferGeometry();
+  const bougainvilleaBloomGeo = new THREE.BufferGeometry();
+  planterLeafMat.side = planterBloomMat.side = THREE.DoubleSide;
+  crossingPart("Foliage", bougainvilleaLeafGeo);
+  crossingPart("Flowers", bougainvilleaBloomGeo);
+  const PLANTER_CULL_RADIUS_M = 165;
   const PLANTER_CULL_R2 = PLANTER_CULL_RADIUS_M * PLANTER_CULL_RADIUS_M;
   const PLANTER_MAX_INSTANCES = 1200;
   const planterLeafInst = new THREE.InstancedMesh(bougainvilleaLeafGeo, planterLeafMat, PLANTER_MAX_INSTANCES);
@@ -1664,7 +1950,7 @@ export function createElevatedRoads(
     new THREE.Mesh(warmGeometry, asphalt),
     new THREE.Mesh(warmGeometry, concrete),
     new THREE.Mesh(warmGeometry, white),
-    new THREE.InstancedMesh(pier, guard, 1),
+    new THREE.InstancedMesh(railTube, guard, 1),
     new THREE.InstancedMesh(pier, concrete, 1),
     new THREE.InstancedMesh(bougainvilleaLeafGeo, planterLeafMat, 1),
     new THREE.InstancedMesh(bougainvilleaBloomGeo, planterBloomMat, 1),
@@ -1689,6 +1975,11 @@ export function createElevatedRoads(
   const live = new Map<string, LiveEntry>();
   let mergedObjects: THREE.Object3D[] = [];
   let meshDirty = false;
+  const architecture = createBridgeArchitecture(root, geometry => {
+    pier.dispose();
+    pier = geometry;
+    meshDirty = true;
+  });
   let profiles: Profile[] = [];
   let groundSegments = new Map<string, GroundSegment[]>();
   let profileBounds = new Map<Profile, ProfileBounds>();
@@ -1743,7 +2034,30 @@ export function createElevatedRoads(
   let queued: Profile[] = [];
   let pendingSpan: { profile: Profile; work: Generator<void, void> } | undefined;
   let last = "";
+  let tubes: THREE.InstancedMesh | undefined;
+  // The concrete parapets and all physics remain on the full span.
+  const syncRails = (x: number, z: number) => {
+    if (!tubes) return;
+    let n = 0;
+    for (const { deckBounds: { min, max }, railMatrices } of live.values()) {
+      if (x < min.x - 220 || x > max.x + 220 || z < min.y - 220 || z > max.y + 220) continue;
+      for (const matrix of railMatrices) {
+        const e = matrix.elements;
+        const halfLength = Math.sqrt(e[4]**2 + e[5]**2 + e[6]**2) / 2;
+        if ((e[12]-x)**2 + (e[14]-z)**2 <= (220 + halfLength)**2) tubes.setMatrixAt(n++, matrix);
+      }
+    }
+    tubes.count = n;
+    tubes.visible = n > 0;
+    if (n) {
+      tubes.instanceMatrix.clearUpdateRanges();
+      tubes.instanceMatrix.addUpdateRange(0, n * 16);
+      tubes.instanceMatrix.needsUpdate = true;
+      tubes.computeBoundingSphere();
+    }
+  };
   const clearMerged = () => {
+    tubes = undefined;
     for (const obj of mergedObjects) {
       obj.removeFromParent();
       if (obj instanceof THREE.InstancedMesh) obj.dispose();
@@ -1813,13 +2127,9 @@ export function createElevatedRoads(
     buildMergedMesh(concreteLen, (e) => e.concreteSurface, concrete, "elevated-concrete-batch");
     buildMergedMesh(paintLen, (e) => e.paintSurface, white, "elevated-paint-batch");
     if (railCount > 0) {
-      const bars = new THREE.InstancedMesh(pier, guard, railCount);
+      const bars = new THREE.InstancedMesh(railTube, guard, railCount);
       bars.name = "elevated-rails-batch";
-      let idx = 0;
-      for (const item of live.values()) {
-        for (let i = 0; i < item.railMatrices.length; i++) bars.setMatrixAt(idx++, item.railMatrices[i]!);
-      }
-      bars.count = idx;
+      tubes = bars;
       bars.castShadow = false;
       bars.receiveShadow = false;
       bars.matrixAutoUpdate = false;
@@ -1852,6 +2162,7 @@ export function createElevatedRoads(
       root.add(pierInst);
       mergedObjects.push(pierInst);
     }
+    syncRails(lastFocusX, lastFocusZ);
     syncPlanters(lastFocusX, lastFocusZ);
     meshDirty = false;
   };
@@ -1926,6 +2237,27 @@ export function createElevatedRoads(
       const from = new THREE.Vector3();
       const to = new THREE.Vector3();
       const axis = new THREE.Vector3();
+      // Deck tessellation is for collision and grades. A straight tube can span
+      // successive quads without repeating its end caps at every physics seam.
+      const runs: { start: THREE.Vector3; end: THREE.Vector3; direction: THREE.Vector3; matrix: THREE.Matrix4 }[] = [];
+      const appendTube = (length: number) => {
+        if (length < 1e-6) return;
+        axis.subVectors(to, from).normalize();
+        let run = runs.find(r => r.end.distanceToSquared(from) < 1e-10 &&
+          r.direction.dot(axis) > 1 - 1e-10 && r.start.distanceToSquared(to) <= 32 ** 2);
+        if (!run) {
+          run = { start: from.clone(), end: to.clone(), direction: axis.clone(), matrix: new THREE.Matrix4() };
+          if (runs.length === 4) runs.shift();
+          runs.push(run);
+          railMatrices.push(run.matrix);
+        }
+        run.end.copy(to);
+        const radius = foot ? 0.054 : 0.072;
+        bar.position.copy(run.start).lerp(to, 0.5).addScaledVector(up, foot ? 0.92 : 1.14);
+        bar.scale.set(radius, run.start.distanceTo(to) + (foot ? 0.025 : 0.03), radius);
+        bar.quaternion.setFromUnitVectors(up, run.direction);
+        run.matrix.compose(bar.position, bar.quaternion, bar.scale);
+      };
       for (let i = 0; i < pairCount; i++) {
         if ((i & 63) === 0) yield;
         const at = i * 18;
@@ -1933,16 +2265,21 @@ export function createElevatedRoads(
         to.fromArray(buffers.rails, at + 3);
         const segLen = from.distanceTo(to);
         if (foot) {
-          bar.position.copy(from).lerp(to, 0.5).addScaledVector(up, 0.92);
-          axis.subVectors(to, from);
-          bar.scale.set(0.054, segLen + 0.025, 0.054);
-          bar.quaternion.setFromUnitVectors(up, axis.normalize());
-          bar.updateMatrix();
-          railMatrices.push(bar.matrix.clone());
+          appendTube(segLen);
           if (i % 2 === 0) {
             bar.position.copy(from).addScaledVector(up, 0.46);
             bar.quaternion.identity();
             bar.scale.set(0.047, 0.92, 0.047);
+            bar.updateMatrix();
+            railMatrices.push(bar.matrix.clone());
+          }
+        } else if (segLen > 0.12) {
+          // Galvanized steel top safety rail + stanchions crowning motor viaduct concrete Jersey parapets
+          appendTube(segLen);
+          if (i % 4 === 0) {
+            bar.position.copy(from).addScaledVector(up, 1.07);
+            bar.quaternion.identity();
+            bar.scale.set(0.06, 0.16, 0.06);
             bar.updateMatrix();
             railMatrices.push(bar.matrix.clone());
           }
@@ -1996,6 +2333,7 @@ export function createElevatedRoads(
       return { vertices: Float32Array.from(verts), indices };
     }
     const floorShape = yield* weld(buffers.floor);
+    const floorBackingShape = yield* weld(buffers.floorBacking);
     const barrierShape = yield* weld(buffers.railColliders);
     const asphaltSurface = yield* spanSurface(asphaltPos);
     const concreteSurface = yield* spanSurface(concretePos);
@@ -2003,6 +2341,10 @@ export function createElevatedRoads(
     const clearSupports: Support[] = [];
     for (const [i, support] of buffers.support.entries()) {
       if ((i & 31) === 0) yield;
+      if (yuejiangWays.has(road.id) && Math.abs(support.z-yuejiang.z)<321) continue;
+      // The suspended span is carried by the shell pylon, not a forest of
+      // autogenerated viaduct piers across the navigation channel.
+      if (isLiedeSpan(road.osmId) && Math.abs(support.z + 62849) < 168) continue;
       if (supportClearsGround(support, peers)) clearSupports.push(support);
     }
 
@@ -2021,6 +2363,7 @@ export function createElevatedRoads(
       if (floor) physics.markWalkableSlope(body);
     };
     addSurface(floorShape, true);
+    addSurface(floorBackingShape, true);
     addSurface(barrierShape);
     const piers: Array<{ x: number; z: number; height: number }> = [];
     for (const support of clearSupports) {
@@ -2125,9 +2468,10 @@ export function createElevatedRoads(
       let best: { x: number; z: number; y: number; dirX: number; dirZ: number; halfW: number; score: number } | null = null;
       for (const item of live.values()) {
         const { road, heights, widths } = item.profile;
-        if (pedestrian(road)) continue;
+        const { min, max } = item.deckBounds;
+        if (x < min.x || x > max.x || z < min.y || z > max.y || pedestrian(road)) continue;
         const pts = road.points;
-        for (let i = 1; i < pts.length; i++) {
+        for (const i of indexedDeckSegments(item.profile, x, z, 0.55)) {
           const [ax, az] = pts[i - 1]!, [bx, bz] = pts[i]!;
           const dx = bx - ax, dz = bz - az;
           const l2 = dx * dx + dz * dz;
@@ -2155,6 +2499,7 @@ export function createElevatedRoads(
     update(x: number, z: number, visible: boolean) {
       root.visible = visible;
       if (!visible) return;
+      architecture.update(x,z);
       if (incoming && !planning) {
         const request = incoming;
         incoming = null;
@@ -2179,7 +2524,8 @@ export function createElevatedRoads(
         lastFocusZ = z;
         cellChanged = true;
         const nearby = profiles.flatMap((profile) => {
-          const maxR = pedestrian(profile.road) ? 240 : 320;
+          const seaCrossing = /港珠澳大[桥橋]|深圳[湾灣]公路大[桥橋]|Shenzhen Bay Bridge/.test(profile.road.name ?? "");
+          const maxR = yuejiangWays.has(profile.road.id) ? 2600 : seaCrossing ? 1350 : pedestrian(profile.road) ? 240 : 320;
           const bounds = profileBounds.get(profile)!;
           if (x < bounds.minX - maxR || x > bounds.maxX + maxR ||
               z < bounds.minZ - maxR || z > bounds.maxZ + maxR) return [];
@@ -2194,7 +2540,9 @@ export function createElevatedRoads(
             near = Math.min(near, (ax + t * dx - x) ** 2 + (az + t * dz - z) ** 2);
           }
           return near < maxR * maxR ? [{ profile, near }] : [];
-        }).sort((a, b) => a.near - b.near).slice(0, 80);
+        }).sort((a, b) => a.near - b.near)
+          // Never evict a driveable span within braking distance on a dense interchange.
+          .filter(({ near, profile }, i) => i < 80 || (near <= 100 ** 2 && !pedestrian(profile.road)));
         const keep = new Set(nearby.map(({ profile }) => profile.road.id));
         for (const id of live.keys()) if (!keep.has(id)) release(id);
         queued = nearby.map(({ profile }) => profile).filter((profile) => live.get(profile.road.id)?.profile !== profile);
@@ -2220,9 +2568,10 @@ export function createElevatedRoads(
         if (frameBudgetMs !== undefined) break;
       }
       if (meshDirty) rebuildMerged();
-      else if (cellChanged) syncPlanters(x, z);
+      else if (cellChanged) { syncRails(x, z); syncPlanters(x, z); }
     },
     dispose() {
+      architecture.dispose();
       worker?.terminate();
       cancelWarmup?.();
       warmGeometry.dispose();
@@ -2233,7 +2582,7 @@ export function createElevatedRoads(
       planterBloomInst.removeFromParent();
       planterBloomInst.dispose();
       root.removeFromParent();
-      asphalt.dispose(); concrete.dispose(); guard.dispose(); white.dispose(); planterLeafMat.dispose(); planterBloomMat.dispose(); pier.dispose(); bougainvilleaLeafGeo.dispose(); bougainvilleaBloomGeo.dispose();
+      asphalt.dispose(); concrete.dispose(); guard.dispose(); railTube.dispose(); white.dispose(); planterLeafMat.dispose(); planterBloomMat.dispose(); pier.dispose(); bougainvilleaLeafGeo.dispose(); bougainvilleaBloomGeo.dispose();
     },
   };
 }

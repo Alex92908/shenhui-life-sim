@@ -12,6 +12,8 @@ export interface VehicleHitResult {
   hp: number;
   smoking: boolean;
   exploded: boolean;
+  material?: "metal" | "glass" | "tire";
+  hitRoot?: THREE.Object3D;
   hitPoint?: THREE.Vector3;
   carCenter?: THREE.Vector3;
 }
@@ -19,12 +21,60 @@ export interface VehicleHitResult {
 interface TrackedVehicleState {
   hp: number;
   exploded: boolean;
+  joltTimer: number;
+  joltRoll: number;
   decals: THREE.Mesh[];
   smokeGroup: THREE.Group | null;
 }
 
 let sharedBulletHoleMat: THREE.MeshBasicMaterial | null = null;
+let sharedGlassShatterMat: THREE.MeshBasicMaterial | null = null;
 const sharedBulletHoleGeo = new THREE.PlaneGeometry(0.11, 0.11);
+const sharedGlassHoleGeo = new THREE.PlaneGeometry(0.28, 0.28);
+
+function getGlassShatterMat(): THREE.MeshBasicMaterial {
+  if (sharedGlassShatterMat) return sharedGlassShatterMat;
+  let tex: THREE.CanvasTexture | null = null;
+  if (typeof document !== "undefined") {
+    const c = document.createElement("canvas");
+    c.width = 96;
+    c.height = 96;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      ctx.strokeStyle = "rgba(225, 245, 255, 0.92)";
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * Math.PI * 2 + (i % 2) * 0.15;
+        const r = 24 + (i % 3) * 10;
+        ctx.beginPath();
+        ctx.moveTo(48, 48);
+        ctx.lineTo(48 + Math.cos(a) * r, 48 + Math.sin(a) * r);
+        ctx.stroke();
+      }
+      for (const rad of [11, 21, 32]) {
+        ctx.strokeStyle = "rgba(205, 236, 255, 0.68)";
+        ctx.beginPath();
+        ctx.arc(48, 48, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(6, 10, 16, 0.96)";
+      ctx.beginPath();
+      ctx.arc(48, 48, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+    }
+  }
+  sharedGlassShatterMat = new THREE.MeshBasicMaterial({
+    ...(tex ? { map: tex } : { color: 0xdbeafe }),
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    side: THREE.DoubleSide,
+  });
+  return sharedGlassShatterMat;
+}
 
 function getBulletHoleMat(): THREE.MeshBasicMaterial {
   if (sharedBulletHoleMat) return sharedBulletHoleMat;
@@ -93,13 +143,14 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
 
   const states = new WeakMap<THREE.Object3D, TrackedVehicleState>();
   const activeSmokers = new Set<THREE.Object3D>();
+  const activeJolts = new Set<THREE.Object3D>();
   const raycaster = new THREE.Raycaster();
   (raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
   const activeFx: Array<{
     mesh: THREE.Object3D;
     age: number;
     dur: number;
-    kind: "spark" | "fireball" | "ring";
+    kind: "spark" | "glass_shard" | "fireball" | "ring";
     vx?: number;
     vy?: number;
     vz?: number;
@@ -107,6 +158,8 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
 
   const sparkGeo = new THREE.BoxGeometry(0.035, 0.035, 0.14);
   const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffc857, toneMapped: false });
+  const glassShardGeo = new THREE.BoxGeometry(0.045, 0.045, 0.012);
+  const glassShardMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.88, toneMapped: false });
   const fireballGeo = new THREE.SphereGeometry(1, 16, 12);
   const ringGeo = new THREE.RingGeometry(0.6, 1.15, 24);
   ringGeo.rotateX(-Math.PI / 2);
@@ -114,10 +167,23 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
   const getState = (root: THREE.Object3D): TrackedVehicleState => {
     let st = states.get(root);
     if (!st) {
-      st = { hp: 100, exploded: false, decals: [], smokeGroup: null };
+      st = { hp: 100, exploded: false, joltTimer: 0, joltRoll: 0, decals: [], smokeGroup: null };
       states.set(root, st);
     }
     return st;
+  };
+
+  const spawnGlassShards = (pos: THREE.Vector3, normal: THREE.Vector3) => {
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(glassShardGeo, glassShardMat);
+      m.position.copy(pos);
+      m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      const vx = normal.x * 2.8 + (Math.random() - 0.5) * 3.8;
+      const vy = Math.abs(normal.y) * 1.8 + 1.4 + Math.random() * 2.6;
+      const vz = normal.z * 2.8 + (Math.random() - 0.5) * 3.8;
+      fxRoot.add(m);
+      activeFx.push({ mesh: m, age: 0, dur: 0.52 + Math.random() * 0.22, kind: "glass_shard", vx, vy, vz });
+    }
   };
 
   const spawnSparks = (pos: THREE.Vector3, normal: THREE.Vector3) => {
@@ -269,30 +335,54 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
         ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
         : direction.clone().negate();
 
-      // Stamp crisp 3D metallic bullet-hole decal directly onto the hit vehicle panel!
-      const decal = new THREE.Mesh(sharedBulletHoleGeo, getBulletHoleMat());
+      const carCenter = new THREE.Vector3();
+      root.getWorldPosition(carCenter);
+
+      // Classify hit automotive component: tempered window glass vs rubber tire vs steel body panel
+      const hitMesh = hit.object as THREE.Mesh;
+      const hitMats = Array.isArray(hitMesh.material) ? hitMesh.material : [hitMesh.material];
+      const isGlassHit =
+        /glass|window|windshield|visor/i.test(hitMesh.name) ||
+        hitMats.some((m) => m && (/glass|window|windshield/i.test(m.name) || (m.transparent && m.opacity < 0.86)));
+      const isTireHit =
+        !isGlassHit &&
+        (/wheel|tire|tyre/i.test(hitMesh.name) || hit.point.y - carCenter.y < 0.36);
+      const hitMaterial: "metal" | "glass" | "tire" = isGlassHit ? "glass" : isTireHit ? "tire" : "metal";
+
+      // Stamp 3Dspiderweb glass crack OR ragged metallic bullet-hole decal directly onto the hit panel!
+      const decal = new THREE.Mesh(
+        isGlassHit ? sharedGlassHoleGeo : sharedBulletHoleGeo,
+        isGlassHit ? getGlassShatterMat() : getBulletHoleMat(),
+      );
       decal.name = "vehicle-bullet-hole";
-      const localPt = root.worldToLocal(hit.point.clone().addScaledVector(worldNormal, 0.014));
+      const localPt = root.worldToLocal(hit.point.clone().addScaledVector(worldNormal, 0.015));
       const localTarget = root.worldToLocal(hit.point.clone().addScaledVector(worldNormal, 0.5));
       decal.position.copy(localPt);
       decal.lookAt(localTarget);
       decal.rotateZ(Math.random() * Math.PI * 2);
       root.add(decal);
       st.decals.push(decal);
-      if (st.decals.length > 24) {
+      if (st.decals.length > 28) {
         const oldest = st.decals.shift()!;
         oldest.removeFromParent();
       }
 
-      spawnSparks(hit.point, worldNormal);
+      if (isGlassHit) {
+        spawnGlassShards(hit.point, worldNormal);
+      } else {
+        spawnSparks(hit.point, worldNormal);
+      }
+
+      // Micro chassis suspension jolt on kinetic impact
+      st.joltTimer = 0.22;
+      st.joltRoll = (Math.random() < 0.5 ? 1 : -1) * (isExplosive ? 0.09 : 0.028);
+      activeJolts.add(root);
 
       const effDmg = isExplosive ? Math.max(105, damage) : Math.max(14, damage * 0.72);
       st.hp = Math.max(0, st.hp - effDmg);
       const smoking = st.hp <= 48;
       if (smoking) ensureHoodSmoke(root, st);
 
-      const carCenter = new THREE.Vector3();
-      root.getWorldPosition(carCenter);
       let justExploded = false;
       if (st.hp <= 0 && !st.exploded) {
         triggerExplosion(root, st, carCenter);
@@ -303,6 +393,8 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
         hp: Math.round(st.hp),
         smoking,
         exploded: justExploded,
+        material: hitMaterial,
+        hitRoot: root,
         hitPoint: hit.point.clone(),
         carCenter,
       };
@@ -322,6 +414,21 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
     },
     update(dt) {
       const step = Math.min(0.05, dt);
+      // Animate chassis suspension impact jolt
+      for (const root of activeJolts) {
+        const st = states.get(root);
+        if (!st || st.joltTimer <= 0) {
+          root.rotation.z = 0;
+          activeJolts.delete(root);
+          continue;
+        }
+        st.joltTimer = Math.max(0, st.joltTimer - step);
+        root.rotation.z = Math.sin((st.joltTimer / 0.22) * Math.PI * 2) * st.joltRoll;
+        if (st.joltTimer <= 0) {
+          root.rotation.z = 0;
+          activeJolts.delete(root);
+        }
+      }
       // Animate rising engine smoke & flames on critically damaged cars
       for (const root of activeSmokers) {
         const st = states.get(root);
@@ -350,11 +457,15 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
           activeFx.splice(i, 1);
           continue;
         }
-        if (f.kind === "spark") {
+        if (f.kind === "spark" || f.kind === "glass_shard") {
           f.vy = (f.vy ?? 0) - 14 * step;
           f.mesh.position.x += (f.vx ?? 0) * step;
           f.mesh.position.y += (f.vy ?? 0) * step;
           f.mesh.position.z += (f.vz ?? 0) * step;
+          if (f.kind === "glass_shard") {
+            f.mesh.rotation.x += 9 * step;
+            f.mesh.rotation.y += 11 * step;
+          }
         } else if (f.kind === "fireball") {
           f.mesh.scale.setScalar(0.6 + Math.sin(p * Math.PI * 0.65) * 4.4);
           ((f.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - p);
@@ -368,8 +479,11 @@ export function createVehicleDamageSystem(scene: THREE.Scene): VehicleDamageSyst
       for (const f of activeFx) fxRoot.remove(f.mesh);
       activeFx.length = 0;
       activeSmokers.clear();
+      activeJolts.clear();
       sparkGeo.dispose();
       sparkMat.dispose();
+      glassShardGeo.dispose();
+      glassShardMat.dispose();
       fireballGeo.dispose();
       ringGeo.dispose();
       smokePuffTex?.dispose();

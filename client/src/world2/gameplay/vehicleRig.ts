@@ -96,9 +96,11 @@ function normalizeForBatch(
   return out;
 }
 
-function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
+function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean, collapseGrainTrims = false) {
   const batches = new Map<string, { material: THREE.Material; meshes: THREE.Mesh[] }>();
   const solidBatches = new Map<string, { side: THREE.Side; glossy: boolean; meshes: Array<{ mesh: THREE.Mesh; color: THREE.Color }> }>();
+  const glassBatches = new Map<THREE.Side, Array<{ mesh: THREE.Mesh; color: THREE.Color }>>();
+  const emissiveBatches = new Map<THREE.Side, Array<{ mesh: THREE.Mesh; color: THREE.Color }>>();
   root.updateWorldMatrix(true, true);
   const toRoot = root.matrixWorld.clone().invert();
   root.traverse((object) => {
@@ -108,19 +110,60 @@ function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
       !mesh.visible ||
       mesh instanceof THREE.InstancedMesh ||
       (mesh as THREE.SkinnedMesh).isSkinnedMesh ||
-      Array.isArray(mesh.material) ||
-      mesh.parent?.name === SEDAN_STEERING_WHEEL ||
-      mesh.parent?.name === SEDAN_WIPER_PIVOT
+      Array.isArray(mesh.material)
     ) return;
     if (skipDynamicPivots) {
       for (let part: THREE.Object3D | null = mesh.parent; part && part !== root; part = part.parent) {
-        if (part.name === UTILITY_STEERING || part.name === "vehicle-wheel-roll" || part.name.startsWith("Sedan_Door_") ||
+        if (part.name === SEDAN_STEERING_WHEEL || part.name === SEDAN_WIPER_PIVOT ||
+          part.name === UTILITY_STEERING || part.name === "vehicle-wheel-roll" || part.name.startsWith("Sedan_Door_") ||
           /^Door_(?:[LR]|[12][ab])$/.test(part.name) ||
           part.name.startsWith("Dozer_") || part.name.startsWith("Lift_Ram_") || part.name === "Blade") return;
       }
     }
     const material = mesh.material as THREE.MeshPhysicalMaterial;
     if (material.transmission > 0) return;
+    if (material instanceof THREE.MeshStandardMaterial && !material.vertexColors) {
+      const matNameLower = material.name.toLowerCase();
+      const noColorTex = (!material.map || /^(?:glass\.|clearlens$)/.test(matNameLower)) && !material.emissiveMap && material.alphaTest === 0;
+      if (material.transparent && noColorTex) {
+        const list = glassBatches.get(material.side) ?? [];
+        list.push({ mesh, color: material.color });
+        glassBatches.set(material.side, list);
+        return;
+      }
+      if (!material.transparent && !material.map && !material.emissiveMap && material.alphaTest === 0 && material.emissive.getHex() !== 0 && material.emissiveIntensity > 0.01) {
+        const emCol = material.emissive.clone().multiplyScalar(Math.min(1.6, material.emissiveIntensity));
+        emCol.r = Math.min(1, Math.max(emCol.r, material.color.r * 0.25));
+        emCol.g = Math.min(1, Math.max(emCol.g, material.color.g * 0.25));
+        emCol.b = Math.min(1, Math.max(emCol.b, material.color.b * 0.25));
+        const list = emissiveBatches.get(material.side) ?? [];
+        list.push({ mesh, color: emCol });
+        emissiveBatches.set(material.side, list);
+        return;
+      }
+      if (collapseGrainTrims && !material.transparent && material.alphaTest === 0 && (material.emissive.getHex() === 0 || material.emissiveIntensity <= 0.01)) {
+        const label = `${matNameLower} ${mesh.name.toLowerCase()}`;
+        const isChromeOrSteel = /^(?:chrome|steel\.001)$/.test(matNameLower);
+        const isTireRubber = !isChromeOrSteel && (/\b(?:tyre|tire|tread|sidewall|rubber)\b/.test(label) || /^rubber\./.test(matNameLower));
+        const isDarkPlasticTrim = !isChromeOrSteel && !isTireRubber && (
+          /\b(?:plastic|trim|seal|seat|seat_insert|liner|mudguard|underbody)\b/.test(label) ||
+          /^(?:interior|black\.001)$/.test(matNameLower)
+        );
+        if (isChromeOrSteel || isTireRubber || isDarkPlasticTrim) {
+          const glossy = isChromeOrSteel;
+          const skey = `${material.side}|${glossy ? "g" : "m"}`;
+          const sb = solidBatches.get(skey) ?? { side: material.side, glossy, meshes: [] };
+          const bakedColor = isChromeOrSteel
+            ? new THREE.Color(matNameLower === "chrome" ? 0xdde4ec : 0xb8c2cc)
+            : isTireRubber
+              ? new THREE.Color(0x1e2024)
+              : new THREE.Color(0x25282f);
+          sb.meshes.push({ mesh, color: bakedColor });
+          solidBatches.set(skey, sb);
+          return;
+        }
+      }
+    }
     const isUntexturedOpaqueSolid =
       material instanceof THREE.MeshStandardMaterial &&
       !material.map &&
@@ -157,13 +200,61 @@ function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
     for (const { mesh } of meshes) mesh.visible = false;
     const sharedMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: glossy ? 0.34 : 0.78,
-      metalness: glossy ? 0.32 : 0.06,
-      envMapIntensity: glossy ? 1.05 : 0.75,
+      roughness: glossy ? 0.28 : 0.82,
+      metalness: glossy ? 0.36 : 0.05,
+      envMapIntensity: glossy ? 1.15 : 0.72,
       side,
     });
     const mergedMesh = new THREE.Mesh(merged, sharedMat);
     mergedMesh.name = "vehicle-solid-batch";
+    mergedMesh.castShadow = false;
+    mergedMesh.receiveShadow = false;
+    root.add(mergedMesh);
+  }
+  for (const [side, meshes] of glassBatches) {
+    if (meshes.length < 2) continue;
+    const transform = new THREE.Matrix4();
+    const sources = meshes.map(({ mesh, color }) => {
+      transform.multiplyMatrices(toRoot, mesh.matrixWorld);
+      return normalizeForBatch(mesh.geometry, transform, false, false, color);
+    });
+    const merged = mergeGeometries(sources, false);
+    for (const source of sources) source.dispose();
+    if (!merged) continue;
+    for (const { mesh } of meshes) mesh.visible = false;
+    const glassMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      roughness: 0.12,
+      metalness: 0.16,
+      envMapIntensity: 1.25,
+      side,
+    });
+    const mergedMesh = new THREE.Mesh(merged, glassMat);
+    mergedMesh.name = "vehicle-glass-batch";
+    mergedMesh.castShadow = false;
+    mergedMesh.receiveShadow = false;
+    root.add(mergedMesh);
+  }
+  for (const [side, meshes] of emissiveBatches) {
+    if (meshes.length < 2) continue;
+    const transform = new THREE.Matrix4();
+    const sources = meshes.map(({ mesh, color }) => {
+      transform.multiplyMatrices(toRoot, mesh.matrixWorld);
+      return normalizeForBatch(mesh.geometry, transform, false, false, color);
+    });
+    const merged = mergeGeometries(sources, false);
+    for (const source of sources) source.dispose();
+    if (!merged) continue;
+    for (const { mesh } of meshes) mesh.visible = false;
+    const emMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side,
+    });
+    const mergedMesh = new THREE.Mesh(merged, emMat);
+    mergedMesh.name = "vehicle-emissive-batch";
     mergedMesh.castShadow = false;
     mergedMesh.receiveShadow = false;
     root.add(mergedMesh);
@@ -192,9 +283,22 @@ function batchSubtreeMeshes(root: THREE.Object3D, skipDynamicPivots: boolean) {
 
 /** Consolidate rigid body parts that share identical visual PBR properties, and
  * merge untextured solid-color parts into vertex-colored batches.
- * Never merge inside `vehicle-wheel-roll` pivots so wheel axle transforms stay exact! */
-export function batchVehicleBody(model: THREE.Object3D) {
-  batchSubtreeMeshes(model, true);
+ * Never merge across `vehicle-wheel-roll` pivots so wheel axle transforms stay exact! */
+export function batchVehicleBody(model: THREE.Object3D, collapseGrainTrims = true) {
+  batchSubtreeMeshes(model, true, collapseGrainTrims);
+  const subPivots: THREE.Object3D[] = [];
+  model.traverse((part) => {
+    if (
+      part !== model &&
+      (part.name === "vehicle-wheel-roll" || part.name === SEDAN_STEERING_WHEEL || part.name === SEDAN_WIPER_PIVOT ||
+        part.name.startsWith("Sedan_Door_") || /^Door_(?:[LR]|[12][ab])$/.test(part.name))
+    ) {
+      subPivots.push(part);
+    }
+  });
+  for (const pivot of subPivots) {
+    batchSubtreeMeshes(pivot, false, collapseGrainTrims);
+  }
 }
 
 function createTrackRig(model: THREE.Object3D) {
@@ -421,9 +525,12 @@ export function createVehicleWheelRig(root: THREE.Group, model: THREE.Object3D) 
     fitGround(sample?: (x: number, z: number) => number) {
       for (const wheel of wheels) wheel.steer.position.y = wheel.binding.restY;
       if (!sample || wheels.length < 4) return;
-      root.updateWorldMatrix(true, true);
+      // Suspension only samples direct steering pivots. Leave the cabin,
+      // passengers and wheel graphics for the renderer's normal traversal.
+      root.updateWorldMatrix(true, false);
       for (const wheel of wheels) {
         if (!wheel.steer.parent) continue;
+        wheel.steer.updateWorldMatrix(wheel.steer.parent !== root, false);
         hub.setFromMatrixPosition(wheel.steer.matrixWorld);
         suspension.setFromMatrixColumn(wheel.steer.parent.matrixWorld, 1);
         const scale = axle.setFromMatrixColumn(wheel.steer.matrixWorld, 0).length();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { createTraffic } from "../gameplay/traffic";
+import { createTraffic, permitsBus, pedestrianClearance, cycleLaneOffset } from "../gameplay/traffic";
 import type { SliceCity } from "../cityData";
 const city = JSON.parse(readFileSync(new URL("../data/slice-city.json", import.meta.url), "utf8")) as SliceCity;
 const original = GLTFLoader.prototype.loadAsync;
@@ -61,7 +61,10 @@ try {
 
   traffic.dispose();
   const queuedRiders: Array<() => void> = [];
-  traffic = createTraffic(scene, city.roads, [], {
+  traffic = createTraffic(scene, [{
+    id: "curb-test", osmId: 2, name: null, kind: "primary", oneway: 1,
+    widthM: 10, points: [[0, 0], [0, 300]],
+  }], [], {
     warmObject(object, ready) {
       if (object.name === "traffic-vehicle-occupant") queuedRiders.push(ready);
       else ready();
@@ -86,8 +89,30 @@ try {
   traffic.update(1 / 60);
   assert.equal(bike.visible, true);
   assert.equal(rider.visible, true);
+  const start = bike.position.z;
+  const curb = { x: -5, z: start + 3 };
+  for (let frame = 0; frame < 150; frame++) traffic.update(1 / 60, curb);
+  assert.ok(bike.position.z > curb.z + 1, "scooter should ride past a player at the curb");
+  const inLane = { x: bike.position.x, z: bike.position.z + 6 };
+  for (let frame = 0; frame < 240; frame++) traffic.update(1 / 60, inLane);
+  assert.ok(bike.position.z < inLane.z - 1, "scooter must yield to someone in its path");
+  for (let frame = 0; frame < 150; frame++) traffic.update(1 / 60, curb);
+  assert.ok(bike.position.z > inLane.z, "scooter should resume when the lane clears");
   console.log("PASS two-wheel traffic appears with its warmed rider");
 } finally {
   traffic?.dispose();
   GLTFLoader.prototype.loadAsync = original;
 }
+
+for (const kind of ["service","residential","living_street","pedestrian","footway","path"]) {
+  assert.equal(permitsBus(kind,12), false);
+}
+assert.equal(permitsBus("primary", 12), true);
+assert.equal(permitsBus("tertiary", 4), false);
+
+for (const width of [3.5, 7, 14]) {
+  const toCurb = width / 2 - cycleLaneOffset(width);
+  assert.ok(toCurb > pedestrianClearance(0.72, true), "a person at the kerb leaves a scooter room to continue");
+  assert.ok(toCurb > 0.72 / 2 + 0.14, "padded scooter fits inside carriageway");
+}
+assert.ok(pedestrianClearance(1.82, true) > 1.4, "cars retain clearance for people inside the lane");

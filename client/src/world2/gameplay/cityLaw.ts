@@ -10,7 +10,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import { createGLTFLoader } from "./modelLoader";
 import { batchVehicleBody, createVehicleWheelRig } from "./vehicleRig";
 import { fitSedanSteering, fitSedanWipers } from "./sedanFinish";
-import { applyCyclingLimbIK, mixamoBone } from "./character";
+import { applyCyclingLimbIK, applyHandGrip, mixamoBone, orientHandWorld } from "./character";
 import { YukaPoliceSteeringWorld, createPoliceBehaviorTree, type PoliceBtContext, type PoliceDecision } from "./yukaCityBrain";
 
 const POLICE_CAR_GLB_URL = "./models/vehicles/graphite-sedan-street.glb";
@@ -180,13 +180,17 @@ function loadPoliceCarTemplate(rightHandDrive: boolean): Promise<THREE.Group | n
 
 import type { PhysicsWorld as WorldPhysics } from "../physics";
 
+export type PoliceJurisdiction = "hk" | "mo" | "mainland";
+
 export interface CityLawSnapshot {
   wantedStars: number;
   wantedReason: string | null;
+  jurisdiction: PoliceJurisdiction;
   evadeRemainingSec: number;
   inPoliceSight: boolean;
   helicopterActive: boolean;
   policeActiveCount: number;
+  tacticalOfficerCount: number;
   militaryActiveCount: number;
   fireActive: boolean;
   fireEngineDispatched: boolean;
@@ -195,6 +199,7 @@ export interface CityLawSnapshot {
   ambulanceEtaSec: number;
   patrol110Active: boolean;
   escortActive: boolean;
+  grappleActive: boolean;
   /** True only after handcuffs have physically snapped shut (before that, player can resist / fight back!). */
   cuffsLocked: boolean;
 }
@@ -205,12 +210,24 @@ export interface PoliceStationTarget {
   z: number;
 }
 
+export interface PoliceShotEvent {
+  damage: number;
+  fromPos: { x: number; y: number; z: number };
+  toPos: { x: number; y: number; z: number };
+  isMilitary: boolean;
+  blockedByCover: "none" | "concrete" | "metal";
+}
+
 export interface CityLawCallbacks {
   rightHandDrive?: boolean;
+  jurisdiction?: PoliceJurisdiction;
   warmOfficerTextures?: (model: THREE.Object3D) => void;
   onArrest: (fine: number, stars: number, station?: PoliceStationTarget) => void;
   onCuffingStart?: (stars: number, officerX: number, officerZ: number) => void;
+  onGrappleState?: (active: boolean, struggleProgress: number, officerPos?: { x: number; z: number }, brokeFree?: boolean) => void;
   onCuffsLocked?: () => void;
+  onJurisdictionCrossed?: (fromJurisdiction: PoliceJurisdiction, toJurisdiction: PoliceJurisdiction) => void;
+  playerVehicleBounds?: () => { x: number; z: number; yaw: number; width: number; length: number };
   stoppedDriverExit?: () => { x: number; y: number; z: number } | null;
   onDriverAskedToExit?: () => void;
   onStopBlocked?: () => void;
@@ -219,7 +236,7 @@ export interface CityLawCallbacks {
   /** Resolve the nearest FIXED city Police Station / Public Security Bureau (never spawn jail at arrest spot). */
   getPoliceStationPos?: (from: { x: number; z: number }) => PoliceStationTarget;
   onFine: (amount: number, reason: string) => void;
-  onPoliceShoot?: (damage: number, fromPos: { x: number; y: number; z: number }, isMilitary: boolean) => void;
+  onPoliceShoot?: (damage: number, fromPos: { x: number; y: number; z: number }, isMilitary: boolean, shotEvent?: PoliceShotEvent) => void;
   onFireExtinguished: () => void;
   onFireHeatDamage: (amount: number) => void;
   onAmbulanceHealed?: (healAmount: number) => void;
@@ -235,6 +252,14 @@ export interface CityLawCallbacks {
 }
 
 export interface CityLawSystem {
+  /** Update active city jurisdiction (hk / mo / mainland); crossing border clears local patrol pursuit from another jurisdiction! */
+  setJurisdiction?(jurisdiction: PoliceJurisdiction): void;
+  /** Notify tactical police officers of player aiming/gunfire so they immediately duck into ballistic cover behind cruiser doors! */
+  notifyPlayerCombatStimulus?(origin: { x: number; y?: number; z: number }, dir: { x: number; z: number }, firing: boolean): void;
+  /** Attempt CQC martial breakout during an officer wrist-lock grapple (`Space` / `C` / `V`). Returns true if grapple was active. */
+  attemptGrappleBreakout?(): boolean;
+  /** Live armed tactical police officers on foot (for player weapon aim-assist & hitmarkers). */
+  combatTargets?(): Array<{ id: string; name: string; x: number; y: number; z: number; hp: number; alive: boolean }>;
   /** Distance to nearest hijackable police cruiser / 110 patrol car (Infinity if none). */
   nearestPoliceUnitDistance?(pos: { x: number; z: number }): number;
   /** Steal the nearest police cruiser or 110 patrol car within `maxDist` meters so the player can drive it! */
@@ -304,6 +329,8 @@ interface PoliceUnit {
   visualZ?: number;
   blockedSec?: number;
   fireCooldown?: number;
+  tacticalAngleSign?: 1 | -1;
+  squadDeployed?: boolean;
   yukaId?: string;
   hp?: number;
   collisionBody?: ReturnType<WorldPhysics["world"]["createRigidBody"]>;
@@ -312,9 +339,10 @@ interface PoliceUnit {
   wheels?: ReturnType<typeof createVehicleWheelRig>;
 }
 
-let sharedPoliceDecalMat: THREE.MeshBasicMaterial | null = null;
-function getPoliceDecalMat(): THREE.MeshBasicMaterial {
-  if (sharedPoliceDecalMat) return sharedPoliceDecalMat;
+const sharedPoliceDecalMats = new Map<PoliceJurisdiction, THREE.MeshBasicMaterial>();
+function getPoliceDecalMat(jurisdiction: PoliceJurisdiction = "mainland"): THREE.MeshBasicMaterial {
+  const existing = sharedPoliceDecalMats.get(jurisdiction);
+  if (existing) return existing;
   let sideDecalTex: THREE.CanvasTexture | null = null;
   if (typeof document !== "undefined") {
     const c = document.createElement("canvas");
@@ -322,61 +350,92 @@ function getPoliceDecalMat(): THREE.MeshBasicMaterial {
     c.height = 128;
     const ctx = c.getContext("2d");
     if (ctx) {
-      ctx.fillStyle = "#0e2954";
-      ctx.fillRect(0, 0, 512, 128);
-      ctx.fillStyle = "#facc15";
-      ctx.fillRect(0, 0, 512, 10);
-      ctx.fillRect(0, 118, 512, 10);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 54px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("公安  POLICE  110", 256, 66);
+      if (jurisdiction === "hk") {
+        // Authentic Hong Kong Police Force (HKPF) Navy/Crimson/Reflective Silver-White Battenberg Livery
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(0, 0, 512, 128);
+        ctx.fillStyle = "#0b2248";
+        ctx.fillRect(0, 22, 512, 84);
+        ctx.fillStyle = "#dc2626";
+        ctx.fillRect(0, 12, 512, 12);
+        ctx.fillRect(0, 104, 512, 12);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 50px -apple-system, BlinkMacSystemFont, 'PingFang HK', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("警察  POLICE  999", 256, 65);
+      } else if (jurisdiction === "mo") {
+        ctx.fillStyle = "#0c2d5c";
+        ctx.fillRect(0, 0, 512, 128);
+        ctx.fillStyle = "#ef4444";
+        ctx.fillRect(0, 0, 512, 12);
+        ctx.fillRect(0, 116, 512, 12);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 46px -apple-system, BlinkMacSystemFont, 'PingFang HK', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("治安警察  POLÍCIA  999", 256, 65);
+      } else {
+        ctx.fillStyle = "#0e2954";
+        ctx.fillRect(0, 0, 512, 128);
+        ctx.fillStyle = "#facc15";
+        ctx.fillRect(0, 0, 512, 10);
+        ctx.fillRect(0, 118, 512, 10);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 54px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("公安  POLICE  110", 256, 66);
+      }
       sideDecalTex = new THREE.CanvasTexture(c);
       sideDecalTex.colorSpace = THREE.SRGBColorSpace;
       sideDecalTex.anisotropy = 4;
     }
   }
-  sharedPoliceDecalMat = new THREE.MeshBasicMaterial({
+  const mat = new THREE.MeshBasicMaterial({
     ...(sideDecalTex ? { map: sideDecalTex } : { color: 0x0e2954 }),
     polygonOffset: true,
     polygonOffsetFactor: -2,
   });
-  return sharedPoliceDecalMat;
+  sharedPoliceDecalMats.set(jurisdiction, mat);
+  return mat;
 }
 
-let sharedPoliceCruiserTrim: THREE.Group | null = null;
+const sharedPoliceCruiserTrims = new Map<PoliceJurisdiction, THREE.Group>();
 let sharedPoliceCrew: THREE.Group | null = null;
-function getPoliceCruiserStaticTrim(): THREE.Group {
-  if (sharedPoliceCruiserTrim) return sharedPoliceCruiserTrim;
+function getPoliceCruiserStaticTrim(jurisdiction: PoliceJurisdiction = "mainland"): THREE.Group {
+  const cachedTrim = sharedPoliceCruiserTrims.get(jurisdiction);
+  if (cachedTrim) return cachedTrim;
   const trimRaw = new THREE.Group();
   const barMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.78 });
   const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.06, 0.24), barMat);
   barBase.position.set(0, 1.46, -0.08);
   trimRaw.add(barBase);
 
-  // Seated front police crew (driver + partner) batched with shared materials (0 extra draw calls per car!)
-  const crew = new THREE.Group();
-  const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.55 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0xefc6a2, roughness: 0.65 });
-  for (const [x, z] of [[0.42, 0.12], [-0.42, 0.12]] as const) {
-    const o = new THREE.Group();
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.42, 0.22), navy);
-    torso.position.set(0, 0.82, 0);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), skin);
-    head.position.set(0, 1.18, 0);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.108, 0.06, 10), navy);
-    cap.position.set(0, 1.28, 0);
-    o.add(torso, head, cap);
-    o.position.set(x, 0, z);
-    crew.add(o);
+  if (!sharedPoliceCrew) {
+    // Seated front police crew (driver + partner) batched with shared materials (0 extra draw calls per car!)
+    const crew = new THREE.Group();
+    const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.55 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xefc6a2, roughness: 0.65 });
+    for (const [x, z] of [[0.42, 0.12], [-0.42, 0.12]] as const) {
+      const o = new THREE.Group();
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.42, 0.22), navy);
+      torso.position.set(0, 0.82, 0);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), skin);
+      head.position.set(0, 1.18, 0);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.108, 0.06, 10), navy);
+      cap.position.set(0, 1.28, 0);
+      o.add(torso, head, cap);
+      o.position.set(x, 0, z);
+      crew.add(o);
+    }
+    sharedPoliceCrew = batchStaticVehicleGroup(crew, false);
+    sharedPoliceCrew.name = "police-cabin-crew";
   }
-  sharedPoliceCrew = batchStaticVehicleGroup(crew, false);
-  sharedPoliceCrew.name = "police-cabin-crew";
   const batchedTrim = batchStaticVehicleGroup(trimRaw, false);
 
-  // Merge the 3 UV-mapped "公安 POLICE · 110" livery planes into 1 single draw call
-  const decalMat = getPoliceDecalMat();
+  // Merge the 3 UV-mapped regional livery planes into 1 single draw call
+  const decalMat = getPoliceDecalMat(jurisdiction);
   const decalGeos: THREE.BufferGeometry[] = [];
   const makeDecalGeo = (w: number, h: number, pos: [number, number, number], rx: number, ry: number) => {
     const g = new THREE.PlaneGeometry(w, h);
@@ -399,11 +458,11 @@ function getPoliceCruiserStaticTrim(): THREE.Group {
     decalMesh.receiveShadow = false;
     batchedTrim.add(decalMesh);
   }
-  sharedPoliceCruiserTrim = batchedTrim;
+  sharedPoliceCruiserTrims.set(jurisdiction, batchedTrim);
   return batchedTrim;
 }
 
-function buildPoliceCruiser(rightHandDrive: boolean): PoliceUnit {
+function buildPoliceCruiser(rightHandDrive: boolean, jurisdiction: PoliceJurisdiction = "mainland"): PoliceUnit {
   const g = new THREE.Group();
   g.name = "city-law-police-cruiser";
   const bodyHolder = new THREE.Group();
@@ -422,10 +481,22 @@ function buildPoliceCruiser(rightHandDrive: boolean): PoliceUnit {
   );
   blueLight.position.set(0.28, 1.52, -0.08);
 
-  g.add(getPoliceCruiserStaticTrim().clone(true), redLight, blueLight);
+  g.add(getPoliceCruiserStaticTrim(jurisdiction).clone(true), redLight, blueLight);
   if (sharedPoliceCrew) g.add(sharedPoliceCrew.clone(true));
-  const unit: PoliceUnit = { group: g, redLight, blueLight, kind: "police",
-    x: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 0, modelReady: false };
+  const unit: PoliceUnit = {
+    group: g,
+    redLight,
+    blueLight,
+    kind: "police",
+    x: 0,
+    z: 0,
+    vx: 0,
+    vz: 0,
+    yaw: 0,
+    speed: 0,
+    tacticalAngleSign: Math.random() < 0.5 ? 1 : -1,
+    modelReady: false,
+  };
   const attachGlb = (tpl: THREE.Group | null) => {
     if (!tpl) return;
     const model = tpl.clone(true);
@@ -435,6 +506,7 @@ function buildPoliceCruiser(rightHandDrive: boolean): PoliceUnit {
   };
   const cached = policeCarTemplates.get(rightHandDrive);
   if (cached) attachGlb(cached);
+  else if (typeof window === "undefined") unit.modelReady = true;
   else void loadPoliceCarTemplate(rightHandDrive).then(attachGlb);
   return unit;
 }
@@ -514,18 +586,91 @@ function loadPoliceOfficerTemplate(): Promise<OfficerAssetBundle | null> {
   return policeOfficerBundlePromise;
 }
 
+type OfficerTacticalPose = "normal" | "reach_cuffs" | "crouch_cover" | "aim_fire" | "cqc_grapple" | "collapsed";
+
 interface BuiltPoliceOfficer {
   group: THREE.Group;
   arms: THREE.Group;
   cuffs: THREE.Group;
-  updateAnim: (dt: number, walking: boolean, reaching?: boolean) => void;
+  getMuzzleWorldPos: () => { x: number; y: number; z: number };
+  updateAnim: (dt: number, walking: boolean, pose?: OfficerTacticalPose | boolean, recoil?: number) => void;
 }
 
 let sharedOfficerCapTpl: THREE.Group | null = null;
-let sharedOfficerVestTpl: THREE.Group | null = null;
+const sharedOfficerVestTpls = new Map<PoliceJurisdiction, THREE.Group>();
 let sharedOfficerCuffsTpl: THREE.Group | null = null;
+let sharedOfficerPistolTpl: THREE.Group | null = null;
+let sharedOfficerSmgTpl: THREE.Group | null = null;
+let sharedOfficerShieldTpl: THREE.Group | null = null;
+let officerFirearmPromise: Promise<void> | null = null;
 
-function getOfficerAccessoryTemplates() {
+function preloadOfficerFirearms() {
+  if (typeof window === "undefined" || officerFirearmPromise) return;
+  const loader = createGLTFLoader();
+  officerFirearmPromise = Promise.all([
+    loader.loadAsync("./models/weapons/pistol-glock.glb").catch(() => null),
+    loader.loadAsync("./models/weapons/smg-mp5.glb").catch(() => null),
+  ]).then(([pistolGltf, smgGltf]) => {
+    if (pistolGltf) {
+      const p = pistolGltf.scene;
+      p.scale.setScalar(0.84);
+      sharedOfficerPistolTpl = batchStaticVehicleGroup(p, false);
+    }
+    if (smgGltf) {
+      const s = smgGltf.scene;
+      sharedOfficerSmgTpl = batchStaticVehicleGroup(s, false);
+    }
+  });
+}
+
+function getOfficerRiotShieldTemplate(jurisdiction: PoliceJurisdiction): THREE.Group {
+  if (!sharedOfficerShieldTpl) {
+    const shieldGrp = new THREE.Group();
+    const polyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xbae6fd,
+      roughness: 0.14,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.48,
+      clearcoat: 1.0,
+    });
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45, metalness: 0.72 });
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.92, 0.022), polyMat);
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.11, 0.032), frameMat);
+    topBar.position.set(0, 0.34, 0.004);
+    const botBar = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.07, 0.032), frameMat);
+    botBar.position.set(0, -0.43, 0.004);
+    shieldGrp.add(panel, topBar, botBar);
+    if (typeof document !== "undefined") {
+      const cv = document.createElement("canvas");
+      cv.width = 256;
+      cv.height = 64;
+      const c2 = cv.getContext("2d");
+      if (c2) {
+        c2.fillStyle = "#0b1e3d";
+        c2.fillRect(0, 0, 256, 64);
+        c2.fillStyle = "#ffffff";
+        c2.font = "bold 34px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+        c2.textAlign = "center";
+        c2.textBaseline = "middle";
+        c2.fillText(jurisdiction === "hk" ? "警察 POLICE" : "特警 SWAT", 128, 33);
+        const tex = new THREE.CanvasTexture(cv);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const label = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.46, 0.095),
+          new THREE.MeshBasicMaterial({ map: tex }),
+        );
+        label.position.set(0, 0.34, 0.022);
+        shieldGrp.add(label);
+      }
+    }
+    sharedOfficerShieldTpl = shieldGrp;
+  }
+  return sharedOfficerShieldTpl;
+}
+
+function getOfficerAccessoryTemplates(jurisdiction: PoliceJurisdiction = "mainland") {
+  preloadOfficerFirearms();
   if (!sharedOfficerCapTpl) {
     const navy = new THREE.MeshStandardMaterial({ color: 0x102545, roughness: 0.48, metalness: 0.18 });
     const darkVisor = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.28, metalness: 0.45 });
@@ -545,9 +690,23 @@ function getOfficerAccessoryTemplates() {
     capRaw.add(capCrown, capBand, capVisor, capEmblem);
     sharedOfficerCapTpl = batchStaticVehicleGroup(capRaw, false);
 
+    const cuffsRaw = new THREE.Group();
+    for (const sx of [-0.078, 0.078]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.015, 8, 14), silver);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(sx, 0, 0);
+      cuffsRaw.add(ring);
+    }
+    const chain = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.016, 0.016), silver);
+    cuffsRaw.add(chain);
+    sharedOfficerCuffsTpl = batchStaticVehicleGroup(cuffsRaw, false);
+  }
+  if (!sharedOfficerVestTpls.has(jurisdiction)) {
+    const darkVisor = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.28, metalness: 0.45 });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.22, metalness: 0.88 });
     const vestRaw = new THREE.Group();
     const vestMat = new THREE.MeshStandardMaterial({ color: 0x0d1f3c, roughness: 0.48, metalness: 0.22 });
-    const hiVisMat = new THREE.MeshBasicMaterial({ color: 0xd9f99d });
+    const hiVisMat = new THREE.MeshBasicMaterial({ color: jurisdiction === "hk" ? 0xfef08a : 0xd9f99d });
     const vestBody = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.30, 0.21), vestMat);
     vestBody.position.set(0, 0.04, 0.01);
     const stripFront = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
@@ -577,14 +736,14 @@ function getOfficerAccessoryTemplates() {
       if (ctx) {
         ctx.fillStyle = "#0b1a33";
         ctx.fillRect(0, 0, 256, 96);
-        ctx.strokeStyle = "#facc15";
+        ctx.strokeStyle = jurisdiction === "hk" ? "#ef4444" : "#facc15";
         ctx.lineWidth = 4;
         ctx.strokeRect(4, 4, 248, 88);
         ctx.fillStyle = "#ffffff";
         ctx.font = "bold 36px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText("公安 POLICE", 128, 48);
+        ctx.fillText(jurisdiction === "hk" ? "警察 POLICE" : jurisdiction === "mo" ? "治安警 PSP" : "公安 POLICE", 128, 48);
         badgeTex = new THREE.CanvasTexture(c);
         badgeTex.colorSpace = THREE.SRGBColorSpace;
       }
@@ -599,29 +758,23 @@ function getOfficerAccessoryTemplates() {
     backGeo.dispose();
     chestGeo.dispose();
     if (mergedPlacard) vestBatched.add(new THREE.Mesh(mergedPlacard, placardMat));
-    sharedOfficerVestTpl = vestBatched;
-
-    const cuffsRaw = new THREE.Group();
-    for (const sx of [-0.078, 0.078]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.015, 8, 14), silver);
-      ring.rotation.x = Math.PI / 2;
-      ring.position.set(sx, 0, 0);
-      cuffsRaw.add(ring);
-    }
-    const chain = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.016, 0.016), silver);
-    cuffsRaw.add(chain);
-    sharedOfficerCuffsTpl = batchStaticVehicleGroup(cuffsRaw, false);
+    sharedOfficerVestTpls.set(jurisdiction, vestBatched);
   }
   return {
     cap: sharedOfficerCapTpl!,
-    vest: sharedOfficerVestTpl!,
+    vest: sharedOfficerVestTpls.get(jurisdiction)!,
     cuffs: sharedOfficerCuffsTpl!,
   };
 }
 
 /** High-Res Animated GLB Police Officer (`remy.glb` + Mixamo `Walking.glb` via `SkeletonUtils.clone`)
- *  with cached batched peaked police cap, tactical vest, and gleaming 3D metallic handcuffs! */
-function buildPoliceOfficer(): BuiltPoliceOfficer {
+ *  with regional vest, 3D service pistol / MP5 SMG + PTU riot shield, crouched cover & CQC takedown IK! */
+function buildPoliceOfficer(opts?: {
+  armed?: "none" | "pistol" | "smg_shield";
+  jurisdiction?: PoliceJurisdiction;
+}): BuiltPoliceOfficer {
+  const armedMode = opts?.armed ?? "none";
+  const jurisdiction = opts?.jurisdiction ?? "mainland";
   const g = new THREE.Group();
   g.name = "city-law-police-officer";
   const bodyHolder = new THREE.Group();
@@ -634,13 +787,52 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
   let officerRoot: THREE.Group | null = null;
   let cuffsAttachedToHand = false;
   let cuffAnimElapsed = 0;
+  let coverCrouchBlend = 0;
+  let collapseBlend = 0;
   let baseRootY = 0;
   let leftFoot: THREE.Object3D | null = null;
   let rightFoot: THREE.Object3D | null = null;
   const leftAnkle = new THREE.Vector3();
   const rightAnkle = new THREE.Vector3();
 
-  const accessoryTpls = getOfficerAccessoryTemplates();
+  // 3D Firearm socket positioned in officer-local space (+Z forward, +Y up)
+  const gunHolder = new THREE.Group();
+  gunHolder.name = "officer-firearm-socket";
+  const muzzleMarker = new THREE.Object3D();
+  muzzleMarker.name = "officer-weapon-muzzle";
+  muzzleMarker.position.set(0, 0.065, armedMode === "smg_shield" ? 0.50 : 0.19);
+  gunHolder.add(muzzleMarker);
+  if (armedMode !== "none") {
+    const gunMat = new THREE.MeshStandardMaterial({ color: 0x1b2028, metalness: 0.85, roughness: 0.28 });
+    const fallbackGun = new THREE.Mesh(
+      new THREE.BoxGeometry(0.036, 0.085, armedMode === "smg_shield" ? 0.46 : 0.20),
+      gunMat,
+    );
+    fallbackGun.position.set(0, 0.04, armedMode === "smg_shield" ? 0.18 : 0.08);
+    gunHolder.add(fallbackGun);
+    const tryMountRealGun = () => {
+      const tpl = armedMode === "smg_shield" ? sharedOfficerSmgTpl : sharedOfficerPistolTpl;
+      if (!tpl) return false;
+      fallbackGun.removeFromParent();
+      gunHolder.add(tpl.clone(true));
+      return true;
+    };
+    if (!tryMountRealGun() && officerFirearmPromise) {
+      void officerFirearmPromise.then(() => { tryMountRealGun(); });
+    }
+    gunHolder.position.set(-0.04, 1.32, 0.38);
+    g.add(gunHolder);
+  }
+
+  let shieldHolder: THREE.Group | null = null;
+  if (armedMode === "smg_shield") {
+    shieldHolder = getOfficerRiotShieldTemplate(jurisdiction).clone(true);
+    shieldHolder.position.set(0.24, 1.12, 0.44);
+    shieldHolder.rotation.y = -0.18;
+    g.add(shieldHolder);
+  }
+
+  const accessoryTpls = getOfficerAccessoryTemplates(jurisdiction);
   const fallbackCap = accessoryTpls.cap.clone(true);
   fallbackCap.position.set(0, 1.76, 0.01);
   g.add(fallbackCap);
@@ -648,13 +840,10 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
   const attach = (bundle: OfficerAssetBundle | null) => {
     if (!bundle) return;
     bodyHolder.clear();
-    // CRITICAL: SkeletonUtils.clone on the RAW gltf.scene BEFORE scaling/positioning!
     const cloned = skeletonClone(bundle.rawScene) as THREE.Group;
     cloned.scale.setScalar(bundle.scale);
-    // Keep remy.glb shoes cleanly flush on top of pavement during Walk/Idle clips
     cloned.position.set(bundle.offsetX, bundle.offsetY, bundle.offsetZ);
     bodyHolder.add(cloned);
-    // Attach cached batched peaked police cap directly to Head bone
     const headBone = mixamoBone(cloned, "Head");
     if (headBone) {
       fallbackCap.visible = false;
@@ -667,7 +856,6 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
       headCap.position.set(0, 0.15 * inv, 0.01 * inv);
       headBone.add(headCap);
     }
-    // Mount cached batched Tactical Police Vest onto Spine2
     const spine2 = mixamoBone(cloned, "Spine2");
     if (spine2) {
       spine2.updateWorldMatrix(true, false);
@@ -683,18 +871,22 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
     baseRootY = bundle.offsetY;
     leftFoot = mixamoBone(cloned, "LeftFoot") ?? null;
     rightFoot = mixamoBone(cloned, "RightFoot") ?? null;
-    // Mount cached batched 3D silver handcuffs directly onto the officer's RightHand bone
-    const rHand = mixamoBone(cloned, "RightHand");
-    if (rHand) {
-      rHand.updateWorldMatrix(true, false);
-      const ws = new THREE.Vector3();
-      rHand.getWorldScale(ws);
-      const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
-      cuffs.removeFromParent();
-      cuffs.scale.setScalar(inv);
-      cuffs.position.set(0, 0.08 * inv, 0.03 * inv);
-      rHand.add(cuffs);
-      cuffsAttachedToHand = true;
+    if (armedMode === "none") {
+      const rHand = mixamoBone(cloned, "RightHand");
+      if (rHand) {
+        rHand.updateWorldMatrix(true, false);
+        const ws = new THREE.Vector3();
+        rHand.getWorldScale(ws);
+        const inv = 1 / Math.max(0.01, (ws.x + ws.y + ws.z) / 3);
+        cuffs.removeFromParent();
+        cuffs.scale.setScalar(inv);
+        cuffs.position.set(0, 0.08 * inv, 0.03 * inv);
+        rHand.add(cuffs);
+        cuffsAttachedToHand = true;
+      }
+    } else {
+      cuffs.visible = false;
+      arms.visible = false;
     }
     if (bundle.walkClip) {
       walkAction = mixer.clipAction(bundle.walkClip);
@@ -718,59 +910,188 @@ function buildPoliceOfficer(): BuiltPoliceOfficer {
     group: g,
     arms,
     cuffs,
-    updateAnim(dt: number, walking: boolean, reaching = false) {
+    getMuzzleWorldPos() {
+      if (armedMode !== "none") {
+        muzzleMarker.updateWorldMatrix(true, false);
+        const wp = muzzleMarker.getWorldPosition(new THREE.Vector3());
+        return { x: wp.x, y: wp.y, z: wp.z };
+      }
+      return { x: g.position.x, y: g.position.y + 1.38, z: g.position.z };
+    },
+    updateAnim(dt: number, walking: boolean, rawPose: OfficerTacticalPose | boolean = "normal", recoil = 0) {
+      const pose: OfficerTacticalPose =
+        typeof rawPose === "boolean" ? (rawPose ? "reach_cuffs" : "normal") : rawPose;
       if (!mixer) return;
-      if (walking !== isWalkingNow) {
-        isWalkingNow = walking;
-        if (walking && walkAction) {
+      const shouldWalk = walking && pose !== "collapsed" && pose !== "crouch_cover";
+      if (shouldWalk !== isWalkingNow) {
+        isWalkingNow = shouldWalk;
+        if (shouldWalk && walkAction) {
           idleAction?.fadeOut(0.18);
           walkAction.reset().fadeIn(0.18).play();
-        } else if (!walking && idleAction) {
+        } else if (!shouldWalk && idleAction) {
           walkAction?.fadeOut(0.18);
           idleAction.reset().fadeIn(0.18).play();
         }
       }
       mixer.update(dt);
-      if (officerRoot && leftFoot && rightFoot) {
-        leftFoot.getWorldPosition(leftAnkle);
-        rightFoot.getWorldPosition(rightAnkle);
-        const error = g.position.y + 0.09 - Math.min(leftAnkle.y, rightAnkle.y);
-        // Correct the idle stance without lifting the whole rig on each footfall.
-        if (Math.abs(error) < 0.65) {
-          const targetY = walking ? baseRootY : officerRoot.position.y + error;
-          officerRoot.position.y = THREE.MathUtils.damp(officerRoot.position.y, targetY, 8, dt);
+
+      if (officerRoot) {
+        if (pose === "collapsed") {
+          collapseBlend = Math.min(1, collapseBlend + dt * 2.2);
+          const s1 = THREE.MathUtils.smoothstep(collapseBlend, 0, 0.45);
+          const s2 = THREE.MathUtils.smoothstep(collapseBlend, 0.3, 1.0);
+          officerRoot.position.y = baseRootY - 0.34 * s1 * (1 - s2) + 0.12 * s2;
+          officerRoot.position.z = -0.40 * s2;
+          officerRoot.rotation.x = Math.PI * 0.47 * s2;
+          officerRoot.rotation.z = 0.34 * s2;
+          const lLeg = mixamoBone(officerRoot, "LeftLeg");
+          const rLeg = mixamoBone(officerRoot, "RightLeg");
+          const lUp = mixamoBone(officerRoot, "LeftUpLeg");
+          if (lUp) lUp.rotation.x -= 0.45 * s1;
+          if (lLeg) lLeg.rotation.x += 0.95 * (1 - s2 * 0.45);
+          if (rLeg) rLeg.rotation.x += 0.65 * (1 - s2 * 0.55);
+          gunHolder.visible = false;
+          if (shieldHolder) shieldHolder.visible = false;
+          return;
         }
-      }
-      // Real 2-bone analytical IK: smoothly reach BOTH of the officer's hands directly forward
-      // at chest/waist height to lock the 3D silver handcuffs onto the player's wrists!
-      if (officerRoot && reaching) {
-        officerRoot.updateMatrixWorld(true);
-        const reach = THREE.MathUtils.clamp((cuffAnimElapsed += dt) / 0.55, 0, 1);
-        const ease = reach * reach * (3 - 2 * reach);
-        const zReach = THREE.MathUtils.lerp(0.24, 0.58, ease);
-        const yReach = THREE.MathUtils.lerp(0.92, 1.02, ease) + Math.sin(cuffAnimElapsed * 5.0) * 0.02;
-        applyCyclingLimbIK(
-          g,
-          "Right",
-          "Arm",
-          "ForeArm",
-          "Hand",
-          -1,
-          new THREE.Vector3(-0.08, yReach, zReach),
-          new THREE.Vector3(0.42, 0.96, 0.05),
-        );
-        applyCyclingLimbIK(
-          g,
-          "Left",
-          "Arm",
-          "ForeArm",
-          "Hand",
-          1,
-          new THREE.Vector3(0.08, yReach, zReach),
-          new THREE.Vector3(0.42, 0.96, 0.05),
-        );
-      } else {
-        cuffAnimElapsed = 0;
+
+        coverCrouchBlend = THREE.MathUtils.damp(coverCrouchBlend, pose === "crouch_cover" ? 1 : 0, 12, dt);
+
+        if (leftFoot && rightFoot && coverCrouchBlend < 0.04) {
+          leftFoot.getWorldPosition(leftAnkle);
+          rightFoot.getWorldPosition(rightAnkle);
+          const error = g.position.y + 0.09 - Math.min(leftAnkle.y, rightAnkle.y);
+          if (Math.abs(error) < 0.65) {
+            const targetY = shouldWalk ? baseRootY : officerRoot.position.y + error;
+            officerRoot.position.y = THREE.MathUtils.damp(officerRoot.position.y, targetY, 8, dt);
+          }
+        }
+
+        // Tactical Crouched Cover Pose (遮蔽: kneeling low behind angled police cruiser door / hood!)
+        if (coverCrouchBlend > 0.01) {
+          const cb = coverCrouchBlend;
+          officerRoot.position.y = baseRootY - 0.42 * cb;
+          const spine = mixamoBone(officerRoot, "Spine");
+          const head = mixamoBone(officerRoot, "Head");
+          const lUp = mixamoBone(officerRoot, "LeftUpLeg");
+          const rUp = mixamoBone(officerRoot, "RightUpLeg");
+          const lLeg = mixamoBone(officerRoot, "LeftLeg");
+          const rLeg = mixamoBone(officerRoot, "RightLeg");
+          if (spine) spine.rotation.x += 0.34 * cb;
+          if (head) head.rotation.x -= 0.24 * cb;
+          if (lUp) lUp.rotation.x -= 0.98 * cb;
+          if (rUp) rUp.rotation.x -= 0.78 * cb;
+          if (lLeg) lLeg.rotation.x += 1.28 * cb;
+          if (rLeg) rLeg.rotation.x += 1.16 * cb;
+        }
+
+        // Armed Firearm Two-Handed Aim / Cover High-Ready IK (枪战)
+        if (armedMode !== "none") {
+          officerRoot.updateMatrixWorld(true);
+          const cb = coverCrouchBlend;
+          const kick = Math.max(0, recoil);
+          const gunY = THREE.MathUtils.lerp(1.37, 0.92, cb) + kick * 0.025;
+          const gunZ = THREE.MathUtils.lerp(0.40, 0.28, cb) - kick * 0.035;
+          const gunPitch = THREE.MathUtils.lerp(0, -0.32, cb) - kick * 0.11;
+          gunHolder.position.set(-0.05, gunY, gunZ);
+          gunHolder.rotation.set(gunPitch, 0, 0);
+          if (shieldHolder) {
+            shieldHolder.position.set(0.20, THREE.MathUtils.lerp(1.12, 0.76, cb), THREE.MathUtils.lerp(0.44, 0.38, cb));
+          }
+          applyCyclingLimbIK(
+            g,
+            "Right",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            -1,
+            new THREE.Vector3(-0.06, gunY - 0.03, gunZ - 0.03),
+            new THREE.Vector3(-0.34, gunY - 0.22, 0.04),
+          );
+          applyCyclingLimbIK(
+            g,
+            "Left",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            1,
+            armedMode === "smg_shield"
+              ? new THREE.Vector3(0.18, gunY - 0.16, gunZ + 0.04)
+              : new THREE.Vector3(-0.02, gunY - 0.03, gunZ + 0.01),
+            new THREE.Vector3(0.34, gunY - 0.22, 0.06),
+          );
+          applyHandGrip(g, "Right", "trigger");
+          applyHandGrip(g, "Left", "wrap");
+        } else if (pose === "cqc_grapple") {
+          // Visceral 3D CQC Shoulder-Pin & Wrist-Lock Takedown IK (擒拿)
+          officerRoot.updateMatrixWorld(true);
+          officerRoot.position.y = baseRootY - 0.09;
+          const spine = mixamoBone(officerRoot, "Spine");
+          const lUp = mixamoBone(officerRoot, "LeftUpLeg");
+          const lLeg = mixamoBone(officerRoot, "LeftLeg");
+          if (spine) spine.rotation.x += 0.26;
+          if (lUp) lUp.rotation.x -= 0.34;
+          if (lLeg) lLeg.rotation.x += 0.44;
+          const struggleOsc = Math.sin(performance.now() * 0.024) * 0.03;
+          applyCyclingLimbIK(
+            g,
+            "Left",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            1,
+            new THREE.Vector3(0.11, 1.16 + struggleOsc, 0.52),
+            new THREE.Vector3(0.38, 1.05, 0.08),
+          );
+          applyCyclingLimbIK(
+            g,
+            "Right",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            -1,
+            new THREE.Vector3(-0.05, 0.96 - struggleOsc, 0.48),
+            new THREE.Vector3(-0.38, 0.96, 0.06),
+          );
+          applyHandGrip(g, "Left", "wrap");
+          applyHandGrip(g, "Right", "wrap");
+        } else if (pose === "reach_cuffs") {
+          officerRoot.updateMatrixWorld(true);
+          const reach = THREE.MathUtils.clamp((cuffAnimElapsed += dt) / 0.55, 0, 1);
+          const ease = reach * reach * (3 - 2 * reach);
+          const zReach = THREE.MathUtils.lerp(0.24, 0.58, ease);
+          const yReach = THREE.MathUtils.lerp(0.92, 1.02, ease) + Math.sin(cuffAnimElapsed * 5.0) * 0.02;
+          applyCyclingLimbIK(
+            g,
+            "Right",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            -1,
+            new THREE.Vector3(-0.08, yReach, zReach),
+            new THREE.Vector3(0.42, 0.96, 0.05),
+          );
+          applyCyclingLimbIK(
+            g,
+            "Left",
+            "Arm",
+            "ForeArm",
+            "Hand",
+            1,
+            new THREE.Vector3(0.08, yReach, zReach),
+            new THREE.Vector3(0.42, 0.96, 0.05),
+          );
+          const alongL = new THREE.Vector3(-0.22, -0.05, 0.97).transformDirection(g.matrixWorld);
+          const palmL = new THREE.Vector3(-0.97, -0.05, -0.22).transformDirection(g.matrixWorld);
+          orientHandWorld(g, "Left", alongL, palmL);
+          const alongR = new THREE.Vector3(0.22, -0.05, 0.97).transformDirection(g.matrixWorld);
+          const palmR = new THREE.Vector3(0.97, -0.05, -0.22).transformDirection(g.matrixWorld);
+          orientHandWorld(g, "Right", alongR, palmR);
+          applyHandGrip(g, "Left", "wrap");
+          applyHandGrip(g, "Right", "wrap");
+        } else {
+          cuffAnimElapsed = 0;
+        }
       }
       if (cuffsAttachedToHand) arms.visible = false;
     },
@@ -891,12 +1212,14 @@ export function createCityLawSystem(
   callbacks: CityLawCallbacks,
 ): CityLawSystem {
   const rightHandDrive = callbacks.rightHandDrive ?? false;
+  let currentJurisdiction: PoliceJurisdiction = callbacks.jurisdiction ?? (rightHandDrive ? "hk" : "mainland");
+  let wantedJurisdiction: PoliceJurisdiction | null = null;
   void loadPoliceCarTemplate(rightHandDrive);
   void loadPoliceOfficerTemplate().then((bundle) => {
     if (bundle) callbacks.warmOfficerTextures?.(bundle.rawScene);
   });
-  getPoliceCruiserStaticTrim();
-  getOfficerAccessoryTemplates();
+  getPoliceCruiserStaticTrim(currentJurisdiction);
+  getOfficerAccessoryTemplates(currentJurisdiction);
   const root = new THREE.Group();
   root.name = "world2-city-law";
   scene.add(root);
@@ -913,16 +1236,35 @@ export function createCityLawSystem(
   let arrestHoldSec = 0;
   let pendingDispatch: { remainingSec: number; origin: { x: number; z: number } } | null = null;
   let sirenPhase = 0;
+  let nextTacticalOfficerId = 1;
 
-  // Real 2-stage arrest sequence:
-  //   Stage 1 (cuffing): Officer steps out of police car, walks to player with 3D handcuffs
-  //   Stage 2 (escort): Officer loads handcuffed player into cruiser & drives to police station
+  interface TacticalCoverOfficer {
+    id: string;
+    unit: PoliceUnit;
+    officer: BuiltPoliceOfficer;
+    armed: "pistol" | "smg_shield";
+    sideSlot: -1 | 1;
+    x: number;
+    z: number;
+    hp: number;
+    inCover: boolean;
+    phaseTimer: number;
+    suppressionTimer: number;
+    burstShotsLeft: number;
+    shotCooldown: number;
+    recoil: number;
+  }
+  const tacticalOfficers: TacticalCoverOfficer[] = [];
+
+  // Real 2-stage arrest sequence (+ visceral CQC grapple takedown window before cuffs snap):
   let cuffing: {
     unit: PoliceUnit;
     officer: BuiltPoliceOfficer;
     ox: number;
     oz: number;
     officerHp: number;
+    grappleActive: boolean;
+    breakoutProgress: number;
     cuffsSnapped: boolean;
     cuffTouchTimer: number;
     doorWaitSec: number;
@@ -934,7 +1276,7 @@ export function createCityLawSystem(
     fine: number;
     stars: number;
   } | null = null;
-  const downedOfficers: Array<{ group: THREE.Group; despawnAt: number }> = [];
+  const downedOfficers: Array<{ group: THREE.Group; officer?: BuiltPoliceOfficer; despawnAt: number }> = [];
   let escort: {
     unit: PoliceUnit;
     targetYaw: number;
@@ -1050,13 +1392,86 @@ export function createCityLawSystem(
     u.collisionBody.setNextKinematicRotation({ x: 0, y: Math.sin(u.yaw / 2), z: 0, w: Math.cos(u.yaw / 2) });
   };
 
+  const clearTacticalOfficers = (forUnit?: PoliceUnit) => {
+    for (let i = tacticalOfficers.length - 1; i >= 0; i--) {
+      const t = tacticalOfficers[i]!;
+      if (!forUnit || t.unit === forUnit) {
+        root.remove(t.officer.group);
+        tacticalOfficers.splice(i, 1);
+      }
+    }
+    if (forUnit) forUnit.squadDeployed = false;
+  };
+
   const clearPolice = () => {
+    clearTacticalOfficers();
     for (const u of policeUnits) {
       if (u.yukaId) yukaWorld.unregisterAgent(u.yukaId);
       detachPoliceCollider(u);
       root.remove(u.group);
     }
     policeUnits.length = 0;
+  };
+
+  /** Check whether a gunshot ray from `from` to `to` is blocked by a building wall or intervening vehicle cover! */
+  const evaluateShotCoverOcclusion = (
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    shooterUnit?: PoliceUnit,
+    ignorePlayerVehicle = false,
+  ): { blocked: "none" | "concrete" | "metal"; impactPos: { x: number; y: number; z: number } } => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.8) return { blocked: "none", impactPos: to };
+    const dir = { x: dx / dist, y: dy / dist, z: dz / dist };
+
+    // 1. Rapier static building / pillar / podium wall check
+    const bHit = callbacks.physics?.castBuildingRayWithNormal(from, dir, dist - 0.35);
+    if (bHit && bHit.toi > 0.25 && bHit.toi < dist - 0.35) {
+      return { blocked: "concrete", impactPos: bHit.point };
+    }
+
+    // 2. Intervening vehicle ballistic cover check (player crouching behind a parked car or another cruiser!)
+    const segCrossesVehicle = (veh: { x: number; z: number; yaw: number; width?: number; length?: number; topY: number }) => {
+      const steps = 6;
+      const sinH = Math.sin(veh.yaw);
+      const cosH = Math.cos(veh.yaw);
+      const hw = (veh.width ?? 1.9) * 0.5;
+      const hl = (veh.length ?? 4.6) * 0.5;
+      for (let s = 1; s < steps; s++) {
+        const f = s / steps;
+        const px = from.x + dx * f;
+        const py = from.y + dy * f;
+        const pz = from.z + dz * f;
+        if (py > veh.topY) continue;
+        const rx = px - veh.x;
+        const rz = pz - veh.z;
+        const lx = rx * cosH - rz * sinH;
+        const lz = rx * sinH + rz * cosH;
+        if (Math.abs(lx) <= hw && Math.abs(lz) <= hl) {
+          return { x: px, y: py, z: pz };
+        }
+      }
+      return null;
+    };
+
+    if (!ignorePlayerVehicle) {
+      const pCar = callbacks.playerVehicleBounds?.();
+      if (pCar && Math.hypot(pCar.x - to.x, pCar.z - to.z) > 1.05 && Math.hypot(pCar.x - to.x, pCar.z - to.z) < 7.5) {
+        const hitCar = segCrossesVehicle({ ...pCar, topY: groundAt(pCar.x, pCar.z) + 1.38 });
+        if (hitCar) return { blocked: "metal", impactPos: hitCar };
+      }
+    }
+    for (const pu of policeUnits) {
+      if (pu === shooterUnit) continue;
+      if (Math.hypot(pu.x - to.x, pu.z - to.z) < 8.5) {
+        const hitPu = segCrossesVehicle({ x: pu.x, z: pu.z, yaw: pu.yaw, width: 2.0, length: 4.65, topY: groundAt(pu.x, pu.z) + 1.36 });
+        if (hitPu) return { blocked: "metal", impactPos: hitPu };
+      }
+    }
+    return { blocked: "none", impactPos: to };
   };
 
   const cruiserProbeShape = callbacks.physics ? new callbacks.physics.rapier.Cuboid(1.12, 0.85, 2.48) : null;
@@ -1251,8 +1666,9 @@ export function createCityLawSystem(
     const countOf = (kind: "police" | "military") => policeUnits.filter((u) => u.kind === kind).length;
 
     while (countOf("police") < desiredPolice) {
-      const unit = buildPoliceCruiser(rightHandDrive);
+      const unit = buildPoliceCruiser(rightHandDrive, wantedJurisdiction ?? currentJurisdiction);
       const idx = policeUnits.length;
+      unit.tacticalAngleSign = idx % 2 === 0 ? 1 : -1;
       const angle = (idx / Math.max(1, desiredPolice + desiredMilitary)) * Math.PI * 2 + Math.random() * 0.6;
       const dist = 28 + idx * 14;
       const pt = findDrySpawn(origin, dist, angle);
@@ -1283,6 +1699,7 @@ export function createCityLawSystem(
     for (let i = policeUnits.length - 1; i >= 0; i--) {
       const u = policeUnits[i]!;
       if ((u.kind === "police" && countOf("police") > desiredPolice) || (u.kind === "military" && countOf("military") > desiredMilitary)) {
+        clearTacticalOfficers(u);
         detachPoliceCollider(u);
         root.remove(u.group);
         policeUnits.splice(i, 1);
@@ -1336,6 +1753,96 @@ export function createCityLawSystem(
   };
 
   return {
+    setJurisdiction(nextJurisdiction) {
+      if (nextJurisdiction === currentJurisdiction) return;
+      const prev = currentJurisdiction;
+      currentJurisdiction = nextJurisdiction;
+      getPoliceCruiserStaticTrim(currentJurisdiction);
+      getOfficerAccessoryTemplates(currentJurisdiction);
+      // Border Jurisdiction Rule: crossing customs between Mainland (深圳/珠海) and HK/Macau suspends active local patrol pursuit!
+      if ((wantedStars > 0 || cuffing) && !escort && wantedJurisdiction && wantedJurisdiction !== nextJurisdiction) {
+        const fromJ = wantedJurisdiction;
+        if (cuffing && !cuffing.cuffsSnapped) {
+          if (cuffing.grappleActive) callbacks.onGrappleState?.(false, 0);
+          root.remove(cuffing.officer.group);
+          detachPoliceCollider(cuffing.unit);
+          root.remove(cuffing.unit.group);
+          cuffing = null;
+        }
+        this.clearWanted();
+        callbacks.onJurisdictionCrossed?.(fromJ, nextJurisdiction);
+      } else if (prev !== nextJurisdiction && patrol110) {
+        clearPatrol110();
+      }
+    },
+    notifyPlayerCombatStimulus(origin, dir, firing) {
+      const len = Math.hypot(dir.x, dir.z) || 1;
+      const fx = dir.x / len;
+      const fz = dir.z / len;
+      for (const tac of tacticalOfficers) {
+        const dx = tac.x - origin.x;
+        const dz = tac.z - origin.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 45) continue;
+        const dot = (dx * fx + dz * fz) / Math.max(0.1, dist);
+        const perp = Math.abs(dx * fz - dz * fx);
+        // Suppressive fire or direct gunpoint threat forces officer to duck behind cruiser door/hood!
+        if ((firing && (perp < 4.5 || dist < 12)) || (dot > 0.85 && perp < 2.6)) {
+          tac.inCover = true;
+          tac.suppressionTimer = Math.max(tac.suppressionTimer, firing ? 1.35 : 0.75);
+          tac.burstShotsLeft = 0;
+        }
+      }
+    },
+    attemptGrappleBreakout() {
+      if (!cuffing || cuffing.cuffsSnapped || !cuffing.grappleActive) return false;
+      cuffing.breakoutProgress = Math.min(1.05, cuffing.breakoutProgress + 0.44);
+      cuffing.cuffTouchTimer = Math.max(0, cuffing.cuffTouchTimer - 0.24);
+      if (cuffing.breakoutProgress >= 1.0) {
+        // Martial CQC counter-throw shoves the arresting officer backward 2.2m!
+        const pushYaw = cuffing.officer.group.rotation.y;
+        cuffing.ox -= Math.sin(pushYaw) * 2.1;
+        cuffing.oz -= Math.cos(pushYaw) * 2.1;
+        cuffing.officer.group.position.set(cuffing.ox, groundAt(cuffing.ox, cuffing.oz), cuffing.oz);
+        cuffing.grappleActive = false;
+        cuffing.breakoutProgress = 0;
+        cuffing.cuffTouchTimer = 0;
+        arrestCooldownUntil = performance.now() + 3800;
+        wantedStars = Math.max(2, Math.min(5, cuffing.stars));
+        callbacks.onGrappleState?.(false, 1, { x: cuffing.ox, z: cuffing.oz }, true);
+      } else {
+        callbacks.onGrappleState?.(true, cuffing.breakoutProgress, { x: cuffing.ox, z: cuffing.oz }, false);
+      }
+      return true;
+    },
+    combatTargets() {
+      const list: Array<{ id: string; name: string; x: number; y: number; z: number; hp: number; alive: boolean }> = [];
+      const prefix = (wantedJurisdiction ?? currentJurisdiction) === "hk" ? "香港冲锋队警员" : "特警队员";
+      for (const tac of tacticalOfficers) {
+        if (tac.hp <= 0) continue;
+        list.push({
+          id: tac.id,
+          name: prefix,
+          x: tac.x,
+          y: groundAt(tac.x, tac.z),
+          z: tac.z,
+          hp: tac.hp,
+          alive: true,
+        });
+      }
+      if (cuffing && !cuffing.cuffsSnapped && cuffing.officerHp > 0) {
+        list.push({
+          id: "police:cuffing",
+          name: (wantedJurisdiction ?? currentJurisdiction) === "hk" ? "香港巡逻警员" : "追捕民警",
+          x: cuffing.ox,
+          y: groundAt(cuffing.ox, cuffing.oz),
+          z: cuffing.oz,
+          hp: cuffing.officerHp,
+          alive: true,
+        });
+      }
+      return list;
+    },
     nearestPoliceUnitDistance(pos) {
       return availablePolice(pos, Infinity)[0]?.dist ?? Infinity;
     },
@@ -1347,11 +1854,13 @@ export function createCityLawSystem(
       if (!unit) return null;
       const { x, y: floorY, z } = unit.group.position;
       const yaw = unit.group.rotation.y;
+      clearTacticalOfficers(unit);
       const index = policeUnits.indexOf(unit);
       if (index >= 0) policeUnits.splice(index, 1);
       const stolenPatrol = patrol110?.unit === unit;
       if (stolenPatrol) patrol110 = null;
       if (cuffing?.unit === unit) {
+        if (cuffing.grappleActive) callbacks.onGrappleState?.(false, 0);
         root.remove(cuffing.officer.group);
         cuffing = null;
       }
@@ -1376,13 +1885,14 @@ export function createCityLawSystem(
     },
     reportOffense(starsToAdd, reason, origin) {
       const prevStars = wantedStars;
+      wantedJurisdiction = currentJurisdiction;
       const next = Math.min(5, Math.max(wantedStars, Math.min(5, wantedStars + starsToAdd)));
       wantedStars = Math.max(1, next);
       wantedReason = reason;
       evadeRemainingSec = 26 + wantedStars * 4;
-      // Realistic 110 dispatch latency: witness calls 110 -> dispatcher assigns nearest patrol car (6s for 1★, 2.5s for 2★+)
+      // Realistic 110 / 999 dispatch latency: witness calls -> dispatcher assigns nearest patrol car
       if (prevStars === 0 && policeUnits.length === 0) {
-        const delaySec = wantedStars >= 3 ? 2.4 : wantedStars === 2 ? 3.8 : 6.0;
+        const delaySec = wantedStars >= 3 ? 2.2 : wantedStars === 2 ? 3.2 : 5.5;
         pendingDispatch = { remainingSec: delaySec, origin: { x: origin.x, z: origin.z } };
         callbacks.onPoliceDispatching?.(reason, wantedStars);
       } else if (!pendingDispatch) {
@@ -1392,6 +1902,7 @@ export function createCityLawSystem(
     clearWanted() {
       wantedStars = 0;
       wantedReason = null;
+      wantedJurisdiction = null;
       evadeRemainingSec = 0;
       inPoliceSight = false;
       pendingDispatch = null;
@@ -1459,7 +1970,7 @@ export function createCityLawSystem(
         patrol110.staySec = 18;
         return;
       }
-      const unit = buildPoliceCruiser(rightHandDrive);
+      const unit = buildPoliceCruiser(rightHandDrive, currentJurisdiction);
       const angle = Math.random() * Math.PI * 2;
       const pt = findDrySpawn(pos, 38, angle);
       unit.x = pt.x;
@@ -1487,7 +1998,10 @@ export function createCityLawSystem(
       }
       if (speedKmh > 78 && now - lastSpeedFineAt > 18_000) {
         lastSpeedFineAt = now;
-        callbacks.onFine(100, `城区严重超速 (${Math.round(speedKmh)} km/h) · 电子眼抓拍罚款`);
+        const fineLabel = currentJurisdiction === "hk"
+          ? `香港市区超速 (${Math.round(speedKmh)} km/h) · 侦速摄影机定额罚款`
+          : `城区严重超速 (${Math.round(speedKmh)} km/h) · 电子眼抓拍罚款`;
+        callbacks.onFine(100, fineLabel);
         if (wantedStars < 1) {
           this.reportOffense(1, "城区超速逃逸", pos);
         }
@@ -1499,14 +2013,62 @@ export function createCityLawSystem(
         Math.hypot(hitPoint.x - tx, hitPoint.z - tz) < r ||
         (meleeOrigin ? Math.hypot(meleeOrigin.x - tx, meleeOrigin.z - tz) < r : false);
 
+      // 0. Hitting deployed armed tactical cover officers (2★ pistol / 3★+ PTU/SWAT MP5 + shield):
+      //    If the officer is crouched deep behind their cruiser door (`inCover`) and shot from the front,
+      //    ballistic car-door cover absorbs 68% of incoming non-explosive gunfire!
+      for (let ti = tacticalOfficers.length - 1; ti >= 0; ti--) {
+        const tac = tacticalOfficers[ti]!;
+        if (nearPt(tac.x, tac.z, 2.5)) {
+          const shieldedMult = tac.inCover && dmg < 100 ? 0.35 : tac.armed === "smg_shield" && dmg < 90 ? 0.68 : 1.0;
+          const effTacDmg = Math.max(6, Math.round(dmg * shieldedMult));
+          tac.hp = Math.max(0, tac.hp - effTacDmg);
+          tac.inCover = true;
+          tac.suppressionTimer = 1.25;
+          const label = (wantedJurisdiction ?? currentJurisdiction) === "hk" ? "冲锋队特警" : "特警突击员";
+          if (tac.hp <= 0) {
+            tacticalOfficers.splice(ti, 1);
+            tac.officer.updateAnim(0.65, false, "collapsed");
+            downedOfficers.push({ group: tac.officer.group, officer: tac.officer, despawnAt: performance.now() + 45_000 });
+            wantedStars = Math.min(5, Math.max(3, wantedStars + 1));
+            wantedReason = wantedStars >= 5 ? "5★ 重火力袭警 · 装甲特勤全面封锁" : "击倒持枪特警 · 增援火力升级";
+            evadeRemainingSec = Math.max(22, 26 + wantedStars * 4);
+            this.dispatchAmbulance({ x: tac.x, z: tac.z }, "npc");
+            return {
+              hit: true,
+              brokeCuffing: false,
+              officerDefeated: true,
+              cruiserDisabled: false,
+              remainingHp: 0,
+              targetLabel: label,
+              newStars: wantedStars,
+            };
+          }
+          wantedStars = Math.min(5, Math.max(2, wantedStars));
+          evadeRemainingSec = Math.max(evadeRemainingSec, 26 + wantedStars * 4);
+          return {
+            hit: true,
+            brokeCuffing: false,
+            officerDefeated: false,
+            cruiserDisabled: false,
+            remainingHp: tac.hp,
+            targetLabel: tac.inCover && shieldedMult < 0.5 ? `${label}（车门掩体减伤）` : label,
+            newStars: wantedStars,
+          };
+        }
+      }
+
       // 1. Fighting a chasing/cuffing officer deals real HP damage (100 HP) with knockback;
-      //    at 0 HP the officer is knocked out, drops pursuit, leaves their cruiser parked to steal,
-      //    dispatches 120 ambulance, and opens a 12s head-start escape window!
+      //    at 0 HP the officer crumples onto the pavement (multi-joint collapse), drops pursuit,
+      //    leaves their cruiser parked to steal, dispatches 120 ambulance, and opens a 12s escape window!
       if (cuffing && !cuffing.cuffsSnapped && dmg > 0) {
         if (nearPt(cuffing.ox, cuffing.oz, 3.8) || nearPt(cuffing.unit.x, cuffing.unit.z, 5.2)) {
           cuffing.officerHp = Math.max(0, cuffing.officerHp - dmg);
           cuffing.cuffTouchTimer = 0;
-          // Knockback officer backward away from the hit
+          if (cuffing.grappleActive) {
+            cuffing.grappleActive = false;
+            cuffing.breakoutProgress = 0;
+            callbacks.onGrappleState?.(false, 1, { x: cuffing.ox, z: cuffing.oz }, true);
+          }
           const kbX = cuffing.ox - (meleeOrigin?.x ?? hitPoint.x);
           const kbZ = cuffing.oz - (meleeOrigin?.z ?? hitPoint.z);
           const kbLen = Math.hypot(kbX, kbZ) || 1;
@@ -1515,16 +2077,13 @@ export function createCityLawSystem(
           cuffing.officer.group.position.set(cuffing.ox, groundAt(cuffing.ox, cuffing.oz), cuffing.oz);
           const prevStars = cuffing.stars;
           if (cuffing.officerHp <= 0) {
-            // Officer knocked out / defeated!
-            const fallenGroup = cuffing.officer.group;
-            fallenGroup.rotation.z = Math.PI / 2;
-            fallenGroup.position.y = groundAt(cuffing.ox, cuffing.oz) + 0.16;
-            downedOfficers.push({ group: fallenGroup, despawnAt: performance.now() + 45_000 });
+            const fallenOfficer = cuffing.officer;
+            fallenOfficer.updateAnim(0.65, false, "collapsed");
+            downedOfficers.push({ group: fallenOfficer.group, officer: fallenOfficer, despawnAt: performance.now() + 45_000 });
             const parkedCruiser = cuffing.unit;
             const downX = cuffing.ox;
             const downZ = cuffing.oz;
             cuffing = null;
-            // Keep cruiser parked cleanly (stealable!) & give player a 12s escape head-start before reinforcements close in
             parkedCruiser.speed = 0;
             parkedCruiser.vx = 0;
             parkedCruiser.vz = 0;
@@ -1573,6 +2132,7 @@ export function createCityLawSystem(
           if (u.hp <= 0) {
             const bx = u.x;
             const bz = u.z;
+            clearTacticalOfficers(u);
             if (u.yukaId) yukaWorld.unregisterAgent(u.yukaId);
             detachPoliceCollider(u);
             policeUnits.splice(i, 1);
@@ -1653,10 +2213,12 @@ export function createCityLawSystem(
       return {
         wantedStars,
         wantedReason,
+        jurisdiction: wantedJurisdiction ?? currentJurisdiction,
         evadeRemainingSec: Math.ceil(evadeRemainingSec),
         inPoliceSight,
         helicopterActive: Boolean(policeChopper),
         policeActiveCount: policeUnits.length - militaryActiveCount,
+        tacticalOfficerCount: tacticalOfficers.length,
         militaryActiveCount,
         fireActive: firePos !== null,
         fireEngineDispatched,
@@ -1665,6 +2227,7 @@ export function createCityLawSystem(
         ambulanceEtaSec,
         patrol110Active: patrol110 !== null,
         escortActive: escort !== null || cuffing !== null,
+        grappleActive: Boolean(cuffing?.grappleActive && !cuffing?.cuffsSnapped),
         cuffsLocked: escort !== null || Boolean(cuffing?.cuffsSnapped),
       };
     },
@@ -1672,8 +2235,10 @@ export function createCityLawSystem(
       sirenPhase += dt * 10;
       const now = performance.now();
       for (let i = downedOfficers.length - 1; i >= 0; i--) {
-        if (now >= downedOfficers[i]!.despawnAt) {
-          root.remove(downedOfficers[i]!.group);
+        const d = downedOfficers[i]!;
+        d.officer?.updateAnim(Math.min(0.05, dt), false, "collapsed");
+        if (now >= d.despawnAt) {
+          root.remove(d.group);
           downedOfficers.splice(i, 1);
         }
       }
@@ -1682,6 +2247,7 @@ export function createCityLawSystem(
       // so officers never freeze-stare at the body without logic!
       if (wasted) {
         if (cuffing) {
+          if (cuffing.grappleActive) callbacks.onGrappleState?.(false, 0);
           root.remove(cuffing.officer.group);
           detachPoliceCollider(cuffing.unit);
           root.remove(cuffing.unit.group);
@@ -1691,13 +2257,14 @@ export function createCityLawSystem(
           pendingDispatch = null;
           wantedStars = 0;
           wantedReason = "";
+          wantedJurisdiction = null;
           evadeRemainingSec = 0;
           clearPolice();
         }
         return;
       }
 
-      // 0a. Active officer handcuffing stage (HD animated officer steps out of cruiser & snaps 3D handcuffs onto player)
+      // 0a. Active officer CQC grapple & handcuffing stage
       if (cuffing) {
         const stepDt = Math.min(0.05, dt);
         const flashRed = Math.sin(sirenPhase * 1.4) >= 0;
@@ -1707,6 +2274,11 @@ export function createCityLawSystem(
         // Real active foot chase: if suspect runs far away (>18m) or drives off BEFORE cuffs snap shut,
         // the officer visibly sprints BACK to their cruiser door before re-entering and resuming pursuit!
         if (!cuffing.cuffsSnapped && (playerDistance > 18 || (driving && Math.abs(playerSpeedKmh) > 14))) {
+          if (cuffing.grappleActive) {
+            cuffing.grappleActive = false;
+            cuffing.breakoutProgress = 0;
+            callbacks.onGrappleState?.(false, 0);
+          }
           const backX = cuffing.unit.x - cuffing.ox;
           const backZ = cuffing.unit.z - cuffing.oz;
           const backDist = Math.hypot(backX, backZ);
@@ -1736,7 +2308,7 @@ export function createCityLawSystem(
         const dx = target.x - cuffing.ox;
         const dz = target.z - cuffing.oz;
         const dist = Math.hypot(dx, dz);
-        const withinReach = dist <= 1.15 && Math.abs(groundAt(cuffing.ox, cuffing.oz) - (target.y ?? groundAt(target.x, target.z))) < 1.6;
+        const withinReach = dist <= 1.38 && Math.abs(groundAt(cuffing.ox, cuffing.oz) - (target.y ?? groundAt(target.x, target.z))) < 1.6;
         // A blocked door or an inaccessible approach must not leave the
         // encounter active forever. Keep the wanted state for a later retry.
         if (!cuffing.cuffsSnapped) {
@@ -1751,6 +2323,7 @@ export function createCityLawSystem(
             callbacks.onStopBlocked?.();
           }
           if (cuffing.stalledSec >= 8) {
+            if (cuffing.grappleActive) callbacks.onGrappleState?.(false, 0);
             const { unit, officer, stars } = cuffing;
             root.remove(officer.group);
             cuffing = null;
@@ -1764,8 +2337,8 @@ export function createCityLawSystem(
         let moved = false;
         let faceX = dx;
         let faceZ = dz;
-        if (!cuffing.cuffsSnapped && dist > 1.15 && (!driving || exit)) {
-          const step = Math.min(dist - 0.85, (dist > 3.2 ? 5.2 : 3.6) * stepDt);
+        if (!cuffing.cuffsSnapped && dist > 0.92 && (!driving || exit)) {
+          const step = Math.min(dist - 0.82, (dist > 3.2 ? 5.3 : 3.7) * stepDt);
           const tryStep = (mx: number, mz: number) => {
             const x = cuffing!.ox + mx * step;
             const z = cuffing!.oz + mz * step;
@@ -1792,6 +2365,10 @@ export function createCityLawSystem(
         }
         if (!cuffing.cuffsSnapped) {
           if (driving) {
+            if (cuffing.grappleActive) {
+              cuffing.grappleActive = false;
+              callbacks.onGrappleState?.(false, 0);
+            }
             cuffing.cuffTouchTimer = 0;
             cuffing.doorWaitSec = exit && withinReach ? cuffing.doorWaitSec + stepDt : 0;
             if (cuffing.doorWaitSec >= 0.4) {
@@ -1799,27 +2376,41 @@ export function createCityLawSystem(
               callbacks.onDriverAskedToExit?.();
             }
           } else if (withinReach) {
+            if (!cuffing.grappleActive) {
+              cuffing.grappleActive = true;
+              cuffing.breakoutProgress = 0;
+              callbacks.onGrappleState?.(true, 0, { x: cuffing.ox, z: cuffing.oz }, false);
+            }
+            cuffing.breakoutProgress = Math.max(0, cuffing.breakoutProgress - stepDt * 0.32);
             cuffing.cuffTouchTimer += stepDt;
-            if (cuffing.cuffTouchTimer >= 0.85) {
+            callbacks.onGrappleState?.(true, cuffing.breakoutProgress, { x: cuffing.ox, z: cuffing.oz }, false);
+            if (cuffing.cuffTouchTimer >= 1.08) {
+              cuffing.grappleActive = false;
               cuffing.cuffsSnapped = true;
               cuffing.remainingSec = 1.8;
               cuffing.officer.cuffs.visible = false;
+              callbacks.onGrappleState?.(false, 0);
               callbacks.onCuffsLocked?.();
             }
           } else {
+            if (cuffing.grappleActive) {
+              cuffing.grappleActive = false;
+              cuffing.breakoutProgress = 0;
+              callbacks.onGrappleState?.(false, 0);
+            }
             cuffing.cuffTouchTimer = 0;
           }
         }
         // Keep on-foot police officer cleanly outside ALL police cruisers' OBBs using `u.yaw` (NOT undefined `u.heading`!)
-        const pushOutOfCruiser = (u: { x: number; z: number; yaw: number }) => {
+        const pushOutOfCruiser = (u: { x: number; z: number; yaw: number; width?: number; length?: number }) => {
           const rx = cuffing!.ox - u.x;
           const rz = cuffing!.oz - u.z;
           const sinH = Math.sin(u.yaw);
           const cosH = Math.cos(u.yaw);
           const localZ = rx * sinH + rz * cosH;
           const localX = rx * cosH - rz * sinH;
-          const halfW = 1.55;
-          const halfL = 2.85;
+          const halfW = (u.width ?? 2.1) / 2 + 0.5;
+          const halfL = (u.length ?? 4.7) / 2 + 0.5;
           if (Math.abs(localX) < halfW && Math.abs(localZ) < halfL) {
             const penX = halfW - Math.abs(localX);
             const penZ = halfL - Math.abs(localZ);
@@ -1836,6 +2427,8 @@ export function createCityLawSystem(
         };
         pushOutOfCruiser(cuffing.unit);
         for (const pu of policeUnits) pushOutOfCruiser(pu);
+        const playerCar = callbacks.playerVehicleBounds?.();
+        if (playerCar) pushOutOfCruiser(playerCar);
         const oy = groundAt(cuffing.ox, cuffing.oz);
         cuffing.officer.group.position.set(cuffing.ox, oy, cuffing.oz);
         const officerGroup = cuffing.officer.group;
@@ -1845,7 +2438,14 @@ export function createCityLawSystem(
           officerGroup.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-10 * stepDt));
         }
         const reaching = !driving && withinReach;
-        cuffing.officer.updateAnim(stepDt, moved, reaching);
+        const officerPose: OfficerTacticalPose = cuffing.cuffsSnapped
+          ? "reach_cuffs"
+          : cuffing.grappleActive
+            ? "cqc_grapple"
+            : reaching
+              ? "reach_cuffs"
+              : "normal";
+        cuffing.officer.updateAnim(stepDt, moved, officerPose);
         cuffing.officer.arms.position.y = reaching ? 1.22 : 1.08;
         cuffing.officer.arms.rotation.x = reaching ? -0.18 : 0.12;
         // ONLY count down to police-car escort AFTER handcuffs physically snap shut!
@@ -1969,14 +2569,25 @@ export function createCityLawSystem(
           // Drive identically to normal smooth traffic cars: clean forward speed along smoothly steered yaw,
           // with gentle arrival braking and zero Yuka/multi-probe stop-go oscillation.
           const stepDt = stepDtAll;
+          // At 2★+ when suspect is on foot or slow (<18 km/h), cruisers brake at a 14.5m tactical standoff
+          // and angle ±36° as ballistic V-block cover for disembarked armed officers!
+          const tacticalStandoffMode =
+            u.kind === "police" &&
+            wantedStars >= 2 &&
+            (!driving || Math.abs(playerSpeedKmh) < 18);
+          const standoffDist = tacticalStandoffMode ? 14.5 : 5.2;
           const baseMaxSpeed = u.kind === "military"
-            ? Math.min(12.0, 7.6 + wantedStars * 0.9)
-            : Math.min(14.0, 9.2 + wantedStars * 1.0);
-          const rawArrive = dist > 14 ? 1 : THREE.MathUtils.clamp((dist - 5.2) / 8.8, 0, 1);
+            ? Math.min(12.5, 7.8 + wantedStars * 0.9)
+            : Math.min(14.8, 9.6 + wantedStars * 1.05);
+          const rawArrive = dist > standoffDist + 8.8 ? 1 : THREE.MathUtils.clamp((dist - standoffDist) / 8.8, 0, 1);
           const arriveFactor = rawArrive * rawArrive * (3 - 2 * rawArrive);
-          const targetSpeed = baseMaxSpeed * arriveFactor;
+          // Re-board & resume high-speed vehicle chase if suspect sprints/drives > 30m away!
+          if (u.squadDeployed && (dist > 31 || (driving && Math.abs(playerSpeedKmh) > 26))) {
+            clearTacticalOfficers(u);
+          }
+          const targetSpeed = u.squadDeployed ? 0 : baseMaxSpeed * arriveFactor;
 
-          // Smooth heading toward player (with gentle lateral separation if a second cruiser is nearby)
+          // Smooth heading toward player (or 36° V-block ballistic cover angle once in standoff zone!)
           let aimX = dx;
           let aimZ = dz;
           for (const other of policeUnits) {
@@ -1984,18 +2595,22 @@ export function createCityLawSystem(
             const sdx = u.x - other.x;
             const sdz = u.z - other.z;
             const sdist = Math.hypot(sdx, sdz);
-            if (sdist > 0.01 && sdist < 6.8) {
-              const push = (6.8 - sdist) * 2.0;
+            if (sdist > 0.01 && sdist < 7.2) {
+              const push = (7.2 - sdist) * 2.2;
               aimX += (sdx / sdist) * push;
               aimZ += (sdz / sdist) * push;
             }
           }
           if (Math.hypot(aimX, aimZ) > 0.5) {
-            const desiredYaw = Math.atan2(aimX, aimZ);
+            const vAngleOffset =
+              tacticalStandoffMode && dist < 18.5
+                ? (u.tacticalAngleSign ?? 1) * 0.64
+                : 0;
+            const desiredYaw = Math.atan2(aimX, aimZ) + vAngleOffset;
             let yawDiff = desiredYaw - u.yaw;
             while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
             while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-            u.yaw += THREE.MathUtils.clamp(yawDiff * (1 - Math.exp(-5.0 * stepDt)), -2.2 * stepDt, 2.2 * stepDt);
+            u.yaw += THREE.MathUtils.clamp(yawDiff * (1 - Math.exp(-5.4 * stepDt)), -2.4 * stepDt, 2.4 * stepDt);
           }
 
           // 5-point OBB lookahead & obstacle-avoidance steering so cruisers NEVER clip into walls/fences/other cars!
@@ -2073,31 +2688,90 @@ export function createCityLawSystem(
           policeBt.step();
           const decision = btCtx.decision as PoliceDecision;
 
-          // NO drive-by shooting from inside patrol cars at 1★-2★!
-          // Patrol officers at 1★-2★ pursue, pull up, exit on foot, and chase/arrest;
-          // only 3★+ SWAT / Armed Tactical / 5★ Military APC opens fire from vehicles!
-          if (decision === "fire" && wantedStars >= 3) {
-            const isMil = u.kind === "military";
-            u.fireCooldown = isMil ? 1.85 : Math.max(0.95, 1.85 - wantedStars * 0.18);
-            const gy = groundAt(u.x, u.z) + (isMil ? 2.2 : 1.35);
-            callbacks.onPoliceShoot?.(isMil ? 16 : 7, { x: u.x, y: gy, z: u.z }, isMil);
+          // Deploy 2 armed tactical cover officers behind angled cruiser doors at 2★+ (遮蔽 + 枪战)!
+          if (
+            tacticalStandoffMode &&
+            !u.squadDeployed &&
+            tacticalOfficers.length < 4 &&
+            dist <= 20.5 &&
+            u.speed < 2.2 &&
+            !indoors
+          ) {
+            u.squadDeployed = true;
+            const armedKind: "pistol" | "smg_shield" = wantedStars >= 3 ? "smg_shield" : "pistol";
+            const jur = wantedJurisdiction ?? currentJurisdiction;
+            for (const slot of [-1, 1] as const) {
+              if (tacticalOfficers.length >= 4) break;
+              const builtOff = buildPoliceOfficer({ armed: armedKind, jurisdiction: jur });
+              const awayLen = Math.max(0.1, dist);
+              const awayX = -dx / awayLen;
+              const awayZ = -dz / awayLen;
+              const perpX = -awayZ * slot;
+              const perpZ = awayX * slot;
+              const ox = u.x + awayX * 1.65 + perpX * 1.55;
+              const oz = u.z + awayZ * 1.65 + perpZ * 1.55;
+              builtOff.group.position.set(ox, groundAt(ox, oz), oz);
+              builtOff.group.rotation.y = Math.atan2(playerPos.x - ox, playerPos.z - oz);
+              root.add(builtOff.group);
+              tacticalOfficers.push({
+                id: `police:tac:${nextTacticalOfficerId++}`,
+                unit: u,
+                officer: builtOff,
+                armed: armedKind,
+                sideSlot: slot,
+                x: ox,
+                z: oz,
+                hp: wantedStars >= 3 ? 125 : 95,
+                inCover: slot === 1,
+                phaseTimer: 0.7 + (slot === 1 ? 0.65 : 0.15),
+                suppressionTimer: 0,
+                burstShotsLeft: slot === -1 ? 2 : 0,
+                shotCooldown: 0.35,
+                recoil: 0,
+              });
+            }
           }
-          // Officer exits patrol car for an active foot chase when cruiser pulls within 11m (or stopped at park fence)
-          // and suspect is on foot or nearly stopped (< 9 km/h) — never yank a player out of a fast-moving car!
+
+          // 5★ Military APC turret cannon suppression (checks physical building/car cover LOS!)
+          if (decision === "fire" && u.kind === "military" && wantedStars >= 4) {
+            u.fireCooldown = 1.65;
+            const fromPos = { x: u.x, y: groundAt(u.x, u.z) + 2.25, z: u.z };
+            const toPos = { x: playerPos.x, y: (playerPos.y ?? groundAt(playerPos.x, playerPos.z)) + 1.05, z: playerPos.z };
+            const coverRes = evaluateShotCoverOcclusion(fromPos, toPos, u, driving);
+            callbacks.onPoliceShoot?.(
+              coverRes.blocked === "none" ? 15 : 0,
+              fromPos,
+              true,
+              {
+                damage: coverRes.blocked === "none" ? 15 : 0,
+                fromPos,
+                toPos: coverRes.impactPos,
+                isMilitary: true,
+                blockedByCover: coverRes.blocked,
+              },
+            );
+          }
+
+          // 1★ CQC / Arrest Officer (or close-quarters <7.5m rush) steps out to grapple & handcuff suspect!
           const fenceExitReady = dist < 20 && (u.blockedSec ?? 0) >= 0.85;
-          if ((decision === "arrest" || (decision === "fire" && (dist < 10.5 || fenceExitReady))) && now > arrestCooldownUntil && (!driving || Math.abs(playerSpeedKmh) < 9)) {
+          const shouldCqcArrest =
+            (wantedStars === 1 && (decision === "arrest" || fenceExitReady)) ||
+            (wantedStars >= 2 && dist < 7.2 && !driving);
+          if (shouldCqcArrest && now > arrestCooldownUntil && (!driving || Math.abs(playerSpeedKmh) < 9)) {
             arrestHoldSec += fenceExitReady ? 0.45 : stepDt;
             if (arrestHoldSec >= 0.55) {
               const fine = wantedStars * 150;
               const stars = wantedStars;
               arrestHoldSec = 0;
+              clearTacticalOfficers(u);
               const arrestingUnit = u;
               const keepIdx = policeUnits.indexOf(u);
               if (keepIdx >= 0) policeUnits.splice(keepIdx, 1);
-              this.clearWanted();
+              if (wantedStars === 1) {
+                this.clearWanted();
+              }
               if (!arrestingUnit.group.parent) root.add(arrestingUnit.group);
-              const officer = buildPoliceOfficer();
-              // Spawn HD animated officer right beside the cruiser door on the side facing the player
+              const officer = buildPoliceOfficer({ armed: "none", jurisdiction: wantedJurisdiction ?? currentJurisdiction });
               const toPlayerX = playerPos.x - arrestingUnit.x;
               const toPlayerZ = playerPos.z - arrestingUnit.z;
               const toLen = Math.max(0.1, Math.hypot(toPlayerX, toPlayerZ));
@@ -2112,6 +2786,8 @@ export function createCityLawSystem(
                 ox,
                 oz,
                 officerHp: 100,
+                grappleActive: false,
+                breakoutProgress: 0,
                 cuffsSnapped: false,
                 cuffTouchTimer: 0,
                 doorWaitSec: 0,
@@ -2127,6 +2803,93 @@ export function createCityLawSystem(
               break;
             }
           }
+        }
+
+        // Update all deployed armed Tactical Cover Officers (遮蔽 crouch behind cruiser -> pop-up/lean burst 枪战!)
+        for (const tac of tacticalOfficers) {
+          if (tac.hp <= 0) continue;
+          const u = tac.unit;
+          const dxP = playerPos.x - u.x;
+          const dzP = playerPos.z - u.z;
+          const dLen = Math.max(0.1, Math.hypot(dxP, dzP));
+          const awayX = -dxP / dLen;
+          const awayZ = -dzP / dLen;
+          const perpX = -awayZ * tac.sideSlot;
+          const perpZ = awayX * tac.sideSlot;
+          // Anchor behind the sheltered side of the angled cruiser (slides slightly outward when peeking to shoot!)
+          const peekSlide = tac.inCover ? 1.35 : 1.92;
+          const shelterDepth = tac.inCover ? 1.72 : 1.25;
+          const desiredX = u.x + awayX * shelterDepth + perpX * peekSlide;
+          const desiredZ = u.z + awayZ * shelterDepth + perpZ * peekSlide;
+          const moveDx = desiredX - tac.x;
+          const moveDz = desiredZ - tac.z;
+          const moveDist = Math.hypot(moveDx, moveDz);
+          let walkingTac = false;
+          if (moveDist > 0.08 && !callbacks.isBlocked?.(desiredX, desiredZ, 0.42)) {
+            const step = Math.min(moveDist, 3.8 * stepDtAll);
+            tac.x += (moveDx / moveDist) * step;
+            tac.z += (moveDz / moveDist) * step;
+            walkingTac = moveDist > 0.32;
+          }
+          tac.officer.group.position.set(tac.x, groundAt(tac.x, tac.z), tac.z);
+          tac.officer.group.rotation.y = Math.atan2(playerPos.x - tac.x, playerPos.z - tac.z);
+          tac.recoil = Math.max(0, tac.recoil - stepDtAll * 5.5);
+
+          if (tac.suppressionTimer > 0) {
+            tac.suppressionTimer -= stepDtAll;
+            tac.inCover = true;
+          } else {
+            tac.phaseTimer -= stepDtAll;
+            if (tac.phaseTimer <= 0) {
+              tac.inCover = !tac.inCover;
+              if (tac.inCover) {
+                tac.phaseTimer = 1.05 + Math.random() * 0.75;
+                tac.burstShotsLeft = 0;
+              } else {
+                tac.phaseTimer = 1.35 + Math.random() * 0.65;
+                tac.burstShotsLeft = tac.armed === "smg_shield" ? 3 : 2;
+                tac.shotCooldown = 0.18;
+              }
+            }
+          }
+
+          if (!tac.inCover && !indoors && !wasted && tac.burstShotsLeft > 0) {
+            tac.shotCooldown -= stepDtAll;
+            if (tac.shotCooldown <= 0) {
+              tac.burstShotsLeft--;
+              tac.shotCooldown = tac.armed === "smg_shield" ? 0.22 : 0.44;
+              tac.recoil = 1.0;
+              const muzzle = tac.officer.getMuzzleWorldPos();
+              const spread = tac.armed === "smg_shield" ? 0.26 : 0.22;
+              const aimPos = {
+                x: playerPos.x + (Math.random() - 0.5) * spread,
+                y: (playerPos.y ?? groundAt(playerPos.x, playerPos.z)) + 1.02 + (Math.random() - 0.5) * 0.25,
+                z: playerPos.z + (Math.random() - 0.5) * spread,
+              };
+              const coverRes = evaluateShotCoverOcclusion(muzzle, aimPos, tac.unit, driving);
+              const rawDmg = tac.armed === "smg_shield" ? 7 : 8;
+              const dealtDmg = coverRes.blocked === "none" ? rawDmg : 0;
+              callbacks.onPoliceShoot?.(
+                dealtDmg,
+                muzzle,
+                false,
+                {
+                  damage: dealtDmg,
+                  fromPos: muzzle,
+                  toPos: coverRes.impactPos,
+                  isMilitary: false,
+                  blockedByCover: coverRes.blocked,
+                },
+              );
+            }
+          }
+
+          tac.officer.updateAnim(
+            stepDtAll,
+            walkingTac,
+            tac.inCover ? "crouch_cover" : "aim_fire",
+            tac.recoil,
+          );
         }
         if (closestPolice >= 10.5) arrestHoldSec = Math.max(0, arrestHoldSec - dt * 1.8);
         // Update 4★+ Police Helicopter orbit & sweeping searchlight

@@ -1,0 +1,2103 @@
+{
+  "district": [
+    {
+      "city": "hk",
+      "place": "hk",
+      "first": [
+        "hk",
+        "supreme",
+        {
+          "x": 22439.759765625,
+          "y": 0.8999660015106201,
+          "z": 26865.630859375
+        },
+        {
+          "checked": 334,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 14
+        },
+        111.26293187585375,
+        {
+          "roads": {
+            "checked": 16,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "hk",
+        "supreme",
+        {
+          "x": 22439.759765625,
+          "y": 0.8999652862548828,
+          "z": 26853.419921875
+        },
+        {
+          "checked": 334,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 14
+        },
+        118.99791231732776,
+        {
+          "roads": {
+            "checked": 16,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "mo",
+      "place": "mo",
+      "first": [
+        "mo",
+        "supreme",
+        {
+          "x": -41818.1015625,
+          "y": 0.8999658226966858,
+          "z": 39316.671875
+        },
+        {
+          "checked": 344,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 343
+        },
+        105.28260066494282,
+        {
+          "roads": {
+            "checked": 30,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "mo",
+        "supreme",
+        {
+          "x": -41818.2265625,
+          "y": 0.8999655246734619,
+          "z": 39325.28515625
+        },
+        {
+          "checked": 353,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 311
+        },
+        117.96357615894112,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "sz",
+      "place": "sz",
+      "first": [
+        "sz",
+        "supreme",
+        {
+          "x": 1601.8199462890625,
+          "y": 0.8999658226966858,
+          "z": 148.58999633789062
+        },
+        {
+          "checked": 31,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        118.96065950120013,
+        {
+          "roads": {
+            "checked": 5,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "sz",
+        "supreme",
+        {
+          "x": 1601.8624267578125,
+          "y": 0.8999654054641724,
+          "z": 148.03863525390625
+        },
+        {
+          "checked": 31,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.05054759898877,
+        {
+          "roads": {
+            "checked": 5,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "hz",
+      "place": "hz",
+      "first": [
+        "hz",
+        "supreme",
+        {
+          "x": 47410.23828125,
+          "y": 0.7199312448501587,
+          "z": -60553.390625
+        },
+        {
+          "checked": 127,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 9
+        },
+        120.36743744060882,
+        {
+          "roads": {
+            "checked": 3,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "hz",
+        "supreme",
+        {
+          "x": 47408.4453125,
+          "y": 0.7199312448501587,
+          "z": -60611.25390625
+        },
+        {
+          "checked": 101,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 6
+        },
+        118.86143259305663,
+        {
+          "roads": {
+            "checked": 2,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "gz",
+      "place": "gz",
+      "first": [
+        "gz",
+        "supreme",
+        {
+          "x": -72781.328125,
+          "y": 0.7199307680130005,
+          "z": -63537.58203125
+        },
+        {
+          "checked": 380,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        105.19516471348152,
+        {
+          "roads": {
+            "checked": 1,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "gz",
+        "supreme",
+        {
+          "x": -72781.3359375,
+          "y": 0.71993088722229,
+          "z": -63539.4296875
+        },
+        {
+          "checked": 380,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        114.91935483871009,
+        {
+          "roads": {
+            "checked": 1,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "dg",
+      "place": "dg",
+      "first": [
+        "dg",
+        "supreme",
+        {
+          "x": -22069.396484375,
+          "y": 0.7199313640594482,
+          "z": -51046.06640625
+        },
+        {
+          "checked": 98,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.40557667934057,
+        {
+          "roads": {
+            "checked": 3,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "dg",
+        "supreme",
+        {
+          "x": -21998.037109375,
+          "y": 0.7199310064315796,
+          "z": -50994.4140625
+        },
+        {
+          "checked": 68,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        113.98860113988617,
+        {
+          "roads": {
+            "checked": 2,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "fs",
+      "place": "fs",
+      "first": [
+        "fs",
+        "supreme",
+        {
+          "x": -84928.671875,
+          "y": 0.7199313640594482,
+          "z": -52420.35546875
+        },
+        {
+          "checked": 130,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 8
+        },
+        114.13696435722917,
+        {
+          "roads": {
+            "checked": 6,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 1,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "fs",
+        "supreme",
+        {
+          "x": -84949.8125,
+          "y": 0.7199313640594482,
+          "z": -52375.1484375
+        },
+        {
+          "checked": 118,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 5
+        },
+        107.82181027144658,
+        {
+          "roads": {
+            "checked": 4,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "zh",
+      "place": "zh",
+      "first": [
+        "zh",
+        "supreme",
+        {
+          "x": -39518.88671875,
+          "y": 0.7199310064315796,
+          "z": 29354.748046875
+        },
+        {
+          "checked": 55,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        120.05054759898877,
+        {
+          "roads": {
+            "checked": 3,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "zh",
+        "supreme",
+        {
+          "x": -39496.515625,
+          "y": 0.71993088722229,
+          "z": 29316.2109375
+        },
+        {
+          "checked": 59,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        102.00429491768121,
+        {
+          "roads": {
+            "checked": 4,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "zs",
+      "place": "zs",
+      "first": [
+        "zs",
+        "supreme",
+        {
+          "x": -56254.6796875,
+          "y": 0.7199313640594482,
+          "z": 3773.224365234375
+        },
+        {
+          "checked": 182,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 3
+        },
+        112.05032435620193,
+        {
+          "roads": {
+            "checked": 2,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "zs",
+        "supreme",
+        {
+          "x": -56242.05078125,
+          "y": 0.7199313640594482,
+          "z": 3756.270751953125
+        },
+        {
+          "checked": 181,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 3
+        },
+        113.0503768345897,
+        {
+          "roads": {
+            "checked": 2,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "jm",
+      "place": "jm",
+      "first": [
+        "jm",
+        "supreme",
+        {
+          "x": -88416.140625,
+          "y": 0.7199313640594482,
+          "z": -2417.53369140625
+        },
+        {
+          "checked": 154,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 2
+        },
+        114.96571198063667,
+        {
+          "roads": {
+            "checked": 3,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "jm",
+        "supreme",
+        {
+          "x": -88406.703125,
+          "y": 0.7199313640594482,
+          "z": -2489.951171875
+        },
+        {
+          "checked": 121,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 14,
+          "fallback": 1
+        },
+        118.0124223602489,
+        {
+          "roads": {
+            "checked": 3,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "zq",
+      "place": "zq",
+      "first": [
+        "zq",
+        "supreme",
+        {
+          "x": -154067.484375,
+          "y": 0.7472445368766785,
+          "z": -57215.8828125
+        },
+        {
+          "checked": 25,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 23
+        },
+        104.61594934385708,
+        {
+          "roads": {
+            "checked": 12,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "zq",
+        "supreme",
+        {
+          "x": -154059.484375,
+          "y": 0.7199311256408691,
+          "z": -57161.25390625
+        },
+        {
+          "checked": 23,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 19
+        },
+        105.32150776053273,
+        {
+          "roads": {
+            "checked": 10,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    }
+  ],
+  "traffic": [
+    {
+      "city": "mo",
+      "place": "mo",
+      "first": [
+        "mo",
+        "supreme",
+        {
+          "x": -42045.80859375,
+          "y": 0.71993088722229,
+          "z": 40003.8046875
+        },
+        {
+          "checked": 9,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        112.99435028248573,
+        {
+          "roads": {
+            "checked": 31,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "mo",
+        "supreme",
+        {
+          "x": -42118.35546875,
+          "y": 0.7174817323684692,
+          "z": 39958.515625
+        },
+        {
+          "checked": 5,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        118.01242236024667,
+        {
+          "roads": {
+            "checked": 15,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "sz",
+      "place": "sz",
+      "first": [
+        "sz",
+        "supreme",
+        {
+          "x": 432.4317321777344,
+          "y": 0.71993088722229,
+          "z": 610.3448486328125
+        },
+        {
+          "checked": 0,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.49466229785361,
+        {
+          "roads": {
+            "checked": 2,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 4,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "sz",
+        "supreme",
+        {
+          "x": 474.7767333984375,
+          "y": 0.71993088722229,
+          "z": 626.7646484375
+        },
+        {
+          "checked": 0,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        117.85381991109327,
+        {
+          "roads": {
+            "checked": 2,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 3,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "hk",
+      "place": "hk",
+      "first": [
+        "hk",
+        "supreme",
+        {
+          "x": 21453.724609375,
+          "y": 0.7199313640594482,
+          "z": 27197.275390625
+        },
+        {
+          "checked": 14,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 13
+        },
+        109.43649803206252,
+        {
+          "roads": {
+            "checked": 33,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 34,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "hk",
+        "supreme",
+        {
+          "x": 21436.755859375,
+          "y": 0.7199310064315796,
+          "z": 27254.033203125
+        },
+        {
+          "checked": 13,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 12
+        },
+        115.93613342825404,
+        {
+          "roads": {
+            "checked": 26,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 33,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "hz",
+      "place": "hz",
+      "first": [
+        "hz",
+        "supreme",
+        {
+          "x": 47643.6484375,
+          "y": 1.0099706649780273,
+          "z": -59820.140625
+        },
+        {
+          "checked": 16,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.12644889357033,
+        {
+          "roads": {
+            "checked": 10,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 4,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "hz",
+        "supreme",
+        {
+          "x": 47643.6484375,
+          "y": 1.0073310136795044,
+          "z": -59820.140625
+        },
+        {
+          "checked": 16,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.57112638815256,
+        {
+          "roads": {
+            "checked": 10,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 4,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "gz",
+      "place": "gz",
+      "first": [
+        "gz",
+        "supreme",
+        {
+          "x": -70453.2265625,
+          "y": 0.8999999761581421,
+          "z": -65134.26171875
+        },
+        {
+          "checked": 35,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 2
+        },
+        120.40557667934057,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "gz",
+        "supreme",
+        {
+          "x": -70453.2265625,
+          "y": 0.8999653458595276,
+          "z": -65144.92578125
+        },
+        {
+          "checked": 35,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 2
+        },
+        120.6093948370719,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "dg",
+      "place": "dg",
+      "first": [
+        "dg",
+        "supreme",
+        {
+          "x": -21049.3203125,
+          "y": 0.7198528051376343,
+          "z": -50819.58203125
+        },
+        {
+          "checked": 1,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.54562757745623,
+        {
+          "roads": {
+            "checked": 7,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 1,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "dg",
+        "supreme",
+        {
+          "x": -20992.9296875,
+          "y": 0.71993088722229,
+          "z": -50852.953125
+        },
+        {
+          "checked": 1,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        117.85381991109327,
+        {
+          "roads": {
+            "checked": 4,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "fs",
+      "place": "fs",
+      "first": [
+        "fs",
+        "supreme",
+        {
+          "x": -84045.84375,
+          "y": 0.8999658226966858,
+          "z": -53604.5390625
+        },
+        {
+          "checked": 14,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.60939483707097,
+        {
+          "roads": {
+            "checked": 5,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "fs",
+        "supreme",
+        {
+          "x": -84045.8515625,
+          "y": 0.8999654650688171,
+          "z": -53605.37109375
+        },
+        {
+          "checked": 14,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.3928609145622,
+        {
+          "roads": {
+            "checked": 5,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "zh",
+      "place": "zh",
+      "first": [
+        "zh",
+        "supreme",
+        {
+          "x": -38462.875,
+          "y": 0.8999999761581421,
+          "z": 29714.32421875
+        },
+        {
+          "checked": 0,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.85232693734815,
+        {
+          "roads": {
+            "checked": 1,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 6,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "zh",
+        "supreme",
+        {
+          "x": -38462.875,
+          "y": 0.8999664187431335,
+          "z": 29702.005859375
+        },
+        {
+          "checked": 0,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.73713196356833,
+        {
+          "roads": {
+            "checked": 1,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 6,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "zs",
+      "place": "zs",
+      "first": [
+        "zs",
+        "supreme",
+        {
+          "x": -58223.87109375,
+          "y": 0.8999649882316589,
+          "z": 4549.1298828125
+        },
+        {
+          "checked": 3,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.17710309930442,
+        {
+          "roads": {
+            "checked": 12,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "zs",
+        "supreme",
+        {
+          "x": -58223.87109375,
+          "y": 0.8999655842781067,
+          "z": 4548.30322265625
+        },
+        {
+          "checked": 3,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.58387983922131,
+        {
+          "roads": {
+            "checked": 12,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "jm",
+      "place": "jm",
+      "first": [
+        "jm",
+        "supreme",
+        {
+          "x": -89303.1484375,
+          "y": 0.9419323801994324,
+          "z": -3088.0400390625
+        },
+        {
+          "checked": 46,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        119.760479041916,
+        {
+          "roads": {
+            "checked": 8,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "jm",
+        "supreme",
+        {
+          "x": -89303.1484375,
+          "y": 0.8999662399291992,
+          "z": -3088.800537109375
+        },
+        {
+          "checked": 46,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 1
+        },
+        120.44374009508716,
+        {
+          "roads": {
+            "checked": 8,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "zq",
+      "place": "zq",
+      "first": [
+        "zq",
+        "supreme",
+        {
+          "x": -151395.4375,
+          "y": 1.2652467489242554,
+          "z": -55470
+        },
+        {
+          "checked": 3,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.48192771084467,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "zq",
+        "supreme",
+        {
+          "x": -151395.4375,
+          "y": 2.7056639194488525,
+          "z": -55480.875
+        },
+        {
+          "checked": 3,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 0
+        },
+        120.68600465805652,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    }
+  ],
+  "hkFinal": [
+    {
+      "city": "hk",
+      "place": "hk",
+      "first": [
+        "hk",
+        "supreme",
+        {
+          "x": 21622.7109375,
+          "y": 0.8999999761581421,
+          "z": 26878.1796875
+        },
+        {
+          "checked": 8,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 6
+        },
+        117.04312114989733,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 24,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "hk",
+        "supreme",
+        {
+          "x": 21622.7109375,
+          "y": 0.8999658226966858,
+          "z": 26865.75
+        },
+        {
+          "checked": 8,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 6
+        },
+        119.87381703470122,
+        {
+          "roads": {
+            "checked": 23,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 22,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "city": "hk",
+      "place": "hk",
+      "first": [
+        "hk",
+        "supreme",
+        {
+          "x": 22439.759765625,
+          "y": 0.8999649882316589,
+          "z": 26865.630859375
+        },
+        {
+          "checked": 334,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 14
+        },
+        117.50154607297411,
+        {
+          "roads": {
+            "checked": 16,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "last": [
+        "hk",
+        "supreme",
+        {
+          "x": 22439.76171875,
+          "y": 0.8999658823013306,
+          "z": 26865.10546875
+        },
+        {
+          "checked": 334,
+          "missing": [],
+          "roofMisses": [],
+          "unmapped": [],
+          "roadConflicts": [],
+          "awaitingMesh": [],
+          "pending": 0,
+          "fallback": 14
+        },
+        111.70994610485096,
+        {
+          "roads": {
+            "checked": 16,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 0,
+            "missing": []
+          }
+        }
+      ],
+      "errors": []
+    }
+  ],
+  "timings": [
+    [
+      "hk",
+      2,
+      [
+        {
+          "x": 21622.7109375,
+          "y": 0.8999999761581421,
+          "z": 26878.1796875
+        },
+        60.68775408782593,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": [
+              "r25590122",
+              "r30658226",
+              "r41412376",
+              "r198861999",
+              "r274285268",
+              "r274311073",
+              "r274311085",
+              "r274311250",
+              "r295592650",
+              "r740167087",
+              "r1053088882",
+              "r1196816208",
+              "r1387278560"
+            ]
+          },
+          "bridges": {
+            "checked": 24,
+            "missing": []
+          }
+        },
+        null,
+        [
+          "b25608839"
+        ]
+      ]
+    ],
+    [
+      "hk",
+      5,
+      [
+        {
+          "x": 21622.7109375,
+          "y": 0.8999999761581421,
+          "z": 26878.1796875
+        },
+        102.08650488045143,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 24,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "hk",
+      10,
+      [
+        {
+          "x": 21622.7109375,
+          "y": 0.8999999761581421,
+          "z": 26878.1796875
+        },
+        112.1826412123597,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 24,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "hk",
+      15,
+      [
+        {
+          "x": 21622.7109375,
+          "y": 0.8999999761581421,
+          "z": 26878.1796875
+        },
+        119.94949494949567,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 24,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "hk",
+      22,
+      [
+        {
+          "x": 21622.7109375,
+          "y": 0.8999999761581421,
+          "z": 26878.1796875
+        },
+        120.38014783526882,
+        {
+          "roads": {
+            "checked": 27,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 24,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "zq",
+      2,
+      [
+        {
+          "x": -151395.4375,
+          "y": 11.257424354553223,
+          "z": -55470
+        },
+        15.545320516527466,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": [
+              "r571982515",
+              "r571982525",
+              "r627505582",
+              "r746630256",
+              "r782601388",
+              "r1021404442",
+              "r1021404443",
+              "r1081675813",
+              "r1478884824",
+              "r1478884827",
+              "r1478884829"
+            ]
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": [
+              "r529110335",
+              "r746630254",
+              "r746630257",
+              "r782601387",
+              "r1023911661",
+              "r1023911662",
+              "r1075168064",
+              "r1075168065"
+            ]
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "zq",
+      5,
+      [
+        {
+          "x": -151395.4375,
+          "y": 1.2652467489242554,
+          "z": -55470
+        },
+        116.0423452768728,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "zq",
+      10,
+      [
+        {
+          "x": -151395.4375,
+          "y": 1.2652467489242554,
+          "z": -55470
+        },
+        120.2404809619238,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "zq",
+      15,
+      [
+        {
+          "x": -151395.4375,
+          "y": 1.2652467489242554,
+          "z": -55470
+        },
+        116.13691931540274,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "zq",
+      22,
+      [
+        {
+          "x": -151395.4375,
+          "y": 1.2652467489242554,
+          "z": -55470
+        },
+        120.26585082814717,
+        {
+          "roads": {
+            "checked": 11,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 8,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "gz",
+      2,
+      [
+        {
+          "x": -70453.2265625,
+          "y": 0.8999999761581421,
+          "z": -65134.26171875
+        },
+        44.90288537446275,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": [
+              "r346324646",
+              "r404553840",
+              "r450209278",
+              "r558439819",
+              "r989850242"
+            ]
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "gz",
+      5,
+      [
+        {
+          "x": -70453.2265625,
+          "y": 0.8999999761581421,
+          "z": -65134.26171875
+        },
+        120.86513994910945,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "gz",
+      10,
+      [
+        {
+          "x": -70453.2265625,
+          "y": 0.8999999761581421,
+          "z": -65134.26171875
+        },
+        119.68503937007851,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "gz",
+      15,
+      [
+        {
+          "x": -70453.2265625,
+          "y": 0.8999999761581421,
+          "z": -65134.26171875
+        },
+        121.13484220592895,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ],
+    [
+      "gz",
+      22,
+      [
+        {
+          "x": -70453.2265625,
+          "y": 0.8999999761581421,
+          "z": -65134.26171875
+        },
+        121.27659574468132,
+        {
+          "roads": {
+            "checked": 19,
+            "missing": []
+          },
+          "bridges": {
+            "checked": 2,
+            "missing": []
+          }
+        },
+        null,
+        []
+      ]
+    ]
+  ],
+  "yuejiang": {
+    "city": "zq",
+    "place": "zq",
+    "first": [
+      "zq",
+      "supreme",
+      {
+        "x": -151302,
+        "y": 11.041924476623535,
+        "z": -54330
+      },
+      {
+        "checked": 0,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      114.09127301841485,
+      {
+        "roads": {
+          "checked": 0,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 4,
+          "missing": []
+        }
+      }
+    ],
+    "last": [
+      "zq",
+      "supreme",
+      {
+        "x": -151302,
+        "y": 11.041924476623535,
+        "z": -54340.875
+      },
+      {
+        "checked": 0,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      113.16259678379971,
+      {
+        "roads": {
+          "checked": 0,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 4,
+          "missing": []
+        }
+      }
+    ],
+    "errors": []
+  },
+  "lisboa": {
+    "city": "mo",
+    "place": "lis",
+    "first": [
+      "mo",
+      "supreme",
+      {
+        "x": -41882,
+        "y": 0.8999999761581421,
+        "z": 39889
+      },
+      {
+        "checked": 25,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 15
+      },
+      120.12644889357172,
+      {
+        "roads": {
+          "checked": 38,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 4,
+          "missing": []
+        }
+      }
+    ],
+    "last": [
+      "mo",
+      "supreme",
+      {
+        "x": -41871.5078125,
+        "y": 2.035691261291504,
+        "z": 39882.0859375
+      },
+      {
+        "checked": 25,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 15
+      },
+      120.17710309930396,
+      {
+        "roads": {
+          "checked": 36,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 4,
+          "missing": []
+        }
+      }
+    ],
+    "errors": []
+  }
+}

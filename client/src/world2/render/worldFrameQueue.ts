@@ -11,25 +11,34 @@ export const browserFrameCallbacks: WorldFrameCallbacks = {
 
 /** Run at most one background slice on a frame selected by the game loop. */
 export function createWorldFrameQueue() {
-  const pending = new Map<number, { name: string; callback: FrameRequestCallback }>();
+  const pending = new Map<number, { name: string; street: boolean; callback: FrameRequestCallback }>();
   const tasks: Record<string, { runs: number; maxMs: number; overruns: number }> = {};
   let nextId = 0;
+  let preferStreet = true;
   let disposed = false;
   return {
     get pending() { return pending.size; },
-    forTask(name: string): WorldFrameCallbacks {
+    forTask(name: string, street = false): WorldFrameCallbacks {
       return {
         request(callback) {
           if (disposed) return 0;
           const id = ++nextId;
-          pending.set(id, { name, callback });
+          pending.set(id, { name, street, callback });
           return id;
         },
         cancel(id) { pending.delete(id); },
       };
     },
     run(nowMs: number) {
-      const next = pending.entries().next().value;
+      // Reserve alternate slices for missing street geometry. Always
+      // return to FIFO so a dense city cannot starve navigation or terrain.
+      let next = pending.entries().next().value;
+      if (preferStreet) {
+        for (const entry of pending) {
+          if (entry[1].street) { next = entry; break; }
+        }
+      }
+      preferStreet = !preferStreet;
       if (!next) return 0;
       const [id, job] = next;
       pending.delete(id);

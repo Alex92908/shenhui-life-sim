@@ -38,11 +38,12 @@
 // `footprintBBox`, `footprintArea`, `doorPositionFor`, `setbackFor`.
 import * as THREE from "three";
 import huaqiaoFacadePilot from "../data/huaqiaoFacadePilot.json";
-import { clipGeometry } from "./clipGeometry";
-import { cutPodiumVehiclePassageSteps, overlapsPodiumVehiclePassages } from "./westKowloonVehiclePassages";
+import { clipGeometrySteps } from "./clipGeometry";
+import { cutPodiumVehiclePassageSteps, hasPodiumVehiclePassage, overlapsPodiumVehiclePassages } from "./westKowloonVehiclePassages";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { buildingDisplayName, type SliceBuilding, type SliceCity } from "../cityData";
+import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
 
 /** Re-exported so roads.ts / streaming.ts can import the contract from here. */
 export type { SliceBuilding, SliceCity, SliceRoad } from "../cityData";
@@ -337,18 +338,17 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
   g.fillStyle = emissive ? "#000000" : spec.wall;
   g.fillRect(0, 0, 128, 128);
   if (!emissive) {
-    // Avoid per-pixel facade grain. At street distance the 512px tile is
-    // minified across many floors, so random flecks alias into black
-    // stippling and shimmer while moving. Broad slab and panel tones below
-    // keep the wall from reading as a flat color block.
-    // Floor slabs and narrow structural piers add depth cues between tiles.
-    g.fillStyle = "rgba(48,55,60,0.16)";
+    // Crisp architectural stone/aluminum cladding panel seams + floor-slab relief
+    // (no random per-pixel noise that shimmers at distance — clean structural lines only).
+    g.fillStyle = "rgba(38,45,54,0.18)";
     g.fillRect(0, 0, 2, 128);
     g.fillRect(126, 0, 2, 128);
+    g.fillRect(63, 0, 1.5, 128);
     g.fillStyle = "rgba(255,255,255,0.22)";
-    g.fillRect(0, 4, 128, 2);
+    g.fillRect(0, 3, 128, 2);
     g.fillRect(0, 116, 128, 2);
-    g.fillStyle = "rgba(0,0,0,0.05)";
+    g.fillStyle = "rgba(24,30,38,0.10)";
+    g.fillRect(0, 62, 128, 1.5);
     g.fillRect(0, 123, 128, 5);
   }
   for (const w of spec.windows) {
@@ -388,10 +388,10 @@ function paintFacadeCanvas(kind: SliceBuilding["kind"], emissive: boolean, varia
       g.lineTo(w.x + 10, w.y + w.h - 2);
       g.closePath();
       g.fill();
-      // Mullion cross.
-      g.fillStyle = "rgba(242,237,226,0.88)";
-      if (variant !== 3) g.fillRect(w.x + w.w / 2 - 2, w.y, 4, w.h);
-      if (variant === 0 || variant === 4) g.fillRect(w.x, w.y + w.h / 2 - 2, w.w, 4);
+      // Sleek dark anodized aluminum mullions (replaces chunky cream bars)
+      g.fillStyle = "rgba(34,42,52,0.92)";
+      if (variant !== 3) g.fillRect(w.x + w.w / 2 - 1.5, w.y, 3, w.h);
+      if (variant === 0 || variant === 4) g.fillRect(w.x, w.y + w.h / 2 - 1.5, w.w, 3);
       if (variant === 5) {
         g.fillRect(w.x, w.y + w.h / 3 - 1, w.w, 2);
         g.fillRect(w.x, w.y + w.h * 2 / 3 - 1, w.w, 2);
@@ -454,6 +454,8 @@ export interface BuildingMaterials {
   sign: THREE.MeshBasicMaterial;
   /** Recessed doorway interiors. */
   dark: THREE.MeshStandardMaterial;
+  /** Shared O(1) night-window & 1F street-podium uniform across foreground/fallback buildings. */
+  nightUniform?: NightWindowUniform;
   /** Shared atlas and UV lookup for real OSM building-name plaques. */
   nameSign: THREE.MeshBasicMaterial;
   nameLabels: Map<string, { u0: number; u1: number; v0: number; v1: number }>;
@@ -640,32 +642,93 @@ function loadBlenderFacadeTexture(url: string, textures: THREE.Texture[]): THREE
   return tex;
 }
 
-function facadeMaterial(kind: SliceBuilding["kind"], textures: THREE.Texture[], variant = 0): THREE.MeshStandardMaterial {
-  const dayCanvas = paintFacadeCanvas(kind, false, variant);
-  const day = canvasTexture(dayCanvas);
-  const night = canvasTexture(paintFacadeCanvas(kind, true, variant));
-  const { roughnessMap, bumpMap } = deriveFacadePbrMaps(dayCanvas);
-  textures.push(day, night);
-  if (roughnessMap) textures.push(roughnessMap);
-  if (bumpMap) textures.push(bumpMap);
-  // Keep buildings.ts on its 1:1 FACADE_TILE (2.6m) crisp 1024px architectural facade + exact-aligned
-  // night emissive map (prevents stretching multi-floor 2K sheets onto 2-story foreground buildings!)
-  const variantTints = [0xffffff, 0xf6f0e6, 0xeef3f8, 0xf2ece2, 0xe8f0ef, 0xf5eeea];
+function loadTiledPbrFacadeMap(
+  url: string,
+  repU: number,
+  repV: number,
+  srgb: boolean,
+  textures: THREE.Texture[],
+): THREE.Texture | null {
+  if (!blenderFacadeLoader) return null;
+  const cacheKey = `${url}|${repU.toFixed(4)}|${repV.toFixed(4)}`;
+  let tex = blenderFacadeCache.get(cacheKey);
+  if (!tex) {
+    tex = blenderFacadeLoader.load(url);
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repU, repV);
+    tex.anisotropy = srgb ? 8 : 4;
+    blenderFacadeCache.set(cacheKey, tex);
+    textures.push(tex);
+  }
+  return tex;
+}
+
+function facadeMaterial(
+  kind: SliceBuilding["kind"],
+  textures: THREE.Texture[],
+  variant = 0,
+  nightUniform?: NightWindowUniform,
+): THREE.MeshStandardMaterial {
+  const style: "office" | "commercial" | "residential" | "residential_cool" =
+    kind === "office"
+      ? "office"
+      : kind === "commercial" || kind === "public"
+        ? "commercial"
+        : variant % 2 === 1
+          ? "residential_cool"
+          : "residential";
+  const repU = style === "office" ? 1 / 6 : 0.25;
+  const repV = style === "commercial" || style === "residential_cool" ? 0.25 : 0.20;
+  const pbrColor = loadTiledPbrFacadeMap(`/textures/ambientcg/${style}_color.jpg?v=9`, repU, repV, true, textures);
+  const pbrRough = loadTiledPbrFacadeMap(`/textures/ambientcg/${style}_rough.jpg?v=9`, repU, repV, false, textures);
+  const pbrNormal = loadTiledPbrFacadeMap(`/textures/ambientcg/${style}_normal.jpg?v=9`, repU, repV, false, textures);
+
+  let day: THREE.Texture;
+  let night: THREE.Texture | undefined;
+  let roughnessMap: THREE.Texture | null = pbrRough;
+  let bumpMap: THREE.Texture | null = null;
+  if (pbrColor) {
+    day = pbrColor;
+  } else {
+    const dayCanvas = paintFacadeCanvas(kind, false, variant);
+    day = canvasTexture(dayCanvas);
+    night = canvasTexture(paintFacadeCanvas(kind, true, variant));
+    const derived = deriveFacadePbrMaps(dayCanvas);
+    roughnessMap = derived.roughnessMap;
+    bumpMap = derived.bumpMap;
+    textures.push(day, night);
+    if (roughnessMap) textures.push(roughnessMap);
+    if (bumpMap) textures.push(bumpMap);
+  }
+
+  const variantTints = [0xf7f8fa, 0xf6f0e6, 0xe8eff7, 0xf2ece2, 0xe6f0ee, 0xf5eeea];
   const mat = new THREE.MeshStandardMaterial({
-    color: variantTints[variant % variantTints.length] ?? 0xffffff,
+    color: style === "office" ? 0xd2e4f6 : (variantTints[variant % variantTints.length] ?? 0xf7f8fa),
     vertexColors: true,
     map: day,
     roughnessMap: roughnessMap ?? undefined,
-    bumpMap: bumpMap ?? undefined,
+    normalMap: pbrNormal ?? undefined,
+    normalScale: pbrNormal ? new THREE.Vector2(style === "office" ? 0.36 : 0.46, style === "office" ? 0.36 : 0.46) : undefined,
+    bumpMap: pbrNormal ? undefined : (bumpMap ?? undefined),
     bumpScale: 0.04,
-    roughness: 0.72,
-    metalness: kind === "office" ? 0.38 : 0.16,
-    envMapIntensity: kind === "office" ? 1.25 : 0.85,
-    emissive: 0xf6e8d4,
+    roughness: pbrRough ? 1.0 : 0.72,
+    metalness: style === "office" ? 0.44 : style === "commercial" ? 0.24 : 0.06,
+    envMapIntensity: style === "office" ? 1.65 : style === "commercial" ? 1.15 : 0.72,
+    emissive: night ? 0xf6e8d4 : 0x000000,
     emissiveMap: night,
     emissiveIntensity: 0,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
+  if (nightUniform) {
+    attachWorldSpaceNightWindows(
+      mat,
+      nightUniform,
+      style === "office" ? 1.24 : 0.94,
+      kind === "commercial" ? "shop" : "entry",
+    );
+  }
   return mat;
 }
 
@@ -676,31 +739,36 @@ function facadeMaterial(kind: SliceBuilding["kind"], textures: THREE.Texture[], 
  */
 export function createBuildingMaterials(
   buildings: SliceBuilding[] = [],
-  options: { variantCount?: number } = {},
+  options: { variantCount?: number; skipNightShader?: boolean } = {},
 ): BuildingMaterials {
   const variantCount = Math.max(0, Math.min(5, Math.floor(options.variantCount ?? 5)));
+  const nightUniform: NightWindowUniform | undefined = options.skipNightShader ? undefined : { value: 0 };
   const textures: THREE.Texture[] = [];
-  const officeDayCanvas = paintFacadeCanvas("office", false);
-  const officeDay = loadBlenderFacadeTexture("/textures/gba-pbr/office-day.jpg?v=3", textures) ?? canvasTexture(officeDayCanvas);
-  const officeNight = loadBlenderFacadeTexture("/textures/gba-pbr/office-night.jpg?v=3", textures) ?? canvasTexture(paintFacadeCanvas("office", true));
-  textures.push(officeDay, officeNight);
+  const officeDay =
+    loadTiledPbrFacadeMap("/textures/ambientcg/office_color.jpg?v=9", 1 / 6, 0.20, true, textures) ??
+    canvasTexture(paintFacadeCanvas("office", false));
+  const officeRough = loadTiledPbrFacadeMap("/textures/ambientcg/office_rough.jpg?v=9", 1 / 6, 0.20, false, textures);
+  const officeNormal = loadTiledPbrFacadeMap("/textures/ambientcg/office_normal.jpg?v=9", 1 / 6, 0.20, false, textures);
   const glassy = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
+    color: 0xd8e8f8,
     vertexColors: true,
-    roughness: 0.16,
-    metalness: 0.62,
-    clearcoat: 0.92,
+    roughness: officeRough ? 1.0 : 0.16,
+    roughnessMap: officeRough ?? undefined,
+    normalMap: officeNormal ?? undefined,
+    normalScale: officeNormal ? new THREE.Vector2(0.36, 0.36) : undefined,
+    metalness: 0.56,
+    clearcoat: 0.85,
     clearcoatRoughness: 0.08,
-    envMapIntensity: 1.65,
+    envMapIntensity: 1.75,
     map: officeDay,
-    emissive: 0xf1e5d2,
-    emissiveMap: officeNight,
-    emissiveIntensity: 0,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
+  if (nightUniform) {
+    attachWorldSpaceNightWindows(glassy, nightUniform, 1.28, "entry");
+  }
   const variants: Record<string, THREE.MeshStandardMaterial> = {};
   for (const kind of ["office", "residential", "commercial", "public", "other"] as const) {
-    for (let v = 1; v <= variantCount; v++) variants[kind + v] = facadeMaterial(kind, textures, v);
+    for (let v = 1; v <= variantCount; v++) variants[kind + v] = facadeMaterial(kind, textures, v, nightUniform);
   }
   const { texture: nameTexture, labels: nameLabels } = buildNameAtlas(buildings);
   textures.push(nameTexture);
@@ -708,11 +776,12 @@ export function createBuildingMaterials(
   const podiumNor = loadBlenderFacadeTexture("/textures/polyhaven/concrete_nor.jpg", textures);
   if (podiumNor) podiumNor.colorSpace = THREE.NoColorSpace;
   return {
-    office: facadeMaterial("office", textures),
-    residential: facadeMaterial("residential", textures),
-    commercial: facadeMaterial("commercial", textures),
-    civic: facadeMaterial("public", textures),
+    office: facadeMaterial("office", textures, 0, nightUniform),
+    residential: facadeMaterial("residential", textures, 0, nightUniform),
+    commercial: facadeMaterial("commercial", textures, 0, nightUniform),
+    civic: facadeMaterial("public", textures, 0, nightUniform),
     glassy,
+    nightUniform,
     matte: new THREE.MeshStandardMaterial({
       color: 0xeee8df,
       vertexColors: true,
@@ -721,7 +790,7 @@ export function createBuildingMaterials(
       normalScale: podiumNor ? new THREE.Vector2(0.65, 0.65) : undefined,
       roughness: 0.88,
       metalness: 0.04,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     }),
     sign: new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true }),
     dark: new THREE.MeshStandardMaterial({
@@ -1101,8 +1170,15 @@ export function supportsRoofFixture(footprint: [number, number][], x: number, z:
     }
     return inside;
   };
-  for (const dx of [-0.5, 0, 0.5]) for (const dz of [-0.5, 0, 0.5]) {
-    if (!contains(x + dx * w, z + dz * d)) return false;
+  if (!contains(x, z)) return false;
+  // A narrow re-entrant corner can pass between even nine test points.
+  // A segment intersects the rectangle if no box axis or edge normal separates them.
+  const hx = w / 2, hz = d / 2;
+  for (let i = 0; i < footprint.length; i++) {
+    const [a,b] = footprint[i]!, [c,e] = footprint[(i+1) % footprint.length]!;
+    if (Math.max(a,c) < x-hx || Math.min(a,c) > x+hx ||
+        Math.max(b,e) < z-hz || Math.min(b,e) > z+hz) continue;
+    if (Math.abs((x-a)*(e-b) - (z-b)*(c-a)) <= hx*Math.abs(e-b) + hz*Math.abs(c-a)) return false;
   }
   return true;
 }
@@ -1116,9 +1192,18 @@ function pushRoof(bucket: Bucket, footprint: [number, number][], y: number, colo
   if (footprint.length < 3) return;
   const ring = footprint[0]![0] === footprint[footprint.length - 1]![0] && footprint[0]![1] === footprint[footprint.length - 1]![1]
     ? footprint.slice(0, -1) : footprint;
-  // Only apply gabled/hipped pitched roofs to simple rectangular footprints (4-6 vertices);
+  // Only apply gabled/hipped pitched roofs to rectangular footprints;
   // curved or L-shaped OSM commercial blocks create massive diagonal roof-wedge artifacts!
-  if ((roofShape === "gabled" || roofShape === "hipped") && ring.length >= 4 && ring.length <= 6) {
+  if ((roofShape === "gabled" || roofShape === "hipped") && ring.length === 4 && ring.every(([x,z],i) => {
+    const [a,b] = ring[(i+1)%4]!, [c,d] = ring[(i+3)%4]!;
+    const lengths = Math.hypot(a-x,b-z) * Math.hypot(c-x,d-z);
+    return lengths > 0.01 && Math.abs((a-x)*(c-x)+(b-z)*(d-z)) < 0.025 * lengths;
+  })) {
+    // Wind the slopes upward and the gable ends outward for both source windings.
+    const reverse = ring.reduce((sum, [x,z], i) => {
+      const [nx,nz] = ring[(i+1)%ring.length]!;
+      return sum + x*nz - nx*z;
+    }, 0) > 0;
     let longest = 0, axisX = 1, axisZ = 0;
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
@@ -1145,7 +1230,7 @@ function pushRoof(bucket: Bucket, footprint: [number, number][], y: number, colo
     const positions: number[] = [];
     const uvs: number[] = [];
     const pushTriangle = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
-      for (const p of [a, b, c]) { positions.push(p.x, p.y, p.z); uvs.push(p.x / 4, p.z / 4); }
+      for (const p of reverse ? [a, c, b] : [a, b, c]) { positions.push(p.x, p.y, p.z); uvs.push(p.x / 4, p.z / 4); }
     };
     for (let i = 0; i < ring.length; i++) {
       const j = (i + 1) % ring.length;
@@ -1526,9 +1611,9 @@ export function* buildBuildingSteps(
     const baseColor = materialColor[mappedMaterial] ?? (isTower ? TOWER_PALETTE[towerStyle]! : KIND_COLOR[facadeKind] ?? KIND_COLOR.other);
     const color = isShangmeiTower ? 0x9fb9c5 : facadeTint(baseColor, b.id, towerStyle);
     const mappedRoofColor = parseMappedRoofColor(b.roofColor);
-    // Some towers use curtain wall, others keep the office/residential
-    // facade atlas. Vary the skyline profile per mapped building too.
-    let bucket = mappedMaterial === "glass" || mappedMaterial === "curtain_wall" || isShangmeiTower || isChinaResourcesTower || (isTower && [0, 2, 5, 7].includes(towerStyle))
+    // Some towers & major luxury podiums (e.g. HK Elements b1415166820) use sleek reflective curtain wall.
+    const isModernPodium = hasPodiumVehiclePassage(b.id);
+    let bucket = mappedMaterial === "glass" || mappedMaterial === "curtain_wall" || isModernPodium || isShangmeiTower || isChinaResourcesTower || (isTower && [0, 2, 5, 7].includes(towerStyle))
       ? buckets.glassy : facadeBucket(buckets, facadeKind);
     const facadeVariant = hashStr(b.id) % (materials.variantCount + 1);
     const variantKey = facadeKind + facadeVariant;
@@ -1561,8 +1646,11 @@ export function* buildBuildingSteps(
           );
         }
         const obb = footprintBBox(footprint);
-        if (supportsRoofFixture(footprint, oc[0], oc[1], 3.2, 3.2) && roofFixtureInChunk(opts.clipRect, oc[0], oc[1], 3.2, 3.2)) {
-          pushBox(buckets.matte, oc[0], height + 1.1, oc[1], Math.min(5.2, (obb.maxX - obb.minX) * 0.28), 2.2, Math.min(4.6, (obb.maxZ - obb.minZ) * 0.28), shade(color, 0.78));
+        const roomW = Math.min(5.2, (obb.maxX - obb.minX) * 0.28);
+        const roomD = Math.min(4.6, (obb.maxZ - obb.minZ) * 0.28);
+        if (Math.min(roomW, roomD) >= 1.8 && supportsRoofFixture(footprint, oc[0], oc[1], roomW, roomD)
+            && roofFixtureInChunk(opts.clipRect, oc[0], oc[1], roomW, roomD)) {
+          pushBox(buckets.matte, oc[0], height + 1.1, oc[1], roomW, 2.2, roomD, shade(color, 0.78));
         }
       }
       buildingIds.add(b.id);
@@ -1683,18 +1771,18 @@ export function* buildBuildingSteps(
           pushBox(buckets.matte, px + 0.5, height + 1.38, pz, 0.42, 0.16, 0.42, 0x2e363d);
         }
       }
-      if (flatRoof && supportsRoofFixture(footprint, c[0], c[1], 5.6, 5.6) && roofFixtureInChunk(opts.clipRect, c[0], c[1], 5.6, 5.6)) {
+      if (flatRoof && supportsRoofFixture(footprint, c[0], c[1], 7.2, 7.2) && roofFixtureInChunk(opts.clipRect, c[0], c[1], 7.2, 7.2)) {
         if (isTower && b.kind === "office" && height >= 45) {
           // Rooftop helipad pad + illuminated H marker + red aviation beacon + glowing Shenzhen crown ring
           pushBox(buckets.matte, c[0], height + 0.18, c[1], 7.2, 0.36, 7.2, 0x3b444c);
           pushBox(buckets.sign, c[0] - 1.1, height + 0.38, c[1], 0.38, 0.06, 2.8, 0xf7c844);
           pushBox(buckets.sign, c[0] + 1.1, height + 0.38, c[1], 0.38, 0.06, 2.8, 0xf7c844);
           pushBox(buckets.sign, c[0], height + 0.38, c[1], 2.2, 0.06, 0.38, 0xf7c844);
-          pushBox(buckets.sign, c[0] + 3.2, height + 1.45, c[1] + 3.2, 0.32, 0.32, 0.32, 0xff3b30);
+          pushBox(buckets.sign, c[0] + 3.2, height + 0.52, c[1] + 3.2, 0.32, 0.32, 0.32, 0xff3b30);
           // Rooftop illuminated corporate crown light bar (Shenzhen HSAE / Futian night skyline look)
           const crownColor = rnd() > 0.5 ? 0xdff6ff : 0xffe9b5;
-          pushBox(buckets.sign, c[0], height + 1.05, c[1] - 3.3, 5.8, 0.55, 0.24, crownColor);
-          pushBox(buckets.sign, c[0], height + 1.05, c[1] + 3.3, 5.8, 0.55, 0.24, crownColor);
+          pushBox(buckets.sign, c[0], height + 0.635, c[1] - 3.3, 5.8, 0.55, 0.24, crownColor);
+          pushBox(buckets.sign, c[0], height + 0.635, c[1] + 3.3, 5.8, 0.55, 0.24, crownColor);
         } else if (b.kind === "commercial" && height >= 16) {
           // Rooftop sky-lounge pool + twin cooling tower mechanical plant
           pushBox(buckets.matte, c[0], height + 0.22, c[1], 6.4, 0.44, 4.4, 0xd8cfc0);
@@ -1702,7 +1790,7 @@ export function* buildBuildingSteps(
         } else if (b.kind === "residential") {
           // Elevator machine room + rooftop solar water heater array & greenery planter
           pushBox(buckets.matte, c[0] - 1.4, height + 1.15, c[1], 2.8, 2.3, 2.6, shade(color, 0.78));
-          pushBox(buckets.matte, c[0] + 1.8, height + 0.55, c[1], 2.2, 0.9, 1.4, 0x2c4257);
+          pushBox(buckets.matte, c[0] + 1.8, height + 0.45, c[1], 2.2, 0.9, 1.4, 0x2c4257);
           pushBox(buckets.matte, c[0] + 1.8, height + 0.35, c[1] + 1.8, 2.4, 0.65, 1.1, 0x4b7a47);
         }
       }
@@ -1765,13 +1853,13 @@ export function* buildBuildingSteps(
             if (door && Math.hypot(x - door.x, z - door.z) < DOOR_W / 2 + 0.45) continue;
             if ((coveredWalls.get(b.id)?.get(edge) ?? 0) > 0) continue;
             pushBox(buckets.matte, x - nx * 0.12, pierHeight / 2, z - nz * 0.12, 0.28, pierHeight, 0.22, trim, ry);
-          } else {
+          } else if (!hasPodiumVehiclePassage(b.id) && b.kind !== "commercial") {
             for (let y = 3.5; y < Math.min(height - 1, 12); y += 3.2) {
               if (y <= (coveredWalls.get(b.id)?.get(edge) ?? 0)) continue;
               pushBox(buckets.matte, x + nx * 0.055, y, z + nz * 0.055, bay * 0.75, 0.14, 0.1, trim, ry);
               if ((j + Math.floor(y) + facadeVariant) % 2 === 0) {
                 // Exterior condenser units with a dark grille and sun cap;
-                // a common, recognizable detail on Pearl River Delta blocks.
+                // a common, recognizable detail on Pearl River Delta residential blocks.
                 pushBox(buckets.matte, x + nx * 0.09, y + 0.48, z + nz * 0.09, 0.88, 0.54, 0.38, 0xc0c4c1, ry);
                 pushBox(buckets.matte, x + nx * 0.285, y + 0.48, z + nz * 0.285, 0.025, 0.31, 0.026, 0x536066, ry);
                 pushBox(buckets.matte, x + nx * 0.09, y + 0.79, z + nz * 0.09, 0.94, 0.07, 0.42, 0x899194, ry);
@@ -1779,7 +1867,7 @@ export function* buildBuildingSteps(
             }
           }
           const overlapsCustomShop = customShopfront && door && Math.hypot(x - door.x, z - door.z) < 3 + bay / 2;
-          if (!overlapsCustomShop && (b.kind === "commercial" || b.enterable?.role === "shop") && j % 2 === 0) {
+          if (!overlapsCustomShop && !hasPodiumVehiclePassage(b.id) && (b.kind === "commercial" || b.enterable?.role === "shop") && j % 2 === 0) {
             const shopColor = SIGN_COLORS[(hashStr(b.id) + j) % SIGN_COLORS.length]!;
             // A layered fascia, projecting fabric awning and narrow supports
             // turn the ground floor into a street frontage instead of a
@@ -1789,14 +1877,6 @@ export function* buildBuildingSteps(
               pushBox(buckets.matte, x + nx * 0.34, 2.88, z + nz * 0.34, bay * 0.82, 0.08, 0.9, shade(shopColor, 1.12), ry);
               for (const side of [-1, 1]) {
                 pushBox(buckets.matte, x + nx * 0.34 + tx * side * bay * 0.37, 2.48, z + nz * 0.34 + tz * side * bay * 0.37, 0.055, 0.78, 0.055, 0x554b42, ry);
-              }
-              // GTA6 / GBA projecting vertical neon blade sign on commercial facades
-              if (height >= 10 && j === 0) {
-                const neonColors = [0xff4d6d, 0x00e5ff, 0xffbe0b, 0x38b000, 0x9d4edd];
-                const neon = neonColors[(hashStr(b.id) + edge) % neonColors.length]!;
-                const bladeY = Math.min(height - 2.2, 6.4);
-                pushBox(buckets.matte, x + nx * 0.45, bladeY, z + nz * 0.45, 0.14, 2.6, 0.92, 0x1e2630, ry);
-                pushBox(buckets.sign, x + nx * 0.52, bladeY, z + nz * 0.52, 0.2, 2.35, 0.78, neon, ry);
               }
             }
           }
@@ -1958,7 +2038,8 @@ export function* buildBuildingSteps(
     const merged = mergeGeometries(bucket, false);
     for (const geometry of bucket) geometry.dispose();
     if (!merged) continue;
-    const clipped = opts.clipRect ? clipGeometry(merged, opts.clipRect) : merged;
+    yield;
+    const clipped = opts.clipRect ? yield* clipGeometrySteps(merged, opts.clipRect) : merged;
     if (clipped !== merged) merged.dispose();
     const geometry = !opts.clipRect || overlapsPodiumVehiclePassages(opts.clipRect)
       ? yield* cutPodiumVehiclePassageSteps(clipped)

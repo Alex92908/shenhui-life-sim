@@ -90,6 +90,35 @@ try {
 
   // The traffic model already has detached wheel meshes under its axle
   // pivots. After handoff the cloned pivots must remain the animation targets.
+  for (const reverse of [false, true]) {
+    for (const bridge of [false, true]) {
+      let pos = { x: 0, y: 0.72, z: 0 };
+      let shore = 0;
+      const car = createVehicleController({
+        scene, spawn: { ...pos, heading: 0 }, getPlayerPos: () => pos,
+        groundHeightAt: () => shore,
+        getDeckHeightAt: () => bridge ? 0.58 : null,
+        isWater: x => Math.abs(x) > 1,
+        createVehicle: () => ({
+          position: () => pos, speedKmh: () => 0, heading: () => 0,
+          drive() {}, configure() {},
+          place(x, z, _heading, floor = 0) { pos = { x, y: floor + 0.72, z }; },
+        }),
+      });
+      await settle();
+      try {
+        shore = 0.58;
+        car.update(1 / 60);
+        assert.ok(pos.y >= 1.29, "parked car follows streamed pavement");
+        assert.ok(car.boardAtPose(0, 0, 0));
+        car.setPedalInput?.(!reverse, reverse);
+        car.update(1 / 60);
+        pos = { ...pos, x: reverse ? -1.1 : 1.1 };
+        car.update(1 / 60);
+        assert.equal(Math.abs(pos.x) > 1, bridge, "only a supporting deck permits water crossing");
+      } finally { car.dispose(); }
+    }
+  }
   const trafficVisual = new THREE.Group();
   const truckModel = new THREE.Group();
   trafficVisual.add(truckModel);

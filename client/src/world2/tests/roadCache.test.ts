@@ -62,6 +62,7 @@ try {
   const warmStart = performance.now();
   const second = buildRoads(city, { clipRect }); groups.push(second);
   const warmMs = performance.now() - warmStart;
+  assert.equal(pavedMaterial(second), pavement, "live tiles share one pavement material");
   assert.deepEqual(maps(second), textures, "live chunks must share texture objects");
   assert.equal(pavedMaterial(second).roughness, pavement.roughness,
     "a road built during rain must load with the same wet finish as its neighbors");

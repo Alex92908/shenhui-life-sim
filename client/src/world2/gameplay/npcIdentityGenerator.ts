@@ -24,18 +24,22 @@ const ARCHETYPES: ReadonlyArray<{
   accessories: Array<Npc["accessory"]>;
   line: string;
 }> = [
-  { job: "硬件架构师", emoji: "💻", role: "commuter", shirtPalette: [0x2b3440, 0x3b4859, 0x4b5563, 0xd1d5db], pantsPalette: [0x1f242b, 0x2a313b, 0x3b3832], accessories: ["glasses", "backpack"], line: "刚从南山科技园开完评审会，打算去楼下买杯美式透透气。" },
-  { job: "投行分析师", emoji: "📊", role: "commuter", shirtPalette: [0x1e293b, 0x273449, 0xe2e8f0, 0x334155], pantsPalette: [0x181c24, 0x262b36], accessories: ["briefcase", "glasses"], line: "深港两地通勤早就习惯了，一会儿还得看收盘数据。" },
-  { job: "建筑设计师", emoji: "📐", role: "wanderer", shirtPalette: [0x27272a, 0x52525b, 0xd6d3d1, 0x3f3f46], pantsPalette: [0x1c1917, 0x292524], accessories: ["glasses", "tote"], line: "这片街区的天际线和立面比例挺耐看，出来拍几张光影参考。" },
-  { job: "精品咖啡师", emoji: "☕", role: "wanderer", shirtPalette: [0x44403c, 0x5c4a3d, 0xd6cfc7, 0x3a4a3f], pantsPalette: [0x292524, 0x3b3530], accessories: ["none", "tote"], line: "午后换班出来走走，今天新烘了一批耶加雪菲豆子。" },
-  { job: "纪实摄影师", emoji: "📷", role: "wanderer", shirtPalette: [0x3d4838, 0x374151, 0x57534e, 0x292524], pantsPalette: [0x27272a, 0x4b463d], accessories: ["backpack", "none"], line: "蹲一下黄昏的逆光，大湾区海风吹过来特别出片。" },
-  { job: "律所顾问", emoji: "⚖️", role: "commuter", shirtPalette: [0x1f2937, 0x312e42, 0xe5e7eb], pantsPalette: [0x18181b, 0x27272a], accessories: ["briefcase", "glasses"], line: "刚处理完跨境商事合同，顺路去附近吃个简餐。" },
-  { job: "医院医师", emoji: "🩺", role: "commuter", shirtPalette: [0x3b5266, 0x475569, 0xdbeafe, 0xe2e8f0], pantsPalette: [0x1e293b, 0x334155], accessories: ["glasses", "tote"], line: "值完班出来散步放松下，提醒大家多喝水少熬夜。" },
-  { job: "高校讲师", emoji: "📚", role: "wanderer", shirtPalette: [0x4a5568, 0x5c5346, 0xcbd5e1, 0x3f4e4f], pantsPalette: [0x2d3748, 0x3f3a34], accessories: ["glasses", "briefcase"], line: "准备去书店挑几本城市规划的新书，顺便观察街区人流。" },
-  { job: "跨境买手", emoji: "🛍️", role: "wanderer", shirtPalette: [0x5b4636, 0x6b4c4c, 0xd8cfc4, 0x36454f], pantsPalette: [0x262626, 0x3b3b44], accessories: ["tote", "none"], line: "深圳香港两边跑，今天汇率和免税折扣都挺合适。" },
-  { job: "音乐制作人", emoji: "🎧", role: "wanderer", shirtPalette: [0x262626, 0x3b3446, 0x4a3f35, 0x2f3e46], pantsPalette: [0x171717, 0x2a2f3a], accessories: ["none", "backpack"], line: "晚上要去海滨音乐节试音，先在街上采点城市环境声。" },
-  { job: "酒店经理", emoji: "🏨", role: "commuter", shirtPalette: [0x1e2530, 0x2e3540, 0xd4d4d8], pantsPalette: [0x17191f, 0x27272a], accessories: ["briefcase", "none"], line: "这周入住率特别高，趁空档出来巡一下周边商圈。" },
-  { job: "健身教练", emoji: "🏃", role: "wanderer", shirtPalette: [0x2f3e46, 0x354f52, 0x374151, 0x4b5563], pantsPalette: [0x1f2937, 0x27272a], accessories: ["none", "backpack"], line: "刚带完一节力量课，沿着人行道慢跑放松下心率。" },
+  { job: "硬件架构师", emoji: "💻", role: "commuter", shirtPalette: [0x2b3440, 0x1e3a5f, 0x4b5563, 0xdbeafe], pantsPalette: [0x1f242b, 0x2a313b, 0x4b463d], accessories: ["glasses", "backpack"], line: "刚从南山科技园开完评审会，打算去楼下买杯美式透透气。" },
+  { job: "投行分析师", emoji: "📊", role: "commuter", shirtPalette: [0x1e293b, 0x273449, 0xf1f5f9, 0x334155], pantsPalette: [0x181c24, 0x262b36], accessories: ["briefcase", "glasses"], line: "深港两地通勤早就习惯了，一会儿还得看收盘数据。" },
+  { job: "建筑设计师", emoji: "📐", role: "wanderer", shirtPalette: [0xb47b4e, 0x52525b, 0xe7e0d2, 0x3f3f46], pantsPalette: [0x1c1917, 0x292524, 0x4a4238], accessories: ["glasses", "tote"], line: "这片街区的天际线和立面比例挺耐看，出来拍几张光影参考。" },
+  { job: "精品咖啡师", emoji: "☕", role: "wanderer", shirtPalette: [0x5c4a3d, 0x2f5241, 0xefe7dc, 0x8c5a3c], pantsPalette: [0x292524, 0x3b3530, 0x5a5246], accessories: ["none", "tote", "cap"], line: "午后换班出来走走，今天新烘了一批耶加雪菲豆子。" },
+  { job: "纪实摄影师", emoji: "📷", role: "wanderer", shirtPalette: [0x3d5a45, 0xa84432, 0x57534e, 0xc27832], pantsPalette: [0x27272a, 0x4b463d, 0x2c3e50], accessories: ["backpack", "cap"], line: "蹲一下黄昏的逆光，大湾区海风吹过来特别出片。" },
+  { job: "律所顾问", emoji: "⚖️", role: "commuter", shirtPalette: [0x1f2937, 0x4c1d3d, 0xe5e7eb, 0x243447], pantsPalette: [0x18181b, 0x27272a], accessories: ["briefcase", "glasses"], line: "刚处理完跨境商事合同，顺路去附近吃个简餐。" },
+  { job: "医院医师", emoji: "🩺", role: "commuter", shirtPalette: [0x3b6e8c, 0x475569, 0xdbeafe, 0xf8fafc], pantsPalette: [0x1e293b, 0x334155], accessories: ["glasses", "tote"], line: "值完班出来散步放松下，提醒大家多喝水少熬夜。" },
+  { job: "高校讲师", emoji: "📚", role: "wanderer", shirtPalette: [0x8b6b4a, 0x4a5568, 0xd6cfc4, 0x3f5e5a], pantsPalette: [0x2d3748, 0x3f3a34], accessories: ["glasses", "briefcase"], line: "准备去书店挑几本城市规划的新书，顺便观察街区人流。" },
+  { job: "跨境买手", emoji: "🛍️", role: "wanderer", shirtPalette: [0x9e3b3b, 0xc98a5b, 0xf3e8d8, 0x2c4a6e], pantsPalette: [0x262626, 0x3b4d63, 0x4a3f35], accessories: ["tote", "none"], line: "大仟里和壹方城折扣都不错，顺便挑几件换季外套。" },
+  { job: "音乐制作人", emoji: "🎧", role: "wanderer", shirtPalette: [0x262626, 0x5b3a66, 0xb85d38, 0x2f4858], pantsPalette: [0x171717, 0x2a2f3a, 0x3d4f63], accessories: ["cap", "backpack"], line: "晚上要去海滨音乐节试音，先在街上采点城市环境声。" },
+  { job: "酒店经理", emoji: "🏨", role: "commuter", shirtPalette: [0x1e2530, 0x7c2d3c, 0xe4e4e7], pantsPalette: [0x17191f, 0x27272a], accessories: ["briefcase", "none"], line: "这周入住率特别高，趁空档出来巡一下周边商圈。" },
+  { job: "健身教练", emoji: "🏃", role: "wanderer", shirtPalette: [0x1d6b57, 0x2563eb, 0xd97706, 0x374151], pantsPalette: [0x1f2937, 0x27272a], accessories: ["cap", "backpack"], line: "刚带完一节力量课，沿着人行道慢跑放松下心率。" },
+  { job: "时尚博主", emoji: "✨", role: "wanderer", shirtPalette: [0xc24136, 0xd4a373, 0xf5ebe0, 0x2a5c6b], pantsPalette: [0x2b3a4a, 0x3a322d, 0x1f2937], accessories: ["tote", "none"], line: "宝安大仟里门口的裸眼3D大屏和街景太好拍了！" },
+  { job: "外卖骑手", emoji: "🛵", role: "courier", shirtPalette: [0xeab308, 0x0284c7, 0x16a34a], pantsPalette: [0x1f2937, 0x27272a], accessories: ["helmet", "backpack"], line: "商圈午高峰单子爆了，送完这单喝口冰水！" },
+  { job: "高校学生", emoji: "🎒", role: "wanderer", shirtPalette: [0xe15b64, 0x3b82f6, 0xf3d5b5, 0x4d7c5f], pantsPalette: [0x334155, 0x475569, 0x292524], accessories: ["backpack", "cap"], line: "约了同学在坪洲地铁站A口集合，去上河坊逛吃打卡。" },
+  { job: "社区居民", emoji: "🌿", role: "wanderer", shirtPalette: [0x6b8e78, 0xb5836d, 0x8d99ae, 0xd6ccc2], pantsPalette: [0x3d3b38, 0x2b2d42], accessories: ["tote", "none"], line: "家就住附近，晚饭后出来在大仟里广场乘乘凉真舒服。" },
 ];
 
 const SKIN_TONES = [0xf2c8a2, 0xe8b990, 0xdda87c, 0xcf9468, 0xf6d5b5, 0xc58a5e];

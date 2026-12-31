@@ -1,0 +1,1211 @@
+{
+  "mo18": {
+    "place": "mo18",
+    "r": [
+      {
+        "x": -41818.1015625,
+        "y": 0.8999658226966858,
+        "z": 39316.671875
+      },
+      {
+        "checked": 199,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 30,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 359,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 188
+      },
+      100.5025125628138
+    ],
+    "errors": []
+  },
+  "mo26": {
+    "place": "mo26",
+    "r": [
+      {
+        "x": -41818.1015625,
+        "y": 0.8999658226966858,
+        "z": 39316.671875
+      },
+      {
+        "checked": 199,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 30,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 359,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 188
+      },
+      98.47110650427565
+    ],
+    "errors": []
+  },
+  "mo40": {
+    "place": "mo40",
+    "r": [
+      {
+        "x": -41818.1015625,
+        "y": 0.8999658226966858,
+        "z": 39316.671875
+      },
+      {
+        "checked": 199,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 30,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 359,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 188
+      },
+      101.54092811971103
+    ],
+    "errors": []
+  },
+  "mo": {
+    "place": "mo",
+    "r": [
+      {
+        "x": -41818.1015625,
+        "y": 0.8999658226966858,
+        "z": 39316.671875
+      },
+      {
+        "checked": 199,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 30,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 359,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 188
+      },
+      99.97369113391315
+    ],
+    "errors": []
+  },
+  "hz18": {
+    "place": "hz18",
+    "r": [
+      {
+        "x": 47450.078125,
+        "y": 0.8999650478363037,
+        "z": -60541.26953125
+      },
+      {
+        "checked": 94,
+        "missing": [],
+        "roads": [],
+        "treeCount": 6,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 2,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 126,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 8
+      },
+      109.49956776486462
+    ],
+    "errors": []
+  },
+  "hz26": {
+    "place": "hz26",
+    "r": [
+      {
+        "x": 47450.078125,
+        "y": 0.8999650478363037,
+        "z": -60541.26953125
+      },
+      {
+        "checked": 94,
+        "missing": [],
+        "roads": [],
+        "treeCount": 6,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 2,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 126,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 8
+      },
+      107.06235912847418
+    ],
+    "errors": []
+  },
+  "hz40": {
+    "place": "hz40",
+    "r": [
+      {
+        "x": 47450.078125,
+        "y": 0.8999650478363037,
+        "z": -60541.26953125
+      },
+      {
+        "checked": 94,
+        "missing": [],
+        "roads": [],
+        "treeCount": 6,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 2,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 126,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 8
+      },
+      101.41446490525833
+    ],
+    "errors": []
+  },
+  "hz": {
+    "place": "hz",
+    "r": [
+      {
+        "x": 47450.078125,
+        "y": 0.8999650478363037,
+        "z": -60541.26953125
+      },
+      {
+        "checked": 94,
+        "missing": [],
+        "roads": [],
+        "treeCount": 6,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 2,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 126,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 8
+      },
+      105.30205061888132
+    ],
+    "errors": []
+  },
+  "hk18": {
+    "place": "hk18",
+    "r": [
+      {
+        "x": 22448,
+        "y": 0.8999999761581421,
+        "z": 26865
+      },
+      {
+        "checked": 193,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 17,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 331,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 11
+      },
+      101.46862483311082
+    ],
+    "errors": []
+  },
+  "hk26": {
+    "place": "hk26",
+    "r": [
+      {
+        "x": 22448,
+        "y": 0.8999999761581421,
+        "z": 26865
+      },
+      {
+        "checked": 193,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 17,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 331,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 11
+      },
+      96.38146770375357
+    ],
+    "errors": []
+  },
+  "hk40": {
+    "place": "hk40",
+    "r": [
+      {
+        "x": 22451.466796875,
+        "y": 0.719931960105896,
+        "z": 26865.0625
+      },
+      {
+        "checked": 193,
+        "missing": [],
+        "roads": [],
+        "treeCount": 2,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 18,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 331,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 11
+      },
+      69.11604219716224
+    ],
+    "errors": []
+  },
+  "hk": {
+    "place": "hk",
+    "r": [
+      {
+        "x": 22451.716796875,
+        "y": 0.7199313640594482,
+        "z": 26865.0625
+      },
+      {
+        "checked": 193,
+        "missing": [],
+        "roads": [],
+        "treeCount": 2,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 18,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 331,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 11
+      },
+      73.57686846521159
+    ],
+    "errors": []
+  },
+  "hkB18": {
+    "place": "hkB18",
+    "r": [
+      {
+        "x": 22529.51953125,
+        "y": 0.7199313640594482,
+        "z": 26898.7421875
+      },
+      {
+        "checked": 146,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 25,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 264,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 264
+      },
+      91.1781172518596
+    ],
+    "errors": []
+  },
+  "hkB26": {
+    "place": "hkB26",
+    "r": [
+      {
+        "x": 22509.74609375,
+        "y": 0.7199313640594482,
+        "z": 26964.576171875
+      },
+      {
+        "checked": 178,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 22,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 268,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 5
+      },
+      82.42950108459848
+    ],
+    "errors": []
+  },
+  "hkB40": {
+    "place": "hkB40",
+    "r": [
+      {
+        "x": 22426.828125,
+        "y": 0.7199313640594482,
+        "z": 27088.505859375
+      },
+      {
+        "checked": 119,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 16,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 227,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 14
+      },
+      90.55524664389483
+    ],
+    "errors": []
+  },
+  "hkB": {
+    "place": "hkB",
+    "r": [
+      {
+        "x": 22416.0625,
+        "y": 0.7199313640594482,
+        "z": 27093.474609375
+      },
+      {
+        "checked": 117,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 13,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 222,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 14
+      },
+      87.1026894865519
+    ],
+    "errors": []
+  },
+  "dg18": {
+    "place": "dg18",
+    "r": [
+      {
+        "x": -22220.33984375,
+        "y": 0.8999660015106201,
+        "z": -50956.859375
+      },
+      {
+        "checked": 185,
+        "missing": [],
+        "roads": [],
+        "treeCount": 1,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 4,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 267,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      108.6335048599198
+    ],
+    "errors": []
+  },
+  "dg26": {
+    "place": "dg26",
+    "r": [
+      {
+        "x": -22220.33984375,
+        "y": 0.8999660015106201,
+        "z": -50956.859375
+      },
+      {
+        "checked": 185,
+        "missing": [],
+        "roads": [],
+        "treeCount": 1,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 4,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 267,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      106.10573343261377
+    ],
+    "errors": []
+  },
+  "dg40": {
+    "place": "dg40",
+    "r": [
+      {
+        "x": -22220.33984375,
+        "y": 0.8999660015106201,
+        "z": -50956.859375
+      },
+      {
+        "checked": 185,
+        "missing": [],
+        "roads": [],
+        "treeCount": 1,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 4,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 267,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      102.23298358891591
+    ],
+    "errors": []
+  },
+  "dg": {
+    "place": "dg",
+    "r": [
+      {
+        "x": -22220.33984375,
+        "y": 0.8999660015106201,
+        "z": -50956.859375
+      },
+      {
+        "checked": 185,
+        "missing": [],
+        "roads": [],
+        "treeCount": 1,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 4,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 267,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      99.33774834437098
+    ],
+    "errors": []
+  },
+  "fs18": {
+    "place": "fs18",
+    "r": [
+      {
+        "x": -84822.84375,
+        "y": 0.8999999761581421,
+        "z": -52474.12890625
+      },
+      {
+        "checked": 111,
+        "missing": [],
+        "roads": [],
+        "treeCount": 7,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 3,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 169,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 15
+      },
+      106.10573343261377
+    ],
+    "errors": []
+  },
+  "fs26": {
+    "place": "fs26",
+    "r": [
+      {
+        "x": -84822.84375,
+        "y": 0.8999999761581421,
+        "z": -52474.12890625
+      },
+      {
+        "checked": 111,
+        "missing": [],
+        "roads": [],
+        "treeCount": 7,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 3,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 169,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 15
+      },
+      108.66456963111291
+    ],
+    "errors": []
+  },
+  "fs40": {
+    "place": "fs40",
+    "r": [
+      {
+        "x": -84822.84375,
+        "y": 0.8999999761581421,
+        "z": -52474.12890625
+      },
+      {
+        "checked": 111,
+        "missing": [],
+        "roads": [],
+        "treeCount": 7,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 3,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 169,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 15
+      },
+      106.06624488277004
+    ],
+    "errors": []
+  },
+  "fs": {
+    "place": "fs",
+    "r": [
+      {
+        "x": -84822.84375,
+        "y": 0.8999999761581421,
+        "z": -52474.12890625
+      },
+      {
+        "checked": 111,
+        "missing": [],
+        "roads": [],
+        "treeCount": 7,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 3,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 169,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 15
+      },
+      107.83200908058978
+    ],
+    "errors": []
+  },
+  "gz": {
+    "place": "gz",
+    "r": [
+      {
+        "x": -72780.71875,
+        "y": 0.8999658226966858,
+        "z": -63537.390625
+      },
+      {
+        "checked": 233,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 1,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 381,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 1
+      },
+      102.91595197255737
+    ],
+    "errors": []
+  },
+  "sz": {
+    "place": "sz",
+    "r": [
+      {
+        "x": 1601.8199462890625,
+        "y": 0.8999658226966858,
+        "z": 148.58999633789062
+      },
+      {
+        "checked": 18,
+        "missing": [],
+        "roads": [],
+        "treeCount": 17,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 5,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 31,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 0
+      },
+      111.18696966741568
+    ],
+    "errors": []
+  },
+  "jm": {
+    "place": "jm",
+    "r": [
+      {
+        "x": -88457.546875,
+        "y": 0.899965763092041,
+        "z": -2200.610107421875
+      },
+      {
+        "checked": 83,
+        "missing": [],
+        "roads": [],
+        "treeCount": 1,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 4,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 125,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 4
+      },
+      112.93837923518744
+    ],
+    "errors": []
+  },
+  "zh": {
+    "place": "zh",
+    "r": [
+      {
+        "x": -39648.828125,
+        "y": 0.8999658226966858,
+        "z": 29112.7109375
+      },
+      {
+        "checked": 35,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 2,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 64,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 5
+      },
+      109.6259255697677
+    ],
+    "errors": []
+  },
+  "zs": {
+    "place": "zs",
+    "r": [
+      {
+        "x": -56324.609375,
+        "y": 0.8999658226966858,
+        "z": 3804.949951171875
+      },
+      {
+        "checked": 111,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 3,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 166,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 3
+      },
+      107.8014184397163
+    ],
+    "errors": []
+  },
+  "zq": {
+    "place": "zq",
+    "r": [
+      {
+        "x": -154066.296875,
+        "y": 0.8999999761581421,
+        "z": -57393.48046875
+      },
+      {
+        "checked": 19,
+        "missing": [],
+        "roads": [],
+        "treeCount": 8,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 16,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 23,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 22
+      },
+      116.0069197109998
+    ],
+    "errors": []
+  },
+  "gz1": {
+    "place": "gz1",
+    "r": [
+      {
+        "x": -69670,
+        "y": 0.8999658226966858,
+        "z": -65754
+      },
+      {
+        "checked": 32,
+        "missing": [],
+        "roads": [],
+        "treeCount": 0,
+        "trunksInside": 0
+      },
+      {
+        "roads": {
+          "checked": 1,
+          "missing": []
+        },
+        "bridges": {
+          "checked": 0,
+          "missing": []
+        }
+      },
+      {
+        "checked": 54,
+        "missing": [],
+        "roofMisses": [],
+        "unmapped": [],
+        "roadConflicts": [],
+        "awaitingMesh": [],
+        "pending": 0,
+        "fallback": 1
+      },
+      120.17710309930442
+    ],
+    "errors": []
+  }
+}

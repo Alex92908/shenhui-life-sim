@@ -1,3 +1,4 @@
+import { outsideReaches } from "./bridgeReaches";
 import { browserFrameCallbacks } from "./worldFrameQueue";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -6,7 +7,7 @@ import { polylineRibbon } from "./roads";
 import { areaGeometry, groundCoverElevation } from "./streetscape";
 import { coverKind, surfaceCanvas } from "./surfaceKit";
 import { makeWaterSurface } from "./waterSurface";
-import { buildLakeShelf } from "./shoreGeometry";
+import { buildLakeShelf, buildRiverLevee3D } from "./shoreGeometry";
 import { attachTidewaterGrassShader } from "./tidewaterGrass";
 
 /** OSM land cover for the currently resident full-detail city cell. */
@@ -18,6 +19,7 @@ export interface StreamedGroundCover {
 }
 
 interface GroundCoverPreparation {
+  focus?: { x: number; z: number };
   warm: (mesh: THREE.Mesh, ready: () => void) => () => void;
   ready: () => void;
 }
@@ -46,8 +48,12 @@ export function createStreamedGroundCover(
   let sceneryQueue: SceneryCell[] = [];
   const pendingMaterials = new Set<{ cancel?: () => void }>();
   let built = false;
+  let published = false;
   const finish = () => {
-    if (built && pendingMaterials.size === 0) preparation?.ready();
+    if (built && !published && !sceneryQueue.length && pendingMaterials.size === 0) {
+      published = true;
+      preparation?.ready();
+    }
   };
   const materialFor = (kind: string, surface?: string | null) => {
     if (kind === "water" || kind === "aquaculture" || kind === "river" || kind === "bank") {
@@ -114,6 +120,7 @@ export function createStreamedGroundCover(
       root.add(mesh);
     }
     if (sceneryQueue.length) sceneryRaf = frameCallbacks.request(buildLocalScenery);
+    else finish();
   }
   function* buildSteps(): Generator<void, void, void> {
     // Batch all non-local greenAreas & banks by material to collapse ~330 draw calls into ~10!
@@ -250,7 +257,7 @@ export function createStreamedGroundCover(
         if (area.kind === "garden_seating" || area.kind === "street_seating" || area.kind === "street_planting") {
           const [x, z] = area.footprint[0]!;
           const cx = Math.floor(x / 96), cz = Math.floor(z / 96);
-          const key = `${cx},${cz}:${area.kind}`;
+          const key = `${cx},${cz}:${area.kind}:${area.surface ?? ""}`;
           const cell = localScenery.get(key) ?? { areas: [], x: (cx + 0.5) * 96, z: (cz + 0.5) * 96 };
           cell.areas.push(area);
           localScenery.set(key, cell);
@@ -284,7 +291,32 @@ export function createStreamedGroundCover(
       flushBucket(materialFor("bank"), bankGeos, "湖岸浅水带", false);
     }
     sceneryReady = true;
+    // Prepare the incoming near-field patches while the previous snapshot still covers the street.
+    const focus = preparation?.focus;
+    if (focus) {
+      const dist = (cell: SceneryCell) => (cell.x-focus.x)**2 + (cell.z-focus.z)**2;
+      sceneryQueue = [...localScenery.values()].filter(cell => dist(cell) < 145**2).sort((a,b) => dist(a)-dist(b));
+      if (sceneryQueue.length) sceneryRaf = frameCallbacks.request(buildLocalScenery);
+    }
     const riverGeos: THREE.BufferGeometry[] = [];
+    const riverLevee3dGeos: THREE.BufferGeometry[] = [];
+    const riverbankGrassGeos: THREE.BufferGeometry[] = [];
+    const makeTexturedRibbon = (pts: [number, number][], w: number, y: number, tileM: number) => {
+      const r = polylineRibbon(pts, w, y);
+      if (!r.count) return null;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(r.positions, 3));
+      const uvs = new Float32Array(r.count * 2);
+      const uoX = Math.round((pts[0]?.[0] ?? 0) / tileM) * tileM;
+      const uoZ = Math.round((pts[0]?.[1] ?? 0) / tileM) * tileM;
+      for (let vi = 0; vi < r.count; vi++) {
+        uvs[vi * 2] = (r.positions[vi * 3]! - uoX) / tileM;
+        uvs[vi * 2 + 1] = (r.positions[vi * 3 + 2]! - uoZ) / tileM;
+      }
+      g.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+      g.computeVertexNormals();
+      return g;
+    };
     for (const waterway of city.waterways ?? []) {
       if (!baseWaterwayIds.has(waterway.id)) {
         // Skip urban drainage culverts/ditches — in OSM these frequently run underground beneath avenues
@@ -296,7 +328,8 @@ export function createStreamedGroundCover(
         const width = Math.min(80, waterway.widthM && waterway.widthM > 0 ? waterway.widthM : fallbackWidth[waterway.kind] ?? 3);
         // Clip urban canals/streams (<24m wide) at ground motor-road shoulders so they pass cleanly
         // through underground culverts instead of painting blue water across asphalt avenues & sidewalks.
-        const spans = width < 24 ? clipWaterwayForRoads(waterway.points) : [waterway.points];
+        const runs = outsideReaches.get(waterway.id) ?? [waterway.points];
+        const spans = width < 24 ? runs.flatMap(clipWaterwayForRoads) : runs;
         for (const span of spans) {
           const ribbon = polylineRibbon(span, width, 0.014);
           if (ribbon.count) {
@@ -304,10 +337,35 @@ export function createStreamedGroundCover(
             geometry.setAttribute("position", new THREE.BufferAttribute(ribbon.positions, 3));
             geometry.computeVertexNormals();
             riverGeos.push(geometry);
+            // 3D stone flood-control river embankment & levee walls + outer riparian green belt
+            if (width >= 2.8) {
+              const levee3d = buildRiverLevee3D(span, width);
+              if (levee3d) riverLevee3dGeos.push(levee3d);
+              const greenBank = makeTexturedRibbon(span, width + 8.6, 0.011, 9.0);
+              if (greenBank) riverbankGrassGeos.push(greenBank);
+            }
           }
         }
       }
       yield;
+    }
+    if (riverbankGrassGeos.length) {
+      flushBucket(materialFor("green"), riverbankGrassGeos, "OSM 河岸亲水绿带", false);
+    }
+    if (riverLevee3dGeos.length) {
+      let leveeMat = materials.get("river-levee-3d");
+      if (!leveeMat) {
+        leveeMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: surfaceCanvas("concrete"),
+          vertexColors: true,
+          roughness: 0.80,
+          metalness: 0.04,
+          side: THREE.DoubleSide,
+        });
+        materials.set("river-levee-3d", leveeMat);
+      }
+      flushBucket(leveeMat, riverLevee3dGeos, "OSM 3D 河堤与石砌驳岸", false);
     }
     if (riverGeos.length) {
       flushBucket(materialFor("river"), riverGeos, "OSM 河道水系", true);
@@ -348,7 +406,7 @@ export function createStreamedGroundCover(
       const distance = (cell: SceneryCell) => (cell.x - (x + 0.5) * 48) ** 2 + (cell.z - (z + 0.5) * 48) ** 2;
       sceneryQueue = [];
       for (const cell of localScenery.values()) {
-        if (distance(cell) > 195 ** 2) {
+        if (distance(cell) > (cell.mesh ? 245 : 205) ** 2) {
           if (!cell.mesh) continue;
           cell.mesh.removeFromParent();
           geometries.delete(cell.mesh.geometry);

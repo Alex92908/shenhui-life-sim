@@ -169,6 +169,8 @@ test("a frontage has coverage only after its own building mesh is visible", () =
     assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 32, 10), false);
     assert.equal(streamer.buildNow("0,0"), true);
     assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 32, 10), true);
+    assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 500, 500), false);
+    assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 500, 500, true), true);
     assert.equal(streamer.hasVisibleBuildingAt("b-neighbour", 32, 10), false);
     streamer.setActive(false);
     assert.equal(streamer.hasVisibleBuildingAt("b-frontage", 32, 10), false);
@@ -535,6 +537,7 @@ test("incremental layers yield between frames and dispose unfinished geometry", 
   const layer = () => {
     steps++;
     const group = fakeChunkGroup("0,0");
+    group.userData.coverageRoads = true;
     (group.children[0] as THREE.Mesh).geometry.addEventListener("dispose", () => releases++);
     return group;
   };
@@ -544,6 +547,7 @@ test("incremental layers yield between frames and dispose unfinished geometry", 
   });
   streamer.update({ x: 1, z: 1 });
   assert.equal(steps, 1, "second layer must wait for another update");
+  assert.equal(scene.children.length, 1, "road visible before building batch completes");
   assert.equal(streamer.stats().loaded, 0);
   assert.ok(streamer.ledgerStats().geometryMB > 0, "partial geometry must be accounted");
   streamer.update({ x: 10000, z: 10000 });

@@ -120,7 +120,7 @@ def build_hk_ocean_park_train():
 
 
 # 2. Shenzhen — Shenzhen Bay Bridge Tilted Cable-Stayed Pylon
-def build_sz_bay_bridge_pylon():
+def build_sz_bay_bridge_pylon(*, overlay=False):
     """Shenzhen north navigation span, in metres and Blender Z-up.
 
     Geometry references: Shenzhen Wanghai Road marine-use report (figures
@@ -198,28 +198,38 @@ def build_sz_bay_bridge_pylon():
     tower_sections = [(0, 13.6, 15.0), (deck_top, 10.8, 11.0),
                       (35, 8.9, 9.1), (105, 6.0, 6.6), (tower_height, 4.1, 5.0)]
     loft("Inclined concrete pylon", [
-        [section(pylon_center(h) + along * length / 2, cross * breadth / 2, h)
+        [section(pylon_center(h) + along * length / 2, cross * (min(4.4, breadth) if overlay else breadth) / 2, h)
          for along, cross in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
         for h, length, breadth in tower_sections
     ], concrete, 0.22)
 
-    stations = sorted({-180 + i * 5 for i in range(70)} | {0, 90, 165})
-    profile = [(-width/2, deck_top), (width/2, deck_top),
-               (width/2, deck_top - 0.62), (12.1, deck_top - depth),
-               (-12.1, deck_top - depth), (-width/2, deck_top - 0.62)]
-    loft("345 m streamlined steel box girder",
-         [[section(s, t, h) for t, h in profile] for s in stations], steel, 0.07)
-    loft("Roadway wearing surface",
-         [[section(s, t, h) for t, h in [(-18.55, 9.99), (18.55, 9.99),
-                                         (18.55, 9.96), (-18.55, 9.96)]] for s in stations], road)
+    if not overlay:
+        stations = sorted({-180 + i * 5 for i in range(70)} | {0, 90, 165})
+        profile = [(-width/2, deck_top), (width/2, deck_top),
+                   (width/2, deck_top - 0.62), (12.1, deck_top - depth),
+                   (-12.1, deck_top - depth), (-width/2, deck_top - 0.62)]
+        loft("345 m streamlined steel box girder",
+             [[section(s, t, h) for t, h in profile] for s in stations], steel, 0.07)
+        loft("Roadway wearing surface",
+             [[section(s, t, h) for t, h in [(-18.55, 9.99), (18.55, 9.99),
+                                             (18.55, 9.96), (-18.55, 9.96)]] for s in stations], road)
 
-    for station in (-180, 90, 165):
-        loft(f"Pier {station:+}", [
-            [section(station + a * length, t * breadth, h)
-             for a, t in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
-            for h, length, breadth in [(0, 2.7, 5.0), (3.8, 2.8, 5.3),
-                                       (deck_top - depth, 3.6, 8.0)]
-        ], concrete, 0.23)
+        for station in (-180, 90, 165):
+            loft(f"Pier {station:+}", [
+                [section(station + a * length, t * breadth, h)
+                 for a, t in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
+                for h, length, breadth in [(0, 2.7, 5.0), (3.8, 2.8, 5.3),
+                                           (deck_top - depth, 3.6, 8.0)]
+            ], concrete, 0.23)
+
+    if overlay:
+        # Connect the sockets between the two separately streamed carriageways.
+        loft("Median anchorage spine", [
+            [section(s, t, h) for t, h in [(-1, 10.22), (1, 10.22), (1, 8.2), (-1, 8.2)]]
+            for s in range(-165, 96, 5)
+        ], socket, .08)
+        for s in range(-160, 96, 10):
+            rod("Cross bearer", section(s, -11, 8.3), section(s, 11, 8.3), .62, socket)
 
     # One cable plane in the median, with asymmetric anchorage spacing.
     for i in range(12):
@@ -236,17 +246,18 @@ def build_sz_bay_bridge_pylon():
             rod(f"{prefix} tower socket {i+1:02}", tower_anchor - direction * 0.8,
                 tower_anchor + direction * 0.18, 0.21, socket)
 
-    for side in (-1, 1):
-        cross = side * 18.85
-        for h, label in [(deck_top + 0.38, "outer barrier"), (deck_top + 0.92, "rail")]:
-            loft(f"{side:+} {label}", [
-                [section(s, cross + dt, h + dh)
-                 for dt, dh in [(-0.13, 0.14), (0.13, 0.14), (0.13, -0.14), (-0.13, -0.14)]]
-                for s in stations
-            ], socket)
+    if not overlay:
+        for side in (-1, 1):
+            cross = side * 18.85
+            for h, label in [(deck_top + 0.38, "outer barrier"), (deck_top + 0.92, "rail")]:
+                loft(f"{side:+} {label}", [
+                    [section(s, cross + dt, h + dh)
+                     for dt, dh in [(-0.13, 0.14), (0.13, 0.14), (0.13, -0.14), (-0.13, -0.14)]]
+                    for s in stations
+                ], socket)
 
     # Apply geometry modifiers and batch by material for predictable draw calls.
-    for material in (concrete, steel, road, stay, socket):
+    for material in ((concrete, stay, socket) if overlay else (concrete, steel, road, stay, socket)):
         objects = [obj for obj in bpy.context.scene.objects if obj.active_material == material]
         bpy.ops.object.select_all(action="DESELECT")
         for obj in objects:

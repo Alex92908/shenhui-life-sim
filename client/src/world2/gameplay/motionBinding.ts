@@ -10,7 +10,7 @@
  *     directly to the character's live `RightHand` bone so props move naturally with every animation.
  */
 import * as THREE from "three";
-import { applyCyclingLimbIK, mixamoBone, rotateBoneToward, type CharacterActor } from "./character";
+import { applyCyclingLimbIK, applyHandGrip, mixamoBone, orientHandWorld, rotateBoneToward, type CharacterActor } from "./character";
 import type { SportRigState } from "../render/aviationAndSports";
 
 export interface MountedActorState {
@@ -90,6 +90,15 @@ export function updateHelicopterPilot(
     local(0.16, 0.13, 0.52 + controls.w * 0.045), pole.set(0.22, 0.75, 0.57));
   applyCyclingLimbIK(group, "Right", "UpLeg", "Leg", "Foot", -1,
     local(-0.16, 0.13, 0.52 - controls.w * 0.045), pole.set(-0.22, 0.75, 0.57));
+  // Right hand wraps vertical cyclic stick (thumb up); left hand grips collective pitch lever!
+  const along = new THREE.Vector3(0.32, 0.08, 0.94).transformDirection(group.matrixWorld);
+  const palm = new THREE.Vector3(0.94, -0.04, -0.32).transformDirection(group.matrixWorld);
+  orientHandWorld(group, "Right", along, palm);
+  along.set(-0.18, 0.38, 0.90).transformDirection(group.matrixWorld);
+  palm.set(-0.35, -0.88, 0.32).transformDirection(group.matrixWorld);
+  orientHandWorld(group, "Left", along, palm);
+  applyHandGrip(group, "Right", "wrap");
+  applyHandGrip(group, "Left", "wrap");
 }
 
 const _sportHipPos = new THREE.Vector3();
@@ -249,12 +258,20 @@ export function updateSportRiderPose(
   socket.updateWorldMatrix(true, true);
   group.updateMatrixWorld(true);
 
+  const _sportAlong = new THREE.Vector3();
+  const _sportPalm = new THREE.Vector3();
   if (mode === "coastal_cycling") {
-    // Hands locked to road handlebar grips (y=1.00, z=0.45, x=±0.22)
+    // Hands locked to road handlebar grips (y=1.00, z=0.45, x=±0.22) + closed handlebar wrap
     applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
       socketPointToActor(socket, group, 0.22, 1.01, 0.45, _sportContact), _sportPole.set(0.36, 0.82, 0.16));
     applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
       socketPointToActor(socket, group, -0.22, 1.01, 0.45, _sportContact), _sportPole.set(-0.36, 0.82, 0.16));
+    _sportAlong.set(0, 0.52, 0.85).transformDirection(socket.matrixWorld);
+    _sportPalm.set(0, -0.85, 0.52).transformDirection(socket.matrixWorld);
+    orientHandWorld(group, "Left", _sportAlong, _sportPalm);
+    orientHandWorld(group, "Right", _sportAlong, _sportPalm);
+    applyHandGrip(group, "Left", "wrap");
+    applyHandGrip(group, "Right", "wrap");
     // Feet locked onto the live rotating crankset pedals (crank center y=0.36, z=0.02, r=0.145, side=±0.135)
     const ca = rig.crankAngle;
     const ly = 0.36 + 0.145 * Math.cos(ca) + 0.095;
@@ -363,6 +380,13 @@ export function updateSportRiderPose(
         objectPointToActor(rig.paddle, group, 0.34, 0, 0, _sportContact), _sportPole.set(0.48, 0.62, -0.05));
       applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
         objectPointToActor(rig.paddle, group, -0.34, 0, 0, _sportContact), _sportPole.set(-0.48, 0.62, -0.05));
+      // Paddle shaft runs along paddle local X; orient hands over top of shaft with thumbs inward!
+      _sportAlong.set(0, 0.48, 0.88).transformDirection(rig.paddle.matrixWorld);
+      _sportPalm.set(0, -0.88, 0.48).transformDirection(rig.paddle.matrixWorld);
+      orientHandWorld(group, "Left", _sportAlong, _sportPalm);
+      orientHandWorld(group, "Right", _sportAlong, _sportPalm);
+      applyHandGrip(group, "Left", "wrap");
+      applyHandGrip(group, "Right", "wrap");
     }
   } else if (mode === "skiing") {
     // Feet locked cleanly inside the left (+0.14) and right (-0.14) alpine ski boots & leveled flat
@@ -372,7 +396,7 @@ export function updateSportRiderPose(
       socketPointToActor(socket, group, -0.14, 0.20, -0.035, _sportContact), _sportPole.set(-0.16, 0.54, 0.62));
     levelFootOnDeck(socket, group, "Left", 0.14, 0.125, 0.10);
     levelFootOnDeck(socket, group, "Right", -0.14, 0.125, 0.10);
-    // Both hands locked onto the center of the orange ski pole grips with elbows tucked down along the ribs (no chicken-wing flare!)
+    // Both hands locked onto the center of the orange ski pole grips with thumb-up vertical grip!
     if (rig.skiPoles.length >= 2) {
       rig.skiPoles[0]!.updateWorldMatrix(true, false);
       rig.skiPoles[1]!.updateWorldMatrix(true, false);
@@ -381,15 +405,17 @@ export function updateSportRiderPose(
       applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
         objectPointToActor(rig.skiPoles[1]!, group, 0, -0.025, 0, _sportContact), _sportPole.set(0.22, 0.72, -0.08));
       for (const [side, poleObj] of [["Right", rig.skiPoles[0]!], ["Left", rig.skiPoles[1]!]] as const) {
-        const hand = mixamoBone(group, `${side}Hand`);
-        const knuckle = mixamoBone(group, `${side}HandMiddle1`);
-        if (hand && knuckle) {
-          _sportWorld.set(0, -0.06, 0.045);
-          poleObj.localToWorld(_sportWorld);
-          rotateBoneToward(group, hand, knuckle, _sportWorld);
-        }
+        const sign = side === "Right" ? 1 : -1;
+        _sportAlong.set(0.32 * sign, -0.15, 0.93).transformDirection(poleObj.matrixWorld);
+        _sportPalm.set(0.94 * sign, 0.0, -0.32).transformDirection(poleObj.matrixWorld);
+        orientHandWorld(group, side, _sportAlong, _sportPalm);
+        applyHandGrip(group, side, "wrap");
       }
     }
+  }
+  if (mode === "skateboard" || mode === "roller_skates" || mode === "surfing") {
+    applyHandGrip(group, "Left", "light");
+    applyHandGrip(group, "Right", "light");
   }
 }
 

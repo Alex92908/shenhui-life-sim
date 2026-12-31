@@ -63,16 +63,12 @@ export interface RaincoatSpec {
 }
 
 export const NPC_RAINCOAT_CATALOG: ReadonlyArray<RaincoatSpec> = [
-  { id: "coat_clear", label: "磨砂透明连帽雨衣", color: 0xe6f2ff, trimColor: 0x1e293b, translucent: true },
-  { id: "coat_yellow", label: "明黄反光防风雨衣", color: 0xeab308, trimColor: 0x1e293b },
-  { id: "coat_navy", label: "藏青长款冲锋雨衣", color: 0x1e3a5f, trimColor: 0x94a3b8 },
-  { id: "coat_olive", label: "军绿机能防水雨披", color: 0x3f523a, trimColor: 0x1c1f1a },
-  { id: "coat_blue", label: "晴空蓝骑行雨披", color: 0x0284c7, trimColor: 0xe2e8f0 },
+  { id: "coat_clear", label: "薄荷绿透明长款雨衣", color: 0x8ddfc2, trimColor: 0x3a9a78, translucent: true, shellOpacity: 0.34, longCut: true },
   { id: "coat_burgundy", label: "绯红亮面长款连帽雨衣", color: 0xd60927, trimColor: 0x8b0b1a, longCut: true },
 ];
 
 export const RAINCOAT_CATALOG: ReadonlyArray<RaincoatSpec> = [
-  ...NPC_RAINCOAT_CATALOG,
+  NPC_RAINCOAT_CATALOG[1]!,
   { id: "long_sunflower", label: "向日葵黄长款雨衣", color: 0xf5bf29, trimColor: 0x896022, longCut: true },
   { id: "long_ink", label: "墨黑长款雨衣", color: 0x252932, trimColor: 0x3f4854, longCut: true },
   { id: "long_navy", label: "海军蓝长款雨衣", color: 0x243d78, trimColor: 0x142749, longCut: true },
@@ -111,7 +107,7 @@ const _raincoatCache = new Map<string, THREE.Group>();
 const raincoatModels = new Map<string, Promise<THREE.Group>>();
 
 function upgradeRaincoatToBlender(target: THREE.Group, spec: RaincoatSpec, onFit?: (visual: THREE.Group) => void): void {
-  const asset = spec.longCut ? "raincoat-scarlet-long.glb?v=scarlet-fit-3" : "raincoat-commuter.glb?v=coat-motion-4";
+  const asset = "raincoat-scarlet-long.glb?v=scarlet-fit-3";
   let loading = raincoatModels.get(asset);
   if (!loading) {
     loading = createGLTFLoader().loadAsync(`./models/world/wardrobe/${asset}`).then(({ scene }) => scene);
@@ -173,6 +169,12 @@ function upgradeRaincoatToBlender(target: THREE.Group, spec: RaincoatSpec, onFit
  * Local origin `(0, 0, 0)` is the character's feet; shell drapes cleanly over shoulders, torso & head hood.
  */
 export function buildRaincoatMesh(spec: RaincoatSpec, onFit?: (visual: THREE.Group) => void): THREE.Group {
+  if (onFit) {
+    const fitted = new THREE.Group();
+    fitted.name = "raincoat-"+spec.id;
+    upgradeRaincoatToBlender(fitted,spec,onFit);
+    return fitted;
+  }
   const cached = _raincoatCache.get(spec.id);
   if (cached) {
     const instance = cached.clone(true);
@@ -240,6 +242,7 @@ export function buildRaincoatMesh(spec: RaincoatSpec, onFit?: (visual: THREE.Gro
 
   _raincoatCache.set(spec.id, g);
   const instance = g.clone(true);
+  instance.name = g.name;
   upgradeRaincoatToBlender(instance, spec, onFit);
   return instance;
 }

@@ -1,4 +1,4 @@
-import { Bone, BufferGeometry, MeshBasicMaterial, Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
+import { Bone, BufferGeometry, Matrix4, MeshBasicMaterial, Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
 import { CCDIKSolver } from "three/addons/animation/CCDIKSolver.js";
 
 export interface FingerContact {
@@ -56,6 +56,7 @@ export function fitHandContacts(
   prop: Object3D,
   fingers: FingerContact[],
   clearanceAt: (point: Vector3) => number,
+  minClearance = 0.009,
 ) {
   const propRotation = prop.getWorldQuaternion(new Quaternion());
   const rotation = new Quaternion();
@@ -86,29 +87,45 @@ export function fitHandContacts(
       .multiply(rotation.setFromAxisAngle(joint.spread, joint.splay))
       .multiply(rotation.setFromAxisAngle(joint.flex, joint.bend));
   };
+  // The wrist is fixed while fitting one grip. A trial rotates only the
+  // digit's three joints. Refresh those in parent order once per trial,
+  // then sample their matrices without walking back up the entire avatar.
+  const inverseProp = new Matrix4();
+  const refreshProp = () => {
+    prop.updateWorldMatrix(true, false);
+    inverseProp.copy(prop.matrixWorld).invert();
+  };
+  refreshProp();
   const loss = (chain: (typeof chains)[number]) => {
-    const tip = chain.bones[2].localToWorld(sample.copy(chain.tip));
-    prop.worldToLocal(tip);
+    for (let i = 0; i < chain.bones.length; i++) {
+      const bone = chain.bones[i]!;
+      // Some rigs insert a helper between phalanges.
+      bone.updateWorldMatrix(i > 0 && bone.parent !== chain.bones[i - 1], false);
+    }
+    const distal = chain.bones[2].matrixWorld;
+    const tip = sample.copy(chain.tip).applyMatrix4(distal).applyMatrix4(inverseProp);
     let error = tip.distanceToSquared(chain.target) * (chain.contactWeight ?? (chain.opposing ? 2 : 1));
     if (chain.distalBaseTarget) {
-      chain.bones[2].getWorldPosition(jointPosition);
-      prop.worldToLocal(jointPosition);
+      jointPosition.setFromMatrixPosition(distal).applyMatrix4(inverseProp);
       error += 2 * jointPosition.distanceToSquared(chain.distalBaseTarget);
     }
     for (const [index, joint] of chain.joints.entries()) {
       const end = chain.bones[index + 1]?.position ?? chain.tip;
-      for (const fraction of [0.25, 0.55, 0.85]) {
-        joint.bone.localToWorld(jointPosition.copy(end).multiplyScalar(fraction));
-        prop.worldToLocal(jointPosition);
+      for (const fraction of [0, 0.25, 0.55, 0.85]) {
+        jointPosition.copy(end).multiplyScalar(fraction).applyMatrix4(joint.bone.matrixWorld).applyMatrix4(inverseProp);
         const clearance = clearanceAt(jointPosition);
-        // Finger skin radius is ~8-9mm; strongly penalize any phalanx encroaching on the phone body.
-        error += 28 * Math.max(0, 0.009 - clearance) ** 2;
+        // Finger skin radius scales with avatar hand size (~8-9mm at 1:1 adult scale).
+        error += 28 * Math.max(0, minClearance - clearance) ** 2;
       }
     }
     return error;
   };
 
   for (const chain of chains) {
+    for (const [index, joint] of chain.joints.entries()) {
+      // Allow full anatomical PIP/DIP curl (up to ~108°) when wrapping slender steering rims & bars
+      if (!chain.opposing && index > 0) joint.maxBend = 1.88;
+    }
     const seed = seedFinger(chain, prop);
     chain.joints.forEach(apply);
     const initial = loss(chain);
@@ -167,6 +184,7 @@ export function fitHandContacts(
       let bestCost = cost();
       for (const sign of [-1, 1]) {
         prop.position.copy(initial).addScaledVector(axis, sign * step);
+        refreshProp();
         const candidate = cost();
         if (candidate < bestCost) {
           best = prop.position.clone();
@@ -174,6 +192,7 @@ export function fitHandContacts(
         }
       }
       prop.position.copy(best);
+      refreshProp();
     }
   }
 

@@ -173,45 +173,34 @@ export function attachBusLedDisplays(
   badgeHex = "#f59e0b",
 ): void {
   const existing = busRoot.getObjectByName("world2-bus-led-boards");
-  if (existing) busRoot.remove(existing);
-
   const tex = getTransitLedTexture(routeRef, terminus, badgeHex, "#fde047");
   if (!tex) return;
-
+  if (existing) {
+    for (const board of existing.children) {
+      if (board instanceof THREE.Mesh) board.material.map = tex;
+    }
+    return;
+  }
+  // Use the authored City_Bus frame. A world AABB projected back into a
+  // turning bus includes the mirrors, wheels, shadow and empty road space.
+  const frame = busRoot.getObjectByName("bus-sign-frame") ?? busRoot.getObjectByName("City_Bus");
+  if (!frame) return;
   const group = new THREE.Group();
   group.name = "world2-bus-led-boards";
-
   const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+  const board = (w:number,h:number,x:number,y:number,z:number,yaw:number,pitch=0) => {
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(w,h),mat);
+    sign.position.set(x,y,z);
+    sign.rotation.set(pitch,yaw,0,"YXZ");
+    group.add(sign);
+  };
+  // Header glazing slopes back 10 cm per metre. Coordinates measured on
+  // city-bus-street.glb, before normalization or traffic heading is applied.
+  board(1.65,.275,0,2.47,5.811,0,-.10);
+  board(1.44,.265,0,2.47,-5.913,Math.PI,-.05);
+  for (const side of [-1,1]) board(1.54,.23,side*1.282,2.57,2.45,side*Math.PI/2);
+  frame.add(group);
+  frame.updateWorldMatrix(true,false);
+  if (frame.matrixWorld.determinant()<0) for (const sign of group.children) sign.scale.x = -1;
 
-  // Measure bus bounds in local space so boards sit flush on front, right side, and rear
-  busRoot.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(busRoot);
-  if (box.isEmpty()) return;
-  const invRoot = busRoot.matrixWorld.clone().invert();
-  box.applyMatrix4(invRoot);
-
-  const width = Math.max(2.2, box.max.x - box.min.x);
-  const height = Math.max(2.6, box.max.y - box.min.y);
-  const headerY = box.min.y + height * 0.87;
-
-  // Front LED header (+Z)
-  const frontBoard = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(1.85, width * 0.72), 0.34), mat);
-  frontBoard.position.set(0, headerY, box.max.z + 0.03);
-  group.add(frontBoard);
-
-  // Rear LED header (-Z)
-  const rearBoard = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(1.45, width * 0.56), 0.28), mat);
-  rearBoard.position.set(0, headerY, box.min.z - 0.03);
-  rearBoard.rotation.y = Math.PI;
-  group.add(rearBoard);
-
-  // Right-side boarding LED strip (-X or +X depending on model orientation; place on both sides for visibility!)
-  for (const side of [-1, 1]) {
-    const sideBoard = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 0.28), mat);
-    sideBoard.position.set(side * (width * 0.5 + 0.025), box.min.y + height * 0.74, box.max.z * 0.32);
-    sideBoard.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-    group.add(sideBoard);
-  }
-
-  busRoot.add(group);
 }

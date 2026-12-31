@@ -1,3 +1,4 @@
+import { roadTunnel } from "./roadTunnel";
 import * as THREE from "three";
 import { ShapeUtils } from "three";
 import type { SliceCity, SliceUndergroundFeature } from "../cityData";
@@ -51,6 +52,19 @@ function addLine(group: THREE.Group, points: [number, number][], y: number, colo
 function addTunnel(group: THREE.Group, feature: SliceUndergroundFeature): void {
   const points = feature.points;
   if (!points || points.length < 2) return;
+  const tunnel = roadTunnel(feature);
+  if (tunnel) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(tunnel.positions,3));
+    geometry.setIndex(new THREE.BufferAttribute(tunnel.indices,1));
+    const surface = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+      color: palette.road_tunnel, transparent: true, opacity: 0.3, side: THREE.DoubleSide,
+      depthTest: false, depthWrite: false,
+    }));
+    surface.userData.osmId = feature.osmId;
+    group.add(surface);
+    return;
+  }
   const fallbackDepth = feature.kind === "metro_tunnel" ? 11 : feature.kind === "road_tunnel" ? 7 : 5;
   const depth = Math.max(2, feature.depthM ?? Math.max(fallbackDepth, Math.abs(feature.layer ?? -1) * 4));
   const y = -depth;

@@ -3,7 +3,10 @@ import * as THREE from "three";
 /** Clip finished triangles, preserving the original building shape, normals and UVs.
  * Never extrude the clipped footprint: tile boundaries are not exterior walls.
  */
-export function clipGeometry(geometry: THREE.BufferGeometry, rect: { minX: number; maxX: number; minZ: number; maxZ: number }): THREE.BufferGeometry {
+export function* clipGeometrySteps(
+  geometry: THREE.BufferGeometry,
+  rect: { minX: number; maxX: number; minZ: number; maxZ: number },
+): Generator<void, THREE.BufferGeometry> {
   const { minX, maxX, minZ, maxZ } = rect;
   geometry.computeBoundingBox();
   const box = geometry.boundingBox!;
@@ -18,6 +21,7 @@ export function clipGeometry(geometry: THREE.BufferGeometry, rect: { minX: numbe
   const output: number[][] = attributes.map(() => []);
   const planes = [[0, minX, 1], [0, maxX, -1], [2, minZ, 1], [2, maxZ, -1]];
   for (let i = 0; i < positions.count; i += 3) {
+    if (i > 0 && i % 1200 === 0) yield;
     const ax = positions.getX(i), bx = positions.getX(i + 1), cx = positions.getX(i + 2);
     const az = positions.getZ(i), bz = positions.getZ(i + 1), cz = positions.getZ(i + 2);
     const west = Math.min(ax, bx, cx), east = Math.max(ax, bx, cx);
@@ -55,8 +59,16 @@ export function clipGeometry(geometry: THREE.BufferGeometry, rect: { minX: numbe
       }
     }
   }
+  yield;
   const result = new THREE.BufferGeometry();
   attributes.forEach(([name, a], k) => result.setAttribute(name, new THREE.Float32BufferAttribute(output[k]!, a.itemSize)));
   if (source !== geometry) source.dispose();
   return result;
+}
+
+export function clipGeometry(geometry: THREE.BufferGeometry, rect: { minX: number; maxX: number; minZ: number; maxZ: number }): THREE.BufferGeometry {
+  const gen = clipGeometrySteps(geometry, rect);
+  let res = gen.next();
+  while (!res.done) res = gen.next();
+  return res.value;
 }

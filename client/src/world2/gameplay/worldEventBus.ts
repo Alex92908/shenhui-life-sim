@@ -10,6 +10,7 @@ export type WorldEventType =
   | "aim_threat"
   | "gunshot"
   | "melee_hit"
+  | "pedestrian_injury"
   | "vehicle_damage"
   | "explosion"
   | "police_resist"

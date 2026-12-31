@@ -1,3 +1,4 @@
+import { CanopyClearance } from "./render/canopyClearance";
 import { buildingDisplayName, createEmptySliceCity, mergeFullCityTiles, type SliceBuilding, type SliceCity, type SliceRoad } from "./cityData";
 import { roadWidth } from "./render/roads";
 
@@ -65,8 +66,6 @@ function* createRoadBuildingFilterSteps(roads: readonly SliceRoad[]): Generator<
     const gx1 = Math.floor((maxX + 10) / CELL);
     const gz0 = Math.floor((minZ - 10) / CELL);
     const gz1 = Math.floor((maxZ + 10) / CELL);
-    const bCx = (minX + maxX) * 0.5;
-    const bCz = (minZ + maxZ) * 0.5;
     for (let gx = gx0; gx <= gx1; gx++) {
       for (let gz = gz0; gz <= gz1; gz++) {
         const bucket = roadGrid.get(`${gx},${gz}`);
@@ -75,8 +74,8 @@ function* createRoadBuildingFilterSteps(roads: readonly SliceRoad[]): Generator<
           const [px, pz, halfW] = bucket[k]!;
           if (px < minX - halfW || px > maxX + halfW || pz < minZ - halfW || pz > maxZ + halfW) continue;
           if (pointInRing(px, pz, b.footprint)) return false;
-          // Also strip tiny roadside utility sheds (< 18m span) whose center falls inside the road carriageway
-          if ((maxX - minX) < 18 && (maxZ - minZ) < 18 && Math.hypot(bCx - px, bCz - pz) < halfW + 2.0) return false;
+          // Leave real roadside shops for exact edge trimming in streetFootprint.
+          // Centre distance alone discards narrow but entirely legal frontages.
         }
       }
     }
@@ -98,6 +97,8 @@ export interface CitySceneSnapshot {
   readonly city: SliceCity;
   /** Detail-only composition, used for assets that intentionally exclude base-slice data. */
   readonly detailCity: SliceCity;
+  readonly canopy: CanopyClearance;
+  readonly sourceBuildings: SliceBuilding[];
   readonly buildingIds: ReadonlySet<string>;
   readonly roadIds: ReadonlySet<string>;
   readonly fixtureIds: ReadonlySet<string>;
@@ -162,32 +163,86 @@ export function nearbyStreetName(roads: SliceCity["roads"], x: number, z: number
   return name;
 }
 
-/** Open mapped guard rails, walls, and fences that cross or intrude onto a drivable ground-level carriageway. */
+/** Open mapped guard rails, walls, and fences that cross or intrude onto a drivable ground-level carriageway or ramp touchdown. */
 function* clearGroundRoadGuardRailsSteps(city: SliceCity): Generator<void, SliceCity, void> {
   if (!city.streetLines?.some((line) => line.kind !== "hedge")) return city;
   const cell = 64;
-  type Segment = { x: number; z: number; dx: number; dz: number; width: number };
+  type Segment = { x: number; z: number; dx: number; dz: number; width: number; transverseOnly?: boolean };
   const roads = new Map<string, Segment[]>();
+  const addSegment = (segment: Segment) => {
+    const bx = segment.x + segment.dx, bz = segment.z + segment.dz;
+    const margin = segment.width / 2 + 0.45;
+    for (let gx = Math.floor((Math.min(segment.x, bx) - margin) / cell); gx <= Math.floor((Math.max(segment.x, bx) + margin) / cell); gx++) {
+      for (let gz = Math.floor((Math.min(segment.z, bz) - margin) / cell); gz <= Math.floor((Math.max(segment.z, bz) + margin) / cell); gz++) {
+        const key = `${gx},${gz}`;
+        const bucket = roads.get(key);
+        if (bucket) bucket.push(segment);
+        else roads.set(key, [segment]);
+      }
+    }
+  };
+  const nodeKey = ([x, z]: [number, number]) => `${Math.round(x * 4)}:${Math.round(z * 4)}`;
+  const groundNodes = new Set<string>();
+  const elevatedNodeDegree = new Map<string, number>();
+  const tunnelNodeDegree = new Map<string, number>();
+  for (const r of city.roads) {
+    if (!r.points || r.points.length < 2) continue;
+    const isElev = Boolean(r.bridge || (r.layer ?? 0) > 0);
+    const isTun = Boolean(r.tunnel || (r.layer ?? 0) < 0);
+    if (!isElev && !isTun && (r.layer ?? 0) === 0) {
+      for (const pt of r.points) groundNodes.add(nodeKey(pt));
+    } else if (isElev) {
+      for (const pt of [r.points[0]!, r.points.at(-1)!]) {
+        const k = nodeKey(pt);
+        elevatedNodeDegree.set(k, (elevatedNodeDegree.get(k) ?? 0) + 1);
+      }
+    } else if (isTun) {
+      for (const pt of [r.points[0]!, r.points.at(-1)!]) {
+        const k = nodeKey(pt);
+        tunnelNodeDegree.set(k, (tunnelNodeDegree.get(k) ?? 0) + 1);
+      }
+    }
+  }
   let segments = 0;
   for (const road of city.roads) {
     if (++segments % 64 === 0) yield;
-    if (road.bridge || road.tunnel || (road.layer ?? 0) !== 0 ||
-        (road.kind !== "service" && !PUBLIC_MOTOR_ROAD_RE.test(road.kind))) continue;
+    if (!road.points || road.points.length < 2) continue;
+    const isElev = Boolean(road.bridge || (road.layer ?? 0) > 0);
+    const isTun = Boolean(road.tunnel || (road.layer ?? 0) < 0);
+    if (isElev || isTun) {
+      // Open transverse perimeter fences/walls across bridge, viaduct, footbridge, and tunnel touchdown ramps
+      // (e.g. West Kowloon Austin Road West ramp r859737031/r859737032 blocked by fence s809557087),
+      // while `transverseOnly` preserves parallel viaduct guardrails untouched.
+      const degMap = isElev ? elevatedNodeDegree : tunnelNodeDegree;
+      const isMotorRamp =
+        road.kind === "service" || road.kind === "living_street" || PUBLIC_MOTOR_ROAD_RE.test(road.kind);
+      const rampW = Math.max(isMotorRamp ? 7.6 : 3.6, roadWidth(road.kind, road.widthM));
+      const rampClearWidth = isMotorRamp ? rampW + 2.4 : rampW + 1.2;
+      const checkToe = (endPt: [number, number], innerPt: [number, number]) => {
+        const k = nodeKey(endPt);
+        const continuesAloft = (degMap.get(k) ?? 0) >= 2 && !groundNodes.has(k);
+        if (continuesAloft) return;
+        const vx = endPt[0] - innerPt[0], vz = endPt[1] - innerPt[1];
+        const vLen = Math.hypot(vx, vz);
+        if (!Number.isFinite(vLen) || vLen < 0.1) return;
+        const ux = vx / vLen, uz = vz / vLen;
+        const backM = Math.min(8.5, vLen);
+        const fwdM = 10.5;
+        const sx = endPt[0] - ux * backM, sz = endPt[1] - uz * backM;
+        addSegment({ x: sx, z: sz, dx: ux * (backM + fwdM), dz: uz * (backM + fwdM), width: rampClearWidth, transverseOnly: true });
+      };
+      checkToe(road.points[0]!, road.points[1]!);
+      checkToe(road.points.at(-1)!, road.points[road.points.length - 2]!);
+      continue;
+    }
+    if ((road.layer ?? 0) !== 0 ||
+        (road.kind !== "service" && road.kind !== "living_street" && !PUBLIC_MOTOR_ROAD_RE.test(road.kind))) continue;
     const width = roadWidth(road.kind, road.widthM);
     for (let i = 1; i < road.points.length; i++) {
       if (++segments % 128 === 0) yield;
       const [x, z] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
       if (!Number.isFinite(x + z + bx + bz)) continue;
-      const segment = { x, z, dx: bx - x, dz: bz - z, width };
-      const margin = width / 2 + 0.45;
-      for (let gx = Math.floor((Math.min(x, bx) - margin) / cell); gx <= Math.floor((Math.max(x, bx) + margin) / cell); gx++) {
-        for (let gz = Math.floor((Math.min(z, bz) - margin) / cell); gz <= Math.floor((Math.max(z, bz) + margin) / cell); gz++) {
-          const key = `${gx},${gz}`;
-          const bucket = roads.get(key);
-          if (bucket) bucket.push(segment);
-          else roads.set(key, [segment]);
-        }
-      }
+      addSegment({ x, z, dx: bx - x, dz: bz - z, width });
     }
   }
   const distSqToRoadSeg = (px: number, pz: number, road: Segment): number => {
@@ -233,6 +288,7 @@ function* clearGroundRoadGuardRailsSteps(city: SliceCity): Generator<void, Slice
               continue;
             }
           }
+          if (road.transverseOnly) continue;
           // Also cut oblique, acute-angle, or short segments whose body/endpoints intrude inside
           // the ground motor carriageway (e.g. viaduct noise walls/rails projected onto an underpass),
           // while leaving legitimate roadside rails outside `road.width / 2 + 0.4` completely untouched.
@@ -263,8 +319,19 @@ function* clearGroundRoadGuardRailsSteps(city: SliceCity): Generator<void, Slice
           }
           run.push([x + dx * to, z + dz * to]);
         };
-        let cursor = 0;
+        const mergedCuts: [number, number][] = [];
+        const minStubFrac = 2.5 / length;
         for (const [start, end] of cuts.sort((a, b) => a[0] - b[0])) {
+          if (end <= start) continue;
+          const prev = mergedCuts.at(-1);
+          if (prev && start - prev[1] <= minStubFrac) {
+            prev[1] = Math.max(prev[1], end);
+          } else {
+            mergedCuts.push([start, end]);
+          }
+        }
+        let cursor = 0;
+        for (const [start, end] of mergedCuts) {
           if (end <= cursor) continue;
           emit(cursor, start);
           cursor = end;
@@ -301,10 +368,12 @@ export function* createCitySceneSnapshotSteps(
   yield;
   const rawCity = mergeFullCityTiles(base, detailTiles);
   const keepBuilding = yield* createRoadBuildingFilterSteps(rawCity.roads);
+  const canopy = new CanopyClearance();
   const buildings: SliceBuilding[] = [];
   for (let i = 0; i < rawCity.buildings.length; i++) {
     if (i % 64 === 0) yield;
     const building = rawCity.buildings[i]!;
+    canopy.add(building);
     if (keepBuilding(building)) {
       buildings.push(building);
     }
@@ -322,6 +391,7 @@ export function* createCitySceneSnapshotSteps(
     centerKey,
     city,
     detailCity,
+    canopy, sourceBuildings: rawCity.buildings,
     buildingIds: new Set(city.buildings.map((item) => item.id)),
     roadIds: new Set(city.roads.map((item) => item.id)),
     fixtureIds: new Set((city.fixtures ?? []).map((item) => item.id)),

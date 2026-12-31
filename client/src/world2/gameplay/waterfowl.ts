@@ -90,7 +90,11 @@ export function createWaterfowl(
     clearActors();
     // Build fast ground-road + sidewalk exclusion segments so ducks, koi fish, and crabs NEVER
     // spawn or swim across flat asphalt avenues or pedestrian sidewalks (e.g. 赤岗涌 under 艺苑路).
-    const roadSegs: Array<[number, number, number, number, number, number, number, number, number]> = [];
+    type Segment = [number, number, number, number, number, number, number, number, number];
+    // Index expanded bounds so wide roads also cover samples across cell edges.
+    const cells = new Map<number, Segment[]>();
+    const cell = (v: number) => Math.floor(v / 64);
+    const key = (x: number, z: number) => x * 65536 + z;
     for (const r of nextRoads) {
       if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel) continue;
       if (/footway|pedestrian|path|steps|cycleway|service|track/i.test(r.kind)) continue;
@@ -99,14 +103,24 @@ export function createWaterfowl(
       const pts = r.points;
       for (let i = 1; i < pts.length; i++) {
         const [ax, az] = pts[i - 1]!, [bx, bz] = pts[i]!;
-        roadSegs.push([
+        const segment: Segment = [
           ax, az, bx, bz, clearSq,
           Math.min(ax, bx) - halfW, Math.max(ax, bx) + halfW,
           Math.min(az, bz) - halfW, Math.max(az, bz) + halfW,
-        ]);
+        ];
+        for (let x = cell(segment[5]); x <= cell(segment[6]); x++) {
+          for (let z = cell(segment[7]); z <= cell(segment[8]); z++) {
+            const id = key(x, z);
+            const bucket = cells.get(id);
+            if (bucket) bucket.push(segment);
+            else cells.set(id, [segment]);
+          }
+        }
       }
     }
     const isOnRoad = (px: number, pz: number): boolean => {
+      const roadSegs = cells.get(key(cell(px), cell(pz)));
+      if (!roadSegs) return false;
       for (let i = 0; i < roadSegs.length; i++) {
         const s = roadSegs[i]!;
         if (px < s[5] || px > s[6] || pz < s[7] || pz > s[8]) continue;

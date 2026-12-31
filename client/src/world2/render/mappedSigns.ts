@@ -35,6 +35,8 @@ export function createMappedStreetSigns(
   bakedBuildingNames: ReadonlyMap<string, unknown>,
   frames: WorldFrameCallbacks = browserFrameCallbacks,
   warmSign?: (object: THREE.Object3D, ready: () => void) => () => void,
+  hasFacade?: (id: string, x: number, z: number) => boolean,
+  currentRegion?: () => string,
 ) {
   const root = new THREE.Group();
   root.name = "mapped-street-name-signs";
@@ -84,9 +86,12 @@ export function createMappedStreetSigns(
   };
   const place = (sign: Sign) => {
     const started = performance.now();
-    const height = sign.road ? 0.59 : 0.48;
+    const region = sign.road ? currentRegion?.() : undefined;
+    const local = region === "hk" || region === "mo";
+    const bilingual = local && sign.name.match(/^(.+?[\u3400-\u9fff])\s+([A-Za-zÀ-ÿ].*)$/u);
+    const height = local ? 0.73 : sign.road ? 0.59 : 0.48;
     const width = Math.min(4.5, Math.max(1.35, [...sign.name].length * 0.37));
-    const faceKey = `${sign.road ? "road" : "building"}:${sign.name}`;
+    const faceKey = `${local ? region : sign.road ? "road" : "building"}:${sign.name}`;
     let face = faces.get(faceKey);
     if (face) {
       faceCacheHits++;
@@ -97,16 +102,34 @@ export function createMappedStreetSigns(
       canvas.height = 192;
       canvas.width = Math.ceil(width / height * canvas.height);
       const ctx = canvas.getContext("2d")!;
-      ctx.fillStyle = sign.road ? "#17628a" : "#25353d";
+      const ink = region === "mo" ? "#174487" : "#181b1e";
+      ctx.fillStyle = local ? "#fcfbf5" : sign.road ? "#17628a" : "#25353d";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.strokeStyle = sign.road ? "#ecf4fa" : "#ead8b9";
+      ctx.strokeStyle = local ? ink : sign.road ? "#ecf4fa" : "#ead8b9";
       ctx.lineWidth = 7;
       ctx.strokeRect(13, 13, canvas.width - 26, canvas.height - 26);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = '700 118px "PingFang SC", "Microsoft YaHei", sans-serif';
+      if (region === "mo") {
+        ctx.lineWidth = 2;
+        ctx.strokeRect(22, 22, canvas.width - 44, canvas.height - 44);
+        for (const x of [22, canvas.width - 22]) for (const y of [22, canvas.height - 22]) {
+          ctx.fillStyle = ink;
+          ctx.beginPath();
+          ctx.arc(x, y, 9, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+      }
+      ctx.fillStyle = local ? ink : "#ffffff";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(sign.name, canvas.width / 2, canvas.height / 2, canvas.width - 64);
+      const label = (name: string, size: number, y: number) => {
+        ctx.font = `700 ${size}px Arial, "PingFang SC", "Microsoft YaHei", sans-serif`;
+        ctx.fillText(name, canvas.width / 2, y, canvas.width - 68);
+      };
+      if (bilingual) {
+        const [, zh, latin] = bilingual;
+        label(zh!, 74, region === "hk" ? 132 : 69);
+        label(region === "mo" ? latin!.toUpperCase() : latin!, 55, region === "hk" ? 55 : 139);
+      } else label(sign.name, 118, canvas.height / 2);
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.anisotropy = 16;
@@ -131,6 +154,7 @@ export function createMappedStreetSigns(
       rear.rotation.y = Math.PI;
       group.add(shaft, rear);
     }
+    if (!sign.road) group.userData.wallSign = sign;
     visible.set(sign.id, record);
     const publish = () => {
       if (visible.get(sign.id) !== record) return;
@@ -204,9 +228,11 @@ export function createMappedStreetSigns(
         }
         return false;
       };
+      const placedRoadSignsByName = new Map<string, Array<{ x: number; z: number }>>();
       for (const road of city.roads) {
         const sw = sidewalkWidth(road.kind);
         if (!road.name || !sw || road.bridge || (road.layer ?? 0) !== 0) { yield; continue; }
+        const normSignName = road.name.trim();
         let crossed = 14;
         for (let i = 1; i < road.points.length; i++) {
           const a = road.points[i - 1]!, b = road.points[i]!;
@@ -216,7 +242,7 @@ export function createMappedStreetSigns(
             const ux = dx / length, uz = dz / length;
             const nx = -uz, nz = ux;
             const offset = roadWidth(road.kind, road.widthM) / 2 + Math.max(1.2, sw * 0.78);
-            for (; crossed < length; crossed += 94) {
+            for (; crossed < length; crossed += 128) {
               // Try right sidewalk, then left sidewalk, then shifted along road; never place a pole on any carriageway!
               let placed: { x: number; z: number; nx: number; nz: number } | null = null;
               for (const alongShift of [0, 8, -8]) {
@@ -225,7 +251,7 @@ export function createMappedStreetSigns(
                 for (const sideSign of [1, -1] as const) {
                   const sx = a[0] + dAlong * ux + sideSign * nx * offset;
                   const sz = a[1] + dAlong * uz + sideSign * nz * offset;
-                  if (!hitsGrid(elevGrid, sx, sz, 2.4) && !hitsGrid(motorGrid, sx, sz, 0.85)) {
+                  if (!hitsGrid(elevGrid, sx, sz, 2.4) && !hitsGrid(motorGrid, sx, sz, 1.15)) {
                     placed = { x: sx, z: sz, nx: -sideSign * nx, nz: -sideSign * nz };
                     break;
                   }
@@ -233,6 +259,13 @@ export function createMappedStreetSigns(
                 if (placed) break;
               }
               if (!placed) continue;
+              // Deduplicate identical road-name signs across split dual-carriageways / adjacent OSM ways (< 92m)
+              const priorSameName = placedRoadSignsByName.get(normSignName);
+              if (priorSameName?.some((p) => (p.x - placed!.x) ** 2 + (p.z - placed!.z) ** 2 < 92 * 92)) {
+                continue;
+              }
+              if (priorSameName) priorSameName.push({ x: placed.x, z: placed.z });
+              else placedRoadSignsByName.set(normSignName, [{ x: placed.x, z: placed.z }]);
               add(index, {
                 id: `road:${road.id}:${i}:${crossed.toFixed(1)}`,
                 name: road.name,
@@ -279,7 +312,7 @@ export function createMappedStreetSigns(
     update(x: number, z: number, enabled: boolean, dt: number) {
       root.visible = enabled;
       if (!enabled) return;
-      const cell = `${Math.floor(x / 16)},${Math.floor(z / 16)}`;
+      const cell = `${currentRegion?.()}:${Math.floor(x / 16)},${Math.floor(z / 16)}`;
       if (cell !== previousCell) {
         previousCell = cell;
         const nearby: Sign[] = [];
@@ -289,7 +322,14 @@ export function createMappedStreetSigns(
           }
         }
         nearby.sort((a, b) => (a.x - x) ** 2 + (a.z - z) ** 2 - (b.x - x) ** 2 - (b.z - z) ** 2);
-        const kept = [...nearby.filter((s) => s.road).slice(0, 10), ...nearby.filter((s) => !s.road).slice(0, 10)];
+        const keptRoads: Sign[] = [];
+        for (const s of nearby) {
+          if (!s.road) continue;
+          if (keptRoads.some((k) => k.name.trim() === s.name.trim() && (k.x - s.x) ** 2 + (k.z - s.z) ** 2 < 96 * 96)) continue;
+          keptRoads.push(s);
+          if (keptRoads.length >= 8) break;
+        }
+        const kept = [...keptRoads, ...nearby.filter((s) => !s.road).slice(0, 10)];
         const wanted = new Set(kept.map((s) => s.id));
         for (const id of visible.keys()) if (!wanted.has(id)) remove(id);
         queue = kept.filter((s) => !visible.has(s.id));
@@ -301,6 +341,8 @@ export function createMappedStreetSigns(
         if (next) place(next);
       }
       for (const record of visible.values()) {
+        const wall = record.group.userData.wallSign as Sign | undefined;
+        if (wall && hasFacade) record.group.visible = hasFacade(wall.id, wall.x, wall.z);
         const fall = record.fall;
         if (!fall || fall.angle >= 1.54) continue;
         if (record.collider) {

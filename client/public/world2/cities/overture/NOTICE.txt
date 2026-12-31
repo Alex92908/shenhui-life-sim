@@ -1,0 +1,11 @@
+Derived database of supplemental building outlines for selected districts in 11 Greater Bay Area cities
+Overture Maps Foundation Buildings, release 2026-12-16.0
+https://docs.overturemaps.org/attribution/
+© OpenStreetMap contributors https://www.openstreetmap.org/copyright
+Licensed under the Open Database License (ODbL) 1.0
+https://opendatacommons.org/licenses/odbl/1-0/
+Includes data from Qian Shi et al. (2023), A First High-quality Vector Data of Buildings
+in East Asian Countries Based on a Comprehensive Large-scale Mapping Framework
+https://doi.org/10.5281/zenodo.8174931 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Changes include spatial filtering, coordinate transformation, rounding, overlap removal,
+and estimated heights. Release date is not the date of observation.

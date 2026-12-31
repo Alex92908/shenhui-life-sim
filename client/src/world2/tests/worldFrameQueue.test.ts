@@ -28,3 +28,11 @@ queue.dispose();
 assert.equal(roads.request(() => assert.fail("A disposed queue cannot accept new work")), 0);
 assert.equal(queue.run(50), 0);
 console.log("worldFrameQueue: terrain and road preparation yield between game frames");
+
+const mixed = createWorldFrameQueue();
+const order: string[] = [];
+for (const name of ["trees", "lights", "walls", "streets"]) {
+  mixed.forTask(name, name === "walls" || name === "streets").request(() => order.push(name));
+}
+for (let i = 0; i < 4; i++) mixed.run(i);
+assert.deepEqual(order, ["walls", "trees", "streets", "lights"]);

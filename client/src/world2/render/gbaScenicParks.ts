@@ -1,3 +1,6 @@
+import { insideReach } from "./bridgeReaches";
+import { StreetClearance } from "./streetClearance";
+import type { SliceRoad } from "../cityData";
 /**
  * Greater Bay Area (All 11 Cities) Flagship Scenic Park Entrance Gates & Lush HD Foliage:
  *
@@ -22,6 +25,7 @@ import type { GbaLandmarkSite } from "./gbaLandmarks";
 import { ALL_GBA_SCENIC_SPOTS, type ScenicTicketSpec } from "../data/gba11ScenicCatalog";
 import { gbaLatLonToEnu, SCENIC_SPOT_GPS } from "./scenicPhysicalWorld";
 import { createScenicWaterfall } from "./scenicWaterfall";
+import { surfaceCanvas } from "./surfaceKit";
 
 type GateStyle = "lingnan-paifang" | "coastal-modern" | "macau-portuguese" | "european-town";
 type EnclosureStyle = "open" | "lingnan-wall" | "iron-wall" | "stone-rail";
@@ -38,6 +42,7 @@ interface ScenicParkSpec {
   enclosureStyle?: EnclosureStyle;
   /** Add an animated 3D parabolic water fountain in front of the scenic plaza (1 GPU InstancedMesh draw call). */
   hasFountain?: boolean;
+  compactEntrance?: boolean;
   /** Add an animated 3D cliffside waterfall + turquoise plunge pool beside mountain/lake/waterfall scenic spots. */
   hasWaterfall?: boolean;
   /** Direction vector from landmark center toward the main entrance plaza (unit XZ). */
@@ -295,8 +300,8 @@ const SCENIC_PARK_SPECS: ScenicParkSpec[] = [
     titleZh: "珠 海 圆 明 新 园",
     titleEn: "NEW YUANMING PALACE · ZHUHAI",
     gateStyle: "lingnan-paifang",
-    enclosure: "lingnan-wall",
-    hasFountain: true,
+    // Lanpu Road borders the gate. Keep the public paths through the block open.
+    compactEntrance: true,
     frontDir: [0, 1],
     gateDistM: 56,
     treeCount: 60,
@@ -593,7 +598,7 @@ const TREE_SPECIES: ReadonlyArray<{ key: SpeciesKey; url: string; targetH: numbe
   { key: "jacaranda", url: "./models/world/vegetation/jacaranda-street.glb", targetH: 9.2 },
 ];
 
-const ACTIVE_RADIUS_M = 360;
+const ACTIVE_RADIUS_M = 185;
 
 /**
  * Ticketed / gated scenic parks across the 11 GBA cities where commercial food-delivery riders
@@ -1056,7 +1061,8 @@ function buildScenicParkLighting(
   fz: number,
   style: GateStyle,
   groundHeightAt: (x: number, z: number) => number,
-): { group: THREE.Group; setNightFactor: (night: number) => void; dispose: () => void } {
+  compact = false,
+): { refresh: (lanes: StreetClearance) => void; group: THREE.Group; setNightFactor: (night: number) => void; dispose: () => void } {
   const group = new THREE.Group();
   const rx = -fz;
   const rz = fx;
@@ -1064,13 +1070,13 @@ function buildScenicParkLighting(
 
   // 1. Ornamental park street lamp posts flanking the entrance promenade + ringing the scenic park loop
   const lampPts: Array<[number, number]> = [];
-  for (const d of [-12, -2, 8, 18]) {
+  for (const d of compact ? [-2] : [-12, -2, 8, 18]) {
     for (const side of [-1, 1]) {
       lampPts.push([gateX + fx * d + rx * side * 9.5, gateZ + fz * d + rz * side * 9.5]);
     }
   }
   const lampRingR = Math.max(22, siteSpan * 0.68 + 8.5);
-  for (let k = 0; k < 10; k++) {
+  for (let k = 0; !compact && k < 10; k++) {
     const a = (k * Math.PI * 2) / 10;
     lampPts.push([siteX + Math.cos(a) * lampRingR, siteZ + Math.sin(a) * lampRingR]);
   }
@@ -1080,7 +1086,7 @@ function buildScenicParkLighting(
     { x: gateX - rx * 6.5 + fx * 2.4, z: gateZ - rz * 6.5 + fz * 2.4, tx: gateX - rx * 6.5, tz: gateZ - rz * 6.5, h: 9.0, r: 1.9 },
     { x: gateX + rx * 6.5 + fx * 2.4, z: gateZ + rz * 6.5 + fz * 2.4, tx: gateX + rx * 6.5, tz: gateZ + rz * 6.5, h: 9.0, r: 1.9 },
   ];
-  for (let k = 0; k < 6; k++) {
+  for (let k = 0; !compact && k < 6; k++) {
     const a = k * (Math.PI * 2) / 6;
     uplightPts.push({
       x: siteX + Math.cos(a) * uplightR,
@@ -1145,17 +1151,24 @@ function buildScenicParkLighting(
   const postInst = new THREE.InstancedMesh(postGeo, poleMat, lampPts.length);
   const globeInst = new THREE.InstancedMesh(globeGeo, globeMat, lampPts.length);
   const poolInst = new THREE.InstancedMesh(poolGeo, poolMat, lampPts.length);
-  for (let i = 0; i < lampPts.length; i++) {
-    const [lx, lz] = lampPts[i]!;
-    const ly = groundHeightAt(lx, lz);
-    dummy.position.set(lx, Number.isFinite(ly) ? ly : 0, lz);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.setScalar(1);
-    dummy.updateMatrix();
-    postInst.setMatrixAt(i, dummy.matrix);
-    globeInst.setMatrixAt(i, dummy.matrix);
-    poolInst.setMatrixAt(i, dummy.matrix);
-  }
+  const refresh = (lanes: StreetClearance) => {
+    let count = 0;
+    for (const [lx,lz] of lampPts) {
+      if (insideReach(lx,lz) || lanes.overlaps(lx,lz,0.55,true)) continue;
+      const ly = groundHeightAt(lx,lz);
+      dummy.position.set(lx, Number.isFinite(ly) ? ly : 0, lz);
+      dummy.rotation.set(0,0,0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      for (const mesh of [postInst, globeInst, poolInst]) mesh.setMatrixAt(count, dummy.matrix);
+      count++;
+    }
+    for (const mesh of [postInst, globeInst, poolInst]) {
+      mesh.count = count;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+  };
 
   const fixInst = new THREE.InstancedMesh(fixGeo, poleMat, uplightPts.length);
   const beamInst = new THREE.InstancedMesh(coneGeo, beamMat, uplightPts.length);
@@ -1189,7 +1202,7 @@ function buildScenicParkLighting(
   globeMat.emissiveIntensity = 0;
 
   return {
-    group,
+    group, refresh,
     setNightFactor(night: number) {
       const active = night >= 0.16;
       const strength = active ? Math.min(1, (night - 0.16) / 0.45) : 0;
@@ -1261,6 +1274,7 @@ export function createGbaScenicParks(
     site: { x: number; z: number; span?: number };
     group: THREE.Group;
     built: boolean;
+    refreshRoads?: () => void;
     gateDispose: (() => void) | null;
     setLightingNight: ((night: number) => void) | null;
     tickFountain: ((dt: number) => void) | null;
@@ -1268,6 +1282,9 @@ export function createGbaScenicParks(
   }
 
   let currentNightFactor = 0;
+  let lanes = new StreetClearance();
+  let vegetationReserved: ((x:number,z:number,radius:number,height:number)=>boolean) | undefined;
+  const treeBatches: { refresh: () => void; dispose: () => void }[] = [];
   const parks: LivePark[] = [];
   TICKETED_PARK_ZONES.length = 0;
   for (const spec of SCENIC_PARK_SPECS) {
@@ -1384,11 +1401,44 @@ export function createGbaScenicParks(
     // 1. Build iconic Entrance Gate facing outward along frontDir
     const gate = buildScenicGate(spec);
     const gateY = groundHeightAt(gateX, gateZ);
-    gate.group.position.set(gateX, Number.isFinite(gateY) ? gateY : 0, gateZ);
+    const baseGateY = Number.isFinite(gateY) ? gateY : 0;
+    gate.group.position.set(gateX, baseGateY, gateZ);
     gate.group.rotation.y = gateYaw;
     gate.group.updateMatrixWorld(true);
     gate.group.traverse((o) => { o.matrixAutoUpdate = false; });
     group.add(gate.group);
+
+    // 1a. Textured stone flagstone entrance plaza apron & axial ceremonial promenade + granite planter borders
+    const promLen = Math.max(18, gateDist - 4);
+    const apronGeo = new THREE.PlaneGeometry(22, promLen + 14);
+    const apronUvs = apronGeo.attributes.uv as THREE.BufferAttribute;
+    for (let ui = 0; ui < apronUvs.count; ui++) {
+      apronUvs.setXY(ui, apronUvs.getX(ui) * 5.5, apronUvs.getY(ui) * ((promLen + 14) / 3.6));
+    }
+    const apronMat = new THREE.MeshStandardMaterial({
+      color: spec.gateStyle === "macau-portuguese" ? 0xefe6d5 : 0xdad7cf,
+      map: surfaceCanvas("pavers"),
+      roughness: 0.86,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+    const apronMesh = new THREE.Mesh(apronGeo, apronMat);
+    apronMesh.rotation.order = "YXZ";
+    apronMesh.rotation.y = gateYaw;
+    apronMesh.rotation.x = -Math.PI / 2;
+    const midPromX = site.x + fx * (gateDist * 0.55 + 3);
+    const midPromZ = site.z + fz * (gateDist * 0.55 + 3);
+    apronMesh.position.set(midPromX, baseGateY + 0.022, midPromZ);
+    apronMesh.receiveShadow = true;
+    apronMesh.matrixAutoUpdate = false;
+    apronMesh.updateMatrix();
+    group.add(apronMesh);
+    const apronDispose = () => {
+      apronGeo.dispose();
+      apronMat.dispose();
+    };
 
     // 1b. Add authentic courtyard/perimeter wall ONLY for genuinely enclosed gardens & campuses
     let wallDispose: (() => void) | null = null;
@@ -1401,8 +1451,10 @@ export function createGbaScenicParks(
     }
     // 1c. Add zero-PointLight park garden lamps & ground architectural uplight spotlights
     const lighting = buildScenicParkLighting(
-      site.x, site.z, site.span ?? 36, gateX, gateZ, fx, fz, spec.gateStyle, groundHeightAt,
+      site.x, site.z, site.span ?? 36, gateX, gateZ, fx, fz, spec.gateStyle, groundHeightAt, spec.compactEntrance,
     );
+    park.refreshRoads = () => lighting.refresh(lanes);
+    park.refreshRoads();
     lighting.setNightFactor(currentNightFactor);
     lighting.group.updateMatrixWorld(true);
     lighting.group.traverse((o) => { o.matrixAutoUpdate = false; });
@@ -1473,7 +1525,13 @@ export function createGbaScenicParks(
         fInst.instanceMatrix.needsUpdate = true;
       };
       tick(0);
-      park.tickFountain = tick;
+      park.refreshRoads = () => {
+        lighting.refresh(lanes);
+        const clear = !insideReach(fX,fZ) && !lanes.overlaps(fX,fZ,5.45,true);
+        basin.visible = water.visible = fInst.visible = clear;
+        park.tickFountain = clear ? tick : null;
+      };
+      park.refreshRoads();
       fountainDispose = () => {
         fInst.dispose();
         basinGeo.dispose(); waterGeo.dispose(); dropGeo.dispose();
@@ -1501,6 +1559,7 @@ export function createGbaScenicParks(
 
     park.gateDispose = () => {
       gate.dispose();
+      apronDispose();
       wallDispose?.();
       lighting.dispose();
       fountainDispose?.();
@@ -1537,6 +1596,7 @@ export function createGbaScenicParks(
     };
 
     const isClear = (x: number, z: number, minGap = 8.5): boolean => {
+      if (insideReach(x,z) || lanes.overlaps(x,z,2.4,true)) return false;
       // Clear entrance gate plaza apron
       const gx = (x - gateX) * rx + (z - gateZ) * rz;
       const gz = (x - gateX) * fx + (z - gateZ) * fz;
@@ -1616,35 +1676,61 @@ export function createGbaScenicParks(
       if (!list.length) continue;
       void loadSpecies(sp.key).then((tpl) => {
         if (!tpl || disposed) return;
-        if (physics && tpl.parts.length) for (const p of list) {
-          addScenicTreeCollider(physics, p.x, groundHeightAt(p.x, p.z) || 0, p.z, p.scale, sp.key === "palm");
-        }
-        for (const part of tpl.parts) {
+        if (!tpl.parts.length) return;
+        const meshes = tpl.parts.map(part => {
           const inst = new THREE.InstancedMesh(part.geometry, part.material, list.length);
           inst.name = `scenic-${spec.siteId}-${sp.key}`;
-          inst.castShadow = false;
-          inst.receiveShadow = false;
-          for (let i = 0; i < list.length; i++) {
-            const p = list[i]!;
-            const s = tpl.normScale * p.scale;
-            const gy = groundHeightAt(p.x, p.z);
-            dummy.position.set(p.x, (Number.isFinite(gy) ? gy : 0) + tpl.baseYOffset * p.scale, p.z);
-            dummy.rotation.set(0, p.yaw, 0);
-            dummy.scale.set(s, s, s);
-            dummy.updateMatrix();
-            partMat.multiplyMatrices(dummy.matrix, part.localMatrix);
-            inst.setMatrixAt(i, partMat);
-          }
-          inst.instanceMatrix.needsUpdate = true;
-          inst.computeBoundingSphere();
           group.add(inst);
           park.instancedMeshes.push(inst);
-        }
+          return inst;
+        });
+        const trunks = new Map<number, ReturnType<typeof addScenicTreeCollider>>();
+        // Road tiles can arrive after the GLB. Compact every part in lockstep
+        // and retire the physics body at the same time as the visible trunk.
+        const refresh = () => {
+          let count = 0;
+          list.forEach((p,i) => {
+            if (insideReach(p.x,p.z) || lanes.overlaps(p.x,p.z,2.4,true) || vegetationReserved?.(p.x,p.z,5*p.scale,14*p.scale)) {
+              const trunk = trunks.get(i);
+              if (trunk) physics?.world.removeCollider(trunk,true);
+              trunks.delete(i);
+              return;
+            }
+            const gy = groundHeightAt(p.x,p.z) || 0;
+            if (physics && !trunks.has(i)) trunks.set(i,addScenicTreeCollider(physics,p.x,gy,p.z,p.scale,sp.key==="palm"));
+            dummy.position.set(p.x,gy+tpl.baseYOffset*p.scale,p.z);
+            dummy.rotation.set(0,p.yaw,0);
+            dummy.scale.setScalar(tpl.normScale*p.scale);
+            dummy.updateMatrix();
+            meshes.forEach((mesh,j) => {
+              partMat.multiplyMatrices(dummy.matrix,tpl.parts[j]!.localMatrix);
+              mesh.setMatrixAt(count,partMat);
+            });
+            count++;
+          });
+          for (const mesh of meshes) {
+            mesh.count = count;
+            mesh.instanceMatrix.needsUpdate = true;
+            mesh.computeBoundingSphere();
+          }
+        };
+        refresh();
+        treeBatches.push({ refresh, dispose() {
+          for (const trunk of trunks.values()) physics?.world.removeCollider(trunk,true);
+          trunks.clear();
+        } });
       });
     }
   };
 
   return {
+    setRoads(roads: readonly SliceRoad[], reserved?: typeof vegetationReserved) {
+      vegetationReserved = reserved;
+      lanes = new StreetClearance();
+      for (const road of roads) lanes.add(road);
+      for (const park of parks) park.refreshRoads?.();
+      for (const batch of treeBatches) batch.refresh();
+    },
     setNightFactor(night: number) {
       currentNightFactor = night;
       for (let i = 0; i < parks.length; i++) {
@@ -1665,6 +1751,7 @@ export function createGbaScenicParks(
     },
     dispose() {
       disposed = true;
+      for (const batch of treeBatches) batch.dispose();
       for (const park of parks) {
         park.gateDispose?.();
         for (const m of park.instancedMeshes) m.dispose();

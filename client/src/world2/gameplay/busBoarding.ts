@@ -92,9 +92,20 @@ export async function createCityBus(doorSide = 1, rig?: CharacterRig) {
     };
     const wheel = local(steering), pedals = local(footwell), seat = local(hip);
     seat.y += 0.075;
+    const wheelHub = new THREE.Object3D();
+    wheelHub.position.copy(wheel);
+    root.add(wheelHub);
+    const wheelGrip = (name: string, x: number, y: number, z: number) => {
+      const node = new THREE.Object3D();
+      node.name = `vehicle-contact-${name}`;
+      node.position.set(x, y, z);
+      wheelHub.add(node);
+      return node;
+    };
     const contacts = {
       driver: true, saddle: hip,
-      leftGrip: marker(wheel, 0.18, 0.04), rightGrip: marker(wheel, -0.18, 0.04),
+      leftGrip: wheelGrip("steering-left", 0.175, 0.055, -0.045),
+      rightGrip: wheelGrip("steering-right", -0.175, 0.055, -0.045),
       leftPedal: marker(pedals, 0.10), rightPedal: marker(pedals, -0.10),
     };
     driver.group.name = "公交司机";

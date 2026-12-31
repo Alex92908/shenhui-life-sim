@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { closeMixamoCycle } from "../gameplay/locomotionCycle";
 import * as THREE from "three";
+import { fitHandContacts, type FingerContact } from "../gameplay/handContact";
 import {
   CHARACTER_GLB_URL,
   CHARACTER_VARIANT,
@@ -120,6 +121,43 @@ test("rig is cached per variant: same promise, same rig object", async () => {
   const b = loadCharacterRig("remy");
   assert.equal(a, b);
   assert.equal(await a, await b);
+});
+
+test("grip trials keep joint samples in the moving prop frame and restore the hand", () => {
+  const wrist = new THREE.Group(), rim = new THREE.Group();
+  wrist.position.set(-41814, 1, 29020);
+  wrist.rotation.set(.2, .1, .4);
+  wrist.scale.setScalar(.84);
+  wrist.add(rim);
+  rim.position.set(.01, .069, .012);
+  const a = new THREE.Bone(), b = new THREE.Bone(), c = new THREE.Bone();
+  wrist.add(a);
+  a.add(b);
+  b.add(c);
+  a.position.y = .025;
+  b.position.y = .03;
+  c.position.y = .022;
+  const finger: FingerContact = {
+    bones: [a, b, c], tip: new THREE.Vector3(0, .02, 0),
+    target: new THREE.Vector3(0, .015, .025),
+  };
+  let count = 0;
+  const grip = fitHandContacts(rim, [finger], point => {
+    // Compare against full scene-graph transforms for each trial.
+    const i = Math.floor(count / 4) % 3;
+    const local = (finger.bones[i + 1]?.position ?? finger.tip).clone()
+      .multiplyScalar([0, .25, .55, .85][count++ % 4]!);
+    const expected = rim.worldToLocal(finger.bones[i]!.localToWorld(local));
+    assert.ok(point.distanceTo(expected) < 1e-8);
+    return Math.hypot(point.y, point.z) - .015;
+  });
+  assert.ok(count > 12);
+  const pose = () => finger.bones.map(bone => bone.quaternion.toArray());
+  const held = pose();
+  grip.restore();
+  assert.deepEqual(pose(), Array(3).fill([0, 0, 0, 1]));
+  grip.apply();
+  assert.deepEqual(pose(), held);
 });
 
 for (const t of tests) {

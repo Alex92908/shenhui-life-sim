@@ -294,16 +294,50 @@ export function planLocalRoadChain(
     return id;
   };
 
+  // Spatial pre-filter: build local road chain strictly from roads within a 680m local horizon around `pos`
+  // instead of building a 20,000-node graph across the entire streamed city every frame when reversing!
+  const LOCAL_RADIUS_M = 680;
+  const minRX = pos.x - LOCAL_RADIUS_M;
+  const maxRX = pos.x + LOCAL_RADIUS_M;
+  const minRZ = pos.z - LOCAL_RADIUS_M;
+  const maxRZ = pos.z + LOCAL_RADIUS_M;
+
   for (const r of roads) {
     if (/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(r.kind)) continue;
-    if (r.points.length < 2) continue;
+    const pts = r.points;
+    if (pts.length < 2) continue;
+    const pFirst = pts[0]!;
+    const pLast = pts[pts.length - 1]!;
+    if ((pFirst[0] < minRX && pLast[0] < minRX) || (pFirst[0] > maxRX && pLast[0] > maxRX) ||
+        (pFirst[1] < minRZ && pLast[1] < minRZ) || (pFirst[1] > maxRZ && pLast[1] > maxRZ)) {
+      let touchesWindow = false;
+      for (let i = 1; i < pts.length - 1; i += 3) {
+        const pt = pts[i]!;
+        if (pt[0] >= minRX && pt[0] <= maxRX && pt[1] >= minRZ && pt[1] <= maxRZ) {
+          touchesWindow = true;
+          break;
+        }
+      }
+      if (!touchesWindow) continue;
+    }
     const isService = /service/i.test(r.kind);
     const weight = isService ? 1.35 : 1.0;
-    let prevId = getOrAddNode(r.points[0]![0], r.points[0]![1]);
-    for (let i = 1; i < r.points.length; i++) {
-      const p = r.points[i]!;
+    let prevId = -1;
+    let prevPt: readonly [number, number] | null = null;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i]!;
+      const inWin = p[0] >= minRX && p[0] <= maxRX && p[1] >= minRZ && p[1] <= maxRZ;
+      const prevInWin = prevPt !== null && prevPt[0] >= minRX && prevPt[0] <= maxRX && prevPt[1] >= minRZ && prevPt[1] <= maxRZ;
+      if (!inWin && !prevInWin) {
+        prevId = -1;
+        prevPt = p;
+        continue;
+      }
+      if (prevId < 0 && prevPt !== null) {
+        prevId = getOrAddNode(prevPt[0], prevPt[1]);
+      }
       const curId = getOrAddNode(p[0], p[1]);
-      if (curId !== prevId) {
+      if (prevId >= 0 && curId !== prevId) {
         const a = nodes[prevId]!;
         const b = nodes[curId]!;
         const edgeWet = isWater && (
@@ -316,8 +350,9 @@ export function planLocalRoadChain(
           a.edges.push({ to: curId, cost: d * weight });
           b.edges.push({ to: prevId, cost: d * weight });
         }
-        prevId = curId;
       }
+      prevId = curId;
+      prevPt = p;
     }
   }
   if (nodes.length < 2) return [];

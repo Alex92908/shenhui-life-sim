@@ -323,10 +323,28 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
     drapedPts.push(summitLocalPos.clone());
     trailCurve = new THREE.CatmullRomCurve3(drapedPts);
 
-    const trailMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(trailCurve, 110, 1.45, 6, false),
-      new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.92 }),
-    );
+    // A round tube hid the hiker up to the waist. Drape both edges
+    // and the centre line over the same triangles used by free walking.
+    const path = new THREE.BufferGeometry();
+    const vertices: number[] = [], faces: number[] = [];
+    const samples = Math.ceil(trailCurve.getLength() / 1.5);
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const pt = trailCurve.getPointAt(t), tangent = trailCurve.getTangentAt(t);
+      const span = 1.45 / Math.max(0.001, Math.hypot(tangent.x, tangent.z));
+      for (const side of [-1, 0, 1]) {
+        const x = pt.x - tangent.z * span * side, z = pt.z + tangent.x * span * side;
+        vertices.push(x, localHeightAt(x, z) + 0.018, z);
+      }
+      if (i > 0) for (const k of [3 * i - 3, 3 * i - 2]) faces.push(k, k + 1, k + 3, k + 1, k + 4, k + 3);
+    }
+    path.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    path.setIndex(faces);
+    path.computeVertexNormals();
+    const trailMesh = new THREE.Mesh(path, new THREE.MeshStandardMaterial({
+      color: 0xd6d3d1, roughness: 0.92, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    }));
     group.add(trailMesh);
 
     // Instanced wooden trail handrail posts along the hiking steps (1 Draw Call!)
@@ -344,7 +362,8 @@ export function createRealSrtmMountain(config: RealSrtmMountainConfig): RealSrtm
       side.crossVectors(tan, up).normalize();
       for (let s = 0; s < 2; s++) {
         const dir = s === 0 ? -1.85 : 1.85;
-        dummy.position.set(pt.x + side.x * dir, pt.y + 0.35, pt.z + side.z * dir);
+        const x = pt.x + side.x * dir, z = pt.z + side.z * dir;
+        dummy.position.set(x, localHeightAt(x, z) + 0.55, z);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();

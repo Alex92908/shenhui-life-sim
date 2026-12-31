@@ -277,6 +277,7 @@ def main():
     init_materials()
     total_b = 0
     for slug, _r, _cl, _n, _la, _lo, _h, _sp, kind, arg in SCENIC37:
+        if slug == "sc-mo-guia": continue  # dedicated build_mo_guia.py
         clear_objs()
         if kind == "peak_tower": b_peak_tower()
         elif kind == "disney_castle": b_disney_castle()

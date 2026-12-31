@@ -27,6 +27,8 @@ export interface SrtmTerrain extends THREE.Group {
   readonly sampleRevision: number;
   elevationAt(x: number, z: number): number;
   surveyHeight(elevationM: number): number;
+  shoreFloor?: import("./shoreFloor").ShoreFloor;
+  setShoreRoads(roads: SliceCity["roads"]): void;
   updateHorizon(x: number, z: number): void;
   setOverview(overview: boolean): void;
   setAtmosphere?(daylight: number, twilight: number, horizonColor: THREE.Color): void;
@@ -253,10 +255,82 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     nearColorAttr.setXYZ(vi, slopeScratch.r, slopeScratch.g, slopeScratch.b);
   }
   nearColorAttr.needsUpdate = true;
+  const attachGbaMountainShader = (mat: THREE.MeshStandardMaterial, cacheKey: string) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uCanopyMap = { value: surfaceCanvas("forest") };
+      shader.uniforms.uGrassMap = { value: surfaceCanvas("grass") };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vDemWorldPos;\nvarying vec3 vDemWorldNorm;")
+        .replace(
+          "#include <begin_vertex>",
+          "#include <begin_vertex>\nvDemWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvDemWorldNorm = normalize(mat3(modelMatrix) * objectNormal);",
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+varying vec3 vDemWorldPos;
+varying vec3 vDemWorldNorm;
+uniform sampler2D uCanopyMap;
+uniform sampler2D uGrassMap;
+float demHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float demNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(demHash(i), demHash(i + vec2(1.0, 0.0)), f.x),
+    mix(demHash(i + vec2(0.0, 1.0)), demHash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}`,
+        )
+        .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+{
+  if (vDemWorldPos.y > 1.2) {
+    vec3 wn = normalize(vDemWorldNorm);
+    float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
+    float elevBlend = smoothstep(1.2, 10.5, vDemWorldPos.y);
+    // Multi-scale subtropical rainforest canopy crowns (eliminates smooth green Play-Doh look)
+    vec2 st = vDemWorldPos.xz + vDemWorldPos.y * vec2(0.28, -0.42);
+    vec3 fMacro = texture2D(uCanopyMap, mat2(0.8, 0.6, -0.6, 0.8) * st / 210.0).rgb;
+    vec3 fMid = texture2D(uCanopyMap, st / 58.0).rgb;
+    vec3 fFine = texture2D(uGrassMap, st / 16.0).rgb;
+    float crown = clamp(0.56 + (fMacro.g - 0.35) * 0.85 + (fMid.g - 0.35) * 0.95 + (fFine.g - 0.38) * 0.55, 0.42, 1.48);
+    vec3 canopyCol = mix(vec3(0.11, 0.25, 0.12), vec3(0.29, 0.48, 0.23), clamp(crown * 0.72, 0.0, 1.0)) * (0.82 + crown * 0.34);
+
+    // Exposed South China granite cliff strata & warm laterite soil on steep ridges
+    float strata = demNoise(vec2((vDemWorldPos.x + vDemWorldPos.z) * 0.09, vDemWorldPos.y * 0.36));
+    float crag = demNoise(vDemWorldPos.xz * 0.24 + vDemWorldPos.y * 0.19);
+    vec3 granite = mix(vec3(0.38, 0.39, 0.38), vec3(0.62, 0.60, 0.55), strata * 0.68 + crag * 0.32);
+    vec3 redSoil = mix(vec3(0.42, 0.28, 0.18), vec3(0.54, 0.39, 0.25), crag);
+    float rockMask = smoothstep(0.17, 0.38, slope + (strata - 0.5) * 0.12);
+    float soilMask = smoothstep(0.10, 0.22, slope) * (1.0 - rockMask) * 0.48;
+
+    // Directional sun-facing ridge highlight & deep ravine AO
+    float sunLit = clamp(dot(wn, normalize(vec3(0.52, 0.72, 0.45))), 0.0, 1.0);
+    vec3 mtnCol = mix(canopyCol, redSoil, soilMask);
+    mtnCol = mix(mtnCol, granite, rockMask);
+    mtnCol *= mix(0.76, 1.18, sunLit);
+
+    // Subtle aerial perspective blue haze on distant peaks
+    float distM = distance(cameraPosition, vDemWorldPos);
+    float aerial = smoothstep(1400.0, 9200.0, distM) * 0.36;
+    mtnCol = mix(mtnCol, vec3(0.56, 0.68, 0.80), aerial);
+    diffuseColor.rgb = mix(diffuseColor.rgb, mtnCol, elevBlend);
+  }
+}`,
+        );
+    };
+    mat.customProgramCacheKey = () => cacheKey;
+  };
+
   const material = new THREE.MeshStandardMaterial({
-    map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide,
+    map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.90, metalness: 0, side: THREE.DoubleSide,
     polygonOffset: true, polygonOffsetFactor: 5, polygonOffsetUnits: 12,
   });
+  attachGbaMountainShader(material, "world2-gba-near-mountain-v2");
   const nearTerrain = new THREE.Mesh(geometry, material);
   nearTerrain.name = "SRTM near terrain";
   nearTerrain.receiveShadow = true;
@@ -392,7 +466,8 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
     }
   }
   farColorAttr.needsUpdate = true;
-  const landMaterial = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide, fog: false });
+  const landMaterial = new THREE.MeshStandardMaterial({ map: surfaceCanvas("rock"), vertexColors: true, roughness: 0.90, metalness: 0, side: THREE.DoubleSide, fog: false });
+  attachGbaMountainShader(landMaterial, "world2-gba-far-mountain-v2");
   const waterMaterial = makeWaterSurface("sea");
   waterMaterial.vertexColors = true;
   waterMaterial.fog = false;
@@ -493,6 +568,8 @@ export async function buildSrtmTerrain(city: SliceCity, mappedCoastData: Promise
   };
   const mappedData = await mappedCoastData;
   const coast = mappedData ? createMappedCoast(mappedData) : null;
+  if (coast) terrain.shoreFloor = coast.floor;
+  terrain.setShoreRoads = roads => coast?.setRoads(roads);
   let horizonFrame = 0;
   terrain.disposeCoast = () => {
     disposed = true;

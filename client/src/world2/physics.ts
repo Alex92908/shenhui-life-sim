@@ -83,11 +83,22 @@ export interface PhysicsWorld {
   markWalkableSlope(collider: RAPIER.Collider): void;
   markVehicleCollider(collider: RAPIER.Collider): void;
   isVehicleCollider(collider: RAPIER.Collider): boolean;
-  slopeBelow(origin: { x: number; y: number; z: number }, range: number): RAPIER.Vector | null;
+  slopeBelow(
+    origin: { x: number; y: number; z: number },
+    range: number,
+    footYRange?: { minY: number; maxY: number },
+    groups?: number,
+  ): RAPIER.Vector | null;
   onVehicleImpact(collider: RAPIER.Collider, react: (direction: { x: number; z: number }, speed: number) => void): void;
   dispatchVehicleImpact(collider: RAPIER.Collider, direction: { x: number; z: number }, speed: number): boolean;
   /** Nearest hit distance against building colliders only, or null. */
   castBuildingRay(origin: { x: number; y: number; z: number }, direction: { x: number; y: number; z: number }, maxToi: number): number | null;
+  /** Nearest hit point + exact surface normal against building colliders (for 3D wall bullet craters & LOS cover). */
+  castBuildingRayWithNormal(
+    origin: { x: number; y: number; z: number },
+    direction: { x: number; y: number; z: number },
+    maxToi: number,
+  ): { toi: number; point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } } | null;
   /** Sweep the outdoor camera's near-plane clearance against building colliders. */
   castBuildingCamera(
     origin: { x: number; y: number; z: number },
@@ -126,10 +137,21 @@ function approach(value: number, target: number, maxDelta: number): number {
   return value;
 }
 
+// Default Rapier membership includes every bit. Reserve a separate contact
+// layer so a car inside a road bore cannot touch the ground or traffic above.
+export const STREET_GROUPS = 0x00010001;
+export const BORE_GROUPS = 0x00020002;
+class StreetWorld extends RAPIER.World {
+  override createCollider(desc: RAPIER.ColliderDesc, parent?: RAPIER.RigidBody) {
+    if ((desc.collisionGroups >>> 0) === 0xffffffff) desc.setCollisionGroups(STREET_GROUPS);
+    return super.createCollider(desc, parent);
+  }
+}
+
 export async function createPhysicsWorld(): Promise<PhysicsWorld> {
   rapierInitPromise ??= RAPIER.init();
   await rapierInitPromise;
-  const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+  const world = new StreetWorld({ x: 0, y: GRAVITY_Y, z: 0 });
   world.timestep = FIXED_DT;
   const buildingColliders = new WeakSet<RAPIER.Collider>();
   const cameraOccluders = new WeakSet<RAPIER.Collider>();
@@ -192,6 +214,37 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     return hit?.timeOfImpact ?? null;
   }
 
+  function castBuildingRayWithNormal(
+    origin: { x: number; y: number; z: number },
+    direction: { x: number; y: number; z: number },
+    maxToi: number,
+  ): { toi: number; point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } } | null {
+    if (disposed || !(maxToi > 0)) return null;
+    const len = Math.hypot(direction.x, direction.y, direction.z);
+    if (len < 1e-6) return null;
+    const dx = direction.x / len;
+    const dy = direction.y / len;
+    const dz = direction.z / len;
+    const ray = new RAPIER.Ray(origin, { x: dx, y: dy, z: dz });
+    const hit = world.castRayAndGetNormal(ray, maxToi, false, undefined, undefined, undefined, undefined,
+      (collider) => buildingColliders.has(collider) && !collider.isSensor());
+    if (!hit) return null;
+    const toi = hit.timeOfImpact;
+    return {
+      toi,
+      point: {
+        x: origin.x + dx * toi,
+        y: origin.y + dy * toi,
+        z: origin.z + dz * toi,
+      },
+      normal: {
+        x: hit.normal.x,
+        y: hit.normal.y,
+        z: hit.normal.z,
+      },
+    };
+  }
+
   const identityRot = { x: 0, y: 0, z: 0, w: 1 };
   const buildingFilter = (collider: RAPIER.Collider) =>
     cameraOccluders.has(collider) || (buildingColliders.has(collider) && !collider.isSensor());
@@ -252,11 +305,16 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     markWalkableSlope: (collider) => walkableSlopes.add(collider),
     markVehicleCollider: (collider) => vehicleColliders.add(collider),
     isVehicleCollider: (collider) => vehicleColliders.has(collider),
-    slopeBelow(origin, range) {
+    slopeBelow(origin, range, footYRange, groups = STREET_GROUPS) {
       const ray = new RAPIER.Ray(origin, { x: 0, y: -1, z: 0 });
-      const hit = world.castRayAndGetNormal(ray, range, false, undefined, undefined, undefined, undefined,
+      const hit = world.castRayAndGetNormal(ray, range, false, undefined, groups, undefined, undefined,
         (candidate) => walkableSlopes.has(candidate));
-      return hit?.normal ?? null;
+      if (!hit) return null;
+      if (footYRange) {
+        const hitY = origin.y - hit.timeOfImpact;
+        if (hitY < footYRange.minY || hitY > footYRange.maxY) return null;
+      }
+      return hit.normal;
     },
     onVehicleImpact: (collider, react) => vehicleImpactListeners.set(collider, react),
     dispatchVehicleImpact(collider, direction, speed) {
@@ -275,6 +333,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
       return hit;
     },
     castBuildingRay,
+    castBuildingRayWithNormal,
     castBuildingCamera,
     castSurfaceObstacleRay,
     interpolationAlpha: () => Math.max(0, Math.min(1, accumulator / FIXED_DT)),
@@ -322,7 +381,7 @@ export function addGroundPlane(w: PhysicsWorld, sizeM: number): void {
 
 /** Keep local ground cuboids under the actors, including a parked vehicle.
  * Huge kilometre-wide cuboids lose contact precision far from the origin. */
-export function createGroundTileGrid(w: PhysicsWorld) {
+export function createGroundTileGrid(w: PhysicsWorld, groups = STREET_GROUPS) {
   const edge = 128;
   const tiles = new Map<string, RAPIER.Collider>();
   let lastCells = "";
@@ -342,6 +401,7 @@ export function createGroundTileGrid(w: PhysicsWorld) {
             tiles.set(key, w.world.createCollider(
               RAPIER.ColliderDesc.cuboid(edge / 2 + 0.02, 0.55, edge / 2 + 0.02)
                 .setTranslation((i + 0.5) * edge, -0.55, (j + 0.5) * edge)
+                .setCollisionGroups(groups)
                 .setFriction(0.9),
             ));
           }
@@ -382,11 +442,17 @@ export function addTerrainCollider(w: PhysicsWorld, positions: Float32Array, ind
   }
 }
 
+// Hong Kong West Kowloon sky-podium towers perched above the Elements podium (0-11.5m cleared for viaduct ramps)
+const SKY_PODIUM_VIADUCT_CLEARANCE_IDS = new Set([
+  "b294457120", "b200720170", "b200726103", "b25590249",
+]);
+
 /** Static footprint extrusion: one collider per building, including concave outlines. */
 export function addBuildingColliders(w: PhysicsWorld, buildings: SliceBuilding[]): RAPIER.Collider[] {
   const colliders: RAPIER.Collider[] = [];
   for (const building of buildings) {
     if (!(building.height > 0) || !Number.isFinite(building.height)) continue;
+    const baseY = SKY_PODIUM_VIADUCT_CLEARANCE_IDS.has(building.id) && building.height >= 20 ? 11.5 : 0;
     const ring: Vector2[] = [];
     for (const [x, z] of building.footprint) {
       if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
@@ -403,7 +469,7 @@ export function addBuildingColliders(w: PhysicsWorld, buildings: SliceBuilding[]
     const vertices = new Float32Array(n * 6);
     for (let i = 0; i < n; i++) {
       const point = ring[i]!;
-      vertices.set([point.x - origin.x, 0, point.y - origin.y], i * 3);
+      vertices.set([point.x - origin.x, baseY, point.y - origin.y], i * 3);
       vertices.set([point.x - origin.x, building.height, point.y - origin.y], (i + n) * 3);
     }
     const indices: number[] = [];
@@ -533,6 +599,9 @@ export function createPlayerCapsule(
   let desiredX = 0;
   let desiredZ = 0;
   let jumpGrace = 0;
+  let currentStance: PlayerStance = "stand";
+  let activeHalfHeight = PLAYER_HALF_HEIGHT;
+  let activeRadius = PLAYER_RADIUS;
   const controllers = controllersByWorld.get(w.world);
   const controller = {
       preStep(dt: number): void {
@@ -551,14 +620,19 @@ export function createPlayerCapsule(
         let y = v.y;
         if (targetSpeed > 0.15 && v.y < 4.5) {
           const p = body.translation();
+          const footY = p.y - (activeHalfHeight + activeRadius);
+          // Only climb walkable ramps/stairs whose surface is near the player's actual feet!
+          // Prevents an overhead footbridge staircase soffit (0.40m–0.90m above ground) from
+          // latching onto chest-level downward rays and dragging/pulling a ground pedestrian upward.
+          const footBand = { minY: footY - 0.36, maxY: footY + 0.36 };
           const lead = PLAYER_RADIUS * 0.82 / targetSpeed;
           const rayRange = GROUNDED_RAY_LENGTH + 0.24;
-          const leadNormal = w.slopeBelow({ x: p.x + desiredX * lead, y: p.y, z: p.z + desiredZ * lead }, rayRange);
-          const centerNormal = w.slopeBelow(p, rayRange);
-          // Pick the steeper valid walkable-slope normal (bent staircases can have a
-          // steeper inner triangle right ahead of the capsule while center is milder).
+          const leadNormal = w.slopeBelow({ x: p.x + desiredX * lead, y: p.y, z: p.z + desiredZ * lead }, rayRange, footBand);
+          const centerNormal = w.slopeBelow(p, rayRange, footBand);
+          // Pick the steeper valid walkable-slope normal (bent staircases & steep Hong Kong bridge
+          // ramps can have a steeper inner triangle right ahead of the capsule while center is milder).
           const isClimbable = (n: { x: number; y: number; z: number } | null): n is { x: number; y: number; z: number } =>
-            Boolean(n && n.y > 0.34 && n.y < 0.998);
+            Boolean(n && n.y > 0.24 && n.y < 0.998);
           const normal = isClimbable(leadNormal) && isClimbable(centerNormal)
             ? (leadNormal.y < centerNormal.y ? leadNormal : centerNormal)
             : isClimbable(leadNormal) ? leadNormal : isClimbable(centerNormal) ? centerNormal : null;
@@ -645,7 +719,8 @@ export function createPlayerCapsule(
     if (hit !== null) return true;
     // On steep staircases/ramps, the capsule's bottom hemisphere contacts the slope
     // off-center so the vertical distance under center is halfHeight + radius/cos(θ).
-    return w.slopeBelow(p, GROUNDED_RAY_LENGTH + 0.16) !== null;
+    const footY = p.y - (activeHalfHeight + activeRadius);
+    return w.slopeBelow(p, GROUNDED_RAY_LENGTH + 0.16, { minY: footY - 0.32, maxY: footY + 0.32 }) !== null;
   }
 
   function move(dirX: number, dirZ: number, speed: number): void {
@@ -666,10 +741,6 @@ export function createPlayerCapsule(
     const v = body.linvel();
     body.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
   }
-
-  let currentStance: PlayerStance = "stand";
-  let activeHalfHeight = PLAYER_HALF_HEIGHT;
-  let activeRadius = PLAYER_RADIUS;
 
   return {
     position, renderPosition, velocity, move, jump, grounded,
@@ -738,6 +809,7 @@ export interface VehicleBody {
   consumeImpact(): number;
   setParked(parked: boolean): void;
   setEnabled(enabled: boolean): void;
+  setCollisionGroups(groups: number): void;
   configure(spec: VehicleSpec): void;
   place(x: number, z: number, heading: number, floorY?: number): void;
   /** Smoothly elevate the vehicle onto a ramp/bridge deck without zeroing forward speed. */
@@ -813,6 +885,7 @@ export function createVehicle(
   // 2) Raised full-length/width chassis roundCuboid handles building walls, concrete bridge
   //    guardrails, and vehicle impacts while clearing steep concave bridge ramp angles.
   const chassisClearance = (s: VehicleSpec) => Math.min(s.height * 0.36, Math.max(0.28, s.length * 0.095));
+  let vehicleGroups = STREET_GROUPS;
   const createVehicleColliders = (s: VehicleSpec) => {
     const density = Math.max(18, Math.min(160, 1180 / Math.max(0.15, s.width * s.height * s.length)));
     const wheelR = Math.max(0.18, Math.min(s.height * 0.5, s.width * 0.46, s.length * 0.46));
@@ -845,6 +918,8 @@ export function createVehicle(
       wheelCol.setMass(s.massKg * 0.08);
       chassisCol.setMass(s.massKg * 0.92);
     }
+    wheelCol.setCollisionGroups(vehicleGroups);
+    chassisCol.setCollisionGroups(vehicleGroups);
     w.markVehicleCollider(wheelCol);
     w.markVehicleCollider(chassisCol);
     return { wheelCol, chassisCol };
@@ -947,14 +1022,17 @@ export function createVehicle(
               : VEHICLE_DECEL;
         speed = approach(speed, target, rate * dt);
       }
-      // Engage physical parking handbrake on ANY stopped/braked vehicle across ALL 3 axes (X, Y, Z)
-      // so walking players CANNOT push a parked car AND colliding kinematic traffic CANNOT catapult
-      // the car vertically into the sky (+Y)!
+      // Engage physical parking handbrake on X & Z axes ONLY (keep Y translation enabled for gravity!)
+      // so walking players CANNOT push a stopped car sideways, while a car bumped upward onto a curb/hood
+      // still settles smoothly back down to the ground instead of freezing in mid-air!
       const holdHeavyVehicle = (brake || Math.abs(throttle) < 0.01) && Math.abs(speed) < 0.05;
       if (holdHeavyVehicle !== heavyBrake) {
         heavyBrake = holdHeavyVehicle;
-        body.setEnabledTranslations(!heavyBrake, !heavyBrake, !heavyBrake, true);
-        if (heavyBrake) body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        body.setEnabledTranslations(!heavyBrake, true, !heavyBrake, true);
+        if (heavyBrake) {
+          const curVel = body.linvel();
+          body.setLinvel({ x: 0, y: Math.min(0, curVel.y), z: 0 }, true);
+        }
       }
       if (Math.abs(steer) > 0.005 && (spec.tracked || Math.abs(speed) > 0.05)) {
         const turnFactor = spec.tracked ? 1 : Math.min(1, Math.abs(speed) / 6) * Math.sign(speed);
@@ -969,20 +1047,31 @@ export function createVehicle(
         // as walls whenever the tires are resting on them.
         const chassis = { x: at.x, y: at.y + chassisClearance(spec) / 2, z: at.z };
         const hitsWall = w.world.intersectionWithShape(chassis, headingToQuaternion(turned), steeringShape,
-          undefined, undefined, collider, body, w.isBuildingCollider);
+          undefined, vehicleGroups, collider, body, w.isBuildingCollider);
         if (!hitsWall) currentHeading = turned;
       }
       const f = forward();
       const v = body.linvel();
       let vy = v.y;
+      // Clamp excessive upward pop (+Y > 2.2 m/s) from kinematic traffic contact while allowing normal ramp climbs
+      if (vy > 2.2 && Math.abs(speed) < 3.0) vy = 0;
       // Move tangent to walkable bridge/terrain ramps so the horizontal rotation-locked
       // vehicle collider glides smoothly without ramming into 1.35m ramp facets or bouncing.
-      if (Math.abs(speed) > 0.05) {
+      if (vehicleGroups === BORE_GROUPS) {
+        // A constant upward bias accumulates along long climbs. Target the
+        // next wheel contact on this bore only, never the surface above it.
+        const p = body.translation();
+        const ray = new RAPIER.Ray({ x:p.x+f.x*speed*dt, y:p.y, z:p.z+f.z*speed*dt },
+          {x:0,y:-1,z:0});
+        const hit = w.world.castRay(ray,spec.height*.5+.85,false,undefined,BORE_GROUPS,collider,body);
+        if (hit && dt>0) vy = Math.max(-4,Math.min(4,(spec.height*.5-hit.timeOfImpact)/dt));
+        smoothedSlopeVy = 0;
+      } else if (Math.abs(speed) > 0.05) {
         const p = body.translation();
         const rayRange = spec.height * 0.5 + 0.85;
         const leadDist = Math.sign(speed) * spec.length * 0.35;
-        const frontNormal = w.slopeBelow({ x: p.x + f.x * leadDist, y: p.y + 0.22, z: p.z + f.z * leadDist }, rayRange + 0.22);
-        const centerNormal = w.slopeBelow({ x: p.x, y: p.y + 0.22, z: p.z }, rayRange + 0.22);
+        const frontNormal = w.slopeBelow({ x: p.x + f.x * leadDist, y: p.y + 0.22, z: p.z + f.z * leadDist }, rayRange + 0.22, undefined, vehicleGroups);
+        const centerNormal = w.slopeBelow({ x: p.x, y: p.y + 0.22, z: p.z }, rayRange + 0.22, undefined, vehicleGroups);
         const isRamp = (n: { x: number; y: number; z: number } | null): n is { x: number; y: number; z: number } =>
           Boolean(n && n.y > 0.55 && n.y < 0.999);
         const computeSlopeVy = (n: { x: number; y: number; z: number }) =>
@@ -1085,6 +1174,13 @@ export function createVehicle(
     liftToFloor,
     snapToFloor,
     setEnabled(enabled) { body.setEnabled(enabled); },
+    setCollisionGroups(groups) {
+      if (vehicleGroups === groups) return;
+      vehicleGroups = groups;
+      wheelCollider.setCollisionGroups(groups);
+      collider.setCollisionGroups(groups);
+      body.wakeUp();
+    },
     setParked(next) {
       if (next === parked) return;
       parked = next;
@@ -1115,11 +1211,12 @@ export function addScenicWallCollider(
 
 export function addScenicTreeCollider(
   physics: PhysicsWorld, x: number, y: number, z: number, scale: number, palm: boolean,
-): void {
+) {
   const halfHeight = 1.35 * scale;
   const collider = physics.world.createCollider(
     physics.rapier.ColliderDesc.cylinder(halfHeight, (palm ? 0.23 : 0.34) * scale)
       .setTranslation(x, y + halfHeight, z),
   );
   physics.markBuildingCollider(collider);
+  return collider;
 }

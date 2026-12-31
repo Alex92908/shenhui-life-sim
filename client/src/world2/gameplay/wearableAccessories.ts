@@ -151,7 +151,7 @@ export function attachWearableToActor(
         ? "RightHand"
         : "Head";
   const bone = mixamoBone(actorGroup, boneName);
-  if (!bone) return;
+  if (!bone || (boneName === "Head" && !(bone instanceof THREE.Bone))) return;
   const isHair = kind.startsWith("hair_");
   const isEyewear = kind.startsWith("glasses_");
   const tag = isHair ? "wearable-hair" : isEyewear ? "wearable-eyewear" : `wearable-${kind}`;

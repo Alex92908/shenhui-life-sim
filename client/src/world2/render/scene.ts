@@ -30,6 +30,7 @@ import * as THREE from "three";
 import type { AssetWarmupLog, TimedGpuSample } from "./frameDiagnostics";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 import { createBloomOutputPass, WorldBloomPass } from "./worldBloom";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { type SliceCity } from "../cityData";
@@ -122,6 +123,8 @@ interface SlowDrawLog {
 }
 
 export interface World2Scene {
+  shoreFloor(): import("./shoreFloor").ShoreFloor | undefined;
+  setShoreRoads(roads: SliceCity["roads"]): void;
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
@@ -168,7 +171,10 @@ export interface World2Scene {
   /** Scenic lens looks out from the eyes. Selfie lens faces the character. */
   setPhotoLook(mode: "scene" | "selfie" | null): void;
   addCameraShake?(trauma: number, pitchKick?: number): void;
-  setAimZoom?(active: boolean, scopeZoom?: boolean): void;
+  setAimZoom?(active: boolean, scopeZoom?: boolean | "sniper8x"): void;
+  setFppEyeHeight?(eyeHeightM: number): void;
+  setTunnelRenderer(hook: TunnelRenderer | null): void;
+  setBeforeRenderCameraHook?(hook: ((camera: THREE.PerspectiveCamera, dt: number) => void) | null): void;
   setRideCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3; interior?: boolean } | null): void;
   setYaw(yaw: number, snap?: boolean): void;
@@ -184,6 +190,7 @@ export interface World2Scene {
   setTerrainColliderSink(sink: ((positions: Float32Array, indices: Uint32Array) => void) | null): void;
   updateStreetGround(focus: { x: number; z: number }, city: SliceCity): void;
   updateVisualGround(focus: { x: number; z: number }): void;
+  groundGeometryId(): number;
   groundHeightAt(x: number, z: number): number;
   /** Feed chunk numbers into stats() (harness-owned streamer). */
   attachChunkStreamer(streamer: ChunkStreamer | null): void;
@@ -208,7 +215,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const deviceRatio = window.devicePixelRatio || 1;
   const PR_LADDER = [0.75, 0.85, 1.0, 1.2].filter((r) => r <= Math.max(1.0, Math.min(deviceRatio, 1.2)));
   const ULTRA_PR_LADDER = [1.0, 1.25, 1.5].map((r) => Math.min(deviceRatio, r));
-  const supremePixelRatio = Math.min(deviceRatio, 2);
   let ultraPrIndex = ULTRA_PR_LADDER.length - 1;
   const maxRenderPixels = compactViewport ? 1_250_000 : 1_850_000;
   let prIndex = Math.max(0, PR_LADDER.indexOf(1.0));
@@ -252,6 +258,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
+  // The world stays at the identity transform. Forcing its matrix dirty
+  // each frame also invalidates every frozen block and static street prop.
+  scene.matrixAutoUpdate = false;
   traceInvalidGeometryBounds(scene);
   const camera = new THREE.PerspectiveCamera(
     62,
@@ -264,6 +273,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let consoleUltraMode = false;
   let bloomStrength = 0;
   let composer: EffectComposer | null = null;
+  let gtaoPass: GTAOPass | null = null;
   let bloomPass: WorldBloomPass | null = null;
   let lastBloomSceneCalls = 0;
   let lastBloomSceneTris = 0;
@@ -291,6 +301,29 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       lastBloomSceneTris = r.info.render.triangles;
     };
     composer.addPass(mainRenderPass);
+    // Route 2: Real-time Ground-Truth Ambient Occlusion (GTAO) for grounded building plinths, curbs, planters & tires
+    gtaoPass = new GTAOPass(scene, camera, Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
+    gtaoPass.output = GTAOPass.OUTPUT.Default;
+    gtaoPass.blendIntensity = 0.72;
+    gtaoPass.updateGtaoMaterial({
+      radius: 0.48,
+      distanceExponent: 1.6,
+      thickness: 1.2,
+      scale: 1.15,
+      samples: 8,
+      distanceFallOff: 1.0,
+    });
+    gtaoPass.updatePdMaterial({
+      lumaPhi: 10,
+      depthPhi: 2,
+      normalPhi: 3,
+      radius: 4,
+      rings: 2,
+      samples: 8,
+    });
+    // Keep GTAOPass disabled by default to preserve locked 120 FPS (world-space building AO + baked Cycles AO + HDRI IBL already provide crisp contact shading at 0 GPU cost).
+    gtaoPass.enabled = false;
+    composer.addPass(gtaoPass);
     bloomPass = new WorldBloomPass(
       new THREE.Vector2(
         Math.max(1, Math.round(container.clientWidth * 0.5)),
@@ -315,6 +348,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     const height = Math.max(1, container.clientHeight);
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(width, height);
+    if (gtaoPass) gtaoPass.setSize(width, height);
     bloomPass.setSize(Math.max(64, Math.round(width * 0.5)), Math.max(64, Math.round(height * 0.5)));
   };
 
@@ -343,6 +377,21 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   );
   sky.renderOrder = 10_000;
   scene.add(sky);
+  // Route 2: Real Polyhaven photographic HDRI sky dome (replaces flat grey sky + cartoon oval clouds in daytime!)
+  const hdriSkyMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false,
+    transparent: true,
+    opacity: 0,
+  });
+  hdriSkyMat.onBeforeCompile = drawAtFarDepth;
+  const hdriSkyDome = new THREE.Mesh(new THREE.SphereGeometry(skyRadius * 0.995, 48, 28), hdriSkyMat);
+  hdriSkyDome.renderOrder = 10_000.2;
+  hdriSkyDome.visible = false;
+  sky.add(hdriSkyDome);
+  let hdriSkyLoaded = false;
   const sunDir = new THREE.Vector3(0.5, 1, 0.35).normalize();
   const moonDir = new THREE.Vector3(-0.5, 0.85, -0.35).normalize();
   const sunDiscMaterial = new THREE.MeshBasicMaterial({ color: 0xfff2c0, fog: false, depthWrite: false });
@@ -448,6 +497,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     depthWrite: false,
     depthTest: true,
     side: THREE.DoubleSide,
+    forceSinglePass: true, // Flat sheets have no overlapping front/back volume.
   });
   const cloudPlaneGeo = new THREE.PlaneGeometry(1850, 760);
   for (let i = 0; i < 14; i++) {
@@ -542,51 +592,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   stars.renderOrder = -0.6;
   scene.add(stars);
 
-  // Shenzhen Civic Center / GBA Skyline Night Light Show — Sky-Pointing Searchlights
-  const searchlightGroup = new THREE.Group();
-  searchlightGroup.name = "gba-sky-searchlights";
-  const beamConeGeo = new THREE.CylinderGeometry(14, 1.1, 290, 12, 1, true);
-  beamConeGeo.translate(0, 145, 0);
-  const searchlightPalette = [0x00e5ff, 0xff3d8b, 0xffbe0b, 0x4cc9f0, 0x9d4edd, 0x72efdd];
-  const searchlights: Array<{
-    mesh: THREE.Mesh;
-    mat: THREE.MeshBasicMaterial;
-    baseAngle: number;
-    dist: number;
-    phase: number;
-    swayAmp: number;
-    colorIdx: number;
-  }> = [];
-  for (let i = 0; i < 10; i++) {
-    const isCivicCluster = i < 4;
-    const baseAngle = isCivicCluster ? -0.45 + i * 0.22 : (i / 10) * Math.PI * 2;
-    const dist = isCivicCluster ? 210 + (i % 2) * 35 : 260 + (i % 3) * 55;
-    const mat = new THREE.MeshBasicMaterial({
-      color: searchlightPalette[i % searchlightPalette.length]!,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      fog: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const mesh = new THREE.Mesh(beamConeGeo, mat);
-    mesh.position.set(Math.cos(baseAngle) * dist, 18, Math.sin(baseAngle) * dist);
-    searchlightGroup.add(mesh);
-    searchlights.push({
-      mesh,
-      mat,
-      baseAngle,
-      dist,
-      phase: i * 0.9,
-      swayAmp: isCivicCluster ? 0.28 : 0.18,
-      colorIdx: i % searchlightPalette.length,
-    });
-  }
-  searchlightGroup.visible = false;
-  scene.add(searchlightGroup);
-  let lastNightFactor = 0;
   scene.background = new THREE.Color(0xb6d5ee);
 
   // ---- image-based lighting: a pre-filtered sky so glass, paint and wet
@@ -634,8 +639,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           const envRT = hdrPmrem.fromEquirectangular(hdrTex);
           scene.environment = envRT.texture;
           fallbackEnv.dispose();
-          hdrTex.dispose();
           hdrPmrem.dispose();
+          // Also mount real photographic PureSky HDRI onto the visible sky dome (replaces cartoon clouds!)
+          hdriSkyMat.map = hdrTex;
+          hdriSkyMat.needsUpdate = true;
+          hdriSkyLoaded = true;
+          hdriSkyDome.visible = true;
+          cloudRingGroup.visible = false;
+          applyTimeOfDay();
         },
         undefined,
         () => { /* keep procedural fallback cleanly */ },
@@ -659,14 +670,14 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   scene.fog = aerialFog;
   // Keep the ground and the unlit side of the player readable at night.
   // The previous 0.18 night fill made the street nearly black on mobile.
-  const hemi = new THREE.HemisphereLight(0xf7f5ef, 0xc7bfb2, 0.56);
+  const hemi = new THREE.HemisphereLight(0xdbeafe, 0x8c857b, 0.48);
   scene.add(hemi);
   // A low, broad fill keeps faces, dark clothes and shopfronts readable in
   // the night cycle without flattening the directional key light. A neutral
   // warm-grey fill avoids tinting shadowed plazas cold blue.
   const cityFill = new THREE.AmbientLight(0xe2ddd4, 0.18);
   scene.add(cityFill);
-  const sun = new THREE.DirectionalLight(0xfff0d8, 2.85);
+  const sun = new THREE.DirectionalLight(0xfff2d6, 3.10);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.left = -SHADOW_HALF_EXTENT;
@@ -692,8 +703,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // Local 4,800 m street-mode ground plane (snapped in 24 m tile steps around the player so UV values stay
   // tiny ~0..100 even 65 km away in Dapeng/Guangzhou/HK — completely eliminating GPU UV shimmer/flicker!).
   // Scales up in overview map mode to cover the full 300 km Greater Bay Area.
-  const STREET_GROUND_TILE_M = 24;
-  const STREET_GROUND_M = 4_800;
+  const STREET_GROUND_TILE_M = 7.2;
+  const STREET_GROUND_SNAP_M = 28.8;
+  const STREET_GROUND_M = 4_896;
   const groundW = Math.max(CITY_GROUND_M, REGION_GROUND_M);
   const groundCx = 0;
   const groundCz = 0;
@@ -773,15 +785,74 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   groundTexture.repeat.set(STREET_GROUND_M / STREET_GROUND_TILE_M, STREET_GROUND_M / STREET_GROUND_TILE_M);
   groundTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const groundMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd0d2d4,
+    color: 0x8c8a84,
     map: groundTexture,
-    roughness: 0.94,
-    metalness: 0,
-    envMapIntensity: 0.14,
+    roughness: 0.91,
+    metalness: 0.02,
+    envMapIntensity: 0.20,
     polygonOffset: true,
     polygonOffsetFactor: 4,
     polygonOffsetUnits: 8,
   });
+  // World-aligned Float32-safe architectural granite forecourt & building setback paving:
+  // Uses local plane coordinates snapped to 28.8m (exact multiple of 0.60mx0.30m slabs, 3.6m bands, 7.2m UV tiles,
+  // and 14.4m expansion joints) so even 60–120km from origin (HK / Guangzhou / Dapeng) joints stay razor-sharp
+  // with ZERO washed-out pastel green squares or smooth untextured bands beside buildings!
+  groundMaterial.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vPlazaWorldPos;\nvarying vec2 vPlazaLocalXZ;")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvPlazaWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvPlazaLocalXZ = vec2(transformed.x, -transformed.y);",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vPlazaWorldPos;
+varying vec2 vPlazaLocalXZ;
+float plazaHash(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}`,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+{
+  float distCam = distance(cameraPosition.xz, vPlazaWorldPos.xz);
+  float detailFade = 1.0 - smoothstep(18.0, 56.0, distCam);
+  float midFade = 1.0 - smoothstep(46.0, 165.0, distCam);
+  float macroFade = 1.0 - smoothstep(95.0, 280.0, distCam);
+  // 1) Crisp staggered 0.60m x 0.30m HK/Shenzhen honed granite building-forecourt & alley pavers
+  float rowIdx = floor(vPlazaLocalXZ.y / 0.30);
+  vec2 slabUv = vec2(vPlazaLocalXZ.x / 0.60 + mod(rowIdx, 2.0) * 0.5, vPlazaLocalXZ.y / 0.30);
+  vec2 slabId = floor(slabUv);
+  vec2 slabF = abs(fract(slabUv) - 0.5);
+  float fineJoint = max(smoothstep(0.445, 0.488, slabF.x), smoothstep(0.430, 0.484, slabF.y)) * detailFade;
+  float bevelLight = (1.0 - smoothstep(0.36, 0.45, max(slabF.x, slabF.y))) * 0.04 * detailFade;
+  // 2) 3.6m stone courses & 14.4m architectural drainage/expansion channels
+  vec2 promF = abs(fract(vPlazaLocalXZ / 3.6) - 0.5);
+  float promBand = max(smoothstep(0.476, 0.495, promF.x), smoothstep(0.476, 0.495, promF.y)) * midFade;
+  vec2 blockF = abs(fract(vPlazaLocalXZ / 14.4) - 0.5);
+  float expJoint = max(smoothstep(0.485, 0.498, blockF.x), smoothstep(0.485, 0.498, blockF.y)) * macroFade;
+  // 3) Subtle natural granite/concrete block tone variation (warm honed granite vs cool urban stone — zero fake pastel green!)
+  vec2 parcelId = floor(vPlazaLocalXZ / 14.4);
+  float parcelRoll = plazaHash(parcelId);
+  vec3 warmGranite = vec3(1.03, 1.01, 0.98);
+  vec3 neutralGranite = vec3(0.98, 0.99, 1.01);
+  vec3 coolBasalt = vec3(0.93, 0.95, 0.98);
+  vec3 stoneTint = parcelRoll < 0.38 ? warmGranite : (parcelRoll < 0.74 ? neutralGranite : coolBasalt);
+  stoneTint = mix(vec3(0.99), stoneTint, macroFade * 0.85);
+  float slabTone = mix(0.91, 1.09, plazaHash(slabId)) * detailFade + (1.0 - detailFade);
+  float microGrain = (0.95 + 0.10 * plazaHash(floor(vPlazaLocalXZ * 28.0))) * detailFade + (1.0 - detailFade);
+  float stoneJoints = 1.0 - fineJoint * 0.32 - promBand * 0.16 - expJoint * 0.26 + bevelLight;
+  diffuseColor.rgb = diffuseColor.rgb * stoneTint * slabTone * microGrain * stoneJoints;
+}`,
+      );
+  };
+  groundMaterial.customProgramCacheKey = () => "world2-granite-plaza-ground-v5";
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(STREET_GROUND_M, STREET_GROUND_M, 24, 24), groundMaterial);
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(groundCx, -0.05, groundCz);
@@ -791,6 +862,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   // a correct visual fallback if the browser cannot decode/fetch the raster.
   // The terrain mesh then owns the visible surface and the plane drops below it.
   let cameraGroundHeightAt: ((x: number, z: number) => number) | undefined;
+  let shoreRoads = city.roads;
   let terrainMesh: SrtmTerrain | null = null;
   let terrainColliderSink: ((positions: Float32Array, indices: Uint32Array) => void) | null = null;
   let streetRelief: ReturnType<typeof createStreetRelief> | null = null;
@@ -807,6 +879,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     }
     if (mesh) {
       terrainMesh = mesh;
+      mesh.setShoreRoads(shoreRoads);
       streetRelief = createStreetRelief(mesh.elevationAt, (positions, indices) => terrainColliderSink?.(positions, indices), mesh.surveyHeight);
       scene.add(mesh);
       scene.add(streetRelief.mesh);
@@ -864,7 +937,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   let cameraShakeTrauma = 0;
   let cameraRecoilPitch = 0;
   let aimZoomActive = false;
-  let aimScopeZoom = false;
+  let aimScopeZoom: boolean | "sniper8x" = false;
+  let targetFppEyeHeight = 1.62;
+  let smoothFppEyeHeight = 1.62;
+  let tunnelRenderer: TunnelRenderer | null = null;
+  let beforeRenderCameraHook: ((camera: THREE.PerspectiveCamera, dt: number) => void) | null = null;
   let smoothAimBlend = 0;
   let smoothShoulderOffset = 0.32;
   let cameraPreset: StreetCameraPreset = "medium";
@@ -943,6 +1020,15 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   const warmedMaterials = new WeakMap<THREE.Material, Map<string, WarmupProgram | null>>();
   const emissiveMaterials = new Set<THREE.MeshStandardMaterial>();
   let emissiveRegistryBuilt = false;
+  function releaseEmissive(this: THREE.MeshStandardMaterial) {
+    emissiveMaterials.delete(this);
+    this.removeEventListener("dispose", releaseEmissive);
+  }
+  function registerEmissive(material: THREE.MeshStandardMaterial) {
+    if (emissiveMaterials.has(material)) return;
+    emissiveMaterials.add(material);
+    material.addEventListener("dispose", releaseEmissive);
+  }
   const initializedTextures = new WeakSet<THREE.Texture>();
   const supportsBackgroundCompile = Boolean(renderer.getContext().getExtension("KHR_parallel_shader_compile"));
   type WarmupJob = (
@@ -1332,8 +1418,26 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     (sunCorona.material as THREE.MeshBasicMaterial).opacity = Math.min(1, 0.45 + twilight * 0.55) * (rainEnabled ? 0.35 : 1);
     cloudMat.color.copy(new THREE.Color(0x28364e).lerp(new THREE.Color(0xffffff), daylight).lerp(new THREE.Color(0xff9c6b), twilight * 0.85));
     cloudMat.opacity = (0.36 + daylight * 0.48 + twilight * 0.22) * (rainEnabled ? 0.85 : 1);
+    if (hdriSkyLoaded) {
+      const hdriAlpha = THREE.MathUtils.smoothstep(daylight, 0.12, 0.65) * (rainEnabled ? 0.35 : 0.94);
+      hdriSkyDome.visible = hdriAlpha > 0.02;
+      // In full clear daytime (hdriAlpha >= 0.90), render hdriSkyDome as a single opaque sky pass
+      // and suppress the redundant vertex-gradient sky behind it — eliminates 2.0M+ Retina pixels of
+      // Float-HDR alpha-blending overdraw every frame!
+      const opaqueDaySky = hdriAlpha >= 0.90;
+      if (hdriSkyMat.transparent === opaqueDaySky) {
+        hdriSkyMat.transparent = !opaqueDaySky;
+        hdriSkyMat.needsUpdate = true;
+      }
+      (sky.material as THREE.Material).visible = !opaqueDaySky;
+      hdriSkyMat.opacity = opaqueDaySky ? 1 : hdriAlpha;
+      hdriSkyMat.color.setHex(0xffffff).lerp(new THREE.Color(0xffcfa8), twilight * 0.45);
+      cloudRingGroup.visible = rainEnabled || hdriAlpha < 0.25;
+    } else {
+      (sky.material as THREE.Material).visible = true;
+    }
 
-    // Stars, moon, and sky searchlights only emerge after true astronomical twilight (after ~19:15),
+    // Stars and moon only emerge after true astronomical twilight (after ~19:15),
     // never during golden sunset / dusk!
     const deepNight = timeOfDay >= 19.2 || timeOfDay < 5.2 ? night : 0;
     const moonAlpha = THREE.MathUtils.smoothstep(deepNight, 0.45, 0.90) * (rainEnabled ? 0.35 : 1);
@@ -1342,13 +1446,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     (moonHalo.material as THREE.MeshBasicMaterial).opacity = moonAlpha * 0.75;
     stars.visible = deepNight > 0.55 && !rainEnabled;
     starMat.opacity = THREE.MathUtils.smoothstep(deepNight, 0.55, 0.92) * 0.96;
-    lastNightFactor = deepNight;
-    searchlightGroup.visible = !underwater && deepNight > 0.50 && mode === "street";
 
     const nightGlow = Math.max(night, twilight * 0.65);
     streetLampPool.intensity = mode === "street" ? nightGlow * 28 : 0;
     const targetEmissive = nightGlow * 1.68;
-    if (!emissiveRegistryBuilt || emissiveMaterials.size === 0) {
+    if (!emissiveRegistryBuilt) {
       scene.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh || !mesh.material) return;
@@ -1357,11 +1459,11 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           if (!material) continue;
           const standard = material as THREE.MeshStandardMaterial;
           if (standard.isMeshStandardMaterial && standard.emissiveMap) {
-            emissiveMaterials.add(standard);
+            registerEmissive(standard);
           }
         }
       });
-      if (emissiveMaterials.size > 0) emissiveRegistryBuilt = true;
+      emissiveRegistryBuilt = true;
     }
     for (const standard of emissiveMaterials) {
       standard.emissive.setHex(0xffd894);
@@ -1491,17 +1593,12 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         if (on120HzCadence) highRefresh = ++highRefreshSamples >= 12;
       }
       if (prCooldown > 0) prCooldown--;
-      // Supreme is a fidelity lock: never trade its selected Retina render
-      // scale for FPS, and avoid sorting/allocating a rolling frame copy here.
-      if (qualityPreset === "supreme") {
-        prCheckFrames = 0;
-      } else if ((qualityPreset === "ultra" || qualityPreset === "high") && ++prCheckFrames >= 48 && frameMs.length >= 40 && prCooldown === 0) {
+      // Supreme keeps the same sampling density while driving and at rest.
+      if ((qualityPreset === "ultra" || qualityPreset === "high") && ++prCheckFrames >= 48 && frameMs.length >= 40 && prCooldown === 0) {
         prCheckFrames = 0;
         const recent = frameMs.slice(-40).sort((a, b) => a - b);
         const p50 = recent[Math.floor(recent.length * 0.50)]!;
         const p75 = recent[Math.floor(recent.length * 0.75)]!;
-        // Gentle 60 FPS floor on Ultra/High: stay at full 1.5x Retina normally, step down (1.32x -> 1.15x)
-        // only when sustained frame time exceeds 20.5ms (<49 FPS), and climb back smoothly once >67 FPS!
         const nextUltra = p75 > 20.5
           ? Math.max(0, ultraPrIndex - 1)
           : (p50 < 13.0 && p75 < 15.0)
@@ -1542,9 +1639,9 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
       }
       if (mode === "street") {
-        // Snap local ground plane in exact 24m texture-tile increments so textures never swim or lose UV precision!
-        const snapX = Math.round(focus.x / STREET_GROUND_TILE_M) * STREET_GROUND_TILE_M;
-        const snapZ = Math.round(focus.z / STREET_GROUND_TILE_M) * STREET_GROUND_TILE_M;
+        // Snap local ground plane in exact 28.8m increments (4x texture tile & paver grid LCM) so neither UVs nor paver joints ever swim!
+        const snapX = Math.round(focus.x / STREET_GROUND_SNAP_M) * STREET_GROUND_SNAP_M;
+        const snapZ = Math.round(focus.z / STREET_GROUND_SNAP_M) * STREET_GROUND_SNAP_M;
         if (ground.position.x !== snapX || ground.position.z !== snapZ) {
           ground.position.x = snapX;
           ground.position.z = snapZ;
@@ -1581,21 +1678,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       cloudRingGroup.scale.setScalar(mode === "map" ? 1 : 0.15);
       cloudRingGroup.rotation.y = cloudElapsed * 0.008;
       sunCorona.rotation.z = cloudElapsed * 0.04;
-      if (searchlightGroup.visible) {
-        searchlightGroup.position.set(focus.x, 0, focus.z);
-        for (let i = 0; i < searchlights.length; i++) {
-          const sl = searchlights[i]!;
-          sl.mesh.rotation.z = Math.sin(cloudElapsed * 0.55 + sl.phase) * sl.swayAmp;
-          sl.mesh.rotation.x = Math.cos(cloudElapsed * 0.42 + sl.phase * 1.3) * sl.swayAmp * 0.7;
-          const pulse = 0.75 + 0.25 * Math.sin(cloudElapsed * 1.4 + sl.phase);
-          sl.mat.opacity = lastNightFactor * 0.22 * pulse;
-          // Civic Center light show cluster cycles colors smoothly
-          if (i < 4) {
-            const hue = ((cloudElapsed * 0.045 + i * 0.18) % 1);
-            sl.mat.color.setHSL(hue, 0.92, 0.62);
-          }
-        }
-      }
       sceneSyncMs = performance.now() - syncStart;
       const cameraStart = performance.now();
       const skyCenterX = focus.x;
@@ -1675,7 +1757,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         // Widen the near plane in flight for depth precision while keeping
         // the street ground above the coarse terrain backdrop.
         const highFlight = !indoors && ((aircraftDistance !== undefined && aircraftDistance >= 14) || fy > 22);
-        const desiredNear = cameraPreset === "fpp" ? 0.14 : highFlight ? 2.5 : indoors ? 0.12 : 0.24;
+        const desiredNear = cameraPreset === "fpp" ? 0.045 : highFlight ? 2.5 : indoors ? 0.12 : 0.24;
         if (cameraRecoilPitch > 0.0005) {
           cameraRecoilPitch *= Math.exp(-11 * Math.min(0.05, dt));
         } else {
@@ -1683,16 +1765,17 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         const pitch = streetCameraPitch - cameraRecoilPitch;
         if (cameraPreset === "fpp" && aircraftDistance === undefined) {
-          // CF / PUBG First-Person view: eye-level camera looking cleanly along yaw + pitch
+          // Delta Force / PUBG First-Person view: stance-aware eye-level camera (Stand 1.62m / Crouch 1.08m / Prone 0.34m)
           if (camera.near !== desiredNear) {
             camera.near = desiredNear;
             camera.updateProjectionMatrix();
           }
-          const eyeY = fy + (indoors ? 0.70 : 1.62);
+          smoothFppEyeHeight += (targetFppEyeHeight - smoothFppEyeHeight) * (1 - Math.exp(-clampedDt * 12));
+          const eyeY = fy + (indoors ? 0.70 : smoothFppEyeHeight);
           const fwdX = -Math.sin(yaw);
           const fwdZ = -Math.cos(yaw);
           const cosP = Math.cos(pitch);
-          camera.position.set(focus.x + fwdX * 0.26, eyeY, focus.z + fwdZ * 0.26);
+          camera.position.set(focus.x + fwdX * 0.22, eyeY, focus.z + fwdZ * 0.22);
           smoothLookTarget.set(
             camera.position.x + fwdX * cosP * 12,
             camera.position.y - Math.sin(pitch) * 12,
@@ -1791,7 +1874,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         }
         if (sun.castShadow && sun.shadow.intensity > 0 && renderer.shadowMap.enabled) {
           const now = performance.now();
-          const interval = indoors ? 650 : moving ? (frameIntervalMs > 18 ? 140 : 95) : 320;
+          const interval = indoors ? 750 : moving ? 240 : 600;
           if ((!indoors && shadowMoved) || lightChanged || now - lastShadowAt >= interval) {
             renderer.shadowMap.needsUpdate = true;
             lastShadowAt = now;
@@ -1807,7 +1890,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         if (indoors && scene.environmentIntensity < 0.62) {
           scene.environmentIntensity = 0.62;
         }
-        // Keep indoor Supreme/Ultra DPR capped at 1.25x (razor-sharp >1080p) so high-poly PBR interiors hold 60+ FPS!
         if (indoors && qualityPreset === "ultra" && renderer.getPixelRatio() > 1.26) {
           const capPr = Math.min(window.devicePixelRatio || 1, 1.25);
           renderer.setPixelRatio(capPr);
@@ -1826,21 +1908,23 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       const texturesBefore = renderer.info.memory.textures;
       const shadowPassBeforeRender = renderer.shadowMap.needsUpdate;
       const renderStart = performance.now();
-      // GTA 6 / PUBG smooth Over-the-Shoulder & Scope FOV zoom when aiming
+      // GTA 6 / Delta Force / PUBG smooth Over-the-Shoulder, Red-Dot (34°) & 8x Sniper Scope (18°) FOV zoom
       const presetFov =
-        cameraPreset === "fpp" ? 66 : cameraPreset === "close" ? 58 : cameraPreset === "far" ? 54 : 56;
+        cameraPreset === "fpp" ? 68 : cameraPreset === "close" ? 58 : cameraPreset === "far" ? 54 : 56;
       const targetFov =
         photoLook === "scene"
           ? scenicFov
           : photoLook === "selfie"
             ? 61
             : aimZoomActive && mode === "street"
-              ? aimScopeZoom
-                ? 30
-                : 41
+              ? aimScopeZoom === "sniper8x"
+                ? 18
+                : aimScopeZoom
+                  ? 34
+                  : 43
               : presetFov;
       if (Math.abs(currentAimFov - targetFov) > 0.05) {
-        currentAimFov += (targetFov - currentAimFov) * Math.min(1, dt * 11);
+        currentAimFov += (targetFov - currentAimFov) * Math.min(1, dt * 13);
         camera.fov = currentAimFov;
         camera.updateProjectionMatrix();
       }
@@ -1858,9 +1942,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         camera.rotation.z += Math.sin(t * 2.1) * 0.032 * s;
         cameraShakeTrauma = Math.max(0, cameraShakeTrauma - dt * 2.9);
       }
-      // Direct primary render on Ultra (90-120 FPS day & night); only engage EffectComposer + Bloom
-      // when the user explicitly toggles the optional "电影泛光 Bloom" switch (bloomStrength > 0)!
-      const runBloomNow = consoleUltraMode && bloomStrength > 0;
+      beforeRenderCameraHook?.(camera, clampedDt);
+      // Direct primary render on Ultra/Supreme (110-120 FPS day & night); bypass EffectComposer indoors
+      // and only engage EffectComposer + Bloom outdoors when bloomStrength > 0.
+      const runBloomNow = !indoors && consoleUltraMode && bloomStrength > 0;
       const matricesStart = performance.now();
       updateVisibleWorldMatrices(scene);
       const matricesEnd = performance.now();
@@ -1899,8 +1984,10 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       profileRendering = gpuSampleRafAt !== undefined;
       renderPhases["render.shadow"] = 0;
       try {
-        if (runBloomNow) ensureComposer().render();
-        else renderer.render(scene, camera);
+        if (!tunnelRenderer?.(renderer, camera)) {
+          if (runBloomNow) ensureComposer().render();
+          else renderer.render(scene, camera);
+        }
       } finally {
         if (profileRendering) {
           renderPhases["render.draw"] = performance.now() - drawStarted - renderPhases["render.shadow"];
@@ -1992,7 +2079,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         meshCount++;
         for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
           const standard = material as THREE.MeshStandardMaterial;
-          if (standard?.isMeshStandardMaterial && standard.emissiveMap) emissiveMaterials.add(standard);
+          if (standard?.isMeshStandardMaterial && standard.emissiveMap) registerEmissive(standard);
           for (const value of Object.values(material)) if ((value as THREE.Texture)?.isTexture) textures.add(value as THREE.Texture);
         }
       });
@@ -2075,7 +2162,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         if (!mesh.isMesh) return;
         for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
           const standard = material as THREE.MeshStandardMaterial;
-          if (standard?.isMeshStandardMaterial && standard.emissiveMap) emissiveMaterials.add(standard);
+          if (standard?.isMeshStandardMaterial && standard.emissiveMap) registerEmissive(standard);
           for (const value of Object.values(material)) if ((value as THREE.Texture)?.isTexture) textures.add(value as THREE.Texture);
         }
       });
@@ -2101,6 +2188,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       roadWetness = THREE.MathUtils.clamp(wetness, 0, 1.5);
       applyMode();
     },
+    shoreFloor: () => terrainMesh?.shoreFloor,
+    setShoreRoads(roads) { shoreRoads = roads; terrainMesh?.setShoreRoads(roads); },
     getRoadWetness: () => roadWetness,
     setConsoleUltraMode(enabled: boolean): void {
       this.setQualityPreset?.(enabled ? "ultra" : "high");
@@ -2146,11 +2235,8 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           sun.shadow.map = null;
         }
         renderer.shadowMap.needsUpdate = true;
-        renderer.setPixelRatio(supremePixelRatio);
+        renderer.setPixelRatio(2);
         renderer.setSize(container.clientWidth, container.clientHeight);
-        // Never apply CSS filter on the full-screen Retina WebGL <canvas>: Chromium/macOS Metal
-        // forces an extra full-screen compositor pass every frame (~40 FPS cap). AgX tone mapping
-        // already delivers punchy contrast & saturation at zero extra fill-rate cost.
         renderer.domElement.style.filter = "";
         applyTimeOfDay();
       } else {
@@ -2160,7 +2246,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         prCooldown = 90;
         renderer.shadowMap.enabled = true;
         renderer.shadowMap.needsUpdate = true;
-        // Keep the main pass sharp and run the glow at lower resolution.
         renderer.setPixelRatio(Math.min(dpr, 1.5));
         renderer.setSize(container.clientWidth, container.clientHeight);
         renderer.toneMappingExposure = 1.16;
@@ -2173,6 +2258,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
           sun.shadow.map = null;
         }
       }
+      if (gtaoPass) gtaoPass.enabled = false;
       resizeComposer();
     },
     getQualityPreset: () => qualityPreset,
@@ -2191,7 +2277,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     },
     setTimeOfDay(hour: number): void {
       timeOfDay = ((hour % 24) + 24) % 24;
-      emissiveRegistryBuilt = false;
       applyTimeOfDay();
     },
     setTimeScale(scale: number): void {
@@ -2265,9 +2350,16 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         cameraRecoilPitch = Math.min(0.065, cameraRecoilPitch + Math.max(0, pitchKick) * 0.6);
       }
     },
-    setAimZoom(active: boolean, scopeZoom = false): void {
+    setAimZoom(active: boolean, scopeZoom: boolean | "sniper8x" = false): void {
       aimZoomActive = active;
-      aimScopeZoom = active && scopeZoom;
+      aimScopeZoom = active ? scopeZoom : false;
+    },
+    setFppEyeHeight(eyeHeightM: number): void {
+      targetFppEyeHeight = THREE.MathUtils.clamp(eyeHeightM, 0.26, 1.85);
+    },
+    setTunnelRenderer(hook) { tunnelRenderer = hook; },
+    setBeforeRenderCameraHook(hook): void {
+      beforeRenderCameraHook = hook;
     },
     setRideCamera(pose): void {
       if (pose && !rideCamera && !passengerCamera && mode === "street") camera.position.copy(pose.view);
@@ -2302,7 +2394,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       const enabled = active && mode === "street";
       if (underwater === enabled) return;
       underwater = enabled;
-      if (enabled) searchlightGroup.visible = false;
       underwaterFill.visible = enabled;
       underwaterKey.visible = enabled;
       hemi.visible = !enabled;
@@ -2346,6 +2437,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     updateVisualGround(focus): void {
       if (mode === "street") terrainMesh?.updateHorizon(focus.x, focus.z);
     },
+    groundGeometryId: () => streetRelief?.mesh.geometry.id ?? -1,
     groundHeightAt(x, z): number {
       return streetRelief?.heightAt(x, z) ?? 0;
     },
@@ -2493,8 +2585,6 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
       rainGeometry.dispose();
       (rain.material as THREE.Material).dispose();
       moonHaloTex?.dispose();
-      beamConeGeo.dispose();
-      for (const sl of searchlights) sl.mat.dispose();
       for (const pass of composer?.passes ?? []) pass.dispose();
       composer?.dispose();
       renderer.dispose();
@@ -2504,3 +2594,5 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
   };
   return api;
 }
+
+type TunnelRenderer = (renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) => boolean;

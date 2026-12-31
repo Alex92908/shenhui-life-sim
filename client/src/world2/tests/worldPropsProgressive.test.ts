@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { createEmptySliceCity } from "../cityData";
-import { createWorldProps } from "../gameplay/worldProps";
+import { createWorldProps, placementsForSteps } from "../gameplay/worldProps";
 
 const city = createEmptySliceCity();
 city.buildings = Array.from({ length: 8_000 }, (_, index) => {
@@ -49,3 +49,11 @@ try {
   globalThis.requestAnimationFrame = oldRequestAnimationFrame;
   globalThis.cancelAnimationFrame = oldCancelAnimationFrame;
 }
+
+const avenue = createEmptySliceCity();
+avenue.roads = [{ id: "a", osmId: 1, kind: "motorway", name: null, widthM: 26, points: [[-100, 0], [900, 0]] }];
+avenue.fixtures = [0, 14, 25].map(z => ({
+  id: String(z), osmId: z, name: null, kind: "tree", position: [0, z],
+}));
+assert.deepEqual([...placementsForSteps(avenue)].filter(Boolean).map(p => p!.z), [25],
+  "mapped trunks and supports must clear the full carriageway");

@@ -1,5 +1,17 @@
 import { footprintBBox } from "./render/buildings";
 import { findDiveWater, findOutdoorVenue, OUTDOOR_SEARCH_RADIUS, type OutdoorPoint } from "./render/outdoorVenue";
+
+// Force a clean WebGL scene reload on Vite HMR when an active Three.js canvas is already mounted
+// so updated GLSL shaders, streamed road meshes, and PBR facade packs never stay stale in VRAM.
+const WORLD2_RENDER_REV = 22;
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  const win = window as Window & { __world2RenderRev?: number };
+  if (document.querySelector("canvas[data-engine]") && win.__world2RenderRev !== WORLD2_RENDER_REV) {
+    win.__world2RenderRev = WORLD2_RENDER_REV;
+    window.location.reload();
+  }
+  win.__world2RenderRev = WORLD2_RENDER_REV;
+}
 // Bay Area Life 2.0 — Stage 1 city slice + Stage 2 life-loop prototype.
 //
 // Opens ONLY via the #world2 hash (main.tsx). The legacy start screen
@@ -84,7 +96,7 @@ import {
   facadeOwnership,
   loadStorefrontPilot,
 } from "./render/buildings";
-import { buildRoads, buildRoadSteps, clipPolylineToRect, findIntersections, isElevatedRoad, roadWidth } from "./render/roads";
+import { buildRoads, buildRoadSteps, clipPolylineToRect, findIntersections, isElevatedRoad, prewarmRoadSurfaces, roadWidth } from "./render/roads";
 import { createStreetscape, createStreamedStreetBarriers } from "./render/streetscape";
 import { createStreamedGroundCover } from "./render/streamedGroundCover";
 import { createWorldFrameQueue } from "./render/worldFrameQueue";
@@ -107,6 +119,9 @@ import type { PerfHud } from "./render/hud";
 import { createWorld2Scene } from "./render/scene";
 import type { GraphicsQualityPreset, World2Scene } from "./render/scene";
 import { ringContains, ringDistance } from "./render/shoreGeometry";
+import { TunnelView } from "./render/TunnelView";
+import { createDriveTunnels } from "./render/driveTunnels";
+import { bridgePortals } from "./render/roadTunnel";
 import { createUndergroundLayer } from "./render/underground";
 import {
   PLAYER_HERO_VARIANT,
@@ -168,7 +183,8 @@ import {
   type GbaCareerGameplaySystem,
 } from "./gameplay/gbaCareerGameplay";
 import { makeCoastalFerry } from "./gameplay/ferryVisual";
-import { createElevatedRoads, PEDESTRIAN_STEP_HEIGHT } from "./render/elevatedRoads";
+import { createFallbackBatches } from "./render/fallbackBatches";
+import { bridgeSpawnFloor, createElevatedRoads, PEDESTRIAN_STEP_HEIGHT } from "./render/elevatedRoads";
 import type { EnterableDef, Interiors } from "./gameplay/interiors";
 import { createHome, FURNITURE, HOME_RENT } from "./gameplay/home";
 import type { HomeState } from "./gameplay/home";
@@ -187,6 +203,8 @@ import { formatGameClock, planGbaPublicTransit, type TransitOption } from "./dat
 import { atlasKmToWorld, livePose, setLivePose, worldToAtlas } from "./gameplay/miniFrame";
 import { createPlaceSigns } from "./render/placeSigns";
 import { createGbaLandmarks, GBA_LANDMARK_SITES, type GbaLandmarksLayer } from "./render/gbaLandmarks";
+import { createGaussianSplatLayer } from "./render/gaussianSplatLayer";
+import { createCoastalCityNextGenLayer } from "./render/coastalCityNextGen";
 import { classifyBuildingForKit, createGbaBuildingKitController, isBespokeLandmarkOccupied, isHuaqiaoStreetBuilding, isInsideWowReplicaPark, type GbaBuildingKitController } from "./render/gbaBuildingKit";
 import { composeParkPhoto, nearestWowPhotoPlace, PARK_CLIP_LIMIT, PARK_CLIP_MAX_MS, parkClipFilename, parkExportDirectory, parkPhotoFilename, releaseParkClip, saveParkFile, type ParkClip, type ParkPhoto } from "./gameplay/parkAlbum";
 import { startCanvasRecorder, type CanvasRecorder } from "./gameplay/parkVideo";
@@ -210,6 +228,10 @@ import {
 import { createLivingDiorama, DEFAULT_DIORAMA_CONFIG, type DioramaConfig, type LivingDioramaSystem } from "./render/livingDiorama";
 import { Panorama360View } from "./render/Panorama360Modal";
 import { createMetroEntrances } from "./render/metroEntrances";
+import { auditParcels } from "./render/parcelAudit";
+import { CanopyClearance } from "./render/canopyClearance";
+import { crossingDeckAt } from "./render/xijiang";
+import { createWaterwayQuery } from "./gameplay/waterwayIndex";
 import { isCoastalWater, loadBayCoast, nearestCoastalLand } from "./render/mappedCoast";
 import { ferryPathFrom, loadRegionalHubs, nearestFerryDock, SHENZHEN_FERRY, type FerryService } from "./data/regionalHubs";
 import { applyCivicEntrances, loadCivicEntrances } from "./data/civicEntrances";
@@ -222,9 +244,9 @@ import type { MetroBoardingStatus } from "./gameplay/metroBoarding";
 import type { PlaceSigns } from "./render/placeSigns";
 import type { NightMarket } from "./render/nightMarket";
 import type { ChatAction } from "../npc";
-import { MUSIC_PICKS, isBackgroundMuted, musicPick, playCombatSfx, playPlayerFootstep, setBackgroundMuted, setMusicPick, setSound, setWorld as setSoundWorld, sfx, soundOn, soundWanted, wakeSound } from "../sound";
+import { MUSIC_PICKS, isBackgroundMuted, musicPick, playCombatSfx, playHumanVoiceCue, playPlayerFootstep, setBackgroundMuted, setCombatTension, setMusicPick, setSound, setWorld as setSoundWorld, sfx, soundOn, soundWanted, updatePoliceSirenAudio, wakeSound } from "../sound";
 import { KEY_ACTION_LIST, formatKeyLabel, getKeyBindings, matchesKeyAction, resetKeyBindings, setKeyBinding, type KeyActionId, type KeyBindingsMap } from "./gameplay/keybindings";
-import { createCityLawSystem, type CityLawSnapshot, type CityLawSystem } from "./gameplay/cityLaw";
+import { createCityLawSystem, type CityLawSnapshot, type CityLawSystem, type PoliceJurisdiction } from "./gameplay/cityLaw";
 import { createVehicleDamageSystem } from "./gameplay/vehicleDamage";
 import { createWorldEventBus } from "./gameplay/worldEventBus";
 import { createSocialEthicsEngine } from "./gameplay/socialEthics";
@@ -378,7 +400,7 @@ import { GbaLifeSystemModal } from "./ui/GbaLifeSystemModal";
 import { createGbaLifeEngine, type GbaCityCode, type GbaLifeEngine } from "./gameplay/gbaLifeEngine";
 import { createDefaultHomeBlueprint, createShowcaseHomeBlueprint, getEffectiveFloorData, HOME_FLOORPLANS, HOME_STYLE_PRESETS, loadHomeBlueprint, saveHomeBlueprint, saveLastSpawnMode, type HomeBlueprint, type ShowcaseHomeLayoutId } from "./data/homeDesignerBlueprint";
 import { hasPodiumVehiclePassage, isInsidePodiumVehiclePassage } from "./render/westKowloonVehiclePassages";
-import { DrivingHudBar } from "./ui/DrivingHudBar";
+import { DrivingHudBar, SpeedReadout, createDrivingInstruments } from "./ui/DrivingHudBar";
 import { CareerTrackerPill } from "./ui/CareerTrackerPill";
 import { createRemoteCrowdManager, type RemoteCrowdManager, type RemoteCrowdStats } from "./gameplay/remoteCrowd";
 
@@ -396,7 +418,7 @@ function hasStreetBuildingCollision(building: SliceBuilding): boolean {
 const DYNAMIC_BUILDING_COLLISION_RADIUS_M = 135;
 // Rebuild the sliding window every 65 m (with per-frame budgeting for 48-135 m buildings)
 // so dense urban-village tiles (4,500+ buildings) NEVER stall driving with 50-100 ms collider spikes.
-const DYNAMIC_BUILDING_COLLISION_REFRESH_M = 65;
+const DYNAMIC_BUILDING_COLLISION_REFRESH_M = 30;
 
 interface XYBounds { minX: number; maxX: number; minZ: number; maxZ: number }
 const footprintBoundsCache = new WeakMap<object, XYBounds>();
@@ -615,20 +637,25 @@ function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): 
         : /地铁|坪洲站/i.test(nm) ? "metroHubHall"
         : /汽车站|客运站/i.test(nm) ? "busTerminal"
         : /医院|诊所|卫生院/i.test(nm) ? "clinic"
+        : /法院/i.test(nm) ? "courthouse"
+        : /公安局|派出所|警署/i.test(nm) ? "policeStation"
         : /幼儿园|学校|中学|大学|书院/i.test(nm) ? "classroom"
         : /大剧院|演艺|日月贝|音乐厅/i.test(nm) ? "worldTheater"
+        : /影城|影院/i.test(nm) ? "cinema"
+        : /博物馆|美术馆|规划馆|展览馆|图书馆|市民中心|会展/i.test(nm) ? "library"
         : /山姆|盒马|开市客|Costco|超市|农贸市场|永旺|万家|永辉|卜蜂莲花|超级市场|City'super/i.test(nm) ? "market"
         : /大仟里/i.test(nm) ? "daqianli"
-        : /购物中心|万达|万象|壹方城|华发商都|天河城|大融城|新都汇|华贸|国贸城|敏捷广场|富华里|新八佰伴|港惠|岭南站|汇一城|海港城|星湖一方|官也街/i.test(nm) ? "mall"
+        : /购物中心|万达|万象|壹方城|海岸城|华发商都|天河城|天环|正佳|太古|K11|COCO|皇庭|来福士|大融城|新都汇|华贸|国贸城|敏捷广场|富华里|新八佰伴|港惠|岭南站|汇一城|海港城|星湖一方|官也街|合和/i.test(nm) ? "mall"
         : /酒店|豪生|威尼斯人|伦敦人|新葡京|度假村/i.test(nm) ? "hotel"
-        : /腾讯|企鹅岛|大疆|天空之城|华为|科技/i.test(nm) ? "techOffice"
-        : /财富港|中心|大厦|总部|国际|金融|大楼/i.test(nm) ? "officeLobby"
+        : /腾讯|企鹅岛|大疆|天空之城|华为|科技|字节|阿里|百度/i.test(nm) ? "techOffice"
+        : /财富港|前城|中心|大厦|总部|国际|金融|大楼|证券/i.test(nm) ? "officeLobby"
         : /公寓|新村|雅居|小区|花园|苑/i.test(nm) ? "apartment"
         : null;
       if (!layout) return [];
       const dist = Math.hypot(site.x - focus.x, site.z - focus.z);
       if (dist > 620) return [];
-      const doorRadius = Math.min(82, Math.max(26, (site.span || 56) * 0.68));
+      const normal = { x: Math.sin(site.yaw ?? 0), z: Math.cos(site.yaw ?? 0) };
+      const front = landmarkFront(site);
       const size =
         layout === "baoanAirportT3" ? { w: 30, d: 22, h: 10.0 }
         : layout === "szNorthHsr" ? { w: 28, d: 22, h: 9.5 }
@@ -642,13 +669,32 @@ function commercialEntrances(city: SliceCity, focus: { x: number; z: number }): 
         name: site.name,
         role: layout === "market" || layout === "mall" ? "shop" : "lobby",
         layout,
-        door: { x: site.x, y: 0, z: site.z },
-        doorRadius,
-        normal: { x: 0, z: 1 },
+        door: { x: site.x + front * normal.x, y: 0, z: site.z + front * normal.z },
+        doorRadius: 3.4,
+        normal,
         size,
       }];
     }),
   );
+}
+
+function footprintEdgeDistance(ring: [number, number][], x: number, z: number) {
+  let best = Infinity;
+  for (let i=1; i<ring.length; i++) {
+    const [a,b]=ring[i-1]!, [c,d]=ring[i]!, dx=c-a, dz=d-b;
+    const t=Math.max(0,Math.min(1,((x-a)*dx+(z-b)*dz)/(dx*dx+dz*dz || 1)));
+    best=Math.min(best,Math.hypot(x-a-t*dx,z-b-t*dz));
+  }
+  return best;
+}
+
+function landmarkFront(site: (typeof GBA_ICONIC_PACK70_SITES)[number]) {
+  switch (site.id) {
+    case "gba-pack-sz-baoan-daqianli": return 31;
+    case "gba-pack-sz-uniwalk": return 36;
+    case "gba-pack-sz-coastal-city": return 29;
+    default: return (site.span || 56) * 0.44;
+  }
 }
 
 type GbaRegionId = WorldRegionId;
@@ -783,7 +829,7 @@ function airportEntry(site: AirportSite): EnterableDef {
 }
 
 function deriveAnchors(city: SliceCity): { enterables: EnterableDef[]; anchors: SliceAnchors } {
-  const enterableBuildings = city.buildings.filter((b) => b.enterable !== null);
+  const enterableBuildings = city.buildings.filter((b) => b.enterable != null);
   const byRole = (role: string): SliceBuilding => {
     const b = enterableBuildings.find((x) => x.enterable?.role === role);
     if (!b) throw new Error(`[world2] slice-city.json has no enterable building with role ${role}`);
@@ -1066,6 +1112,7 @@ interface GameRef {
   switchHeroVariant?: (variant: CharacterVariant) => Promise<void>;
   applyHeroIdentity?: (lifePathId: string) => Promise<void>;
   applyHeroCustomization?: (cfg: CharacterCustomization) => Promise<void>;
+  releaseToStreet?: (point: { x: number; z: number }) => void;
   respawnPlayer?: (x: number, z: number, groundY?: number) => void;
   quickHome?(): string | null;
   constructionZones?: ConstructionZonesSystem | null;
@@ -1143,8 +1190,6 @@ interface HudState {
   driving: boolean;
   autopilot: boolean;
   autopilotLabel: string;
-  autopilotRemainingM: number;
-  speedKmh: number;
   inside: string | null;
   rigKind: string;
   meshKind: string;
@@ -1243,6 +1288,7 @@ export function World2App() {
   const timeLapseRef = useRef(() => {});
   const placeDensityRef = useRef((density: "few" | "normal" | "all") => { void density; });
   const atlasFpsRef = useRef<HTMLOutputElement>(null);
+  const [drivingInstruments] = useState(createDrivingInstruments);
   const streetFpsRef = useRef<HTMLOutputElement>(null);
   const atlasRef = useRef<HTMLDialogElement>(null);
   const atlasVisible = useRef(false);
@@ -1294,6 +1340,7 @@ export function World2App() {
   const [liveWeather, setLiveWeather] = useState<GbaLiveWeather | null>(null);
   const setRainDirectRef = useRef<(rain: boolean, silent?: boolean) => void>(() => {});
   const setHourSilentRef = useRef<(hour: number) => void>(() => {});
+  const [tunnelViews, setTunnelViews] = useState<NonNullable<SliceCity["underground"]>>([]);
   const [undergroundVisible, setUndergroundVisible] = useState(false);
   const [timeLapseView, setTimeLapseView] = useState(false);
   const [cinematicView, setCinematicView] = useState(false);
@@ -1310,8 +1357,6 @@ export function World2App() {
     driving: false,
     autopilot: false,
     autopilotLabel: "待命",
-    autopilotRemainingM: 0,
-    speedKmh: 0,
     inside: null,
     rigKind: "…",
     meshKind: "…",
@@ -1383,7 +1428,7 @@ export function World2App() {
     } catch {
       // Ignore storage errors
     }
-    return { landmarks: true, kitBuildings: true, proBlocks: true, rooftopSigns: true, shopSigns: false };
+    return { landmarks: true, kitBuildings: true, proBlocks: true, rooftopSigns: true, shopSigns: true };
   });
   const [proBlocksManifest, setProBlocksManifest] = useState<ProBlocksManifest | null>(null);
   const importCustomGlbRef = useRef<(file: File, heightM: number) => Promise<boolean>>(async () => false);
@@ -2326,6 +2371,15 @@ export function World2App() {
   const [campBedLying, setCampBedLying] = useState(false);
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [ultraBloomOn, setUltraBloomOn] = useState(false);
+  const [uncappedFps, setUncappedFps] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("world2_uncapped_fps_optin");
+      if (saved !== null) return saved === "1";
+    } catch { /* ignore */ }
+    return false;
+  });
+  const uncappedFpsRef = useRef(uncappedFps);
+  uncappedFpsRef.current = uncappedFps;
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityPreset>(() => {
     try {
       const saved = localStorage.getItem("world2_graphics_quality");
@@ -2350,7 +2404,7 @@ export function World2App() {
       balanced: "⚖️ 标准画质（动态分辨率 · 阴影开启）",
       high: "🎨 高清画质（1.5× Retina 锐利渲染 · 阴影开启）",
       ultra: "✨ 极致电影画质（1.5× Retina 超采 · 全阴影）",
-      supreme: "👑 至臻原生画质（最高 2.0× Retina · 固定分辨率）",
+      supreme: "👑 至臻原生画质（固定 2.0× Retina · 高刷）",
     };
     setHud((h) => ({ ...h, toast: desc[next] }));
   };
@@ -2683,6 +2737,7 @@ export function World2App() {
   const hitstopUntilRef = useRef(0);
   const [combatCombo, setCombatCombo] = useState<{ count: number; until: number } | null>(null);
   const crosshairElRef = useRef<HTMLDivElement | null>(null);
+  const sniperScopeElRef = useRef<HTMLDivElement | null>(null);
   const lastAmmoUiSyncRef = useRef(0);
   const dodgeInvulnUntilRef = useRef(0);
   const triggerHeavyAttackRef = useRef<() => void>(() => {});
@@ -2806,10 +2861,12 @@ export function World2App() {
   const [lawHud, setLawHud] = useState<CityLawSnapshot>({
     wantedStars: 0,
     wantedReason: null,
+    jurisdiction: "mainland",
     evadeRemainingSec: 0,
     inPoliceSight: false,
     helicopterActive: false,
     policeActiveCount: 0,
+    tacticalOfficerCount: 0,
     militaryActiveCount: 0,
     fireActive: false,
     fireEngineDispatched: false,
@@ -2818,6 +2875,7 @@ export function World2App() {
     ambulanceEtaSec: 0,
     patrol110Active: false,
     escortActive: false,
+    grappleActive: false,
     cuffsLocked: false,
   });
   const [dioramaModalOpen, setDioramaModalOpen] = useState(false);
@@ -3488,13 +3546,17 @@ export function World2App() {
     // O(1) 64m spatial hash grid for building footprints, streetLines, and fixtures —
     // cuts per-frame vehicle/FSD rayClearDist + cityLaw isBlocked from ~35ms to <0.4ms!
     const SPATIAL_CELL = 64;
-    type IndexedBldg = { fp: [number, number][]; minX: number; maxX: number; minZ: number; maxZ: number };
+    type IndexedBldg = { passage: boolean; fp: [number, number][]; minX: number; maxX: number; minZ: number; maxZ: number };
     type IndexedSeg = { ax: number; az: number; bx: number; bz: number };
     type IndexedFix = { x: number; z: number; radius: number; kind: "pedestrian" | "sign" | "pole" | "building" };
     let spatialIndexCity: SliceCity | null = null;
     let punchedBuildingIds: ReadonlySet<string> = new Set();
+    const waitingForStreetMesh = new Set<string>();
+    let streetMeshRevision = 0;
+    const roadsideParcels = new WeakMap<SliceBuilding, { revision: number; parcel: SliceBuilding | null }>();
+    const activeParcel = (b: SliceBuilding) => roadsideParcels.get(b)?.parcel ?? b;
     const hasActiveBuildingCollision = (building: SliceBuilding) =>
-      !punchedBuildingIds.has(building.id) && hasStreetBuildingCollision(building);
+      !waitingForStreetMesh.has(building.id) && !punchedBuildingIds.has(building.id) && hasStreetBuildingCollision(building);
     let spatialBuildings = new Map<string, IndexedBldg[]>();
     let spatialLines = new Map<string, IndexedSeg[]>();
     let spatialFixtures = new Map<string, IndexedFix[]>();
@@ -3505,7 +3567,7 @@ export function World2App() {
       spatialIndexCity = renderCity;
       const bMap = new Map<string, IndexedBldg[]>();
       for (let i = 0; i < renderCity.buildings.length; i++) {
-        const b = renderCity.buildings[i]!;
+        const b = activeParcel(renderCity.buildings[i]!);
         if (!hasActiveBuildingCollision(b)) continue;
         const fp = b.footprint;
         if (!fp || fp.length < 3) continue;
@@ -3517,7 +3579,7 @@ export function World2App() {
           if (pz < minZ) minZ = pz;
           if (pz > maxZ) maxZ = pz;
         }
-        const entry: IndexedBldg = { fp, minX, maxX, minZ, maxZ };
+        const entry: IndexedBldg = { passage: hasPodiumVehiclePassage(b.id), fp, minX, maxX, minZ, maxZ };
         const gx0 = Math.floor(minX / SPATIAL_CELL), gx1 = Math.floor(maxX / SPATIAL_CELL);
         const gz0 = Math.floor(minZ / SPATIAL_CELL), gz1 = Math.floor(maxZ / SPATIAL_CELL);
         for (let gx = gx0; gx <= gx1; gx++) {
@@ -3599,6 +3661,11 @@ export function World2App() {
     let remoteCrowd: RemoteCrowdManager | null = null;
 
     let outdoorCameraYaw: number | undefined;
+
+    let escalatorRideCooldownUntil = 0;
+    let lastStreetEntryPos: { x: number; y: number; z: number } | null = null;
+    let lastOutdoorBridgeFootY = Number.NaN;
+    let lastIndoorGateState = false;
     let findOutdoorExit: ((position: { x: number; z: number }, door: EnterableDef) => Vec3Like | null) | undefined;
     // E / interact priority: vehicle exit > interior exit > shop panel >
     // vehicle enter > NPC talk > task pickup/dropoff > building door.
@@ -3632,6 +3699,10 @@ export function World2App() {
           setHud((h) => ({ ...h, inside: homeName, toast }));
           return;
         }
+        if (!game.interiors?.inside && game.character) {
+          const pOut = game.character.position();
+          lastStreetEntryPos = { x: pOut.x, y: pOut.y, z: pOut.z };
+        }
         const spawn = game.interiors?.enter(door.id);
         if (!spawn) return;
         moveIntoInterior(spawn);
@@ -3655,9 +3726,17 @@ export function World2App() {
       const position = interiors.streetExit();
       const door = interiors.current;
       if (!position || !door) return false;
-      const out = findOutdoorExit?.(position, door);
+      let out: Vec3Like | null = null;
+      const isPack = door.id.startsWith("commercial:pack:");
+      const ref = lastStreetEntryPos;
+      const nearEntry = ref && Math.hypot(ref.x - door.door.x, ref.z - door.door.z) < (isPack ? 5 : 12);
+      const normal = door.normal ?? { x: 0, z: 1 };
+      const target = nearEntry ? { x: ref.x + normal.x * 1.4, z: ref.z + normal.z * 1.4 }
+        : isPack ? { x: door.door.x + normal.x * 2, z: door.door.z + normal.z * 2 } : position;
+      out = findOutdoorExit?.(target, door) ?? null;
       if (!out) return false;
       interiors.exit();
+      lastStreetEntryPos = null;
       saveLastSpawnMode("outdoor");
       w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
       respawnPlayer(out.x, out.z, out.y);
@@ -3679,7 +3758,7 @@ export function World2App() {
           const out = game.vehicle.getExitPosition();
           respawnPlayer(out.x, out.z, out.y);
           gameRef.current?.character?.setActorVisible(true);
-        } else setHud((h) => ({ ...h, toast: "车旁空间不足，停到开阔处再下车" }));
+        } else setHud((h) => ({ ...h, toast: game.vehicle?.inRoadTunnel ? "隧道内没有安全下车点，请驶出洞口再停车" : "车旁空间不足，停到开阔处再下车" }));
         return;
       }
       if (game.interiors.inside) {
@@ -4119,7 +4198,21 @@ export function World2App() {
         }
         return;
       }
+      // A nearby traffic pickup can otherwise consume E for 14 seconds.
+      // Keep F for taking a traffic vehicle, and retain other interactions
+      // outside the immediate vicinity of the parked car.
+      if (key !== "f" && besideOwnVehicle(game.vehicle, playerPos)) {
+        if (game.vehicle.tryEnter()) body?.setMounted?.(true);
+        else setHud(h => ({ ...h, toast: game.vehicle?.meshKind === "loading"
+          ? "车辆正在加载，请稍后按 E 上车" : "暂时无法上车，请检查车辆状态" }));
+        return;
+      }
       const nearbyDoor = game.interiors.nearDoor(playerPos);
+      // Match the door prompt even when a parked car also accepts interaction.
+      if (key !== "f" && (nearbyDoor?.layout || nearbyDoor?.transit)) {
+        enterBuilding(game, nearbyDoor);
+        return;
+      }
       // Interactive furniture inside seamless street-level (y = 0) 1:1 showcase buildings (villas, cafe, office, restaurant)
       const streetFixture = game.streetShowcases?.nearFixture(playerPos) ?? null;
       if (streetFixture) {
@@ -4404,7 +4497,7 @@ export function World2App() {
     let fullTileApplyGeneration = 0;
     let fullTileApplyRaf = 0;
     const worldFrameQueue = createWorldFrameQueue();
-    const tileFrames = worldFrameQueue.forTask("city snapshot");
+    const tileFrames = worldFrameQueue.forTask("city snapshot", true);
     const propsFrames = worldFrameQueue.forTask("world props");
     const groundFrames = worldFrameQueue.forTask("ground cover");
     let lastRoadNavFocus = { x: Number.NaN, z: Number.NaN };
@@ -4412,7 +4505,12 @@ export function World2App() {
     let lastDynamicColliderFocus = { x: Number.NaN, z: Number.NaN };
     // Camera yaw comes from the scene (render/scene.ts owns the camera).
     let w2scene: World2Scene | null = null;
+    let streetMicroEcologyRef: ReturnType<typeof createStreetMicroEcology> | null = null;
     let coastData: Awaited<ReturnType<typeof loadBayCoast>> = null;
+    let isAimLockedNow = false;
+    let lastPlayerShotAt = 0;
+    const jurisdictionForRegion = (r: string): PoliceJurisdiction =>
+      r === "hk" ? "hk" : r === "mo" ? "mo" : "mainland";
     const makeCharacter = (b: PlayerBody): CharacterController => {
       if (!actor) throw new Error("[world2] makeCharacter before rig loaded");
       return createCharacterController({
@@ -4420,6 +4518,7 @@ export function World2App() {
         actor,
         getCameraYaw: () => w2scene?.getCameraYaw() ?? Math.PI,
         nudgeCameraYaw: (targetYaw, dt, rate) => w2scene?.nudgeYawToward?.(targetYaw, dt, rate),
+        isAimLocked: () => isAimLockedNow,
         stick: stickRef.current,
         autoForward: () => continuousForwardRef.current,
         walkTarget: () => streetPickupTarget,
@@ -4428,6 +4527,15 @@ export function World2App() {
         playFootstep: playPlayerFootstep,
         onInteract: doInteract,
         onStanceChange: (st) => setPlayerStance(st),
+        visualSurfaceOffset: (x, z, physicsFootY) => {
+          if (gameRef.current?.interiors?.inside) return 0;
+          const shore = w2scene?.shoreFloor()?.heightAt(x,z);
+          if (shore && Math.abs(physicsFootY-shore)<0.1) return 0;
+          const baseGroundY = w2scene?.groundHeightAt(x, z) ?? 0;
+          // Elevated bridges and overpass staircases already author their Rapier trimesh at ROAD_Y + height
+          if (Math.abs(physicsFootY - baseGroundY) > 0.24) return 0;
+          return streetMicroEcologyRef?.surfaceLiftAt(x, z) ?? 0.056;
+        },
         enabled: () => !passengerActive.current && !metroLiftBusy.current && !transitPopupRef.current && !atlasVisible.current && !homeDesignerVisible.current &&
           !talkOpenRef.current && !shopOpenRef.current && !homeOpenRef.current && !airportServiceOpenRef.current && !placeOpenRef.current,
       });
@@ -4490,6 +4598,7 @@ export function World2App() {
         if (regionIdRef.current !== dest.id) {
           regionIdRef.current = dest.id;
           setRegionId(dest.id);
+          gameRef.current?.cityLaw?.setJurisdiction?.(jurisdictionForRegion(dest.id));
         }
         if (window.location.hash.includes("city=") || window.location.hash.includes("region=")) {
           try { window.history.replaceState(null, "", "#world2"); } catch { /* ignore */ }
@@ -4515,8 +4624,11 @@ export function World2App() {
       return n.includes("祠") || n.includes("大夫第") || n.includes("宗祠");
     };
     const excludeKitBuilding = (b: SliceCity["buildings"][number]) =>
-      isBespokeLandmarkOccupied(b) ||
-      (!b.enterable && !isAncestralBuilding(b) && ((buildingDisplayRef.current.proBlocks && !isHuaqiaoStreetBuilding(b)) || classifyBuildingForKit(b) !== null));
+      b.id === "b25608839" || // Sorrento podium (25m) is 100% enclosed inside Elements podium (b1415166820, 30m) with coplanar East/North walls
+      (!hasPodiumVehiclePassage(b.id) && (
+        isBespokeLandmarkOccupied(b) ||
+        (!b.enterable && !isAncestralBuilding(b) && ((buildingDisplayRef.current.proBlocks && !isHuaqiaoStreetBuilding(b)) || classifyBuildingForKit(b) !== null))
+      ));
     function* buildOverviewFacade(key: string, buildings: SliceBuilding[], buildCity: SliceCity) {
       const group = yield* buildBuildingSteps({ ...buildCity, buildings }, materials,
         { clipRect: chunkRectOf(key), detail: "overview", excludeBuilding: excludeKitBuilding });
@@ -4531,12 +4643,16 @@ export function World2App() {
         (key, content, buildCity) => {
           const rect = chunkRectOf(key);
           const chunk = new THREE.Group();
-          chunk.add(buildBuildings({ ...buildCity, buildings: content.buildings.map(({ building }) => building) }, materials, { clipRect: rect, propRect: rect, excludeBuilding: excludeKitBuilding }));
+          const bldGroup = buildBuildings({ ...buildCity, buildings: content.buildings.map(({ building }) => building) }, materials, { clipRect: rect, propRect: rect, excludeBuilding: excludeKitBuilding });
+          if (buildingDisplayRef.current.proBlocks) {
+            bldGroup.traverse((node) => { node.castShadow = false; });
+          }
+          chunk.add(bldGroup);
           chunk.add(buildRoads(cityRoadsForChunk(buildCity, key), { clipRect: rect }));
           return chunk;
         },
         {
-          frameCallbacks: worldFrameQueue.forTask("chunk index"),
+          frameCallbacks: worldFrameQueue.forTask("chunk index", true),
           prepareCitySteps: prepareRoadChunkIndex,
           sameChunkRoads,
           buildChunkSteps: (key, content, buildCity) => {
@@ -4548,7 +4664,7 @@ export function World2App() {
               () => buildRoadSteps(roadCity, { clipRect: rect }),
             ];
             if (keptBuildings.length === 0) return steps;
-            const BATCH = 12;
+            const BATCH = 4;
             const coveredWalls = facadeOwnership(keptBuildings);
             const buildSlice = function* (slice: SliceCity["buildings"]) {
               const grp = yield* buildBuildingSteps({ ...buildCity, buildings: slice }, materials, { clipRect: rect, propRect: rect, coveredWalls });
@@ -4596,6 +4712,7 @@ export function World2App() {
     returnToPlayerRef.current = () => setCameraMode("street");
 
     const boot = async () => {
+      prewarmRoadSurfaces();
       const pendingBuildingDetails = Promise.all([loadCivicEntrances(regionId), loadBuildingNames(regionId)]);
       const physicsPreloadPromise = createPhysicsWorld();
       const initialEffectiveCfg = customizationWithCareerOverlay(
@@ -4684,6 +4801,7 @@ export function World2App() {
       const savedMatchesRegion =
         Number.isFinite(initialSave.x) &&
         Number.isFinite(initialSave.z) &&
+        (!initialSave.region || initialSave.region === regionId) &&
         (!regionDest || Math.hypot(initialSave.x! - regionDest.x, initialSave.z! - regionDest.z) < 75_000);
       if (savedMatchesRegion) {
         anchors.playerSpawn.x = initialSave.x!;
@@ -4694,6 +4812,7 @@ export function World2App() {
         anchors.playerSpawn.z = regionDest.z;
         anchors.carSpawn = { x: regionDest.x, z: regionDest.z, heading: 0 };
       }
+      let debugSpawn = false;
       // Local performance QA can place the player at a streamed-cell edge
       // without changing the saved position. Never read these parameters in
       // production builds.
@@ -4702,6 +4821,7 @@ export function World2App() {
         const debugX = Number(debugParams.get("debugX"));
         const debugZ = Number(debugParams.get("debugZ"));
         if (debugParams.get("debugX")?.trim() && debugParams.get("debugZ")?.trim() && Number.isFinite(debugX) && Number.isFinite(debugZ)) {
+          debugSpawn = true;
           anchors.playerSpawn.x = debugX;
           anchors.playerSpawn.z = debugZ;
         }
@@ -4875,21 +4995,28 @@ export function World2App() {
       setMapPlaces([...realPlaces, ...cityVisits].map(({ name, x, z }) => ({ name, x, z }))
         .concat([...railStations.values()], hubs.ferry ? [...hubs.ferry.stops] : [], flightHome ? [flightHome] : []));
       coastData = mappedCoast;
-      const playerLand = nearestCoastalLand(coastData, anchors.playerSpawn.x, anchors.playerSpawn.z);
+      fullCityTileIndex = fullCityIndex;
+      let initialParkingCity = seededRegionalTile?.city ?? null;
+      if (fullCityIndex) {
+        const key = `${Math.floor(anchors.playerSpawn.x / fullCityIndex.cellSizeM)},${Math.floor(anchors.playerSpawn.z / fullCityIndex.cellSizeM)}`;
+        if (seededRegionalTile?.key !== key && fullCityIndex.cells.includes(key)) {
+          initialParkingCity = await loadFullCityTile(key).then(addMappedDetails).catch(() => null);
+          if (initialParkingCity) seededRegionalTile = { key, city: initialParkingCity };
+        }
+      }
+      const { x: spawnX, z: spawnZ } = anchors.playerSpawn;
+      const coastalSpawn = isCoastalWater(coastData, spawnX, spawnZ);
+      const savedElevation = savedMatchesRegion && Number.isFinite(initialSave.y) ? initialSave.y : undefined;
+      const crossingFloor = crossingDeckAt(spawnX, spawnZ) ??
+        (initialParkingCity && (debugSpawn || coastalSpawn || (savedElevation ?? 0) > 1.5)
+          ? bridgeSpawnFloor(initialParkingCity.roads, spawnX, spawnZ, debugSpawn || coastalSpawn ? undefined : savedElevation)
+          : undefined);
+      const playerLand = crossingFloor ? anchors.playerSpawn : nearestCoastalLand(coastData, anchors.playerSpawn.x, anchors.playerSpawn.z);
       const parkedLand = nearestCoastalLand(coastData, anchors.carSpawn.x, anchors.carSpawn.z);
       if (playerLand) Object.assign(anchors.playerSpawn, playerLand);
       else Object.assign(anchors.playerSpawn, { x: 0, z: 0 });
       if (parkedLand) Object.assign(anchors.carSpawn, parkedLand);
       else Object.assign(anchors.carSpawn, anchors.playerSpawn);
-      fullCityTileIndex = fullCityIndex;
-      let initialParkingCity = seededRegionalTile?.city ?? null;
-      if (fullCityIndex && !initialParkingCity) {
-        const key = `${Math.floor(anchors.playerSpawn.x / fullCityIndex.cellSizeM)},${Math.floor(anchors.playerSpawn.z / fullCityIndex.cellSizeM)}`;
-        if (fullCityIndex.cells.includes(key)) {
-          initialParkingCity = await loadFullCityTile(key).then(addMappedDetails).catch(() => null);
-          if (initialParkingCity) seededRegionalTile = { key, city: initialParkingCity };
-        }
-      }
       if (cancelled) {
         if (storefronts) new Set(storefronts.values()).forEach((geometry) => geometry.dispose());
         return;
@@ -4935,6 +5062,20 @@ export function World2App() {
       const scene2 = createWorld2Scene(container, city, shore, worldFrameQueue.forTask("terrain horizon"), anchors.playerSpawn);
       scene2.setQualityPreset?.(graphicsQualityRef.current);
       scene2.setBuildingCameraCast(w.castBuildingCamera);
+      let shoreCollider: ReturnType<typeof addTerrainCollider> = null;
+      let shoreX = NaN, shoreZ = NaN, shoreRevision = -1;
+      const syncShoreFloor = (x: number, z: number) => {
+        const floor = scene2.shoreFloor();
+        if (!floor) return;
+        const ix = Math.floor(x/32), iz = Math.floor(z/32);
+        if (ix === shoreX && iz === shoreZ && floor.revision === shoreRevision) return;
+        shoreX = ix;
+        shoreZ = iz;
+        shoreRevision = floor.revision;
+        const mesh = floor.nearby(x,z);
+        if (shoreCollider) w.world.removeCollider(shoreCollider, true);
+        shoreCollider = mesh ? addTerrainCollider(w,mesh.positions,mesh.indices) : null;
+      };
       let terrainCollider: ReturnType<typeof addTerrainCollider> = null;
       scene2.setTerrainColliderSink((positions, indices) => {
         if (terrainCollider) w.world.removeCollider(terrainCollider, true);
@@ -4971,7 +5112,7 @@ export function World2App() {
       greaterBayWorld.update(anchors.playerSpawn);
       configureGLTFRenderer(scene2.renderer);
       if (!heroPreload) heroPreload = loadCharacterRig(initialLook.variant);
-      streetRigPreload = loadCharacterRig("remy");
+      streetRigPreload = loadCharacterRig("asian_male_street");
       scene2.setTimeOfDay(initialSave.timeOfDay ?? 16.5);
       scene2.setTimeScale(1);
       setTimeLapseView(false);
@@ -5052,13 +5193,25 @@ export function World2App() {
           landmarkColliders.set(s.id, []);
         }
       };
+      const chunkOwnedBuildings = new Map<string, SliceBuilding>();
       const pendingDynamicBuildings: SliceBuilding[] = [];
-      const createBuildingCollision = (source: SliceBuilding) => ({
-        source,
-        colliders: addBuildingColliders(w, [source]),
-        // Rapier publishes new colliders to scene queries at the next step.
-        queryReadyAt: w.completedSteps + 1,
-      });
+      const syncChunkCollision = (source: SliceBuilding, collision: { colliders: ReturnType<typeof addBuildingColliders>; queryReadyAt: number }) => {
+        if (!collision.colliders.length) return;
+        const [x, z] = source.footprint[0]!;
+        const visible = !!streamer?.hasVisibleBuildingAt(source.id, x, z, true);
+        if (visible === (collision.queryReadyAt !== Infinity) && visible !== waitingForStreetMesh.has(source.id)) return;
+        for (const collider of collision.colliders) collider.setEnabled(visible);
+        collision.queryReadyAt = visible ? w.completedSteps + 1 : Infinity;
+        if (visible) waitingForStreetMesh.delete(source.id);
+        else waitingForStreetMesh.add(source.id);
+        streetMeshRevision++;
+        spatialIndexCity = null;
+      };
+      const createBuildingCollision = (source: SliceBuilding) => {
+        const collision = { source, colliders: addBuildingColliders(w, [source]), queryReadyAt: w.completedSteps + 1 };
+        if (chunkOwnedBuildings.has(source.id)) syncChunkCollision(source, collision);
+        return collision;
+      };
       const drainPendingDynamicColliders = (budget = 8) => {
         let added = 0;
         while (pendingDynamicBuildings.length > 0 && added < budget) {
@@ -5073,14 +5226,17 @@ export function World2App() {
       let collisionKitReady = false;
       let buildingShellsChanged = false;
       let fallbackColliderRefreshAt = 0;
-      const fallbackFrames = worldFrameQueue.forTask("missing building facades");
+      const fallbackFrames = worldFrameQueue.forTask("missing building facades", true);
       const fallbackRoot = new THREE.Group();
       fallbackRoot.name = "world2-missing-building-facades";
       scene.add(fallbackRoot);
+      const awaitingShellVisibility = new Set<string>();
+      let distantShells = new Set<string>();
       let wantedShells = new Map<string, SliceBuilding>();
+      let shellWalls = new Map<string, Map<number, number>>();
       let pendingShells: SliceBuilding[] = [];
       const fallbackShells = new Map<string, { source: SliceBuilding; group: THREE.Group }>();
-      let fallbackShellsVersion = 0;
+      const fallbackBatches = createFallbackBatches(fallbackRoot);
       const emptyShells = new WeakSet<SliceBuilding>();
       let fallbackFrame = 0;
       let buildingShell: { source: SliceBuilding; work: Generator<void, THREE.Group, void> } | undefined;
@@ -5094,7 +5250,7 @@ export function World2App() {
             if (!next) return;
             buildingShell = {
               source: next,
-              work: buildBuildingSteps({ ...renderCity, buildings: [next] }, materials, { detail: "overview" }),
+              work: buildBuildingSteps({ ...renderCity, buildings: [next] }, materials, { detail: "overview", coveredWalls: shellWalls }),
             };
           }
           const result = buildingShell.work.next();
@@ -5103,24 +5259,27 @@ export function World2App() {
           buildingShell = undefined;
           if (wantedShells.get(source.id) === source && result.value.children.length &&
               !gbaProBlocks?.overlapsGroundRoad(source.footprint)) {
-            let collision = dynamicBuildingColliders.get(source.id);
-            if (!collision) {
-              collision = createBuildingCollision(source);
-              if (collision.colliders.length) dynamicBuildingColliders.set(source.id, collision);
-            }
-            if (collision.source !== source || !collision.colliders.length) {
-              disposeBuildings(result.value);
-              wantedShells.delete(source.id);
-              if (!collision.colliders.length) emptyShells.add(source);
-              continue;
+            if (!distantShells.has(source.id)) {
+              let collision = dynamicBuildingColliders.get(source.id);
+              if (!collision) {
+                collision = createBuildingCollision(source);
+                if (collision.colliders.length) dynamicBuildingColliders.set(source.id, collision);
+              }
+              if (collision.source !== source || !collision.colliders.length) {
+                disposeBuildings(result.value);
+                wantedShells.delete(source.id);
+                if (!collision.colliders.length) emptyShells.add(source);
+                continue;
+              }
+              result.value.visible = w.completedSteps >= collision.queryReadyAt;
+              buildingShellsChanged = true;
             }
             result.value.name = `building-fallback-${source.id}`;
-            result.value.visible = w.completedSteps >= collision.queryReadyAt;
             result.value.traverse((node) => { node.castShadow = false; });
             fallbackRoot.add(result.value);
             fallbackShells.set(source.id, { source, group: result.value });
-            fallbackShellsVersion++;
-            buildingShellsChanged = true;
+            fallbackBatches.add(result.value, source.footprint[0]!);
+            if (!result.value.visible) awaitingShellVisibility.add(source.id);
           } else {
             disposeBuildings(result.value);
             if (wantedShells.get(source.id) === source) {
@@ -5132,6 +5291,12 @@ export function World2App() {
         fallbackFrame = fallbackFrames.request(buildFallbackShells);
       };
       const colliderRefreshes: Array<{ at: number; phases: Record<string, number>; buildings: number; lines: number }> = [];
+      // Keep a padded candidate list between nearby refreshes. Recheck exact
+      // distances every time and invalidate on streamed array replacement.
+      let candidates: {
+        source: SliceCity["buildings"]; lines: SliceCity["streetLines"];
+        x: number; z: number; buildings: SliceBuilding[]; streetLines: SliceStreetLine[];
+      } | undefined;
       const refreshFullDetailColliders = (focus: { x: number; z: number }) => {
         const timings: Record<string, number> = {};
         let stageStarted = performance.now();
@@ -5150,82 +5315,108 @@ export function World2App() {
           gbaProBlocks?.hasPlannedBlockAt(focus.x, focus.z, collisionProDisplay.enabledRegions));
         checkpoint("proBlockLookup");
         const nextPunchedIds = new Set<string>();
+        const nextDistant = new Set<string>();
         const nextShells: Array<{ building: SliceBuilding; distance: number }> = [];
         const nearby = new Map<string, SliceBuilding>();
         const nearbyStreetLines = new Map<string, SliceStreetLine>();
-        for (const building of renderCity.buildings) {
+        const pad = 100;
+        if (!candidates || candidates.source !== renderCity.buildings || candidates.lines !== renderCity.streetLines ||
+            Math.hypot(candidates.x - focus.x, candidates.z - focus.z) > pad) {
+          candidates = {
+            source: renderCity.buildings, lines: renderCity.streetLines, x: focus.x, z: focus.z,
+            buildings: renderCity.buildings.filter(b =>
+              footprintBoundsDistance(b.footprint, focus.x, focus.z) <= 280 + pad),
+            streetLines: (renderCity.streetLines ?? []).filter(line =>
+              streetLineBoundsDistance(line, focus.x, focus.z) <= DYNAMIC_BUILDING_COLLISION_RADIUS_M + pad),
+          };
+        }
+        for (const original of candidates.buildings) {
+          let building = original;
           const distance = footprintBoundsDistance(building.footprint, focus.x, focus.z);
-          if (distance <= DYNAMIC_BUILDING_COLLISION_RADIUS_M) {
+          // Supplemental footprints have no baked block. Keep their facades
+          // across the physics boundary and retain one extra refresh interval.
+          const distant = distance > DYNAMIC_BUILDING_COLLISION_RADIUS_M;
+          if (!distant || (collisionProDisplay.proBlocks && distance <= 280 &&
+              original.id.startsWith("ov-") && (distance <= 245 || fallbackShells.has(original.id)))) {
             if (!isHuaqiaoStreetBuilding(building) && excludeKitBuilding(building) && hasStreetBuildingCollision(building)) {
               const bounds = footprintBoundsCache.get(building.footprint)!;
-              const centerX = (bounds.minX + bounds.maxX) / 2;
-              const centerZ = (bounds.minZ + bounds.maxZ) / 2;
               // Keep road-corridor cuts and the passage below the podium open.
-              const punched = boxes.some((component) =>
+              const punched = !distant && boxes.some((component) =>
                 matchesPunchedGroundComponent(bounds, building.footprint, component));
               const hasKitBody = kitBodiesVisible && Boolean(gbaBuildingKit?.hasModelFor(building));
-              const proPlanned = collisionProDisplay.proBlocks &&
-                Boolean(gbaProBlocks?.hasPlannedBlockAt(centerX, centerZ, collisionProDisplay.enabledRegions));
-              const proLoaded = collisionProDisplay.proBlocks &&
-                Boolean(gbaProBlocks?.hasActiveBlockNear(centerX, centerZ));
-              let hasProMesh = false;
-              if (collisionProDisplay.proBlocks && gbaProBlocks) {
-                const probe = gbaProBlocks.hasVisibleMeshAt;
-                if (!probe) {
-                  hasProMesh = proLoaded;
-                } else {
-                  const insetX = Math.min(0.45, (bounds.maxX - bounds.minX) * 0.15);
-                  const insetZ = Math.min(0.45, (bounds.maxZ - bounds.minZ) * 0.15);
-                  const x0 = bounds.minX + insetX;
-                  const x1 = bounds.maxX - insetX;
-                  const z0 = bounds.minZ + insetZ;
-                  const z1 = bounds.maxZ - insetZ;
-                  hasProMesh =
-                    probe.call(gbaProBlocks, centerX, centerZ) ||
-                    probe.call(gbaProBlocks, x0, z0) ||
-                    probe.call(gbaProBlocks, x1, z0) ||
-                    probe.call(gbaProBlocks, x0, z1) ||
-                    probe.call(gbaProBlocks, x1, z1) ||
-                    probe.call(gbaProBlocks, centerX, z0) ||
-                    probe.call(gbaProBlocks, centerX, z1) ||
-                    probe.call(gbaProBlocks, x0, centerZ) ||
-                    probe.call(gbaProBlocks, x1, centerZ);
-                  if (!hasProMesh && building.footprint.length > 0) {
-                    for (let fi = 0; fi < building.footprint.length; fi++) {
-                      const [fx, fz] = building.footprint[fi]!;
-                      if (probe.call(gbaProBlocks, fx + (centerX - fx) * 0.12, fz + (centerZ - fz) * 0.12)) {
-                        hasProMesh = true;
-                        break;
-                      }
-                    }
-                  }
+              const hasProBlock = collisionProDisplay.proBlocks && gbaProBlocks?.hasStreetWall(building.footprint);
+              // A removed connected mesh can span several adjoining parcels.
+              // An intact parcel off the road still needs its own replacement.
+              // An adjoining building can own the shared rear wall after the
+              // street-facing building has been removed by the road cut.
+              let roadBlocked = false;
+              if ((!hasProBlock || punched) && gbaProBlocks && gbaProBlocks.overlapsGroundRoad(original.footprint)) {
+                const revision = gbaProBlocks.punchRevision ?? 0;
+                let cached = roadsideParcels.get(original);
+                if (!cached || cached.revision !== revision) {
+                  const fp = gbaProBlocks.streetFootprint(original.footprint);
+                  const old = cached?.parcel;
+                  const same = old && fp && old.footprint.length === fp.length &&
+                    fp.every(([x,z],i) => x === old.footprint[i]![0] && z === old.footprint[i]![1]);
+                  cached = { revision, parcel: same ? old : fp ? { ...original, footprint: fp } : null };
+                  roadsideParcels.set(original, cached);
+                  spatialIndexCity = null;
+                  streetMeshRevision++;
                 }
+                if (cached.parcel) building = cached.parcel;
+                roadBlocked = !cached.parcel;
+              } else if (roadsideParcels.delete(original)) {
+                spatialIndexCity = null;
+                streetMeshRevision++;
               }
-              const hasProBlock = hasProMesh;
-              const proLoadingInFlight = proPlanned && !proLoaded;
-              const roadBlocked = punched || (!hasProBlock && gbaProBlocks?.overlapsGroundRoad(building.footprint));
-              if (roadBlocked || (!hasKitBody && !hasProBlock)) {
-                // Never spawn a temporary overview fallback shell while a planned Pro Block is still streaming in,
-                // nor when any part of the parcel is already rendered by a loaded Pro Block (prevents double-wall z-fighting!).
-                const offerFallback = !roadBlocked && !proLoadingInFlight && !emptyShells.has(building) &&
+              if (roadBlocked || (!hasKitBody && (!hasProBlock || building !== original))) {
+                // Use the mapped footprint while the detailed tile is pending
+                // or failed. Retire the shell only after its wall is present.
+                const offerFallback = !roadBlocked && !emptyShells.has(building) &&
                   (collisionProDisplay.proBlocks || collisionProDisplay.kitBuildings);
                 if (offerFallback) nextShells.push({ building, distance });
+                if (distant) {
+                  if (offerFallback) nextDistant.add(building.id);
+                  continue;
+                }
                 if (!offerFallback || fallbackShells.get(building.id)?.source !== building) {
                   nextPunchedIds.add(building.id);
                   continue;
                 }
               }
             }
-            nearby.set(building.id, building);
+            if (!distant) nearby.set(building.id, building);
           }
         }
+        distantShells = nextDistant;
         wantedShells = new Map(nextShells.sort((a, b) => a.distance - b.distance)
           .map(({ building }) => [building.id, building]));
+        // A fallback is built incrementally, but wall ownership spans the whole block.
+        // Only regenerate neighbours whose exposed storeys actually changed.
+        const oldWalls = shellWalls;
+        shellWalls = facadeOwnership([...wantedShells.values()]);
+        const wallsChanged = (id: string) => {
+          const a = oldWalls.get(id), b = shellWalls.get(id);
+          if (a?.size !== b?.size) return true;
+          if (a) for (const [edge, height] of a) if (b?.get(edge) !== height) return true;
+          return false;
+        };
+        if (buildingShell && wallsChanged(buildingShell.source.id)) buildingShell = undefined;
         for (const [id, shell] of fallbackShells) {
-          if (wantedShells.get(id) === shell.source) continue;
+          if (wantedShells.get(id) === shell.source && !wallsChanged(id)) {
+            // A visible outer shell stays on screen while its collider queues.
+            // On a teleport directly into the inner ring, wait for physics.
+            if (!distantShells.has(id) && !dynamicBuildingColliders.has(id) &&
+                footprintBoundsDistance(shell.source.footprint, focus.x, focus.z) <= 48) {
+              fallbackBatches.show(shell.group, false);
+              awaitingShellVisibility.add(id);
+            }
+            continue;
+          }
+          awaitingShellVisibility.delete(id);
+          fallbackBatches.remove(shell.group);
           disposeBuildings(shell.group);
           fallbackShells.delete(id);
-          fallbackShellsVersion++;
         }
         pendingShells = [...wantedShells.values()].filter((building) =>
           building !== buildingShell?.source && !fallbackShells.has(building.id));
@@ -5238,7 +5429,7 @@ export function World2App() {
           gbaBuildingKit?.setHiddenBuildings(punchedBuildingIds);
           spatialIndexCity = null;
         }
-        for (const line of renderCity.streetLines ?? []) {
+        for (const line of candidates.streetLines) {
           if (line.kind === "hedge") continue;
           const first = line.points[0];
           if (first && isInsideWowReplicaPark(first[0], first[1])) continue;
@@ -5247,6 +5438,22 @@ export function World2App() {
         checkpoint("lineSelection");
         // Keep colliders for buildings/lines that remain in range. Rebuilding
         // every visible trimesh on a 100 m step caused periodic frame spikes.
+        chunkOwnedBuildings.clear();
+        for (const [id, b] of nearby) {
+          if (!excludeKitBuilding(b) && hasStreetBuildingCollision(b)) chunkOwnedBuildings.set(id, b);
+        }
+        for (const id of waitingForStreetMesh) {
+          if (!chunkOwnedBuildings.has(id)) {
+            waitingForStreetMesh.delete(id);
+            const retained = dynamicBuildingColliders.get(id);
+            if (retained && nearby.has(id)) {
+              for (const collider of retained.colliders) collider.setEnabled(true);
+              retained.queryReadyAt = w.completedSteps + 1;
+            }
+            streetMeshRevision++;
+            spatialIndexCity = null;
+          }
+        }
         for (const [id, collision] of dynamicBuildingColliders) {
           const { source, colliders } = collision;
           const next = nearby.get(id);
@@ -5293,26 +5500,34 @@ export function World2App() {
         const collision = dynamicBuildingColliders.get(id);
         return !!collision?.colliders.length && w.completedSteps >= collision.queryReadyAt;
       };
-      const hasBuildingFacade = (id: string, x: number, z: number): boolean => {
+      const hasBuildingFacade = (id: string, x: number, z: number, anyChunk = false): boolean => {
         const collision = dynamicBuildingColliders.get(id);
         if (!collision?.colliders.length || w.completedSteps < collision.queryReadyAt) return false;
         const shell = fallbackShells.get(id);
-        if (shell?.source === collision.source && shell.group.visible && fallbackRoot.visible) return true;
+        if (shell?.source === collision.source && shell.group.visible && fallbackRoot.visible) {
+          if (anyChunk || ![x,z].every(Number.isFinite)) return true;
+          return footprintEdgeDistance(shell.source.footprint, x, z) < 0.8;
+        }
         if (punchedBuildingIds.has(id)) return false;
-        if (streamer?.hasVisibleBuildingAt(id, x, z) || gbaBuildingKit?.hasVisibleBuilding(id)) return true;
-        const bounds = footprintBoundsCache.get(collision.source.footprint);
-        return Boolean(bounds && gbaProBlocks?.hasVisibleMeshAt?.(
-          (bounds.minX + bounds.maxX) / 2, (bounds.minZ + bounds.maxZ) / 2,
-        ));
+        if (streamer?.hasVisibleBuildingAt(id, x, z, anyChunk) || gbaBuildingKit?.hasVisibleBuilding(id)) return true;
+        return Boolean(gbaProBlocks?.hasStreetWall(collision.source.footprint));
       };
-      const undergroundLayer = createUndergroundLayer(scene, city);
+      // Detail tiles arrive after startup. Build the cutaway only on demand.
+      let undergroundLayer: ReturnType<typeof createUndergroundLayer> | undefined;
+      const refreshUnderground = () => {
+        undergroundLayer?.dispose();
+        undergroundLayer = undergroundOpen ? createUndergroundLayer(scene, renderCity) : undefined;
+        undergroundLayer?.setVisible(true);
+        setTunnelViews(undergroundOpen ? (renderCity.underground ?? []).filter(f =>
+          f.kind === "road_tunnel" && f.points && f.points.length >= 2 && bridgePortals.some(p => p.osmId === f.osmId)) : []);
+      };
       let undergroundOpen = false;
       const toggleUnderground = () => {
         undergroundOpen = !undergroundOpen;
-        undergroundLayer.setVisible(undergroundOpen);
+        refreshUnderground();
         setUndergroundVisible(undergroundOpen);
         setHud((h) => ({ ...h, toast: undergroundOpen
-          ? `地下透视：${undergroundLayer.count} 处 OSM 地铁站、隧道与地下设施`
+          ? `地下透视：${undergroundLayer?.count ?? 0} 处 OSM 地铁站、隧道与地下设施`
           : "已关闭地下透视" }));
       };
       undergroundToggleRef.current = toggleUnderground;
@@ -5336,7 +5551,7 @@ export function World2App() {
       const streetscape = createStreetscape(scene, { ...city, streetLines: [] }, scene2.warmObject, w);
       streamedStreetBarriers = createStreamedStreetBarriers(scene, city.streetLines ?? [], undefined, true);
       const mappedSigns = createMappedStreetSigns(scene, w, city, materials.nameLabels,
-        worldFrameQueue.forTask("mapped sign index"), (object, ready) => scene2.warmObject(object, ready, "street"));
+        worldFrameQueue.forTask("mapped sign index"), (object, ready) => scene2.warmObject(object, ready, "street"), hasBuildingFacade, () => regionIdRef.current);
       const elevatedRoads = createElevatedRoads(scene, w, city.roads,
         (object) => scene2.warmObject(object, () => {}, "street"), 2.2,
         () => new Worker(new URL("./render/elevatedRoads.worker.ts", import.meta.url), { type: "module" }));
@@ -5422,6 +5637,7 @@ export function World2App() {
           });
         },
         hasBuildingFacade,
+        (object, ready) => scene2.warmObject(object, ready, "street"),
       );
       streetStorefronts.setBuildings(regionId, renderCity.buildings);
       const deepCareer = createGbaCareerGameplaySystem(scene, scene2.groundHeightAt);
@@ -5435,7 +5651,12 @@ export function World2App() {
       const aerial = createAerialTraffic(scene, anchors.plaza, scene2.warmObject);
       const shopEntrance = regionId === "sz" ? enterables.find((entry) => entry.id === DESSERT_STOREFRONT_BUILDING_ID) : undefined;
       if (shopEntrance) materials.mountedStorefronts = new Set([shopEntrance.id]);
+      let canopy = new CanopyClearance();
+      let sourceBuildings = renderCity.buildings;
+      for (const building of sourceBuildings) canopy.add(building);
+      for (const building of initialParkingCity?.buildings ?? []) canopy.add(building);
       const vegetationReserved = (x: number, z: number, radius: number, height: number) =>
+        canopy.overlaps(x, z, radius) ||
         Boolean(g.streetShowcases?.blocksVegetation(x, z, radius)) ||
         elevatedRoads.blocksVegetation(x, z, radius, scene2.groundHeightAt(x, z), height);
       const worldProps = createWorldProps(scene, city, [
@@ -5494,12 +5715,18 @@ export function World2App() {
             // From this point on, all tile-driven systems read this exact city
             // snapshot. No subsystem independently merges the detail cells.
             renderCity = snapshot.city;
+            if (undergroundOpen) refreshUnderground();
+            canopy = snapshot.canopy;
+            sourceBuildings = snapshot.sourceBuildings;
             streetStorefronts.setBuildings(regionId, renderCity.buildings);
             liveRoadsRef.current = snapshot.city.roads;
             if (tiles.length) initialParkingCity = null;
             const steps: Array<[string, () => void]> = [
               ["chunkIndex", () => {
                 streamer?.setCityData(snapshot.city);
+              }],
+              ["colliders", () => {
+                refreshFullDetailColliders(focus);
               }],
               ["streetRadar", () => {
                 setStreetRadarCity(snapshot.city);
@@ -5513,10 +5740,8 @@ export function World2App() {
                 amenities.setCity(snapshot.city);
               }],
               ["elevatedRoads", () => {
+                scene2.setShoreRoads(snapshot.city.roads);
                 elevatedRoads.setRoads(snapshot.city.roads);
-              }],
-              ["colliders", () => {
-                refreshFullDetailColliders(focus);
               }],
               ["gbaBuildingKit", () => {
                 gbaBuildingKit?.setCity(snapshot.city);
@@ -5568,6 +5793,7 @@ export function World2App() {
                   return;
                 }
                 const cover = createStreamedGroundCover(scene, snapshot.city, baseAreaIds, baseWaterwayIds, true, {
+                  focus: fullDetailFocus,
                   warm: (mesh, ready) => scene2.warmObject(mesh, ready, "ground"),
                   ready: () => {
                     if (pendingGroundCover !== cover) return;
@@ -5646,7 +5872,7 @@ export function World2App() {
 
       const [startRig, altRig] = await Promise.all([
         heroPreload ?? loadCharacterRig(initialLook.variant),
-        streetRigPreload ?? loadCharacterRig("remy"),
+        streetRigPreload ?? loadCharacterRig("asian_male_street"),
       ]);
       if (cancelled) {
         perfHud.dispose();
@@ -5807,7 +6033,7 @@ export function World2App() {
         }
       };
       scene2.updateStreetGround(anchors.playerSpawn, renderCity);
-      const spawnFloorY = Math.max(
+      const spawnFloorY = crossingFloor ?? Math.max(
         scene2.groundHeightAt(anchors.playerSpawn.x, anchors.playerSpawn.z),
         savedMatchesRegion && Number.isFinite(initialSave.y) ? initialSave.y! : 0,
       );
@@ -5832,7 +6058,7 @@ export function World2App() {
       let isInsideBuildingFn: (x: number, z: number, pad: number) => boolean = () => false;
       const pedestrianGround = (x: number, z: number) => {
         const ground = scene2.groundHeightAt(x, z);
-        return Math.max(ground, landmarkMeshSource?.walkableFloorAt(x, z, ground) ?? ground);
+        return Math.max(ground, scene2.shoreFloor()?.heightAt(x,z) || ground, landmarkMeshSource?.walkableFloorAt(x, z, ground) ?? ground);
       };
       const pedestrianObstacle = (x: number, z: number, pad = 0.6, movingDoors = true) => {
         if (isInsideTicketBoothFn(x, z, pad) || isInsideBuildingFn(x, z, pad) ||
@@ -5854,7 +6080,15 @@ export function World2App() {
           return deckY !== null && deckY - ground <= PEDESTRIAN_STEP_HEIGHT ? deckY : ground;
         },
         rig: altRig,
-        streetVariants: ["athletic_man", "asian_male_street", "senior_auntie", "eric_street", "carla_street", "claudia_street"],
+        streetVariants: [
+          "asian_male_street",
+          "band_man_street",
+          "athletic_man",
+          "carla_street",
+          "asian_girl_street",
+          "band_kana",
+          "senior_auntie",
+        ],
         crowd,
         nav,
         isRoadBlocked: (a, b) => {
@@ -5882,12 +6116,8 @@ export function World2App() {
           }
         },
         onNpcVehicleInjured: (info) => {
-          npcs.triggerCombatPanic({ x: info.x, z: info.z }, 16, false);
-          g.cityLaw?.dispatchAmbulance({ x: info.x, z: info.z }, "npc");
-          setHud((h) => ({
-            ...h,
-            toast: `🚑 市民【${info.name}】被撞倒受伤无法起身！路人已紧急拨打 120，救护车正闪灯赶赴现场！`,
-          }));
+          worldBus.emit({type:"pedestrian_injury", pos:{x:info.x,z:info.z},
+            severity:info.severe ? 1 : .5, radius:16, actorName:info.name});
         },
       });
       streamedNpcGroup = npcs;
@@ -5899,7 +6129,7 @@ export function World2App() {
       g.npcs = npcs;
       const interiors = createInteriors({
         scene, physics: w, buildings: enterables, warmObject: scene2.warmObject, peopleRig: altRig,
-        isDoorReady: (def) => !def.id.startsWith("commercial:") ||
+        isDoorReady: (def) => !def.id.startsWith("commercial:") || def.id.startsWith("commercial:pack:") ||
           hasBuildingFacade(def.id.slice("commercial:".length), def.door.x, def.door.z),
       });
       interiors.setCommercialBuildings(commercialEntrances(renderCity, anchors.playerSpawn));
@@ -5945,6 +6175,7 @@ export function World2App() {
       // overhead L-cantilever gantries (with 3D LED countdowns) + pedestrian signals uniformly
       // across ALL intersections including the Nanshan High-Tech Park base slice!
       const streetMicroEcology = createStreetMicroEcology(scene, scene2.groundHeightAt, [], w);
+      streetMicroEcologyRef = streetMicroEcology;
       const isInsideAnyBuilding = (x: number, z: number, pad = 1.4): boolean => {
         for (const b of renderCity.buildings) {
           const fp = b.footprint;
@@ -6334,9 +6565,10 @@ export function World2App() {
         respawnPlayer(safeX, safeZ, floorY ?? terrainHeightAt(safeX, safeZ));
         // Keep active GBA city badge synchronized on every teleport (scenic, HSR, aviation, etc.)
         const nearestCity = nearestDestinationForPos(safeX, safeZ);
-        if (regionIdRef.current !== nearestCity.id) {
+        if (!interiors.inside && regionIdRef.current !== nearestCity.id) {
           regionIdRef.current = nearestCity.id;
           setRegionId(nearestCity.id);
+          g.cityLaw?.setJurisdiction?.(jurisdictionForRegion(nearestCity.id));
         }
       };
       let careerEvalAcc = 0;
@@ -6347,6 +6579,12 @@ export function World2App() {
           setHud((h) => ({ ...h, toast: res.notice! }));
         }
       });
+      worldBus.on("pedestrian_injury", (ev) => {
+        npcs.triggerCombatPanic(ev.pos,ev.radius,false);
+        cityLaw.reportOffense(ev.severity >= 1 ? 2 : 1, "车辆撞伤行人",ev.pos);
+        const sent = cityLaw.dispatchAmbulance(ev.pos,"npc");
+        setHud(h=>({...h,toast:`行人${ev.actorName ?? ""}被撞伤，已报警${sent ? "，救护车正在赶来" : ""}`}));
+      });
       worldBus.on("vehicle_honk", (ev) => {
         // Common sense: nearby pedestrians step aside promptly when a vehicle honks
         npcs.triggerCombatPanic(ev.pos, ev.radius, false);
@@ -6354,15 +6592,18 @@ export function World2App() {
       worldBus.on("aim_threat", (ev) => {
         npcs.triggerCombatPanic(ev.pos, ev.radius, false);
         socialMemory.remember("aim_threat", "街头出现持枪威胁", ev.pos, 7);
+        playHumanVoiceCue("civilian_scream", jurisdictionForRegion(regionIdRef.current));
       });
       worldBus.on("gunshot", (ev) => {
         npcs.triggerCombatPanic(ev.pos, ev.radius, ev.severity >= 0.9);
         socialMemory.remember("gunshot", "街区传出枪声，市民四散避险", ev.pos, 9);
+        playHumanVoiceCue("civilian_scream", jurisdictionForRegion(regionIdRef.current));
       });
       worldBus.on("melee_hit", (ev) => {
         npcs.triggerCombatPanic(ev.pos, ev.radius, false);
         socialMemory.remember("melee_hit", `${ev.actorName ?? "街头路人"}发生肢体冲突`, ev.pos, 6);
         if (ev.retaliates && !wastedRef.current) {
+          playHumanVoiceCue("npc_taunt", jurisdictionForRegion(regionIdRef.current));
           window.setTimeout(() => {
             if (!cancelled && !wastedRef.current && !cityLaw.snapshot().cuffsLocked) {
               applyPlayerDamageRef.current(8, `${ev.actorName ?? "激怒的路人"}挥拳反击`);
@@ -6394,8 +6635,10 @@ export function World2App() {
         }
         return best;
       };
+      const onWaterway = createWaterwayQuery();
       const cityLaw: CityLawSystem = createCityLawSystem(scene, scene2.groundHeightAt, {
         rightHandDrive,
+        jurisdiction: jurisdictionForRegion(regionId),
         warmOfficerTextures: (model) => {
           if (!cancelled) scene2.warmTextures(model, () => {});
         },
@@ -6404,32 +6647,7 @@ export function World2App() {
           // Fast-path: check O(1) coastal polygon & local waterways FIRST; only scan motor roads
           // as a culvert/bridge override if the point actually lies inside water (avoids scanning
           // thousands of roads on every dry-land driving frame!).
-          let inWater = Boolean(coastData && isCoastalWater(coastData, x, z));
-          if (!inWater) {
-            const waterways = renderCity.waterways ?? [];
-            for (let wi = 0; wi < waterways.length; wi++) {
-              const pts = waterways[wi]!.points;
-              if (!pts || pts.length < 2) continue;
-              const halfW = Math.max(2.6, (waterways[wi]!.widthM ?? 6) * 0.5);
-              const hwSq = halfW * halfW;
-              for (let i = 0; i < pts.length - 1; i++) {
-                const ax = pts[i]![0], az = pts[i]![1];
-                const bx = pts[i + 1]![0], bz = pts[i + 1]![1];
-                if (x < Math.min(ax, bx) - halfW || x > Math.max(ax, bx) + halfW ||
-                    z < Math.min(az, bz) - halfW || z > Math.max(az, bz) + halfW) continue;
-                const dx = bx - ax, dz = bz - az;
-                const lenSq = dx * dx + dz * dz;
-                const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq)) : 0;
-                const px = ax + dx * t, pz = az + dz * t;
-                if ((x - px) * (x - px) + (z - pz) * (z - pz) <= hwSq) {
-                  inWater = true;
-                  break;
-                }
-              }
-              if (inWater) break;
-            }
-          }
-          if (!inWater) return false;
+          if (!isCoastalWater(coastData, x, z) && !onWaterway(renderCity, x, z)) return false;
           // Never treat mapped dry coastal plazas/piers/parks/parking/aprons as impassable water
           for (const area of renderCity.greenAreas ?? []) {
             if (!/pedestrian_area|parking|plaza|pier|apron|park|garden|pitch|marina/i.test(area.kind)) continue;
@@ -6500,30 +6718,75 @@ export function World2App() {
           return false;
         },
         nearestRoadPoint: (x, z) => nearestRoadPointForLaw(x, z, 36),
-        onPoliceDispatching(reason, stars) {
+        onJurisdictionCrossed(fromJ, toJ) {
+          actor?.setCqcGrapplePose?.("none", 0);
+          const fromLabel = fromJ === "hk" ? "香港警务辖区" : fromJ === "mo" ? "澳门警务辖区" : "内地公安辖区";
+          const toLabel = toJ === "hk" ? "香港特别行政区" : toJ === "mo" ? "澳门特别行政区" : "内地城市辖区";
+          sfx("chime");
           setHud((h) => ({
             ...h,
-            toast: `📞 现场目击者已拨打 110 报警（${reason} · ${"★".repeat(stars)}），警车正鸣笛赶赴现场…`,
+            toast: `🛂 已跨境通关进入【${toLabel}】，原【${fromLabel}】地方巡逻警力已停止越境追捕！`,
+          }));
+        },
+        onPoliceDispatching(reason, stars) {
+          const jur = jurisdictionForRegion(regionIdRef.current);
+          const hotline = jur === "hk" || jur === "mo" ? "999" : "110";
+          const force = jur === "hk" ? "香港冲锋队 EU" : jur === "mo" ? "澳门治安警" : "公安 110 巡特警";
+          playHumanVoiceCue(stars >= 2 ? "police_radio" : "police_bullhorn", jur);
+          setHud((h) => ({
+            ...h,
+            toast: `📞 目击市民已拨打 ${hotline} 报警（${reason} · ${"★".repeat(stars)}），${force}正鸣笛赶赴现场…`,
           }));
         },
         onChaseEscaped() {
+          actor?.setCqcGrapplePose?.("none", 0);
           setHud((h) => ({
             ...h,
             toast: "🏃 你成功甩开了徒步追捕的警员！警车正重新合围搜捕…",
           }));
         },
         onCuffingStart(stars, officerX, officerZ) {
-          // Player keeps full freedom: stand still to surrender, sprint (Shift) to outrun the chasing officer,
-          // or fight back (Left Click / J) to resist arrest!
           const pp = body?.position();
           if (pp && actor && !vehicle.driving) {
             actor.setFacing(Math.atan2(officerX - pp.x, officerZ - pp.z));
           }
+          const jur = jurisdictionForRegion(regionIdRef.current);
+          playHumanVoiceCue("police_bullhorn", jur);
           setHud((h) => ({
             ...h,
-            toast: `👮 警员已下车徒步追捕 (${"★".repeat(stars)})！原地不动可配合调查，按 Shift 疾跑逃脱或按左键 / J 反抗！`,
+            toast: `👮 ${jur === "hk" ? "香港警察" : "执勤民警"}已下车徒步追捕 (${"★".repeat(stars)})！近身可按 [Space / C / V] 挣脱擒拿，或按左键反抗！`,
           }));
         },
+        onGrappleState(active, struggleProgress, officerPos, brokeFree) {
+          if (!actor || vehicle.driving) return;
+          if (active) {
+            actor.setCqcGrapplePose?.("suspect_pinned", Math.max(0.25, struggleProgress));
+            if (officerPos && body) {
+              const pp = body.position();
+              actor.setFacing(Math.atan2(officerPos.x - pp.x, officerPos.z - pp.z));
+            }
+            if (struggleProgress === 0) {
+              playCombatSfx("cqc_grapple");
+              scene2.addCameraShake?.(0.26, 0.012);
+              setHud((h) => ({
+                ...h,
+                toast: "⚡ 警员近身擒拿锁腕！快连按 [Space / C / V] 挣脱反制，否则手铐即将扣死！",
+              }));
+            }
+          } else {
+            actor.setCqcGrapplePose?.("none", 0);
+            if (brokeFree) {
+              playCombatSfx("cqc_grapple");
+              scene2.addCameraShake?.(0.36, 0.018);
+              setHud((h) => ({
+                ...h,
+                toast: "🥋 咏春寸劲震开擒拿锁腕！趁警员踉跄后退快冲刺逃离！",
+              }));
+            }
+          }
+        },
+        playerVehicleBounds: () => ({ ...vehicle.body.position(), yaw: Math.PI / 2 - vehicle.body.heading(),
+          width: vehicle.vehicleSpec.width, length: vehicle.vehicleSpec.length }),
         stoppedDriverExit: () => vehicle.previewExitPosition(),
         onStopBlocked() {
           setHud((h) => ({
@@ -6666,7 +6929,7 @@ export function World2App() {
                 actor?.group.getObjectByName("player-arrest-cuffs")?.removeFromParent();
                 actor?.setWeaponPosture?.("none", false);
                 interiors.exit();
-                respawnPlayer(prev.releaseDoor.x, prev.releaseDoor.z, 0);
+                g.releaseToStreet?.(prev.releaseDoor);
                 sfx("chime");
                 setHud((h) => ({
                   ...h,
@@ -6693,32 +6956,32 @@ export function World2App() {
           sfx("fail");
           setHud((h) => ({ ...h, money: ledger.money, toast: `🚨 ${reason} (-¥${paid})` }));
         },
-        onPoliceShoot(damage, fromPos, isMilitary) {
+        onPoliceShoot(damage, fromPos, isMilitary, shotEvent) {
           if (wastedRef.current || interiors.inside) return;
-          playCombatSfx(isMilitary ? "shotgun" : "pistol");
-          scene2.addCameraShake?.(isMilitary ? 0.55 : 0.22, 0.015);
-          // Visible glowing police/military return-fire tracer beam toward the player
+          playCombatSfx(isMilitary ? "akm" : "pistol");
           const pp = vehicle.driving ? vehicle.body.position() : body?.position();
-          if (pp) {
-            const p0 = new THREE.Vector3(fromPos.x, fromPos.y, fromPos.z);
-            const p1 = new THREE.Vector3(pp.x, pp.y + 0.35, pp.z);
-            const len = Math.max(0.5, p0.distanceTo(p1));
-            const tracer = new THREE.Mesh(
-              new THREE.CylinderGeometry(isMilitary ? 0.045 : 0.018, isMilitary ? 0.045 : 0.018, len, 6),
-              new THREE.MeshBasicMaterial({ color: isMilitary ? 0xff4d00 : 0xffd166, toneMapped: false }),
-            );
-            tracer.position.copy(p0).lerp(p1, 0.5);
-            tracer.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p1.clone().sub(p0).normalize());
-            scene.add(tracer);
-            window.setTimeout(() => {
-              scene.remove(tracer);
-              tracer.geometry.dispose();
-              (tracer.material as THREE.Material).dispose();
-            }, 95);
+          const targetPt = shotEvent?.toPos ?? (pp ? { x: pp.x, y: pp.y + 0.95, z: pp.z } : fromPos);
+          const blocked = shotEvent?.blockedByCover ?? "none";
+          urbanLife.spawnExternalGunshotFx?.(fromPos, targetPt, {
+            blockedByCover: blocked,
+            heavy: isMilitary,
+          });
+          if (blocked !== "none") {
+            // Player's physical building or car cover stopped the police bullet cleanly!
+            playCombatSfx(blocked === "metal" ? "hit_metal" : "ricochet");
+            scene2.addCameraShake?.(0.10, 0.004);
+            return;
           }
-          // Vehicle armor absorbs 55% of gunfire while driving; on foot takes full damage!
+          scene2.addCameraShake?.(isMilitary ? 0.52 : 0.22, 0.015);
+          // Vehicle armor absorbs 55% of gunfire while driving; on foot takes full damage + blood spatter!
           const effDmg = vehicle.driving ? Math.max(3, Math.round(damage * 0.45)) : damage;
-          applyPlayerDamageRef.current(effDmg, isMilitary ? "军用装甲车火力压制命中" : "警方鸣枪还击命中");
+          if (!vehicle.driving && pp) {
+            urbanLife.spawnBloodBurst({ x: pp.x, y: pp.y + 1.0, z: pp.z }, 0.65);
+          }
+          if (Math.random() < 0.25) {
+            playHumanVoiceCue("police_radio", jurisdictionForRegion(regionIdRef.current));
+          }
+          applyPlayerDamageRef.current(effDmg, isMilitary ? "军用装甲车火力压制命中" : "特警掩体射击命中");
         },
         onFireExtinguished() {
           sfx("chime");
@@ -6948,12 +7211,22 @@ export function World2App() {
       const placeSigns: PlaceSigns = createPlaceSigns(scene, realPlaces);
       placeSigns.setDensity(labelDensityRef.current);
       placeDensityRef.current = (density) => placeSigns.setDensity(density);
-      const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt, w, (model, ready) => scene2.warmObject(model, ready, "street"));
+      const gbaLandmarks = createGbaLandmarks(scene, scene2.groundHeightAt, w,
+        (model, ready) => scene2.warmObject(model, ready, "street"), scene2.groundGeometryId, id => {
+          const stale = landmarkColliders.get(id);
+          if (!stale) return;
+          for (const collider of stale) w.world.removeCollider(collider, true);
+          landmarkColliders.delete(id);
+          pendingLandmarkColliders.add(id);
+          landmarkColliderRetryAt = 0;
+        });
+      const gaussianSplats = createGaussianSplatLayer(scene, []);
+      const coastalNextGen = createCoastalCityNextGenLayer(scene);
       landmarkMeshSource = gbaLandmarks;
-      gbaLandmarks.setRoads(renderCity.roads);
+      gbaLandmarks.setRoads(renderCity.roads, vegetationReserved);
       let lastLandmarkRoads = renderCity.roads;
       let landmarkColliderRetryAt = 0;
-      const proBlocksLayer = gbaProBlocks = createGbaProBlocksLayer(scene, warmSceneObject, worldFrameQueue.forTask("building road clearance"), materials);
+      const proBlocksLayer = gbaProBlocks = createGbaProBlocksLayer(scene, warmSceneObject, worldFrameQueue.forTask("building road clearance"));
       let proExcludedRev = -1;
       removeCustomGlbRef.current = (id) => {
         gbaLandmarks.removeCustomGlb(id);
@@ -7017,19 +7290,23 @@ export function World2App() {
       zoo = createZoo(scene, scene2.groundHeightAt, city.greenAreas ?? []);
       const tidewaterMeadow = createTidewaterMeadow(scene, scene2.groundHeightAt);
       let cachedRawStreetBuildings: SliceCity["buildings"] | null = null;
-      let cachedFilteredStreetBuildings: SliceCity["buildings"] = [];
-      let cachedBuildingGrid = new Map<string, SliceCity["buildings"]>();
+      // Index the uncut outlines once per streamed snapshot. Doorway/road
+      // cut visibility changes only invalidate the filtered cell results.
+      const cachedBuildingGrid = new Map<string, SliceBuilding[]>();
+      const liveBuildingCells = new Map<string, SliceBuilding[]>();
+      let cachedStreetMeshRevision = streetMeshRevision;
       let cachedPunchIds = punchedBuildingIds;
       const BLD_GRID_CELL = 48;
-      const streetBuildings = () => {
+      const streetBuildings = () => (initialParkingCity?.buildings ?? renderCity.buildings)
+        .filter(hasActiveBuildingCollision).map(activeParcel);
+      const streetBuildingAt = (position: Vec3Like, clearance = 0) => {
+        if (clearance > 4) return buildingAt(streetBuildings(), position, clearance);
         const raw = initialParkingCity?.buildings ?? renderCity.buildings;
-        if (raw !== cachedRawStreetBuildings || cachedPunchIds !== punchedBuildingIds) {
-          cachedPunchIds = punchedBuildingIds;
+        if (raw !== cachedRawStreetBuildings) {
           cachedRawStreetBuildings = raw;
-          cachedFilteredStreetBuildings = raw.filter(hasActiveBuildingCollision);
-          cachedBuildingGrid = new Map();
-          for (let i = 0; i < cachedFilteredStreetBuildings.length; i++) {
-            const b = cachedFilteredStreetBuildings[i]!;
+          cachedBuildingGrid.clear();
+          liveBuildingCells.clear();
+          for (const b of raw) {
             const pts = b.footprint;
             if (!pts || pts.length < 3) continue;
             let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -7057,13 +7334,22 @@ export function World2App() {
             }
           }
         }
-        return cachedFilteredStreetBuildings;
+        if (cachedPunchIds !== punchedBuildingIds || cachedStreetMeshRevision !== streetMeshRevision) {
+          cachedStreetMeshRevision = streetMeshRevision;
+          cachedPunchIds = punchedBuildingIds;
+          liveBuildingCells.clear();
+        }
+        const key = `${Math.floor(position.x / BLD_GRID_CELL)},${Math.floor(position.z / BLD_GRID_CELL)}`;
+        const bucket = cachedBuildingGrid.get(key);
+        if (!bucket) return undefined;
+        let cell = liveBuildingCells.get(key);
+        if (!cell) {
+          cell = bucket.filter(hasActiveBuildingCollision).map(activeParcel);
+          liveBuildingCells.set(key, cell);
+        }
+        return buildingAt(cell, position, clearance);
       };
-      isInsideBuildingFn = (x: number, z: number, pad: number) => {
-        streetBuildings();
-        const cell = cachedBuildingGrid.get(`${Math.floor(x / BLD_GRID_CELL)},${Math.floor(z / BLD_GRID_CELL)}`);
-        return cell ? Boolean(buildingAt(cell, { x, y: 1.0, z }, pad)) : false;
-      };
+      isInsideBuildingFn = (x, z, pad) => Boolean(streetBuildingAt({ x, y: 1, z }, pad));
       // Helper: check if (x, z) is within `pad` meters of any mapped city road segment (prevents street cars/scooters passing through landed 1:1 houses!)
       const isNearCityRoad = (x: number, z: number, pad: number): boolean => {
         const roads = (initialParkingCity ?? renderCity).roads;
@@ -7136,8 +7422,6 @@ export function World2App() {
         preferredX: VILLA_DISTRICT_LOT.x,
         preferredZ: VILLA_DISTRICT_LOT.z + 75,
       });
-      // Batch 2: Outdoor open-air smart parking lot & EV supercharger, community sports park & residential compound yard
-      // Anchors dynamically to the current city's spawn so ALL 11 GBA cities get their own walkable outdoor public spaces!
       const outdoorPublicSpaces = createOutdoorPublicSpaces({
         scene,
         groundHeightAt: scene2.groundHeightAt,
@@ -7145,26 +7429,106 @@ export function World2App() {
           Boolean(isInsideBuildingFn?.(x, z, r + 4.5)) ||
           isNearCityRoad(x, z, r + 3.0) ||
           isCoastalWater(coastData, x, z),
-        anchor: anchors.playerSpawn,
       });
       g.outdoorPublicSpaces = outdoorPublicSpaces;
-      const outdoorExitFloor = (x: number, z: number, floorY: number, ignorePlayer = false) => {
+      const driveTunnels = createDriveTunnels(w, scene);
+      // The promenade is a separate streamed mesh above the terrain.
+      // Use its pavement triangles, never rail caps or landmark rooftops.
+      const vehicleGround = (x: number, z: number) => {
+        const bore = driveTunnels.heightAt(x,z);
+        if (bore !== null) return bore;
         const terrain = scene2.groundHeightAt(x, z);
+        const shore = scene2.shoreFloor()?.heightAt(x, z);
+        return shore ? Math.max(terrain, shore) : terrain;
+      };
+      const outdoorExitFloor = (x: number, z: number, floorY: number, ignorePlayer = false) => {
+        const terrain = vehicleGround(x, z);
         if (isCoastalWater(coastData, x, z) && Math.max(terrain, floorY) < 0.45) return null;
         const floor = Math.max(terrain, floorY);
-        if (buildingAt(streetBuildings(), { x, y: floor + 0.07, z }, 0.4) ||
+        if (streetBuildingAt({ x, y: floor + 0.07, z }, 0.4) ||
           !((ignorePlayer ? body?.isExitClear?.(x, z, floor) : undefined) ?? isPlayerExitClear(w, x, z, floor))) return null;
         return floor;
+      };
+      // Custom landmark parcels are absent from the generic OSM collider grid.
+      const malls = GBA_ICONIC_PACK70_SITES.filter(s =>
+        /-(uniwalk|baoan-daqianli|coastal-city)$/.test(s.id));
+      const insideMallShell = (x: number, z: number) => malls.some(site => {
+        const dx = x - site.x, dz = z - site.z;
+        const c = Math.cos(site.yaw ?? 0), s = Math.sin(site.yaw ?? 0);
+        return Math.abs(dx * c - dz * s) < site.span * 0.46 &&
+          Math.abs(dx * s + dz * c) < landmarkFront(site) - 2;
+      });
+      const streetLanding = (point: { x: number; z: number }) => {
+        const candidates: { x: number; z: number; distance: number }[] = [];
+        for (const road of renderCity.roads) {
+          if (road.bridge || (road.layer ?? 0) !== 0 || (road.tunnel && road.tunnel !== "no") ||
+              !/^(primary|secondary|tertiary|residential|unclassified|pedestrian|living_street)$/.test(road.kind)) continue;
+          const offset = road.kind === "pedestrian" ? 0 : roadWidth(road.kind, road.widthM) / 2 + 0.95;
+          for (let i = 1; i < road.points.length; i++) {
+            const [ax, az] = road.points[i-1]!, [bx, bz] = road.points[i]!;
+            const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz);
+            if (len < 1) continue;
+            const t = Math.max(0, Math.min(1, ((point.x-ax)*dx + (point.z-az)*dz)/(len*len)));
+            const px = ax + t*dx, pz = az + t*dz;
+            if (Math.hypot(px-point.x, pz-point.z) > 500) continue;
+            for (const side of [-offset, offset]) {
+              const x = px - side*dz/len, z = pz + side*dx/len;
+              if (!insideMallShell(x,z)) candidates.push({ x, z, distance: Math.hypot(x-point.x,z-point.z) });
+            }
+          }
+        }
+        candidates.sort((a,b) => a.distance - b.distance);
+        for (const {x,z} of candidates) {
+          const y = outdoorExitFloor(x,z,0,true);
+          if (y !== null && !buildingAt(renderCity.buildings, {x,y:y+0.1,z}, 0.75)) return {x,y,z};
+        }
+        return null;
+      };
+      g.releaseToStreet = (point) => {
+        const landing = streetLanding(point) ?? streetLanding(anchors.playerSpawn) ?? anchors.playerSpawn;
+        saveLastSpawnMode("outdoor");
+        respawnPlayer(landing.x, landing.z, scene2.groundHeightAt(landing.x, landing.z));
       };
       findOutdoorExit = (position, door) => {
         const { x: nx, z: nz } = door.normal ?? { x: 0, z: 1 };
         for (const forward of [0, 1.2, 2.4, 4.5]) for (const across of [0, 0.95, -0.95]) {
           const x = position.x + nx * forward + nz * across;
           const z = position.z + nz * forward - nx * across;
-          const y = outdoorExitFloor(x, z, 0);
+          if (insideMallShell(x, z)) continue;
+          const y = outdoorExitFloor(x, z, 0, true);
           if (y !== null) return { x, y, z };
         }
-        return null;
+        return streetLanding(position);
+      };
+      // Both the frame guard and the delayed shoreline check use the same
+      // mapped support, including holes in piers and coastal parks.
+      const unsupportedWater = (x: number, z: number): boolean => {
+        // Never treat mapped dry coastal plazas/piers/parks/parking/aprons as impassable water
+        for (const area of renderCity.greenAreas ?? []) {
+          if (!/pedestrian_area|parking|plaza|pier|apron|park|garden|pitch/i.test(area.kind)) continue;
+          if (area.footprint.length >= 3 && ringContains(area.footprint, x, z) && !area.holes?.some(hole => ringContains(hole, x, z))) return false;
+        }
+        // Never treat an active mapped asphalt motor road as impassable water (guards against coarse coastal polygons / culverts)
+        for (let ri = 0; ri < renderCity.roads.length; ri++) {
+          const r = renderCity.roads[ri]!;
+          if ((r.layer ?? 0) !== 0 || (r.tunnel && r.tunnel !== "no") || /footway|pedestrian|path|steps|cycleway/.test(r.kind)) continue;
+          const pts = r.points;
+          if (pts.length < 2) continue;
+          const rw = roadWidth(r.kind, r.widthM) * 0.5 + 0.35;
+          const rwSq = rw * rw;
+          for (let i = 1; i < pts.length; i++) {
+            const ax = pts[i - 1]![0], az = pts[i - 1]![1];
+            const bx = pts[i]![0], bz = pts[i]![1];
+            if (x < Math.min(ax, bx) - rw || x > Math.max(ax, bx) + rw ||
+                z < Math.min(az, bz) - rw || z > Math.max(az, bz) + rw) continue;
+            const dx = bx - ax, dz = bz - az;
+            const l2 = dx * dx + dz * dz;
+            const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+            const ddx = x - (ax + dx * t), ddz = z - (az + dz * t);
+            if (ddx * ddx + ddz * ddz <= rwSq) return false;
+          }
+        }
+        return true;
       };
       let shorelineCheckAt = 0;
       let lastDryDrivePosition: { x: number; z: number; heading: number } | null = null;
@@ -7180,7 +7544,9 @@ export function World2App() {
         getTimeOfDay: () => scene2.getTimeOfDay(),
         // Landmark walkable surfaces include roofs and elevated plazas.
         // Vehicles must use terrain and their separately validated road decks.
-        groundHeightAt: scene2.groundHeightAt,
+        groundHeightAt: vehicleGround,
+        inRoadTunnel: () => !!driveTunnels.active,
+        shoreHeightAt: (x, z) => driveTunnels.active ? -Infinity : scene2.shoreFloor()?.heightAt(x, z) ?? 0,
         resolveSpawn: (position, spec) => {
           const parkingCity = initialParkingCity ?? renderCity;
           const entrances = (parkingCity.fixtures ?? []).filter((fixture) => fixture.kind === "barrier"
@@ -7211,8 +7577,8 @@ export function World2App() {
             const blocksDoor = doors.some((door) => vehicleCoversDoor(candidate, spec, door));
             const blocksJunction = junctions.some(({ x, z, clearance }) =>
               Math.hypot(candidate.x - x, candidate.z - z) < clearance);
-            const site = { ...candidate, floorY: scene2.groundHeightAt(candidate.x, candidate.z) };
-            const reachesBuilding = buildingAt(streetBuildings(), { ...site, y: site.floorY + 0.07 },
+            const site = { ...candidate, floorY: vehicleGround(candidate.x, candidate.z) };
+            const reachesBuilding = streetBuildingAt({ ...site, y: site.floorY + 0.07 },
               Math.max(spec.width * 0.5, 0.45));
             return !intersectsPlayer && !blocksEntrance && !blocksDoor && !blocksJunction && !reachesBuilding && isVehicleParkingClear(w, site, spec) ? site : null;
           };
@@ -7250,8 +7616,8 @@ export function World2App() {
             const intersectsPlayer = Math.abs(dx * cos + dz * sin) < spec.length / 2 + 0.45
               && Math.abs(-dx * sin + dz * cos) < spec.width / 2 + 0.45;
             if (intersectsPlayer) return null;
-            const floorY = scene2.groundHeightAt(candidate.x, candidate.z);
-            if (buildingAt(streetBuildings(), { x: candidate.x, y: floorY + 0.07, z: candidate.z }, Math.max(spec.width * 0.42, 0.35))) return null;
+            const floorY = vehicleGround(candidate.x, candidate.z);
+            if (streetBuildingAt({ x: candidate.x, y: floorY + 0.07, z: candidate.z }, Math.max(spec.width * 0.42, 0.35))) return null;
             return { ...candidate, floorY };
           };
           for (const radius of [3.2, 4.1]) {
@@ -7276,16 +7642,17 @@ export function World2App() {
         },
         exitFloor: outdoorExitFloor,
         recoverEmbedded: (p, heading, spec) => {
+          if (driveTunnels.active) return null;
           if (interiors.inside) return null;
-          const buildings = streetBuildings();
           const noseOffset = spec.length * 0.36;
           const xOffset = Math.cos(heading) * noseOffset;
           const zOffset = Math.sin(heading) * noseOffset;
           const y = p.y - spec.height / 2 + 0.08;
-          const blocked = buildingAt(buildings, { ...p, y }) ??
-            buildingAt(buildings, { x: p.x + xOffset, y, z: p.z + zOffset }) ??
-            buildingAt(buildings, { x: p.x - xOffset, y, z: p.z - zOffset });
+          const blocked = streetBuildingAt({ ...p, y }) ??
+            streetBuildingAt({ x: p.x + xOffset, y, z: p.z + zOffset }) ??
+            streetBuildingAt({ x: p.x - xOffset, y, z: p.z - zOffset });
           if (!blocked) return null;
+          const buildings = streetBuildings();
           const clearance = spec.width / 2 + 0.5;
           const doors = buildings.flatMap((building) => {
             if (building.height < 2.8 || footprintBoundsDistance(building.footprint, p.x, p.z) > 30) return [];
@@ -7295,7 +7662,7 @@ export function World2App() {
           for (const candidate of outsideBuildingCandidates(blocked, p, [clearance, clearance + 2, clearance + 6])) {
             if (isCoastalWater(coastData, candidate.x, candidate.z)) continue;
             if (doors.some((door) => vehicleCoversDoor(candidate, spec, door))) continue;
-            const floorY = scene2.groundHeightAt(candidate.x, candidate.z);
+            const floorY = vehicleGround(candidate.x, candidate.z);
             if (buildingAt(buildings, { ...candidate, y: floorY + 0.07 }, clearance) ||
               !isVehicleParkingClear(w, { ...candidate, floorY }, spec)) continue;
             return { ...candidate, floorY };
@@ -7312,68 +7679,15 @@ export function World2App() {
         getAutopilotDestination: () => waypointRef.current ? { x: waypointRef.current.x, z: waypointRef.current.z } : null,
         getAutopilotTraffic: (pos, heading) => traffic.getAutopilotPerception(pos, heading),
         isWater: (x, z) => {
+          if (driveTunnels.active) return false;
           // Fast-path: check O(1) coastal polygon & local waterways FIRST; only scan motor roads
           // as a culvert/bridge override if the point actually lies inside water (avoids scanning
           // thousands of roads on every dry-land driving frame!).
-          let inWater = Boolean(coastData && isCoastalWater(coastData, x, z));
-          if (!inWater) {
-            const waterways = renderCity.waterways ?? [];
-            for (let wi = 0; wi < waterways.length; wi++) {
-              const pts = waterways[wi]!.points;
-              if (!pts || pts.length < 2) continue;
-              const halfW = Math.max(2.6, (waterways[wi]!.widthM ?? 6) * 0.5);
-              const hwSq = halfW * halfW;
-              for (let i = 0; i < pts.length - 1; i++) {
-                const ax = pts[i]![0], az = pts[i]![1];
-                const bx = pts[i + 1]![0], bz = pts[i + 1]![1];
-                if (x < Math.min(ax, bx) - halfW || x > Math.max(ax, bx) + halfW ||
-                    z < Math.min(az, bz) - halfW || z > Math.max(az, bz) + halfW) continue;
-                const dx = bx - ax, dz = bz - az;
-                const lenSq = dx * dx + dz * dz;
-                const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq)) : 0;
-                const px = ax + dx * t, pz = az + dz * t;
-                if ((x - px) * (x - px) + (z - pz) * (z - pz) <= hwSq) {
-                  inWater = true;
-                  break;
-                }
-              }
-              if (inWater) break;
-            }
-          }
-          if (!inWater) return false;
-          // Never treat mapped dry coastal plazas/piers/parks/parking/aprons as impassable water
-          for (const area of renderCity.greenAreas ?? []) {
-            if (!/pedestrian_area|parking|plaza|pier|apron|park|garden|pitch|marina/i.test(area.kind)) continue;
-            if (area.footprint.length >= 3 && ringContains(area.footprint, x, z)) return false;
-          }
-          // Never treat an active mapped asphalt motor road as impassable water (guards against coarse coastal polygons / culverts)
-          // Fast-reject roads far from (x, z) so coastal police lookahead probes stay O(1) (<0.02ms) instead of scanning every road in the city!
-          for (let ri = 0; ri < renderCity.roads.length; ri++) {
-            const r = renderCity.roads[ri]!;
-            if ((r.layer ?? 0) !== 0 || /footway|pedestrian|path|steps|cycleway/.test(r.kind)) continue;
-            const pts = r.points;
-            if (pts.length < 2) continue;
-            const p0 = pts[0]!;
-            const pLast = pts[pts.length - 1]!;
-            if (Math.abs(p0[0] - x) > 900 && Math.abs(pLast[0] - x) > 900) continue;
-            if (Math.abs(p0[1] - z) > 900 && Math.abs(pLast[1] - z) > 900) continue;
-            const rw = Math.max(4.5, (r.widthM ?? 8) * 0.5) + 2.2;
-            const rwSq = rw * rw;
-            for (let i = 1; i < pts.length; i++) {
-              const ax = pts[i - 1]![0], az = pts[i - 1]![1];
-              const bx = pts[i]![0], bz = pts[i]![1];
-              if (x < Math.min(ax, bx) - rw || x > Math.max(ax, bx) + rw ||
-                  z < Math.min(az, bz) - rw || z > Math.max(az, bz) + rw) continue;
-              const dx = bx - ax, dz = bz - az;
-              const l2 = dx * dx + dz * dz;
-              const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
-              const ddx = x - (ax + dx * t), ddz = z - (az + dz * t);
-              if (ddx * ddx + ddz * ddz <= rwSq) return false;
-            }
-          }
-          return true;
+          if (!isCoastalWater(coastData, x, z) && !onWaterway(renderCity, x, z)) return false;
+          return unsupportedWater(x, z);
         },
         isBlocked: (x, z, radius = 1.6) => {
+          if (driveTunnels.active) return false;
           if (isInsideTicketBooth(x, z, radius)) return true;
           if (constructionZones.isBlocked(x, z, radius)) return true;
           if (elevatedRoads.isPierBlocked(x, z, Math.min(radius, 0.95))) return true;
@@ -7407,7 +7721,9 @@ export function World2App() {
                     const xj = fp[j]![0], zj = fp[j]![1];
                     if (((zi > pz) !== (zj > pz)) && (px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-9) + xi)) inside = !inside;
                   }
-                  if (inside) return true;
+                  // This guard runs before the vehicle switches to the
+                  // tunnel collider. Respect the same aperture as the mesh.
+                  if (inside && !(b.passage && isInsidePodiumVehiclePassage(px,0,pz))) return true;
                 }
               }
             }
@@ -7476,7 +7792,7 @@ export function World2App() {
         },
         getNearbyRoads: () => renderCity.roads,
         getElevatedDeckCenter: (x, z, floorY) => elevatedRoads.nearestDeckCenter(x, z, floorY),
-        getDeckHeightAt: (x, z, floorY) => elevatedRoads.deckHeightAt(x, z, floorY),
+        getDeckHeightAt: (x, z, floorY) => driveTunnels.heightAt(x,z) ?? elevatedRoads.deckHeightAt(x, z, floorY),
         onAutopilotArrive: () => {
           setHud((h) => ({ ...h, autopilot: false, toast: "🤖 L4 智驾领航已平稳抵达目的地 · 自动驻车完成" }));
         },
@@ -7522,7 +7838,7 @@ export function World2App() {
           !buildingAt(tile.buildings, { ...point, y: 0.1 }, 0.55) &&
           (!checkColliders || outdoorExitFloor(point.x, point.z, 0) !== null));
       };
-      let passenger: { ride: Pick<ReturnType<typeof createPassengerTrip>, "update" | "dispose"> & Partial<Pick<ReturnType<typeof createPassengerTrip>, "cabinAction">>; destination: TripStop; kind: TripKind;
+      let passenger: { ride: Pick<ReturnType<typeof createPassengerTrip>, "update" | "dispose"> & Partial<Pick<ReturnType<typeof createPassengerTrip>, "cabinAction" | "renderRail">>; destination: TripStop; kind: TripKind;
         scheduledBus?: boolean;
         streetExit?: () => { x: number; y: number; z: number } | null;
         metroArrival: ReturnType<typeof metroEntrances.forStation>;
@@ -7535,6 +7851,8 @@ export function World2App() {
       let passengerProgress = -1;
       let passengerCabinActive = false;
       let passengerStopActive = false;
+      scene2.setTunnelRenderer((renderer,camera) =>
+        passenger?.ride.renderRail?.(renderer,camera) || driveTunnels.render(renderer,camera));
       const finishPassenger = () => {
         if (!passenger) return;
         const { ride, destination, kind, metroArrival, landing, arrivalCity, arrive, streetExit } = passenger;
@@ -7932,6 +8250,7 @@ export function World2App() {
           const ride = createPassengerTrip({ kind, scene, path, model, altitudes, stationNames,
             crowdTime: () => ({ day: gameDayRef.current, hour: hourRef.current }),
             railRegion: regionId, railLine: railPlan?.fromLine ?? preferredLine,
+            stopIndices: railPlan?.stopIndices, trackCover: railPlan?.trackCover,
             railStops: kind === "metro" ? stops.map((stop) => stop.name) : undefined,
             startAboard: needsPlatform || directPlanner, peopleRig: altRig, peopleRigs, playerActor: actor });
           passenger = { ride, destination, kind, metroArrival, landing, arrivalCity: destinationCity ?? undefined, arrive };
@@ -8140,69 +8459,7 @@ export function World2App() {
         else if (!g.requestStreetDropoff?.()) finishPassenger();
       };
       const isPointInDeepWater = (x: number, z: number): boolean => {
-        // An active mapped motor road is ALWAYS dry drivable asphalt, even if a coarse shoreline polygon clips its edge
-        for (let ri = 0; ri < renderCity.roads.length; ri++) {
-          const r = renderCity.roads[ri]!;
-          if ((r.layer ?? 0) !== 0 || /footway|pedestrian|path|steps|cycleway/.test(r.kind)) continue;
-          const pts = r.points;
-          const rw = Math.max(4.5, (r.widthM ?? 8) * 0.5) + 2.2;
-          const rwSq = rw * rw;
-          for (let i = 1; i < pts.length; i++) {
-            const ax = pts[i - 1]![0], az = pts[i - 1]![1];
-            const bx = pts[i]![0], bz = pts[i]![1];
-            const dx = bx - ax, dz = bz - az;
-            const l2 = dx * dx + dz * dz;
-            const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
-            const ddx = x - (ax + dx * t), ddz = z - (az + dz * t);
-            if (ddx * ddx + ddz * ddz <= rwSq) return false;
-          }
-        }
-        if (coastData && isCoastalWater(coastData, x, z)) return true;
-        const areas = renderCity.greenAreas;
-        if (areas && areas.length > 0) {
-          for (let i = 0; i < areas.length; i++) {
-            const area = areas[i]!;
-            if (!/^(water|aquaculture)$/.test(area.kind)) continue;
-            if (footprintBoundsDistance(area.footprint, x, z) > 2) continue;
-            // Ignore shallow ornamental park ponds, reflection pools, and small puddles (< 5,000 m² or < 36 m wide)
-            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-            for (const pt of area.footprint) {
-              if (pt[0] < minX) minX = pt[0];
-              if (pt[0] > maxX) maxX = pt[0];
-              if (pt[1] < minZ) minZ = pt[1];
-              if (pt[1] > maxZ) maxZ = pt[1];
-            }
-            const spanX = maxX - minX, spanZ = maxZ - minZ;
-            if (Math.min(spanX, spanZ) < 36 || spanX * spanZ < 5000) continue;
-            if (ringContains(area.footprint, x, z) && !area.holes?.some((hole) => ringContains(hole, x, z))) {
-              return true;
-            }
-          }
-        }
-        const waterways = renderCity.waterways;
-        if (waterways && waterways.length > 0) {
-          for (let i = 0; i < waterways.length; i++) {
-            const ww = waterways[i]!;
-            if (!/^(river|canal|tidal_channel)$/.test(ww.kind) || ww.points.length < 2) continue;
-            // Only block deep wide rivers/channels (>= 18m wide); shallow park streams & ditches can be forded
-            if ((ww.widthM ?? 10) < 18) continue;
-            const halfW = (ww.widthM ?? 18) * 0.45;
-            const halfW2 = halfW * halfW;
-            for (let j = 0; j + 1 < ww.points.length; j++) {
-              const a = ww.points[j]!;
-              const b = ww.points[j + 1]!;
-              const vx = b[0] - a[0];
-              const vz = b[1] - a[1];
-              const len2 = vx * vx + vz * vz;
-              if (len2 < 0.01) continue;
-              const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (z - a[1]) * vz) / len2));
-              const dx = x - (a[0] + vx * t);
-              const dz = z - (a[1] + vz * t);
-              if (dx * dx + dz * dz <= halfW2) return true;
-            }
-          }
-        }
-        return false;
+        return (isCoastalWater(coastData, x, z) || onWaterway(renderCity, x, z, true)) && unsupportedWater(x, z);
       };
       let waitingFerry: THREE.Group | null = null;
       const releaseWaitingFerry = () => {
@@ -8459,15 +8716,62 @@ export function World2App() {
       };
       applyPlayerDamageRef.current = applyPlayerDamage;
 
-      const weaponPostureFor = (id: GbaWeaponId): "none" | "pistol" | "rifle" | "minigun" | "rpg" | "melee" | "cuffed" => {
+      const weaponPostureFor = (id: GbaWeaponId): import("./gameplay/character").WeaponPosture => {
         if (cityLaw.snapshot().cuffsLocked || actor?.group.getObjectByName("player-arrest-cuffs")) return "cuffed";
         if (id === "pistol_9mm" || id === "taser_gun") return "pistol";
+        if (id === "smg_mp5") return "rifle";
+        if (id === "rifle_ak47") return "rifle_ak";
+        if (id === "shotgun_m870") return "shotgun";
+        if (id === "sniper_awm") return "sniper";
         if (id === "minigun_m134") return "minigun";
         if (id === "rpg_7") return "rpg";
-        if (id === "smg_mp5" || id === "shotgun_m870") return "rifle";
+        if (id === "butterfly_swords") return "dual_blade";
+        if (id === "tactical_baton") return "baton";
+        if (id === "dragon_staff") return "staff";
+        if (id === "grenade_he") return "grenade";
+        if (id === "lion_shield") return "shield";
         if (id === "wing_chun") return "none";
         return "melee";
       };
+
+      // Zero-lag pre-render camera hook for Delta Force / PUBG First-Person Tactical Viewmodel & 8x AWM Sniper Scope!
+      scene2.setBeforeRenderCameraHook?.((cam, hookDt) => {
+        const curW = urbanLife.getEquippedWeapon();
+        const isCuffedNow = cityLaw.snapshot().cuffsLocked;
+        const isHuntingAct = aviationAndSports.snapshot().mode === "hunting";
+        const isScubaAct = aviationAndSports.snapshot().mode === "scuba_diving";
+        const fppActive =
+          scene2.getCameraPreset?.() === "fpp" &&
+          !vehicle.driving &&
+          !passenger &&
+          !interiors.inside &&
+          !isCuffedNow &&
+          !isHuntingAct &&
+          !isScubaAct &&
+          !photoFramingRef.current;
+        const adsNow = (isAimingLocal || aiming) && !interiors.inside && !vehicle.driving && !isCuffedNow;
+        const vel = body ? body.velocity() : { x: 0, z: 0 };
+        const hSpeed = Math.hypot(vel.x, vel.z);
+        const stance = g.character?.getStance?.() ?? "stand";
+        const fppRes = urbanLife.updateFppViewmodel?.(cam, hookDt, {
+          active: fppActive,
+          aiming: adsNow,
+          sprinting: hSpeed > 4.6 && stance === "stand",
+          movingSpeed: hSpeed,
+          crouched: stance === "crouch",
+          prone: stance === "prone",
+          cameraYaw: scene2.getCameraYaw(),
+          cameraPitch: scene2.getCameraPitch?.() ?? 0,
+        });
+        const sniperScopeOn = curW.id === "sniper_awm" && adsNow && !urbanLife.getAmmoState().reloading && (!fppActive || Boolean(fppRes?.scopeOverlayActive));
+        if (sniperScopeElRef.current) {
+          sniperScopeElRef.current.style.display = sniperScopeOn ? "block" : "none";
+        }
+        if (crosshairElRef.current) {
+          const hideCrosshairFor3dSight = sniperScopeOn || (fppActive && (fppRes?.adsBlend ?? 0) > 0.65 && curW.category === "firearm");
+          crosshairElRef.current.style.opacity = hideCrosshairFor3dSight ? "0" : "1";
+        }
+      });
 
       let isAimingLocal = false;
       let isFireHeldLocal = false;
@@ -8571,6 +8875,7 @@ export function World2App() {
         const allTargets = [
           ...npcs.combatTargets(),
           ...traffic.combatTargets(),
+          ...(cityLaw.combatTargets?.() ?? []),
           ...(remoteCrowd?.combatTargets(terrainHeightAt) ?? []),
         ];
         // Responsive GTA / Sleeping Dogs camera-aligned combat: always turn cleanly toward
@@ -8610,8 +8915,9 @@ export function World2App() {
           }
         }
         if (!vehicle.driving && !isHorseMounted) {
-          // Cancel any active dance/emote immediately so combat feels crisp & unblocked
-          actor?.setState("idle");
+          // Cancel only upper-body social emotes — NEVER reset locomotion to "idle" while walking/strafing & shooting!
+          actor?.stopGesture?.();
+          if (isGunAction) lastPlayerShotAt = performance.now();
           g.character?.syncFacing?.(actorFacing);
           actor?.setWeaponPosture?.(weaponPostureFor(curWeapon.id), adsActive);
           // Trigger raised shooting/swinging posture BEFORE spawning muzzle flash so weapon-muzzle aligns
@@ -8671,28 +8977,49 @@ export function World2App() {
         const isExplosive = strike.weapon.id === "rpg_7" || strike.weapon.id === "grenade_he";
         const isMinigun = strike.weapon.id === "minigun_m134";
         const isShotgun = strike.weapon.id === "shotgun_m870";
-        if (isShotgun || isExplosive) playCombatSfx("shotgun");
-        else if (strike.weapon.id === "smg_mp5" || isMinigun) playCombatSfx("smg");
-        else if (strike.weapon.id === "pistol_9mm") playCombatSfx("pistol");
+        const isSniper = strike.weapon.id === "sniper_awm";
+        if (isExplosive) playCombatSfx("explosion");
+        else if (isSniper) playCombatSfx("sniper");
+        else if (isShotgun) playCombatSfx("shotgun");
+        else if (strike.weapon.id === "rifle_ak47") playCombatSfx("akm");
+        else if (isMinigun) playCombatSfx("minigun");
+        else if (strike.weapon.id === "smg_mp5") playCombatSfx("smg");
+        else if (strike.weapon.id === "pistol_9mm" || strike.weapon.id === "taser_gun") playCombatSfx("pistol");
+        else if (strike.weapon.id === "butterfly_swords") playCombatSfx("blade");
         else playCombatSfx("melee");
 
         // AAA directional camera shake & recoil pitch kick per weapon class
         if (isExplosive) scene2.addCameraShake?.(0.95, 0.052);
+        else if (isSniper) scene2.addCameraShake?.(0.66, 0.050);
         else if (isShotgun) scene2.addCameraShake?.(0.58, 0.042);
+        else if (strike.weapon.id === "rifle_ak47") scene2.addCameraShake?.(0.30, 0.024);
         else if (isMinigun) scene2.addCameraShake?.(0.32, 0.014);
         else if (strike.weapon.category === "firearm") scene2.addCameraShake?.(0.24, 0.018);
         else scene2.addCameraShake?.(0.16, 0.008);
 
         const fwdX = -Math.sin(yaw);
         const fwdZ = -Math.cos(yaw);
-        // GTA 6 Vehicle Damage: raycast against parked player car + police cruisers for real 3D bullet holes,
-        // engine smoke/fire (<48 HP) and dramatic fireball explosion + 119 response at 0 HP!
+        if (isGunAction) {
+          cityLaw.notifyPlayerCombatStimulus?.(playerPos, { x: fwdX, z: fwdZ }, true);
+        }
+
+        // True 3D camera-crosshair raycast for ALL street traffic cars, player car, police cruisers, and building walls!
+        scene2.camera.updateMatrixWorld();
+        const isFppNow = scene2.getCameraPreset?.() === "fpp" && !vehicle.driving;
+        huntAimRay.setFromCamera({ x: 0, y: isFppNow ? 0 : 0.04 } as THREE.Vector2, scene2.camera);
+        const camToPlayerDist = isGunAction ? scene2.camera.position.distanceTo(new THREE.Vector3(playerPos.x, playerPos.y + 1.1, playerPos.z)) : 0;
+        const rayOrigin = isGunAction
+          ? huntAimRay.ray.origin.clone().addScaledVector(huntAimRay.ray.direction, Math.max(0, camToPlayerDist - 0.35))
+          : new THREE.Vector3(playerPos.x, playerPos.y + 0.85, playerPos.z);
+        const rayDir = isGunAction
+          ? huntAimRay.ray.direction.clone().normalize()
+          : new THREE.Vector3(fwdX, -0.04, fwdZ).normalize();
+
         const candidateCars: THREE.Object3D[] = [
           ...(!vehicle.driving ? [vehicle.carGroup] : []),
           ...cityLaw.getVehicleRoots(),
+          ...traffic.getVehicleRoots(),
         ];
-        const rayOrigin = new THREE.Vector3(playerPos.x, playerPos.y + 0.52, playerPos.z);
-        const rayDir = new THREE.Vector3(fwdX, -0.06, fwdZ).normalize();
         const carHit = vehicleDamage.hitScanVehicles(
           rayOrigin,
           rayDir,
@@ -8702,33 +9029,66 @@ export function World2App() {
           isExplosive,
         );
         if (carHit.hit) {
+          playCombatSfx(carHit.material === "glass" ? "hit_glass" : "hit_metal");
+          if (carHit.hitRoot) {
+            traffic.notifyVehicleShot(carHit.hitRoot, {
+              smoking: carHit.smoking,
+              exploded: carHit.exploded,
+              tireHit: carHit.material === "tire",
+            });
+          }
           if (carHit.exploded && carHit.carCenter) {
-            playCombatSfx("shotgun");
+            playCombatSfx("explosion");
             worldBus.emit({ type: "explosion", pos: carHit.carCenter, radius: 46, severity: 1.0 });
             cityLaw.reportOffense(2, "街头引爆车辆 · 119消防与特警出动", carHit.carCenter);
-            setHud((h) => ({ ...h, toast: "💥 车辆引擎起火爆燃！119 消防车与特警正紧急赶赴现场！" }));
+            setHud((h) => ({ ...h, toast: "💥 车辆油箱引爆燃起大火！119 消防车与特警正紧急赶赴现场！" }));
           } else if (carHit.smoking) {
             worldBus.emit({ type: "vehicle_damage", pos: carHit.hitPoint ?? playerPos, radius: 16, severity: 0.7 });
-            cityLaw.reportOffense(1, "枪击破坏车辆引发火情 · 110 出警", carHit.hitPoint ?? playerPos);
+            cityLaw.reportOffense(1, "枪击破坏车辆引发火情 · 警方出警", carHit.hitPoint ?? playerPos);
             setHud((h) => ({ ...h, toast: `🔥 车辆引擎冒烟起火（剩余耐久 ${carHit.hp}%），即将爆炸！` }));
           } else {
             worldBus.emit({ type: "vehicle_damage", pos: carHit.hitPoint ?? playerPos, radius: 14, severity: 0.45 });
-            // Minor melee taps on a car don't summon armed police immediately; gunfire or repeated heavy damage does.
             if (isGunAction || carHit.hp <= 65) {
-              cityLaw.reportOffense(1, isGunAction ? "当街枪击车辆 · 110 接警" : "持续暴力砸车 · 路人报警", carHit.hitPoint ?? playerPos);
+              cityLaw.reportOffense(1, isGunAction ? "当街枪击车辆 · 市民报警" : "持续暴力砸车 · 路人报警", carHit.hitPoint ?? playerPos);
             }
           }
         }
-        // Allow fighting / knocking out police officers & disabling police cruisers (real HP + 12s escape head-start!)
-        const resistTarget = strike.hitPoint ?? { x: playerPos.x + fwdX * 2.4, z: playerPos.z + fwdZ * 2.4 };
+
+        // Architectural Wall & Glass Curtain-Wall Destruction: raycast against Rapier building colliders!
+        if (isGunAction || isExplosive) {
+          const maxWallDist = carHit.hit && carHit.hitPoint
+            ? Math.max(0.5, rayOrigin.distanceTo(carHit.hitPoint) - 0.1)
+            : strike.hitTargetIds.length > 0 && strike.hitPoint
+              ? Math.max(0.5, Math.hypot(strike.hitPoint.x - rayOrigin.x, strike.hitPoint.z - rayOrigin.z) + 1.8)
+              : strike.weapon.reachM;
+          const bldHit = w.castBuildingRayWithNormal(rayOrigin, rayDir, maxWallDist);
+          if (bldHit) {
+            const wallKind = isExplosive ? "explosive" : isShotgun ? "shotgun" : "bullet";
+            const matKind = urbanLife.spawnBuildingImpact?.(bldHit, wallKind) ?? "concrete";
+            playCombatSfx(matKind === "glass" ? "hit_glass" : "hit_concrete");
+          }
+        }
+
+        // Allow fighting / knocking out police officers (tactical cover squad + cuffing officer) & disabling cruisers!
+        const resistTarget = carHit.hitPoint
+          ? { x: carHit.hitPoint.x, z: carHit.hitPoint.z }
+          : strike.hitPoint ?? { x: playerPos.x + fwdX * 2.4, z: playerPos.z + fwdZ * 2.4 };
         const meleeReachPt = { x: playerPos.x + fwdX * 1.6, z: playerPos.z + fwdZ * 1.6 };
         const resist = cityLaw.resistArrest(resistTarget, strike.damage, meleeReachPt);
         if (resist.hit) {
-          playCombatSfx("hit");
+          playCombatSfx(resist.cruiserDisabled ? "explosion" : "hit_flesh");
+          if (!resist.cruiserDisabled) {
+            urbanLife.spawnBloodBurst(
+              { x: resistTarget.x, y: playerPos.y + (strike.headshot ? 1.48 : 1.05), z: resistTarget.z },
+              resist.officerDefeated ? 1.55 : 0.95,
+              { lethal: resist.officerDefeated, dirX: fwdX, dirZ: fwdZ, headshot: strike.headshot },
+            );
+            playHumanVoiceCue("npc_pain", jurisdictionForRegion(regionIdRef.current));
+          }
           setHud((h) => ({
             ...h,
             toast: resist.officerDefeated
-              ? `💥 击倒追捕警员！120 正赶来救护 · 趁增援未到赶紧跑脱或按 F 抢警车逃离！（${"★".repeat(resist.newStars)}）`
+              ? `💥 击倒【${resist.targetLabel}】！120 急救车赶来 · 趁增援未到快撤离或按 F 夺取警车！（${"★".repeat(resist.newStars)}）`
               : resist.cruiserDisabled
                 ? `🔥 击毁【${resist.targetLabel}】！119 消防出动 · 趁乱冲刺逃离追捕范围即可消星！（${"★".repeat(resist.newStars)}）`
                 : `🎯 命中【${resist.targetLabel}】(-${strike.damage} HP · 剩余 ${resist.remainingHp} HP) · 通缉 ${"★".repeat(resist.newStars)}`,
@@ -8751,6 +9111,14 @@ export function World2App() {
         let pvpHitName: string | null = null;
         let pvpKilled = false;
         for (const npcId of strike.hitTargetIds) {
+          if (npcId.startsWith("police:")) {
+            // Handled via cityLaw.resistArrest above; still count for hitmarker & hitstop!
+            if (resist.hit) {
+              hitCount++;
+              if (resist.officerDefeated) killCount++;
+            }
+            continue;
+          }
           if (npcId.startsWith("peer:")) {
             const pRes = remoteCrowd?.hitPeer(npcId, effectiveDmg, { x: fwdX, z: fwdZ });
             if (pRes?.hit) {
@@ -8762,9 +9130,21 @@ export function World2App() {
           }
           const res = npcId.startsWith("driver:")
             ? traffic.hitDriver(npcId, effectiveDmg, !isGunAction)
-            : npcs.hitNpc(npcId, effectiveDmg, { x: fwdX, z: fwdZ });
+            : npcs.hitNpc(npcId, effectiveDmg, { x: fwdX, z: fwdZ }, {
+                hitY: strike.hitPoint?.y,
+                headshot: strike.headshot,
+                knockDown: isExplosive || isShotgun || strike.heavy || strike.finisher,
+              });
           if (res?.hit) {
             hitCount++;
+            playCombatSfx("hit_flesh");
+            playHumanVoiceCue("npc_pain", jurisdictionForRegion(regionIdRef.current));
+            urbanLife.spawnBloodBurst(res.position, res.killed ? 1.55 : isShotgun ? 1.35 : 0.88, {
+              lethal: res.killed,
+              dirX: fwdX,
+              dirZ: fwdZ,
+              headshot: strike.headshot,
+            });
             if (res.killed) killCount++;
             if (res.retaliates) {
               retaliatorName = res.name;
@@ -9043,6 +9423,11 @@ export function World2App() {
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.isTrusted && !e.repeat) wakeSound();
         if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable=true]")) return;
+        // CQC Grapple Breakout: pressing Space, C, or V during an active police wrist-lock grapple struggles & counter-throws!
+        if ((e.code === "Space" || e.key === "c" || e.key === "C" || e.key === "v" || e.key === "V") && !e.repeat && cityLaw.attemptGrappleBreakout?.()) {
+          e.preventDefault();
+          return;
+        }
         if (matchesKeyAction(e.key, "map") && !e.repeat) {
           if (atlasVisible.current) {
             atlasVisible.current = false;
@@ -9098,8 +9483,8 @@ export function World2App() {
         if (matchesKeyAction(e.key, "underground") && !e.repeat) undergroundToggleRef.current();
         if (matchesKeyAction(e.key, "night") && !e.repeat) toggleDay();
         if (matchesKeyAction(e.key, "weather") && !e.repeat) toggleWeather();
-        // Number keys 1-9, 0, -, = quick weapon select (all 12 GTA / heavy weapons)
-        const weaponSlotKeys = "1234567890-=";
+        // Number keys 1-9, 0, -, =, [, ] quick weapon select (all 14 Delta Force / PUBG / GBA weapons)
+        const weaponSlotKeys = "1234567890-=[]";
         const weaponSlotIdx = weaponSlotKeys.indexOf(e.key);
         if (weaponSlotIdx >= 0 && !e.repeat && !interiors.inside && !vehicle.driving) {
           const spec = GBA_WEAPONS[weaponSlotIdx];
@@ -9145,6 +9530,7 @@ export function World2App() {
       let hudAcc = 1;
       let perfAcc = 0;
       let backgroundFrame = 0;
+      let streamingFrame = 0;
       let highAircraft = false;
       let flightFrameMs = 20;
       let flightStreetDetailReduced = false;
@@ -9280,7 +9666,15 @@ export function World2App() {
       const recoverTrappedPlayer = (position: Vec3Like) => {
         if (activeUniqueScenicRef.current || aviationAndSports.snapshot().mode !== "none") return false;
         const foot = position.y - PLAYER_HEIGHT / 2;
-        const building = buildingAt(streetBuildings(), { ...position, y: foot + 0.12 });
+        if (insideMallShell(position.x, position.z) && Math.abs(foot - scene2.groundHeightAt(position.x, position.z)) < 2) {
+          const landing = streetLanding(position);
+          if (landing) {
+            respawnPlayer(landing.x, landing.z, landing.y);
+            setHud(h => ({ ...h, toast: "已回到商场外的街道" }));
+            return true;
+          }
+        }
+        const building = streetBuildingAt({ ...position, y: foot + 0.12 });
         if (!building || isInsideWowReplicaPark(position.x, position.z) || !shouldRecoverFromShell(building, position.x, position.z)) return false;
         for (const point of outsideBuildingCandidates(building, position, [0.8, 1.8, 4, 8])) {
           const floor = outdoorExitFloor(point.x, point.z, 0);
@@ -9291,7 +9685,10 @@ export function World2App() {
         }
         return false;
       };
-      const frame = (nowMs: number) => {
+      let subFrameTimer = 0;
+      let subFramesThisVsync = 0;
+      let lastVsyncStartAt = 0;
+      const runFrame = (nowMs: number, isSubFrame: boolean) => {
         const frameBody = body;
         const frameCharacter = character;
         if (cancelled || !frameBody || !frameCharacter) return;
@@ -9299,7 +9696,6 @@ export function World2App() {
         if (homeDesignerVisible.current || (atlasVisible.current && cameraMode !== "map")) {
           last = nowMs;
           previousFrame = undefined;
-          raf = requestAnimationFrame(frame);
           return;
         }
         const frameStartedAt = performance.now();
@@ -9335,11 +9731,21 @@ export function World2App() {
             timed("elevatedRoads", () => elevatedRoads.update(streetFocus.x, streetFocus.z, true));
           }
           timed("groundTiles", () => groundTiles.update(interiors.inside ? fullDetailFocus : frameBody.position(), vehicle.body.position()));
+          if (!interiors.inside && !passenger) {
+            const focus = vehicle.driving ? vehicle.body.position() : frameBody.position();
+            syncShoreFloor(focus.x,focus.z);
+          }
+          driveTunnels.update(renderCity.underground, vehicle, vehicle.driving ? vehicle.body.position() : frameBody.position());
           timed("physicsStep", () => w.step(dt, traceGpu ? currentFramePhases : undefined));
           if (!interiors.inside && !passenger && !vehicle.driving && !scenicMountState && flightBeforePhysics.mode !== "scuba_diving") {
             const pAfter = frameBody.position();
-            const visGroundY = scene2.groundHeightAt(pAfter.x, pAfter.z);
-            frameBody.clearTerrain(visGroundY);
+            const visGroundY = Math.max(scene2.groundHeightAt(pAfter.x, pAfter.z),
+              scene2.shoreFloor()?.heightAt(pAfter.x,pAfter.z) || -Infinity);
+            const riverDeck = crossingDeckAt(pAfter.x, pAfter.z) ??
+              (crossingFloor !== undefined && (pAfter.x-spawnX)**2 + (pAfter.z-spawnZ)**2 < 4
+                ? elevatedRoads.deckHeightAt(pAfter.x,pAfter.z,crossingFloor) ?? crossingFloor : undefined);
+            // Keep a river crossing supported while its streamed collider loads.
+            frameBody.clearTerrain(riverDeck !== undefined && pAfter.y > riverDeck - 0.5 ? riverDeck : visGroundY);
           }
         });
         const driving = vehicle.driving;
@@ -9347,7 +9753,6 @@ export function World2App() {
         if (!driving && !passenger && !interiors.inside && !scenicMountState && !escortMount && nowMs >= nextShellCheck) {
           nextShellCheck = nowMs + 180;
           if (recoverTrappedPlayer(frameBody.position())) {
-            raf = requestAnimationFrame(frame);
             return;
           }
         }
@@ -9427,13 +9832,11 @@ export function World2App() {
             // Never let frameCharacter.update() fight scenicAttractions' authoritative path pose!
             actor?.setBikePedaling(0);
             const snapK = scenicAttractions.snapshot();
-            if (snapK.rideMode === "hiking") {
-              const freeRoamIdle = snapK.hikeFreeRoam && Math.hypot(stickRef.current.x, stickRef.current.y) < 0.08;
-              actor?.setState(snapK.hikeSummitReached || freeRoamIdle ? "idle" : "walk");
-            } else if (snapK.rideMode === "bungee") {
-              actor?.setState("idle");
+            // Hiking pose advances once, after resolving movement below.
+            if (snapK.rideMode !== "hiking") {
+              if (snapK.rideMode === "bungee") actor?.setState("idle");
+              actor?.update(dt);
             }
-            actor?.update(dt);
             vehicle.update(dt);
           } else if (seatedBench) {
             const activeBench: BenchSeat = seatedBench;
@@ -9462,6 +9865,16 @@ export function World2App() {
           } else {
             if (!alpineHorse.isActive()) actor?.setBikePedaling(0);
             const curWeapon = urbanLife.getEquippedWeapon();
+            // Auto-reattach 3D weapon socket if hero rig finished loading/swapping asynchronously after equip!
+            if (
+              curWeapon.id !== "wing_chun" &&
+              actor?.group &&
+              !cityLaw.snapshot().cuffsLocked &&
+              !actor.group.getObjectByName("firearm-aim-socket") &&
+              !actor.group.getObjectByName("offhand-weapon-socket")
+            ) {
+              urbanLife.setEquippedWeapon(curWeapon.id, actor.group);
+            }
             const isCuffed = cityLaw.snapshot().cuffsLocked;
             const isHuntingNow = aviationAndSports.snapshot().mode === "hunting";
             const huntDrawingNow = isHuntingNow && (avKeysRef.current.has("Space") || avKeysRef.current.has("huntHold") || avKeysRef.current.has("huntMouseDraw"));
@@ -9472,8 +9885,23 @@ export function World2App() {
             actor?.setWeaponReloading?.(
               !isCuffed && !interiors.inside && !isHuntingNow && urbanLife.getAmmoState().reloading,
             );
-            const isScopeZoom = isHuntingNow || curWeapon.id === "smg_mp5";
+            const isScopeZoom: boolean | "sniper8x" =
+              curWeapon.id === "sniper_awm"
+                ? "sniper8x"
+                : isHuntingNow || curWeapon.id === "smg_mp5" || curWeapon.id === "rifle_ak47";
             scene2.setAimZoom?.((isAimingLocal || aiming || huntDrawingNow) && !interiors.inside && !driving, isScopeZoom);
+            const curStance = frameCharacter.getStance?.() ?? "stand";
+            scene2.setFppEyeHeight?.(curStance === "prone" ? 0.34 : curStance === "crouch" ? 1.08 : 1.62);
+            isAimLockedNow =
+              !isCuffed &&
+              !interiors.inside &&
+              !photoFramingRef.current &&
+              ((isAimingLocal || aiming || huntDrawingNow) ||
+                (curWeapon.category === "firearm" && performance.now() - lastPlayerShotAt < 460));
+            if (isAimingLocal && !interiors.inside && curWeapon.category === "firearm") {
+              const yawNow = scene2.getCameraYaw();
+              cityLaw.notifyPlayerCombatStimulus?.(frameBody.position(), { x: -Math.sin(yawNow), z: -Math.cos(yawNow) }, false);
+            }
             timed("player.locomotion", () => frameCharacter.update(dt, navSpeedRef.current, traceGpu ? currentFramePhases : undefined));
             if (photoFramingRef.current && !interiors.inside) {
               if (actor?.group) actor.group.visible = photoSelfieRef.current;
@@ -9516,7 +9944,6 @@ export function World2App() {
             // Arrival replaces the mounted capsule. Finish this frame before
             // shoreline, collision and camera code can read the freed body.
             finishPassenger();
-            raf = requestAnimationFrame(frame);
             return;
           }
         } else passengerCabinActive = false;
@@ -9567,8 +9994,12 @@ export function World2App() {
         if (!passenger && !interiors.inside && driving && performance.now() >= shorelineCheckAt) {
           shorelineCheckAt = performance.now() + 180;
           const vPos = vehicle.body.position();
-          const onBridge = vPos.y >= 0.7 || (elevatedRoads.deckHeightAt(vPos.x, vPos.z) ?? 0) > 0.15;
-          if (vehicle.isWatercraft || onBridge || !isPointInDeepWater(vPos.x, vPos.z)) {
+          const floorY = vPos.y - vehicle.vehicleSpec.height * 0.5;
+          const onBridge = elevatedRoads.deckHeightAt(vPos.x, vPos.z, floorY) !== null;
+          if (vehicle.isWatercraft || onBridge || driveTunnels.active) {
+            // A boat or a bridge over the sea cannot be a dry recovery point.
+            lastDryDrivePosition = null;
+          } else if (!isPointInDeepWater(vPos.x, vPos.z)) {
             lastDryDrivePosition = { x: vPos.x, z: vPos.z, heading: vehicle.body.heading() };
           } else {
             const localDryPosition = lastDryDrivePosition &&
@@ -9586,9 +10017,10 @@ export function World2App() {
               const awayLen = Math.hypot(awayX, awayZ);
               const rx = awayLen > 0.1 ? safe.x + (awayX / awayLen) * 2.5 : safe.x;
               const rz = awayLen > 0.1 ? safe.z + (awayZ / awayLen) * 2.5 : safe.z;
-              const finalX = !isPointInDeepWater(rx, rz) ? rx : safe.x;
-              const finalZ = !isPointInDeepWater(rx, rz) ? rz : safe.z;
-              vehicle.body.place(finalX, finalZ, safe.heading, scene2.groundHeightAt(finalX, finalZ));
+              const dry = !isPointInDeepWater(rx, rz);
+              const finalX = dry ? rx : safe.x;
+              const finalZ = dry ? rz : safe.z;
+              vehicle.body.place(finalX, finalZ, safe.heading, vehicleGround(finalX, finalZ));
               setHud((h) => ({ ...h, toast: "🌊 前方深水区禁止驶入！已自动防涉水回退（卡住可点右下角 🎛️ 车控 → 🛟 脱困上路）" }));
             }
           }
@@ -9750,14 +10182,19 @@ export function World2App() {
             if (platform) respawnPlayer(platform.x, platform.z, platform.y);
           });
         }
-        timed("traffic", () => traffic.update(
-          dt,
-          focus,
-          !interiors.inside && !tunnelView && !aerialView && !flightStreetDetailReduced && !isIsolatedVenueMode,
-          npcs.pedestrianPositions(),
-          scene2.getTimeOfDay(),
-          Boolean(scenicMountState),
-        ));
+        const indoorStateChanged = Boolean(interiors.inside) !== lastIndoorGateState;
+        lastIndoorGateState = Boolean(interiors.inside);
+        const runOutdoorStreet = !interiors.inside || indoorStateChanged;
+        if (runOutdoorStreet) {
+          timed("traffic", () => traffic.update(
+            dt,
+            focus,
+            !interiors.inside && !tunnelView && !aerialView && !flightStreetDetailReduced && !isIsolatedVenueMode,
+            npcs.pedestrianPositions(),
+            scene2.getTimeOfDay(),
+            Boolean(scenicMountState),
+          ));
+        }
         updateStreetPickup();
         markFrameSpan("focus+AI+traffic");
         let droneCamFocus: { x: number; y: number; z: number } | null = null;
@@ -9765,16 +10202,18 @@ export function World2App() {
         let rideCameraActive = false;
         timed("street.total", () => {
           const hour = scene2.getTimeOfDay();
-          timed("streetscape", () => streetscape.update(dt, hour, focus, cameraMode === "map", !interiors.inside, !flightStreetDetailReduced));
-          timed("mappedSigns", () => mappedSigns.update(focus.x, focus.z, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street", dt));
-          amenities.update(focus.x, focus.z, hour, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street");
-          streamedStreetBarriers?.update(focus.x, focus.z, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street");
-          if (!airport && flightHome && !interiors.inside && Math.hypot(focus.x - flightHome.x, focus.z - flightHome.z) < 8_000) {
-            airport = createBaoanAirport(scene, flightHome, hubs.airport ? [hubs.airport.runway] : undefined);
+          if (runOutdoorStreet) {
+            timed("streetscape", () => streetscape.update(dt, hour, focus, cameraMode === "map", !interiors.inside, !flightStreetDetailReduced));
+            timed("mappedSigns", () => mappedSigns.update(focus.x, focus.z, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street", dt));
+            amenities.update(focus.x, focus.z, hour, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street");
+            streamedStreetBarriers?.update(focus.x, focus.z, !flightStreetDetailReduced && !interiors.inside && cameraMode === "street");
+            if (!airport && flightHome && !interiors.inside && Math.hypot(focus.x - flightHome.x, focus.z - flightHome.z) < 8_000) {
+              airport = createBaoanAirport(scene, flightHome, hubs.airport ? [hubs.airport.runway] : undefined);
+            }
+            airport?.update(focus.x, focus.z, !interiors.inside && !tunnelView);
+            timed("marketClock", () => market?.setTime(hour));
+            timed("urbanLife", () => urbanLife.update(dt, focus, hour, !interiors.inside && cameraMode === "street" && !isIsolatedVenueMode));
           }
-          airport?.update(focus.x, focus.z, !interiors.inside && !tunnelView);
-          timed("marketClock", () => market?.setTime(hour));
-          timed("urbanLife", () => urbanLife.update(dt, focus, hour, !interiors.inside && cameraMode === "street" && !isIsolatedVenueMode));
           timed("cityLaw", () => {
             escortPoseRef.current = null;
             const curSpeedKmh = driving ? vehicle.body.speedKmh() : 0;
@@ -9791,17 +10230,41 @@ export function World2App() {
             }
             vehicleDamage.update(dt);
             if (driving && !interiors.inside) cityLaw.checkSpeeding(curSpeedKmh, focus);
+            // Dynamic Tactical Combat Tension Score (声乐) + Continuous Doppler Police Siren (追逐)!
+            const lawSnapNow = cityLaw.snapshot();
+            const recentGunfight = performance.now() - lastPlayerShotAt < 4200;
+            const targetTension =
+              interiors.inside || wastedRef.current
+                ? 0
+                : Math.min(
+                    1,
+                    lawSnapNow.wantedStars * 0.22 +
+                      (lawSnapNow.tacticalOfficerCount > 0 ? 0.25 : 0) +
+                      (recentGunfight ? 0.32 : 0),
+                  );
+            setCombatTension(targetTension);
+            if (!interiors.inside && !wastedRef.current && (lawSnapNow.wantedStars > 0 || lawSnapNow.patrol110Active)) {
+              const pDist = cityLaw.nearestPoliceUnitDistance?.(focus) ?? Infinity;
+              const sirenMode = Number.isFinite(pDist)
+                ? (pDist < 12 && driving ? "airhorn" : pDist < 24 ? "yelp" : "wail")
+                : "off";
+              updatePoliceSirenAudio(Number.isFinite(pDist) ? pDist : null, sirenMode);
+            } else {
+              updatePoliceSirenAudio(null, "off");
+            }
           });
-          timed("livingDiorama", () => livingDiorama.update(dt, focus, hour, rainActive, cameraMode === "map"));
-          timed("regionBackdrop", () => {
-            greaterBayWorld.update(fullDetailFocus);
-            aerialBackdrop?.update(fullDetailFocus);
-          });
+          if (runOutdoorStreet) {
+            timed("livingDiorama", () => livingDiorama.update(dt, focus, hour, rainActive, cameraMode === "map"));
+            timed("regionBackdrop", () => {
+              greaterBayWorld.update(fullDetailFocus);
+              aerialBackdrop?.update(fullDetailFocus);
+            });
+          }
           if (!interiors.inside && !tunnelView && streamStreetDetail) {
-            timed("cityTiles", () => fullCityTiles?.update(focus));
+            timed("cityTiles", () => fullCityTiles?.update(focus, crossingDeckAt(focus.x, focus.z) !== undefined));
           }
           const onStreetGround = !interiors.inside && !tunnelView && cameraMode === "street" && !scenicMountState;
-          if ((Math.floor(performance.now() / 16) & 1) === 0) {
+          if (runOutdoorStreet && (Math.floor(performance.now() / 16) & 1) === 0) {
             timed("groundCover", () => {
               streamedGroundCover?.update(!interiors.inside, cameraMode === "map", focus);
               tidewaterMeadow.update(focus, dt * 2, renderCity.greenAreas, onStreetGround);
@@ -9943,17 +10406,19 @@ export function World2App() {
             if (cachedMicroEcologyObj === undefined) {
               cachedMicroEcologyObj = scene.getObjectByName("world2-street-micro-ecology") ?? null;
             }
-            if (cachedMicroEcologyObj) cachedMicroEcologyObj.visible = !isPerfNow;
-            if (!isPerfNow) {
-              streetMicroEcology.update(fullDetailFocus, renderCity.roads, onStreetGround, dt);
+            if (cachedMicroEcologyObj) cachedMicroEcologyObj.visible = !isPerfNow && !interiors.inside;
+            if (!isPerfNow && runOutdoorStreet) {
+              streetMicroEcology.update(fullDetailFocus, renderCity.roads, onStreetGround, dt, sourceBuildings, canopy);
             }
-            const czRes = constructionZones.update(
-              dt,
-              fullDetailFocus,
-              renderCity.roads,
-              regionId,
-              !interiors.inside && !tunnelView && cameraMode === "street",
-            );
+            const czRes = runOutdoorStreet
+              ? constructionZones.update(
+                  dt,
+                  fullDetailFocus,
+                  renderCity.roads,
+                  regionId,
+                  !interiors.inside && !tunnelView && cameraMode === "street",
+                )
+              : { dividendEarned: 0, completedToast: null, warningToast: null };
             if (czRes.dividendEarned) {
               ledger.credit(czRes.dividendEarned);
               setHud((h) => ({ ...h, money: ledger.money, toast: czRes.completedToast ?? h.toast }));
@@ -9962,12 +10427,13 @@ export function World2App() {
             } else if (czRes.warningToast) {
               setHud((h) => ({ ...h, toast: czRes.warningToast! }));
             }
+            frameCharacter.readMoveInput(rideMoveInput);
             const scRes = scenicAttractions.update(
               dt,
               fullDetailFocus,
               actor?.group,
               !interiors.inside && !tunnelView && cameraMode === "street",
-              { moveX: stickRef.current.x, moveZ: stickRef.current.y, camYaw: scene2.getCameraYaw() },
+              { moveX: rideMoveInput.x, moveZ: rideMoveInput.y, camYaw: scene2.getCameraYaw() },
             );
             const avSnapNow = flight;
             if (avSnapNow.mode !== "helicopter") helicopterControls.set(0, 0, 0, 0);
@@ -10046,6 +10512,10 @@ export function World2App() {
                         rearward: new THREE.Vector3(-Math.sin(ahPose.yaw), 0, -Math.cos(ahPose.yaw)),
                         posture: "driver",
                       });
+                    } else if (isGlider && !ahPose.prone && !ahPose.inPlane) {
+                      actor.setUmbrella?.(false);
+                      actor.setState("sit");
+                      actor.setBikePedaling(0.01, "滑翔伞");
                     } else {
                       actor.setBikePedaling(0);
                       actor.setState(ahPose.prone ? "idle" : "sit");
@@ -10499,12 +10969,11 @@ export function World2App() {
                     actor.setState(curEntryPhase === "booth" ? "idle" : "walk");
                     actor.update(dt);
                   } else if (curScenicMode === "hiking") {
-                    const hikePct = scenicAttractions.snapshot().hikeProgressPct;
-                    actor.setState(hikePct < 100 ? "walk" : "idle");
+                    actor.setState(scRes.hikingMoving ? "walk" : "idle");
                     actor.update(dt);
                   }
                 }
-                if (curScenicMode === "hiking") {
+                if (curScenicMode === "hiking" && !scSnapNow.hikeFreeRoam) {
                   scene2.setYaw(scRes.overridePlayerPos.yaw + Math.PI, false);
                 }
               }
@@ -10595,7 +11064,7 @@ export function World2App() {
           timed("gbaLandmarks", () => {
             if (lastLandmarkRoads !== renderCity.roads) {
               lastLandmarkRoads = renderCity.roads;
-              gbaLandmarks.setRoads(lastLandmarkRoads);
+              gbaLandmarks.setRoads(lastLandmarkRoads, vegetationReserved);
             }
             const ferrisLoc = scenicAttractions.getAttractionLocations().ferris;
             const scSnapLand = scenicAttractions.snapshot();
@@ -10603,13 +11072,17 @@ export function World2App() {
               scSnapLand.rideMode === "ferris" ||
               scSnapLand.entryPhase !== "none" ||
               Math.hypot(ferrisLoc.x - fullDetailFocus.x, ferrisLoc.z - fullDetailFocus.z) < 500;
+            const landmarksVisible = !interiors.inside && !inStreetShowcase && !tunnelView && buildingDisplayRef.current.landmarks;
             gbaLandmarks.update(
               fullDetailFocus,
               dt,
-              !interiors.inside && !inStreetShowcase && !tunnelView && buildingDisplayRef.current.landmarks,
+              landmarksVisible,
               buildingDisplayRef.current.enabledRegions,
               nearPlayableFerris,
             );
+            const szEnabled = landmarksVisible && (!buildingDisplayRef.current.enabledRegions || buildingDisplayRef.current.enabledRegions.has("sz"));
+            gaussianSplats.update(fullDetailFocus, scene2.camera, szEnabled);
+            coastalNextGen.update(fullDetailFocus, szEnabled);
             // Landmark models stream in asynchronously; attach their mesh colliders once loaded.
             const nowMs = performance.now();
             if (landmarkColliderDisplay !== buildingDisplayRef.current ||
@@ -10623,10 +11096,13 @@ export function World2App() {
           timed("gbaProBlocks", () => {
             const disp = buildingDisplayRef.current;
             const proActive = !interiors.inside && !inStreetShowcase && !tunnelView && cameraMode === "street" && disp.proBlocks;
-            proBlocksLayer.update(fullDetailFocus, proActive, disp.enabledRegions);
+            const coastKey = coastData && Math.floor(fullDetailFocus.x / coastData.cellSize) + "," +
+              Math.floor(fullDetailFocus.z / coastData.cellSize);
+            proBlocksLayer.update(fullDetailFocus, proActive, disp.enabledRegions,
+              Boolean(coastKey && coastData?.cells[coastKey]?.[0]?.length));
             if (proActive) {
               proBlocksLayer.setRoadCorridors?.(renderCity.roads, citySceneRevision);
-              const exclRevision = citySceneRevision * 100000 + fallbackShellsVersion;
+              const exclRevision = citySceneRevision;
               if (proExcludedRev !== exclRevision) {
                 proExcludedRev = exclRevision;
                 const exclBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
@@ -10645,13 +11121,11 @@ export function World2App() {
                   if (excludeKitBuilding(b)) continue;
                   pushFootprintBox(b.footprint, 0.6);
                 }
-                for (const shell of fallbackShells.values()) {
-                  pushFootprintBox(shell.source.footprint, 0.8);
-                }
                 proBlocksLayer.setExcludedBuildings?.(exclBoxes, exclRevision);
               }
               proBlocksLayer.setNightFactor(nightFactor);
             }
+            if (materials.nightUniform) materials.nightUniform.value = nightFactor;
             gbaLandmarks.setNightFactor?.(nightFactor);
           });
           timed("gbaBuildingKit", () => {
@@ -10767,8 +11241,8 @@ export function World2App() {
             streamedWorldProps?.dispose();
             streamedWorldProps = createWorldProps(scene, streamedPropsSource, [], undefined, true, scene2.warmObject, w, scene2.groundHeightAt, streamedPropsFocus, propsFrames, vegetationReserved);
           }
-          worldProps.update({ x: focus.x, z: focus.z });
-          streamedWorldProps?.update({ x: focus.x, z: focus.z });
+          worldProps.update({ x: focus.x, z: focus.z }, canopy);
+          streamedWorldProps?.update({ x: focus.x, z: focus.z }, canopy);
         });
         audioProbeAcc += dt;
         if (audioProbeAcc >= 0.45) {
@@ -10802,24 +11276,43 @@ export function World2App() {
         let builtChunks = 0;
         // Leave time for drawing. Reserve alternating slots during sustained slow
         // frames so both chunk streaming and GPU warmup can still make progress.
-        const warmupSlot = backgroundFrame % 5 === 0;
+        // Only vsync frames can stream. Counting extra uncapped draws here
+        // could put every pavement or preparation slot on an ineligible frame.
+        if (!isSubFrame) streamingFrame++;
+        const warmupSlot = streamingFrame % 5 === 0;
         const highRefresh = scene2.isHighRefresh();
-        const slowFrame = frameIntervalMs >= (highRefresh ? 11.5 : driving ? 17 : 22);
-        const targetChunkCapMs = highRefresh ? 2.5 : driving ? 3.5 : 8.5;
-        const availableChunkTime = Math.max(0, targetChunkCapMs - (performance.now() - frameStartedAt));
-        const sharedWorkSlot = worldFrameQueue.pending > 0 && !warmupSlot && backgroundFrame % 3 !== 2 &&
-          (availableChunkTime > 0 || backgroundFrame % 6 === 1 || backgroundFrame % 6 === 3);
-        const chunkBudget = sharedWorkSlot ? 0 : slowFrame
-          ? (backgroundFrame % (driving ? 8 : 5) === 2 ? 1 : 0)
-          : warmupSlot ? 0 : Math.max(backgroundFrame % 6 === 2 ? 1 : 0, availableChunkTime);
+        const slowFrame = frameIntervalMs >= (highRefresh ? 11.5 : driving ? 15 : 22);
+        const targetChunkCapMs = driving ? 1.5 : highRefresh ? 2.2 : 4.2;
+        const availableChunkTime = isSubFrame ? 0 : Math.max(0, targetChunkCapMs - (performance.now() - frameStartedAt));
+        // During cold starts and driving, missing pavement cannot wait for
+        // the background queue to drain. Keep alternate slots for other work.
+        const surfaceSlot = !isSubFrame && !interiors.inside && streamStreetDetail && !tunnelView &&
+          streamingFrame % 2 === 0 && !warmupSlot && streamer?.needsStreetSurface;
+        const sharedWorkSlot = !surfaceSlot && !isSubFrame && worldFrameQueue.pending > 0 && !warmupSlot && streamingFrame % 3 !== 2 &&
+          (availableChunkTime > 0 || streamingFrame % 6 === 1 || streamingFrame % 6 === 3);
+        const chunkBudget = surfaceSlot ? (slowFrame ? 1 : 1.8) : isSubFrame || sharedWorkSlot ? 0 : slowFrame
+          ? (streamingFrame % (driving ? 8 : 5) === 2 ? 1 : 0)
+          : warmupSlot ? 0 : Math.max(streamingFrame % 6 === 2 ? 1 : 0, availableChunkTime);
         timed("chunkMeshes", () => {
           if (!interiors.inside && streamer && !tunnelView && streamStreetDetail) {
             builtChunks = streamer.update(focus, chunkBudget);
           }
         });
         if (!interiors.inside && !flightStreetDetailReduced && !tunnelView && cameraMode === "street") {
+          if (builtChunks || didSpatialRebuildThisFrame || backgroundFrame % 15 === 0) {
+            for (const [id, source] of chunkOwnedBuildings) {
+              const collision = dynamicBuildingColliders.get(id);
+              if (collision) syncChunkCollision(source, collision);
+            }
+          }
           // Recheck after this frame's Pro and street batches have published.
-          for (const [id, shell] of fallbackShells) shell.group.visible = isBuildingSolid(id);
+          for (const id of awaitingShellVisibility) {
+            if (!distantShells.has(id) && !isBuildingSolid(id)) continue;
+            const shell = fallbackShells.get(id);
+            if (shell) fallbackBatches.show(shell.group, true);
+            awaitingShellVisibility.delete(id);
+          }
+          fallbackBatches.update();
           timed("streetStorefronts", () => streetStorefronts.update(focus));
         }
         timed("groundStreaming", () => {
@@ -10856,9 +11349,48 @@ export function World2App() {
         // Seamlessly return to the real open-world street if the player walks out past a 1:1 showcase's front door/patio!
         if (interiors.inside && body && interiors.shouldAutoExit(body.position())) {
           if (exitToStreet(interiors)) {
-            setHud((h) => ({ ...h, toast: "🚪 已走出室外回到街面" }));
+            setHud((h) => ({ ...h, toast: "🚪 已走出室外回到真实街道" }));
           }
         }
+        // Interactive 3D mall escalators: stepping onto the left (↑) or right (↓) escalator rides smoothly to the next floor!
+        if (interiors.inside && body && performance.now() >= escalatorRideCooldownUntil) {
+          const escRide = interiors.checkEscalatorRide(body.position());
+          if (escRide) {
+            escalatorRideCooldownUntil = performance.now() + 2200;
+            respawnPlayer(escRide.spawn.x, escRide.spawn.z, escRide.spawn.y);
+            sfx("chime");
+            setHud((h) => ({
+              ...h,
+              toast: `🪜 乘自动扶梯${escRide.direction === "up" ? "上行" : "下行"} → 【${escRide.label}】`,
+            }));
+          }
+        }
+        // Anti-tunneling safety guard on steep elevated bridges (e.g. Hong Kong Lin Cheung Rd viaduct ramps):
+        // If the player was walking on/above a bridge deck and Rapier tunneled through a steep crease, snap back onto the deck!
+        if (!interiors.inside && !driving && !passenger && !scenicMountState && body && flight.mode === "none") {
+          const pDeck = body.position();
+          const footY = pDeck.y - 0.9;
+          const prevFootY = Number.isFinite(lastOutdoorBridgeFootY) ? lastOutdoorBridgeFootY : footY;
+          const deckY = elevatedRoads.deckHeightAt(pDeck.x, pDeck.z, Math.max(footY, prevFootY));
+          // Only recover when the player was genuinely already walking on an elevated deck (prevFootY > 0.65m),
+          // NEVER snap/drag a ground-level pedestrian walking near a low ramp touchdown apron!
+          if (
+            deckY !== null &&
+            deckY > 0.95 &&
+            prevFootY > 0.65 &&
+            prevFootY >= deckY - 0.35 &&
+            footY < deckY - 0.14 &&
+            footY > deckY - 3.2
+          ) {
+            respawnPlayer(pDeck.x, pDeck.z, deckY + 0.04);
+            lastOutdoorBridgeFootY = deckY + 0.04;
+          } else {
+            lastOutdoorBridgeFootY = footY;
+          }
+        } else {
+          lastOutdoorBridgeFootY = Number.NaN;
+        }
+        // Street entry is explicit (E or the door prompt), even for landmark malls.
         // Auto-ascend villa staircase when player physically climbs onto the top landing!
         const staircaseBlueprint = interiors.current?.customHomeBlueprint;
         if (interiors.inside && interiors.current && staircaseBlueprint?.floorplanId === "villa_pbr" && body) {
@@ -10919,7 +11451,8 @@ export function World2App() {
           const headY = actor.group.position.y + 1.52;
           const headZ = actor.group.position.z;
           const camHeadDist = Math.hypot(camP.x - headX, camP.y - headY, camP.z - headZ);
-          actor.group.visible = isIndoorsCam ? scene2.getCameraPreset?.() !== "fpp" : camHeadDist >= 0.72;
+          const isStreetFpp = scene2.getCameraPreset?.() === "fpp" && aviationAndSports.snapshot().mode !== "scuba_diving";
+          actor.group.visible = isStreetFpp ? false : isIndoorsCam ? true : camHeadDist >= 0.72;
         }
         let effectiveCamDistance = aircraftCameraDistance;
         let effectiveCamFocus = flight.mode === "scuba_diving" ? scubaFocus : droneCamFocus ?? focus;
@@ -10988,6 +11521,9 @@ export function World2App() {
           const nextLaw = cityLaw.snapshot();
           setLawHud((prev) =>
             prev.wantedStars === nextLaw.wantedStars &&
+            prev.jurisdiction === nextLaw.jurisdiction &&
+            prev.tacticalOfficerCount === nextLaw.tacticalOfficerCount &&
+            prev.grappleActive === nextLaw.grappleActive &&
             prev.evadeRemainingSec === nextLaw.evadeRemainingSec &&
             prev.militaryActiveCount === nextLaw.militaryActiveCount &&
             prev.fireActive === nextLaw.fireActive &&
@@ -11000,20 +11536,20 @@ export function World2App() {
               : nextLaw,
           );
           mapZoomRef.current = scene2.getMapZoom();
-          // Keep top-bar city badge in sync when driving/flying across GBA city boundaries
-          // (never overwrite city badge while inside an interior pocket located near world origin!)
+          // Keep top-bar city badge & police jurisdiction in sync when driving/walking across GBA city boundaries!
           if (!interiors.inside) {
             const liveNearestCity = nearestDestinationForPos(focus.x, focus.z);
             if (regionIdRef.current !== liveNearestCity.id) {
               regionIdRef.current = liveNearestCity.id;
               setRegionId(liveNearestCity.id);
+              cityLaw.setJurisdiction?.(jurisdictionForRegion(liveNearestCity.id));
             }
             // Post-stream embedded-building unstuck guard (prevents Macau / narrow-alley invisible wall traps
             // when a regional OSM tile streams in right on top of a freshly teleported player!)
             if (!driving && !passenger && aviationAndSports.snapshot().mode === "none" && !scenicMountState && body &&
-                buildingAt(streetBuildings(), { x: focus.x, y: focus.y - PLAYER_HEIGHT / 2 + 0.12, z: focus.z })) {
+                streetBuildingAt({ x: focus.x, y: focus.y - PLAYER_HEIGHT / 2 + 0.12, z: focus.z })) {
               const blockedUnstuck = (px: number, pz: number) =>
-                Boolean(buildingAt(streetBuildings(), { x: px, y: terrainHeightAt(px, pz) + 0.12, z: pz }, 1.15)) ||
+                Boolean(streetBuildingAt({ x: px, y: terrainHeightAt(px, pz) + 0.12, z: pz }, 1.15)) ||
                 isInsideTicketBooth(px, pz, 0.45) || isCoastalWater(coastData, px, pz);
               let freed = false;
               for (let r = 2.5; r <= 30 && !freed; r += 2.5) {
@@ -11035,6 +11571,7 @@ export function World2App() {
           const nextCard = computeCard(g, body!.position(), shopDoor, officeDoor, realPlaces, cityVisits);
           const nextSpeed = driving ? Math.round(vehicle.body.speedKmh()) : 0;
           const nextTel = vehicle.autopilotTelemetry();
+          drivingInstruments.publish(nextSpeed, nextTel.remainingMeters);
           const nextMetroEntry = !interiors.inside && !driving && !passenger ? metroEntrances.nearest(focus.x, focus.z) : null;
           const nextObjective = task.objective();
           const nextInside = interiors.current?.name ?? null;
@@ -11054,8 +11591,6 @@ export function World2App() {
               h.driving === driving &&
               h.autopilot === (driving && vehicle.autopilot) &&
               h.autopilotLabel === nextTel.modeLabel &&
-              h.autopilotRemainingM === nextTel.remainingMeters &&
-              Math.round(h.speedKmh) === nextSpeed &&
               h.inside === nextInside &&
               h.vehicleName === vehicle.vehicleName &&
               h.taskState === task.state &&
@@ -11083,8 +11618,6 @@ export function World2App() {
               driving,
               autopilot: driving && vehicle.autopilot,
               autopilotLabel: nextTel.modeLabel,
-              autopilotRemainingM: nextTel.remainingMeters,
-              speedKmh: nextSpeed,
               inside: nextInside,
               rigKind: g.rigKind ?? startRig.kind,
               meshKind: vehicle.meshKind,
@@ -11122,7 +11655,7 @@ export function World2App() {
           lastPhaseMs = { ...phaseMaxMs };
           for (const key of Object.keys(phaseMaxMs)) delete phaseMaxMs[key];
           const chunkStats = streamer?.stats();
-          const frameStats = scene2.stats();
+          const frameStats = scene2.stats(perfHud.visible);
           const gpuSamples = perfHud.visible
             ? scene2.recentGpuWork().filter((s) => nowMs - s.rafAt < 2000).map((s) => s.ms).sort((a, b) => a - b)
             : [];
@@ -11201,24 +11734,148 @@ export function World2App() {
           worstGapInHudWindowMs = frameIntervalMs;
           workAtWorstGapInHudWindowMs = previousWorkMs;
         }
-        raf = requestAnimationFrame(frame);
+        // Compositor-safe uncapped sub-frame scheduler: runs up to 2 extra 2.0x WebGL renders between
+        // 75Hz VSyncs (188-225 FPS) or 1 extra between 120Hz VSyncs (190-240 FPS) while reserving >=3.9ms
+        // idle main-thread headroom before every VSync so browser compositing & input never stall.
+        if (uncappedFpsRef.current && !cancelled && !document.hidden) {
+          const highRef = scene2.isHighRefresh();
+          const maxSubs = highRef ? 1 : 2;
+          const vsyncWindowMs = highRef ? 4.6 : 9.8;
+          const elapsedInVsync = end - lastVsyncStartAt;
+          if (subFramesThisVsync < maxSubs && lastFrameWorkMs <= 6.2 && elapsedInVsync <= vsyncWindowMs) {
+            subFrameTimer = window.setTimeout(() => {
+              subFrameTimer = 0;
+              if (cancelled || document.hidden || !uncappedFpsRef.current) return;
+              subFramesThisVsync++;
+              runFrame(performance.now(), true);
+            }, 0);
+          }
+        }
+      };
+      let nextSupremeFrame = 0;
+      const onVsyncRaf = (nowMs: number) => {
+        if (subFrameTimer) {
+          window.clearTimeout(subFrameTimer);
+          subFrameTimer = 0;
+        }
+        if (cancelled || document.hidden) return;
+        // Only skip a genuinely early refresh. ProMotion timestamps can jitter around 8.33 ms.
+        if (graphicsQualityRef.current === "supreme" && !uncappedFpsRef.current) {
+          if (nowMs + 1.75 < nextSupremeFrame) {
+            raf = requestAnimationFrame(onVsyncRaf);
+            return;
+          }
+          nextSupremeFrame = (nextSupremeFrame && nowMs - nextSupremeFrame < FRAME_BUDGET_120_MS ? nextSupremeFrame : nowMs) + FRAME_BUDGET_120_MS;
+        } else nextSupremeFrame = 0;
+        subFramesThisVsync = 0;
+        lastVsyncStartAt = performance.now();
+        runFrame(uncappedFpsRef.current ? Math.max(nowMs, lastVsyncStartAt) : nowMs, false);
+        if (!cancelled && !document.hidden) {
+          raf = requestAnimationFrame(onVsyncRaf);
+        }
       };
       const onVisibilityChange = () => {
         cancelAnimationFrame(raf);
+        if (subFrameTimer) {
+          window.clearTimeout(subFrameTimer);
+          subFrameTimer = 0;
+        }
         previousFrame = undefined;
         if (!document.hidden && !cancelled) {
           // Resume with a fresh clock; time spent in another tab is not a
           // simulation step or a rendering-performance sample.
           last = performance.now();
-          raf = requestAnimationFrame(frame);
+          raf = requestAnimationFrame(onVsyncRaf);
         }
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
-      if (!document.hidden) raf = requestAnimationFrame(frame);
+      if (!document.hidden) raf = requestAnimationFrame(onVsyncRaf);
 
       // Dev handle, same spirit as 1.0's window.__chunks.
       (window as unknown as { __world2?: unknown }).__world2 = {
-        ...(import.meta.env.DEV ? { debugScene: scene, debugCamera: scene2.camera, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), startRailTest: (stops: TripStop[]) => g.startTransitRide?.("metro", stops, 0), railAction: (action: RailCabinAction) => g.railCabinAction?.(action), endRailTest: () => g.skipPassenger?.(),
+        ...(import.meta.env.DEV ? {
+          auditParcels: () => auditParcels(scene, sourceBuildings, fullDetailFocus, canopy,
+            activeParcel, b => Boolean(gbaProBlocks?.overlapsGroundRoad(b.footprint))),
+        } : {}),
+        auditRoadSurfaces: (profileId?: string) => {
+          // On-demand only: compare mapped centreline samples against published geometry.
+          const ground: THREE.Object3D[] = [], elevated: THREE.Object3D[] = [];
+          scene.traverseVisible(node => {
+            if (node.name === "elevated-asphalt-batch" || node.name === "elevated-concrete-batch") elevated.push(node);
+            if (node.userData.kind === "world2-roads" && node.userData.coverageRoads && node.children.length) ground.push(node);
+          });
+          const ray = new THREE.Raycaster();
+          ray.ray.direction.set(0,-1,0);
+          const roads = { checked: 0, missing: [] as string[] }, bridges = { checked: 0, missing: [] as string[] };
+          const profile: (number | null)[] = [];
+          const { x, z } = fullDetailFocus;
+          for (const road of renderCity.roads) {
+            if (profileId && road.id !== profileId) continue;
+            if (!/^(primary|secondary|tertiary|trunk|motorway|residential|unclassified|service)(_link)?$/.test(road.kind) ||
+                (road.layer ?? 0)<0 || (road.tunnel && road.tunnel !== "no")) continue;
+            const bridge = isElevatedRoad(road);
+            const report = bridge ? bridges : roads;
+            for (let i=1;i<road.points.length;i++) {
+              const [a,b]=road.points[i-1]!, [c,d]=road.points[i]!, dx=c-a, dz=d-b;
+              if (profileId) {
+                // Include both joints, and sample the whole link at most five metres apart.
+                const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 5));
+                for (let j = i === 1 ? 0 : 1; j <= n; j++) {
+                  ray.ray.origin.set(a + dx*j/n, 150, b + dz*j/n);
+                  const hit = ray.intersectObjects(bridge ? elevated : ground, true)[0];
+                  profile.push(hit ? Number(hit.point.y.toFixed(2)) : null);
+                }
+                continue;
+              }
+              const t=Math.max(0.05,Math.min(0.95,((x-a)*dx+(z-b)*dz)/(dx*dx+dz*dz || 1)));
+              const px=a+t*dx, pz=b+t*dz;
+              if (Math.hypot(px-x,pz-z)>100) continue;
+              report.checked++;
+              ray.ray.origin.set(px,150,pz);
+              if (!ray.intersectObjects(bridge ? elevated : ground,true).length) report.missing.push(road.id);
+              break;
+            }
+          }
+          return profileId ? { profile } : { roads, bridges };
+        },
+        auditStreetWalls: () => {
+          const roofMisses: string[] = [];
+          const probe = new THREE.Raycaster();
+          probe.ray.direction.set(0,-1,0);
+          const missing: string[] = [];
+          let checked = 0;
+          for (const [id, { source }] of dynamicBuildingColliders) {
+            if (!isBuildingSolid(id)) continue;
+            const [x, z] = source.footprint[0]!;
+            checked++;
+            if (!hasBuildingFacade(id, x, z, true)) missing.push(id);
+            const shell = fallbackShells.get(id);
+            if (shell?.group.visible) {
+              shell.group.updateWorldMatrix(true,true);
+              // Sample just inside each edge so concave footprints and courtyards work too.
+              const fp = source.footprint;
+              const found = fp.some(([ax,az],i) => {
+                const [bx,bz] = fp[(i+1)%fp.length]!;
+                const len = Math.hypot(bx-ax,bz-az);
+                if (len < 0.1) return false;
+                return [-0.08,0.08].some(offset => {
+                  probe.ray.origin.set((ax+bx)/2+(bz-az)*offset/len,1000,(az+bz)/2-(bx-ax)*offset/len);
+                  return probe.intersectObject(shell.group,true).some(hit => hit.point.y > 2);
+                });
+              });
+              if (!found) roofMisses.push(id);
+            }
+          }
+          const unmapped: string[] = [], roadConflicts: string[] = [];
+          for (const source of renderCity.buildings) {
+            if (footprintBoundsDistance(source.footprint, fullDetailFocus.x, fullDetailFocus.z) > 100 ||
+                !hasStreetBuildingCollision(source) || isBuildingSolid(source.id)) continue;
+            if (gbaProBlocks?.overlapsGroundRoad(source.footprint)) roadConflicts.push(source.id);
+            else unmapped.push(source.id);
+          }
+          return { checked, missing, roofMisses, unmapped, roadConflicts, awaitingMesh: [...waitingForStreetMesh], pending: pendingDynamicBuildings.length, fallback: fallbackShells.size, distant: [...distantShells].filter(id => fallbackShells.has(id)).length };
+        },
+        ...(import.meta.env.DEV ? { debugTunnel: () => driveTunnels.active, debugDeck: elevatedRoads.roadDeckHeightAt, debugScene: scene, debugCamera: scene2.camera, debugScene2: scene2, debugActor: () => actor, debugVehicle: vehicle, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), startRailTest: (stops: TripStop[]) => g.startTransitRide?.("metro", stops, 0), railAction: (action: RailCabinAction) => g.railCabinAction?.(action), endRailTest: () => g.skipPassenger?.(),
           stationNames: () => [...railStations.keys()],
           startStationTest: (name: string) => {
             const entrance = metroEntrances.forStation(name, 0, 0);
@@ -11264,7 +11921,7 @@ export function World2App() {
             streetscape: streetscape.stats,
             amenities: amenities.count,
             elevatedRoads: elevatedRoads.count,
-            undergroundFeatures: undergroundLayer.count,
+            undergroundFeatures: renderCity.underground?.length ?? 0,
             traffic: traffic.stats,
             aircraft: aerial.count,
             waterfowl: waterfowl?.count ?? 0,
@@ -11274,6 +11931,8 @@ export function World2App() {
       };
 
       cleanupRef.current = () => {
+        setCombatTension(0);
+        updatePoliceSirenAudio(null, "off");
         passenger?.ride.dispose();
         clearStreetPickup();
         releaseWaitingFerry();
@@ -11297,6 +11956,10 @@ export function World2App() {
         browserLongFrameObserver?.disconnect();
         undergroundToggleRef.current = () => {};
         cancelAnimationFrame(raf);
+        if (subFrameTimer) {
+          window.clearTimeout(subFrameTimer);
+          subFrameTimer = 0;
+        }
         fullTileApplyGeneration++;
         if (fullTileApplyRaf) tileFrames.cancel(fullTileApplyRaf);
         worldFrameQueue.dispose();
@@ -11322,6 +11985,8 @@ export function World2App() {
         if (danceFloorRef.current === danceFloor) danceFloorRef.current = null;
         danceFloor.dispose();
         character?.dispose();
+        scene2.setTunnelRenderer(null);
+        driveTunnels.dispose();
         vehicle.dispose();
         traffic.dispose();
         roadNav?.dispose();
@@ -11351,6 +12016,7 @@ export function World2App() {
         cityLaw.dispose();
         vehicleDamage.dispose();
         worldBus.clear();
+        streetMicroEcologyRef = null;
         streetMicroEcology.dispose();
         constructionZones.dispose();
         scenicAttractions.dispose();
@@ -11364,6 +12030,8 @@ export function World2App() {
         streetGuideRibbon.dispose();
         placeSigns.dispose();
         gbaLandmarks.dispose();
+        gaussianSplats.dispose();
+        coastalNextGen.dispose();
         gbaBuildingKit?.dispose();
         gbaBuildingKit = null;
         if (fallbackFrame) fallbackFrames.cancel(fallbackFrame);
@@ -11371,7 +12039,7 @@ export function World2App() {
         proBlocksLayer.dispose();
         shenzhen?.dispose();
         fullCityTiles?.dispose();
-        undergroundLayer.dispose();
+        undergroundLayer?.dispose();
         actor?.dispose();
         remoteCrowd?.dispose();
         remoteCrowd = null;
@@ -11545,21 +12213,17 @@ export function World2App() {
     const game = gameRef.current;
     if (game?.interiors?.inside) game.interiors.exit();
     setBorderCrossing(null);
-    regionIdRef.current = cross.toRegion;
-    setRegionId(cross.toRegion);
-    travelRef.current?.(cross.toX, cross.toZ);
-    setWaypoint(null);
-    sfx("chime");
-    const stampText = cross.toRegion === "hk"
-      ? "香港入境电子签注"
-      : cross.toRegion === "mo"
-        ? "澳门入境电子签注"
-        : "内地入境自助核验";
-    setHud((h) => ({
-      ...h,
-      money: game?.ledger.money ?? h.money,
-      toast: `🛂 ${stampText}放行成功！欢迎抵达【${cross.toName}】`,
-    }));
+    // Traffic, steering, police stations and dispatch belong to the mounted city.
+    // Flush the departing city before replacing its coordinates, then block pagehide writes.
+    const destination = INTERCITY_DESTINATIONS.find(d => d.id === cross.toRegion);
+    if (!destination || cityTransitionRef.current) return;
+    persistRef.current(false);
+    cityTransitionRef.current = true;
+    saveWorld2Save({ ...loadWorld2Save(), city: destination.saveCity, region: destination.id,
+      x: cross.toX, z: cross.toZ, y: undefined, yaw: undefined });
+    saveLastSpawnMode("outdoor");
+    window.history.replaceState(window.history.state, "", "#world2");
+    window.location.reload();
   };
 
   const performBorderScan = (cross: NonNullable<typeof borderCrossing>) => {
@@ -12741,7 +13405,7 @@ export function World2App() {
                 game.playerActor?.setWeaponPosture?.("none", false);
                 const outDoor = game.interiors?.exit();
                 const exitTarget = jailState.releaseDoor ?? outDoor;
-                if (exitTarget) game.teleportTo?.(exitTarget.x, exitTarget.z);
+                if (exitTarget) game.releaseToStreet?.(exitTarget);
                 const releasedFrom = jailState.stationName;
                 setJailState(null);
                 sfx("chime");
@@ -12789,22 +13453,6 @@ export function World2App() {
         <InteriorDirectoryModal
           currentLayout={gameRef.current?.interiors?.current?.layout ?? null}
           onOpenHomeDesigner={() => setHomeDesignerOpen(true)}
-          onTeleportOutdoorZone={(zoneId) => {
-            const game = gameRef.current;
-            if (!game) return;
-            if (game.vehicle?.driving) game.vehicle.exit();
-            if (game.interiors?.inside) {
-              const out = game.interiors.exit();
-              if (out) game.respawnPlayer?.(out.x, out.z);
-            }
-            const zones = game.outdoorPublicSpaces?.listZones() ?? [];
-            const target = zones.find((z) => z.id === zoneId);
-            if (target) {
-              game.respawnPlayer?.(target.x, target.z + 6);
-              sfx("chime");
-              setHud((h) => ({ ...h, inside: null, toast: `🌳 已直达当前城市户外公共区：【${target.name}】` }));
-            }
-          }}
           onEnter={(item: InteriorShowcaseItem) => {
             const game = gameRef.current;
             if (!game?.interiors) return;
@@ -13799,6 +14447,31 @@ export function World2App() {
                       </div>
                       <span style={{ fontSize: 11, fontWeight: 800, color: ultraBloomOn ? "#facc15" : "#64748b" }}>
                         {ultraBloomOn ? "开" : "关"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !uncappedFps;
+                        setUncappedFps(next);
+                        uncappedFpsRef.current = next;
+                        try { localStorage.setItem("world2_uncapped_fps_optin", next ? "1" : "0"); } catch { /* ignore */ }
+                        setHud((h) => ({ ...h, toast: next ? "🚀 已解锁垂直同步上限（超帧测试模式）" : "🔒 已锁定硬件垂直同步 VSync（120Hz 稳帧顺滑模式）" }));
+                      }}
+                      style={{
+                        width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                        marginTop: 4, padding: "7px 10px", borderRadius: 8, textAlign: "left", cursor: "pointer",
+                        border: uncappedFps ? "1px solid rgba(52,211,153,0.65)" : "1px solid rgba(148,163,184,0.22)",
+                        background: uncappedFps ? "rgba(16,185,129,0.16)" : "rgba(255,255,255,0.04)",
+                        color: "#f8fafc",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 800 }}>🚀 解锁帧率上限</div>
+                        <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 1 }}>突破显示器 VSync · 冲 200+ FPS</div>
+                      </div>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: uncappedFps ? "#34d399" : "#64748b" }}>
+                        {uncappedFps ? "开" : "关"}
                       </span>
                     </button>
                   </div>
@@ -16471,8 +17144,7 @@ export function World2App() {
       {hud.driving && hud.autopilot && !mapView && (
         <aside aria-label="L4 自动驾驶智驾仪表盘" style={{ position: "absolute", left: "50%", bottom: 76, transform: "translateX(-50%)", zIndex: 31, display: "flex", alignItems: "center", gap: 10, padding: "7px 14px", borderRadius: 999, background: "rgba(7, 17, 29, 0.9)", color: "#e6f7ff", border: "1.5px solid #00f0ff", boxShadow: "0 0 22px rgba(0, 240, 255, 0.35)", fontSize: 12, fontWeight: 800, pointerEvents: "auto" }}>
           <span style={{ color: "#00f0ff" }}>🤖 {hud.autopilotLabel}</span>
-          <span>⚡ {Math.round(hud.speedKmh)} km/h</span>
-          {hud.autopilotRemainingM > 0 && <span>📍 剩余 {hud.autopilotRemainingM} m</span>}
+          <SpeedReadout instruments={drivingInstruments} navigation />
           <span style={{ color: "#88e5ff", fontSize: 11 }}>激光雷达 + 视觉全向感知中</span>
           <button type="button" onClick={() => {
             gameRef.current?.vehicle?.setAutopilot(false);
@@ -16729,7 +17401,7 @@ export function World2App() {
                     ["balanced", "⚖️ 标准", "动态分辨率 · 阴影开启"],
                     ["high", "🎨 高清", "1.5× Retina · 阴影开启"],
                     ["ultra", "✨ 极致", "1.5× Retina · 全阴影 · 满血高帧"],
-                    ["supreme", "👑 至臻", "最高 2.0× Retina · 固定分辨率"],
+                    ["supreme", "👑 至臻", "固定 2.0× Retina · 高刷"],
                   ] as const).map(([id, title, sub]) => {
                     const active = graphicsQuality === id;
                     return (
@@ -16781,6 +17453,31 @@ export function World2App() {
                       </div>
                       <span style={{ fontSize: 11, fontWeight: 800, color: ultraBloomOn ? "#facc15" : "#64748b" }}>
                         {ultraBloomOn ? "开" : "关"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !uncappedFps;
+                        setUncappedFps(next);
+                        uncappedFpsRef.current = next;
+                        try { localStorage.setItem("world2_uncapped_fps_optin", next ? "1" : "0"); } catch { /* ignore */ }
+                        setHud((h) => ({ ...h, toast: next ? "🚀 已解锁垂直同步上限（超帧测试模式）" : "🔒 已锁定硬件垂直同步 VSync（120Hz 稳帧顺滑模式）" }));
+                      }}
+                      style={{
+                        width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                        marginTop: 4, padding: "7px 10px", borderRadius: 8, textAlign: "left", cursor: "pointer",
+                        border: uncappedFps ? "1px solid rgba(52,211,153,0.65)" : "1px solid rgba(148,163,184,0.22)",
+                        background: uncappedFps ? "rgba(16,185,129,0.16)" : "rgba(255,255,255,0.04)",
+                        color: "#f8fafc",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 800 }}>🚀 解锁帧率上限</div>
+                        <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 1 }}>突破显示器 VSync · 冲 200+ FPS</div>
+                      </div>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: uncappedFps ? "#34d399" : "#64748b" }}>
+                        {uncappedFps ? "开" : "关"}
                       </span>
                     </button>
                   </div>
@@ -17972,7 +18669,7 @@ export function World2App() {
             </div>
           )}
           <DrivingHudBar
-            speedKmh={hud.speedKmh}
+            instruments={drivingInstruments}
             autopilot={hud.autopilot}
             autopilotKey={formatKeyLabel(keyBindings.autopilot)}
             driveBoost={driveBoost}
@@ -18039,6 +18736,11 @@ export function World2App() {
             gap: 8,
           }}
         >
+          {hud.prompt === "E · 开自己的车" && !atlasOpen && (
+            <button type="button" style={btnStyle} onClick={() => interactRef.current?.()}>
+              {hud.prompt}
+            </button>
+          )}
           {emoteMenuOpen && (
             <div
               role="menu"
@@ -18291,7 +18993,7 @@ export function World2App() {
                       {items.map((w) => {
                         const active = !unarmedPeaceful && w.id === equippedWeaponId;
                         const idx = GBA_WEAPONS.findIndex((x) => x.id === w.id);
-                        const keyLabel = idx < 9 ? String(idx + 1) : idx === 9 ? "0" : idx === 10 ? "-" : "=";
+                        const keyLabel = idx < 9 ? String(idx + 1) : idx === 9 ? "0" : idx === 10 ? "-" : idx === 11 ? "=" : idx === 12 ? "[" : "]";
                         return (
                           <button
                             key={w.id}
@@ -22094,6 +22796,7 @@ export function World2App() {
         </div>
       )}
 
+      {undergroundVisible && <TunnelView features={tunnelViews} />}
       {!hud.inside && !mapView && !hudCollapsed && (
         <div style={{ position: "fixed", top: 196, left: 10, zIndex: 40, maxWidth: "min(360px, calc(100vw - 20px))" }}>
           <button
@@ -22465,6 +23168,89 @@ export function World2App() {
           </div>
         </div>
       )}
+
+      {/* Delta Force / PUBG 8x Optical Mil-Dot Ballistic Sniper Scope Overlay (Zero-React-render DOM toggle) */}
+      <div
+        ref={sniperScopeElRef}
+        aria-hidden="true"
+        style={{
+          display: "none",
+          position: "absolute",
+          inset: 0,
+          zIndex: 34,
+          pointerEvents: "none",
+          background: "radial-gradient(circle at 50% 50%, rgba(8,18,28,0.0) 0%, rgba(8,18,28,0.0) 31.5%, rgba(4,9,16,0.62) 33.2%, rgba(2,4,8,0.96) 35.5%, rgba(1,2,4,0.99) 100%)",
+        }}
+      >
+        {/* Outer machined aluminum scope ring */}
+        <div style={{
+          position: "absolute",
+          left: "50%",
+          top: "50%",
+          width: "min(70vh, 70vw)",
+          height: "min(70vh, 70vw)",
+          transform: "translate(-50%, -50%)",
+          borderRadius: "50%",
+          border: "3px solid rgba(30,41,59,0.92)",
+          boxShadow: "inset 0 0 28px rgba(14,165,233,0.16), 0 0 0 2px rgba(0,0,0,0.95)",
+        }}>
+          {/* Etched hair-thin horizontal & vertical mil-dot lines */}
+          <div style={{ position: "absolute", left: 0, right: 0, top: "50%", height: 1, background: "rgba(15,23,42,0.85)" }} />
+          <div style={{ position: "absolute", top: 0, bottom: 0, left: "50%", width: 1, background: "rgba(15,23,42,0.85)" }} />
+          {/* Thick outer ballistic post bars */}
+          <div style={{ position: "absolute", left: 0, width: "26%", top: "calc(50% - 1.5px)", height: 3, background: "#090d16" }} />
+          <div style={{ position: "absolute", right: 0, width: "26%", top: "calc(50% - 1.5px)", height: 3, background: "#090d16" }} />
+          <div style={{ position: "absolute", bottom: 0, height: "24%", left: "calc(50% - 1.5px)", width: 3, background: "#090d16" }} />
+          {/* Illuminated red center chevron / dot */}
+          <div style={{
+            position: "absolute",
+            left: "50%",
+            top: "50%",
+            width: 5,
+            height: 5,
+            transform: "translate(-50%, -50%)",
+            borderRadius: "50%",
+            background: "#ff2a2a",
+            boxShadow: "0 0 8px rgba(255,42,42,0.95)",
+          }} />
+          {/* 100m / 200m / 300m / 400m ballistic BDC drop ticks */}
+          {[1, 2, 3, 4].map((m) => (
+            <div key={m} style={{
+              position: "absolute",
+              left: "50%",
+              top: `calc(50% + ${m * 22}px)`,
+              width: 14 - m * 2,
+              height: 1.5,
+              transform: "translateX(-50%)",
+              background: m === 1 ? "#ff4d4f" : "rgba(15,23,42,0.9)",
+            }} />
+          ))}
+          {[-3, -2, -1, 1, 2, 3].map((m) => (
+            <div key={`w${m}`} style={{
+              position: "absolute",
+              top: "50%",
+              left: `calc(50% + ${m * 24}px)`,
+              width: 1.5,
+              height: 6,
+              transform: "translateY(-50%)",
+              background: "rgba(15,23,42,0.88)",
+            }} />
+          ))}
+          <div style={{
+            position: "absolute",
+            bottom: "16%",
+            left: "50%",
+            transform: "translateX(-50%)",
+            fontSize: 10,
+            fontWeight: 800,
+            letterSpacing: "0.08em",
+            color: "rgba(239,68,68,0.82)",
+            fontFamily: "monospace",
+          }}>
+            8× PM-II · .300 WIN MAG
+          </div>
+        </div>
+      </div>
 
       {/* GTA 6 Dynamic Spread Tactical Crosshair (zero-React-render CSS recoil pulse) */}
       {!hud.inside && !mapView && (hud.driving ? hud.vehicleName === ARMORED_RIDE_NAME :
@@ -23100,9 +23886,17 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
   return null;
 }
 
+function besideOwnVehicle(vehicle: VehicleController, player: Vec3Like) {
+  const car = vehicle.body.position();
+  const floor = car.y - vehicle.vehicleSpec.height / 2;
+  return Math.abs(player.y - floor - 0.9) <= 1.5 &&
+    vehicle.nearestDistance(player) <= Math.min(4.5, Math.max(2.8, vehicle.vehicleSpec.length / 2 + 0.45));
+}
+
 function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, officeDoor: Vec3Like, places: RealPlace[], cityPlaces: WidePlace[]): string | null {
   if (!g.character || !g.interiors || !g.vehicle || !g.npcs) return null;
   if (g.vehicle.driving) return "E · 下车";
+  if (!g.interiors.inside && besideOwnVehicle(g.vehicle, playerPos)) return "E · 开自己的车";
   if (g.interiors.inside) {
     if (g.interiors.current?.station) {
       if (g.interiors.nearExit(playerPos)) return "E · 出站";
@@ -23157,7 +23951,7 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
   const nearTraffic = g.nearbyHijackableVehicles?.(playerPos)?.[0];
   const canRide = g.nearestPassengerVehicle?.(playerPos);
   if (canRide) return `E · 拦车坐副驾（${canRide.label}） · F · 抢车`;
-  if (g.vehicle.nearestDistance(playerPos) <= 4.5) return "E · 开自己的车";
+  if (g.vehicle.nearestDistance(playerPos) <= 4.5) return "E · 上车";
   if (nearTraffic) return `F · 抢车（${nearTraffic.label}）`;
   const pet = g.pets?.nearest(playerPos, 2.1);
   if (pet) return `E · 抚摸${pet.name} · ❤️ ${pet.bond}/100`;

@@ -4,8 +4,9 @@ import { gunzipSync } from "node:zlib";
 import * as THREE from "three";
 import { createEmptySliceCity, type SliceRoad } from "../cityData";
 import { clearGroundRoadGuardRails } from "../citySceneSnapshot";
-import { addGroundPlane, addStreetLineColliders, createPhysicsWorld, createPlayerCapsule, createVehicle } from "../physics";
-import { buildElevatedRoadGeometry, createElevatedRoads, planElevatedRoads, prepareElevatedRoadPlan,
+import { crossingDeckAt, yuejiangDeckAt } from "../render/xijiang";
+import { addTerrainCollider, addGroundPlane, addStreetLineColliders, createPhysicsWorld, createPlayerCapsule, createVehicle } from "../physics";
+import { bridgeSpawnFloor, buildElevatedRoadGeometry, createElevatedRoads, planElevatedRoads, prepareElevatedRoadPlan,
   type ElevatedRoadPlanRequest, type ElevatedRoadPlanResponse } from "../render/elevatedRoads";
 import { ROAD_Y } from "../render/roads";
 
@@ -156,6 +157,10 @@ const world = await createPhysicsWorld();
 const scene = new THREE.Scene();
 const bridges = createElevatedRoads(scene, world, [...roads, bendA, bendB]);
 for (let i = 0; i < 5; i++) bridges.update(0, 10, true);
+const steelRails = scene.getObjectByName("elevated-rails-batch");
+assert.ok(steelRails instanceof THREE.InstancedMesh);
+assert.ok(steelRails.geometry instanceof THREE.CylinderGeometry && steelRails.geometry.index!.count <= 192);
+assert.notEqual(steelRails.geometry, (scene.getObjectByName("elevated-piers-batch") as THREE.Mesh)?.geometry);
 assert.equal(bridges.blocksVegetation(0, 0, 1.5, 0, 8), true, "a tall crown across the footbridge is suppressed");
 assert.equal(bridges.blocksVegetation(0, 0, 1.5, 0, 0.5), false, "low plants fit beneath the deck");
 assert.equal(bridges.blocksVegetation(0, 30, 1.5, 0, 8), false, "a tree outside the bridge keeps its placement");
@@ -464,3 +469,332 @@ for (const [id, crossings, mallExit] of [
 haideBridges.dispose();
 haidePhysics.dispose();
 console.log("PASS six Haide Road footbridges clear all nine crossings and connect to walkable landings");
+
+import { buildCoastalSeawallLevee } from "../render/shoreGeometry";
+// Leave both banks intact, but no beam, post or berm across the bridge approach.
+const levee = buildCoastalSeawallLevee([[-30,0],[30,0],[30,40],[-30,40],[-30,0]], [], [0,0], undefined,
+  [{ ax: 0, az: -10, dx: 0, dz: 20, radius: 7 }]);
+assert.ok(levee);
+const bank = levee.getAttribute("position");
+let edges = 0;
+for (let i=0; i<bank.count; i++) {
+  if (Math.abs(bank.getZ(i)) > 5) continue;
+  assert.ok(Math.abs(bank.getX(i)) > 6);
+  edges++;
+}
+assert.ok(edges > 0);
+levee.dispose();
+
+// Macau, Avenida de Lisboa: the two outbound branches used to be 14 m
+// wide each and one exposed its deck edge across the adjacent travel lane.
+const lisboaTile = new URL("../../../public/world2/cities/full/tiles/-21_19.json.gz", import.meta.url);
+const lisboa = planElevatedRoads(JSON.parse(gunzipSync(readFileSync(lisboaTile)).toString()).roads);
+const branch = lisboa.find(p => p.road.id === "r206853635")!;
+const lisboaRamp = lisboa.find(p => p.road.id === "r714482012")!;
+assert.deepEqual(branch.road.points[0], lisboaRamp.road.points[0]);
+assert.equal(branch.widths[0], 4.5);
+assert.ok(lisboaRamp.widths[0]! > 7 && lisboaRamp.widths[0]! < 8);
+for (const profile of [branch, lisboaRamp]) {
+  const [x,z] = profile.road.points[0]!;
+  for (const [i,[px,pz]] of profile.road.points.entries()) {
+    if (Math.hypot(px-x,pz-z) < 7) assert.ok(Math.abs(profile.heights[i]! - lisboaRamp.heights[0]!) < 0.01);
+  }
+  assert.ok(profile.heights.at(-1)! < 0.1);
+}
+
+assert.equal(yuejiangDeckAt(-151302, -54330), 10.15);
+assert.equal(yuejiangDeckAt(-151250, -54330), undefined, "water beside bridge stays open");
+
+const hill = await createPhysicsWorld();
+const hx = 21622, hz = 26878;
+addTerrainCollider(hill, new Float32Array([
+  hx, 0, hz - 5, hx + 60, 30, hz - 5, hx, 0, hz + 5, hx + 60, 30, hz + 5,
+]), new Uint32Array([0, 2, 1, 1, 2, 3]));
+const walker = createPlayerCapsule(hill, hx + 1, hz, 0.55);
+let previousY = 0;
+for (let i = 0; i < 420; i++) {
+  walker.move(1, 0, 3);
+  hill.step(1 / 120);
+  const p = walker.renderPosition!();
+  if (i > 60) {
+    assert.ok(walker.grounded(), "continuous slope contact");
+    assert.ok(p.y >= previousY && p.y < previousY + 0.03, "no backwards or sudden uphill step");
+  }
+  previousY = p.y;
+}
+assert.ok(previousY > 5);
+hill.dispose();
+
+assert.equal(crossingDeckAt(-318, 7052), 10.1);
+assert.equal(crossingDeckAt(-22838, 29582), 5.3);
+assert.equal(crossingDeckAt(-34801, -27457), 5.3);
+assert.equal(crossingDeckAt(-65580, -62560), 5.3);
+assert.equal(crossingDeckAt(-64052, -62849), 5.3);
+assert.equal(crossingDeckAt(-64002, -62849), undefined);
+
+const beachRing: [number, number][] = [[0,0],[60,0],[60,40],[0,40],[0,0]];
+const natural = new Map([[beachRing,new Map([[1,"sand"],[2,"vegetation"],[3,"sand"],[4,"sand"]])]]);
+assert.equal(buildCoastalSeawallLevee(beachRing, [], [0,0], undefined, [], natural), null);
+
+// Real Liede carriageways, sidewalks and abutments. Probe both the rendered
+// cross section and the live physics world where water was visible before.
+const liedeTile = new URL("../../../public/world2/cities/full/tiles/-33_-32.json.gz", import.meta.url);
+const liedeRoads: SliceRoad[] = JSON.parse(gunzipSync(readFileSync(liedeTile)).toString()).roads
+  .filter((r: SliceRoad) => [233809684,440897019,455095997,455095998,1174693067,1174693068,357044796,440881638,194715017,233809680].includes(r.osmId));
+const liedeWorld = await createPhysicsWorld();
+const liedeRuntime = createElevatedRoads(new THREE.Scene(), liedeWorld, liedeRoads);
+try {
+  for (let i=0; i<6; i++) liedeRuntime.update(-64052,-62849,true);
+  liedeWorld.step(1/60);
+  for (const z of [-62945,-62849,-62730,-62620]) {
+    const axis = -64052 + (z+62849)*Math.tan(0.036);
+    for (let offset=-18.75; offset<19; offset+=0.5) {
+      const x = axis+offset;
+      const hit = liedeWorld.world.castRay(new liedeWorld.rapier.Ray({x,y:5.6,z},{x:0,y:-1,z:0}),0.5,true);
+      assert.ok(hit, 'missing bridge floor at '+[x,z]);
+      assert.equal(crossingDeckAt(x,z),5.3);
+      if (Math.abs(offset)<10.5) assert.ok(liedeRuntime.nearestDeckCenter(x,z,5.3));
+      if (Math.abs(offset)>11.5) assert.equal(liedeRuntime.deckHeightAt(x,z,5.3),null);
+      assert.equal(liedeRuntime.nearestDeckCenter(x,z,0),null);
+    }
+  }
+  addGroundPlane(liedeWorld,100000);
+  const car = createVehicle(liedeWorld,-64068,-63216,Math.PI/2);
+  for (const sign of [1,-1]) {
+    const startZ = sign === 1 ? -63216 : -62485;
+    const startX = sign === 1 ? -64068 : -64035;
+    const heading = sign * Math.PI/2 - 0.036;
+    const floor = liedeRuntime.deckHeightAt(startX,startZ);
+    assert.ok(floor !== null);
+    car.place(startX,startZ,heading,floor);
+    for (let i=0; i<4200; i++) {
+      const {x,y,z} = car.position();
+      if (sign*(z-startZ)>725) break;
+      const ahead = liedeRuntime.nearestDeckCenter(x,z+sign*6);
+      if (z > -63125 && z < -62500) assert.ok(y>5, "dropped below Liede deck at "+z);
+      const desired = ahead ? Math.atan2(sign*6,ahead.x-x) : heading;
+      car.drive(Math.max(-1,Math.min(1,3*(desired-car.heading()))),1,false);
+      liedeWorld.step(1/60);
+    }
+    assert.ok(sign*(car.position().z-startZ)>725, "blocked Liede carriageway at "+JSON.stringify(car.position()));
+  }
+} finally {
+  liedeRuntime.dispose();
+  liedeWorld.dispose();
+}
+
+const lowerBridge = way("lower bridge", "motorway_link", [[0,0],[0,210],[0,420]], "yes", -1);
+const tunnel = { ...lowerBridge, tunnel: "yes" };
+assert.equal(planElevatedRoads([tunnel]).length, 0);
+assert.ok((bridgeSpawnFloor([lowerBridge],0,210) ?? 0) > 5);
+assert.equal(bridgeSpawnFloor([lowerBridge],0,210,0), undefined);
+assert.equal(bridgeSpawnFloor([lowerBridge],20,210), undefined);
+assert.ok((bridgeSpawnFloor([lowerBridge],0,210,5.4) ?? 0) > 5);
+const lowerWorld = await createPhysicsWorld();
+const lowerRuntime = createElevatedRoads(new THREE.Scene(),lowerWorld,[lowerBridge]);
+try {
+  addGroundPlane(lowerWorld,500);
+  const car = createVehicle(lowerWorld,0,-12,Math.PI/2);
+  let crest = 0;
+  for (let i=0; i<3000 && car.position().z < 430; i++) {
+    const {x,z} = car.position();
+    lowerRuntime.update(x,z,true);
+    car.drive(0,1,false);
+    lowerWorld.step(1/60);
+    const p = car.position();
+    crest = Math.max(crest,p.y);
+    if (p.z>100 && p.z<320) assert.ok(p.y>5, "car lost its deck");
+  }
+  assert.ok(crest>5 && car.position().z>=430 && car.position().y<1.5, "drive up, across and down the bridge");
+} finally {
+  lowerRuntime.dispose();
+  lowerWorld.dispose();
+}
+
+const friendshipApproach = lisboa.find(p => p.road.id === "r1165403989")!;
+const friendshipDeck = lisboa.find(p => p.road.id === "r317670568")!;
+assert.equal(friendshipApproach.heights.at(-1), 0);
+assert.ok(friendshipApproach.heights[0]! > 0 && friendshipApproach.heights[0]! < 4.4,
+  "Macau Friendship Bridge must descend before the final 27m approach");
+assert.equal(friendshipDeck.heights.at(-1), friendshipApproach.heights[0],
+  "the bridge and the final approach must share a landing height");
+
+// SkyPier's one-way approach doubles back where the bidirectional bridge begins.
+{
+  const tile = new URL("../../../public/world2/cities/full/tiles/-1_12.json.gz", import.meta.url);
+  const roads: SliceRoad[] = JSON.parse(gunzipSync(readFileSync(tile)).toString()).roads;
+  const approach = roads.filter(r => ["r1204120338","r653401661","r1051530126"].includes(r.id));
+  assert.equal(approach.length, 3);
+  const world = await createPhysicsWorld();
+  const runtime = createElevatedRoads(new THREE.Scene(), world, approach);
+  try {
+    const x = -783, z = 25821.33;
+    for (let i = 0; i < 8; i++) runtime.update(x, z, true);
+    const car = createVehicle(world, x, z, 0.207);
+    car.place(x, z, 0.207, 0.85);
+    for (let i = 0; i < 750 && car.position().x < -745; i++) {
+      car.drive(0, 0.75, false);
+      world.step(1/60);
+    }
+    assert.ok(car.position().x >= -745 && car.position().y > 5, "SkyPier entrance rail must leave the bridge lane clear");
+  } finally {
+    runtime.dispose();
+    world.dispose();
+  }
+}
+
+// A diverging ramp must not rise through its neighbour at a shared exit.
+for (const [tile, ids, first, second] of [
+  ["22_-31", ["r404318749", "r129813452", "r129813459", "r129813460"], "r129813459", "r129813460"],
+  ["-89_-10", ["r909687434", "r1313412200", "r1313412210"], "r1313412200", "r1313412210"],
+] as const) {
+  const url = new URL(`../../../public/world2/cities/full/tiles/${tile}.json.gz`, import.meta.url);
+  const roads: SliceRoad[] = JSON.parse(gunzipSync(readFileSync(url)).toString()).roads;
+  const profiles = planElevatedRoads(roads.filter(r => ids.some(id => id === r.id)));
+  for (const id of [first, second]) {
+    const ramp = profiles.find(p => p.road.id === id)!;
+    assert.ok(ramp.heights[0]! > 1 && ramp.heights[1]! <= ramp.heights[0]!,
+      `${id} must descend from the bridge without an uphill lip`);
+  }
+}
+
+import { ShoreFloor } from "../render/shoreFloor";
+{
+  const floor = new ShoreFloor();
+  const x = -40161, z = 42688;
+  const geometry = buildCoastalSeawallLevee(
+    [[x-30,z],[x+30,z],[x+30,z+40],[x-30,z+40],[x-30,z]], [], [x,z], undefined,
+    [{ ax:x, az:z-10, dx:0, dz:20, radius:7 }], undefined, strip => floor.add("taipa", strip));
+  assert.ok(geometry);
+  assert.equal(floor.heightAt(x,z-1),0,"bridge opening must remain clear");
+  assert.equal(floor.heightAt(x+12,z-0.16),0.58,"rail top must not lift the player");
+  const slope = floor.heightAt(x+12,z-2.335);
+  assert.ok(Math.abs(slope-0.3)<0.001);
+  const mesh = floor.nearby(x+12,z-2.335)!;
+  const world = await createPhysicsWorld();
+  try {
+    addGroundPlane(world, 100000);
+    assert.ok(addTerrainCollider(world, mesh.positions, mesh.indices));
+    const walker = createPlayerCapsule(world,x+12,z-2.335,0);
+    walker.clearTerrain(slope);
+    for (let i=0;i<120;i++) world.step(1/60);
+    const pos = walker.position();
+    assert.ok(Math.abs(pos.y-0.9-floor.heightAt(pos.x,pos.z))<0.03);
+    assert.ok(pos.y>1.1, "player stays on the rendered berm");
+  } finally {
+    world.dispose();
+    geometry.dispose();
+  }
+  floor.remove("taipa");
+  assert.equal(floor.nearby(x,z),null);
+  assert.equal(floor.heightAt(x+12,z-1),0);
+}
+
+{
+  const walks = [1024168459, 1024168461].map((osmId, i) => ({
+    ...way("r" + osmId, "footway", [[0, i * 9], [100, i * 9]], "yes", 1), osmId,
+  }));
+  const plans = planElevatedRoads(walks);
+  for (const [i, walk] of walks.entries()) {
+    const plan = plans.find(p => p.road.id === walk.id);
+    assert.ok(plan && plan.widths.every(w => w === (i === 0 ? 6 : 5)), "Haixin physical walk width");
+  }
+}
+
+import { createWaterwayQuery } from "../gameplay/waterwayIndex";
+import { areaGeometry } from "../render/streetscape";
+import centralPiers from "../data/centralPiers.json";
+{
+  const index = createWaterwayQuery();
+  const city = createEmptySliceCity();
+  city.waterways = [{ id:"channel", osmId:1, name:null, kind:"canal", widthM:20, points:[[-140,127],[140,127]] }];
+  assert.ok(index(city,-128,136,true));
+  assert.ok(index(city,-128,137));
+  assert.equal(index(city,-128,137,true),false);
+  city.waterways = [];
+  assert.equal(index(city,-128,136),false);
+  city.greenAreas = [{ id:"lake", osmId:2, name:null, kind:"water",
+    footprint:[[0,0],[100,0],[100,100],[0,100],[0,0]], holes:[[[10,10],[20,10],[20,20],[10,20],[10,10]]] }];
+  assert.equal(index(city,15,15,true),false);
+  assert.ok(index(city,30,30,true));
+  city.greenAreas = [];
+  assert.equal(index(city,30,30,true),false);
+}
+{
+  const floor = new ShoreFloor();
+  const origin: [number,number] = [21000,29000];
+  const world = await createPhysicsWorld();
+  try {
+    assert.equal(centralPiers.length,10);
+    for (const pier of centralPiers) {
+      const mesh = areaGeometry(pier.footprint as [number,number][],0.036,[],origin)!;
+      const pos = mesh.getAttribute("position");
+      floor.addDeck("central",pos.array,origin);
+      let largest = 0, x = 0, z = 0;
+      for (let i=0; i<pos.count; i+=3) {
+        const ax = pos.getX(i), az = pos.getZ(i);
+        const area = Math.abs((pos.getX(i+1)-ax)*(pos.getZ(i+2)-az)-(pos.getZ(i+1)-az)*(pos.getX(i+2)-ax));
+        if (area <= largest) continue;
+        largest = area;
+        x = origin[0]+(ax+pos.getX(i+1)+pos.getX(i+2))/3;
+        z = origin[1]+(az+pos.getZ(i+1)+pos.getZ(i+2))/3;
+      }
+      assert.ok(Math.abs(floor.heightAt(x,z)-0.036)<0.001,pier.name);
+      const nearby = floor.nearby(x,z)!;
+      const collider = addTerrainCollider(world,nearby.positions,nearby.indices)!;
+      world.step(1/60);
+      const hit = world.world.castRay(new world.rapier.Ray({x,y:1,z},{x:0,y:-1,z:0}),2,true);
+      assert.ok(hit && Math.abs(hit.timeOfImpact-0.964)<0.002,pier.name);
+      world.world.removeCollider(collider,true);
+      mesh.dispose();
+    }
+    floor.remove("central");
+    assert.equal(floor.nearby(21000,29000),null);
+  } finally {
+    world.dispose();
+  }
+}
+console.log("PASS streamed waterway queries, lake holes and ten Central Pier colliders");
+
+import { bridgePortals, roadTunnel } from "../render/roadTunnel";
+{
+  const world = await createPhysicsWorld();
+  try {
+    for (const spec of bridgePortals) {
+      const tile = spec.access === "permit" ? "-1_14" : "-22_20";
+      const raw = readFileSync(new URL("../../../public/world2/cities/full/tiles/"+tile+".json.gz",import.meta.url));
+      const city = JSON.parse(gunzipSync(raw).toString()) as import("../cityData").SliceCity;
+      const tunnel = roadTunnel(city.underground!.find(f => f.osmId === spec.osmId)!)!;
+      const {positions,indices,points,heights,width} = tunnel;
+      const boundary = new Map<string,number>();
+      for (let i=0; i<indices.length; i+=3) {
+        for (let j=0; j<3; j++) {
+          const a = indices[i+j]!, b = indices[i+(j+1)%3]!;
+          const k = Math.min(a,b)+":"+Math.max(a,b);
+          boundary.set(k,(boundary.get(k) ?? 0)+1);
+        }
+      }
+      const end = (points.length-1)*4;
+      const allowed = new Set([0,end].flatMap(i => [i+":"+(i+1),i+":"+(i+2),(i+1)+":"+(i+3),(i+2)+":"+(i+3)]));
+      for (const [edge,n] of boundary) {
+        if (n===1) assert.ok(allowed.delete(edge),"hole at "+edge);
+        else assert.equal(n,2,"non-manifold tunnel seam");
+      }
+      assert.equal(allowed.size,0);
+      const shell = world.world.createCollider(world.rapier.ColliderDesc.trimesh(
+        positions,indices,world.rapier.TriMeshFlags.FIX_INTERNAL_EDGES));
+      world.step(1/60);
+      for (let i=1;i<points.length;i++) {
+        const [ax,az] = points[i-1]!, [bx,bz] = points[i]!;
+        const len = Math.hypot(bx-ax,bz-az);
+        const origin = {x:(ax+bx)/2,y:(heights[i-1]!+heights[i]!)/2+2,z:(az+bz)/2};
+        for (const [x,y,z] of [[0,1,0],[0,-1,0],[(bz-az)/len,0,(ax-bx)/len],[(az-bz)/len,0,(bx-ax)/len]] as const) {
+          const hit = world.world.castRay(new world.rapier.Ray(origin,{x,y,z}),width+2,true);
+          assert.ok(hit && hit.collider.handle===shell.handle, "unsealed "+spec.osmId+" section "+i);
+        }
+      }
+      world.world.removeCollider(shell,true);
+    }
+  } finally { world.dispose(); }
+}
+console.log("PASS four tunnel shells, only entrance and exit open, physics rays hit all four surfaces");

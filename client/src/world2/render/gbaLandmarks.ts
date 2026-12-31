@@ -107,6 +107,8 @@ export interface GbaLandmarkSite extends WidePlace {
   archetype: LandmarkArchetype;
   /** Optional direct GLB path (e.g. `./models/world/landmarks/pack100/<slug>.glb`) loaded lazily on demand */
   customGlbUrl?: string;
+  /** Optional world Y-axis rotation in radians to align 1:1 with real OSM street orientation */
+  yaw?: number;
   /** Cultural & historical guide narration for 360° tourism tour */
   guideNarration: string;
   /** Highlight tags shown in the 360° panoramic guide */
@@ -1246,14 +1248,15 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     cityLabel: "肇庆 · 端州西江江滨",
     name: "西江崇禧塔",
     kind: "historic",
-    ...enu(23.04215, 112.47892),
+    x: -151517.6, z: -55487.7, // OSM b1466968297, north bank
+    customGlbUrl: "./models/world/landmarks/chongxi.glb?v=2",
     blurb: "建于明万历十年的西江第一高塔，八角九层高57.5米，巍然屹立于西江北岸，有『崇禧塔影』之美誉。",
     action: "登崇禧塔俯瞰西江帆影与星湖",
     cost: 0,
     mood: 24,
     radius: 26,
-    height: 58,
-    span: 26,
+    height: 57.5,
+    span: 14.96,
     gig: "",
     workPay: 0,
     workEnergy: 0,
@@ -1472,7 +1475,8 @@ function loadSingleArchetypeTemplate(key: LandmarkArchetype): Promise<THREE.Grou
     root.name = `landmark-template-${key}`;
     dressUntexturedTowerPodium(gltf.scene, key);
     gltf.scene.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(gltf.scene);
+    // Rotated spoke bounds extend below the plinth. Measure actual wheel vertices once at load.
+    const box = new THREE.Box3().setFromObject(gltf.scene, key === "bay-wheel" || key === "zhongshan-wheel");
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
     box.getSize(size);
@@ -1511,7 +1515,7 @@ export function loadLandmarkTemplates(): Promise<Map<LandmarkArchetype, THREE.Gr
         const root = new THREE.Group();
         root.name = `landmark-template-${key}`;
         gltf.scene.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const box = new THREE.Box3().setFromObject(gltf.scene, key === "bay-wheel" || key === "zhongshan-wheel");
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
         box.getSize(size);
@@ -1569,15 +1573,19 @@ export function instantiateLandmarkModel(
   ) {
     clone.scale.set(wScale * 0.85, hScale, wScale * 0.85);
   } else if (archetype === "bay-wheel") {
-    const uniform = Math.max(0.65, Math.min(hScale, wScale * 1.35));
+    // The Hong Kong site uses the larger Shenzhen asset. Match its configured height without a minimum scale.
+    const uniform = targetHeight / tSize.y;
     clone.scale.set(uniform, uniform, uniform);
   } else {
     clone.scale.set(wScale, hScale, wScale);
   }
   clone.traverse((node) => {
     if (node instanceof THREE.Mesh) {
-      node.castShadow = false;
-      node.receiveShadow = false;
+      const m = Array.isArray(node.material) ? node.material[0] : node.material;
+      const mn = `${m?.name || ""} ${node.name || ""}`.toLowerCase();
+      const isEmissiveSign = /led|sign|glow|neon/.test(mn);
+      node.castShadow = !isEmissiveSign;
+      node.receiveShadow = !isEmissiveSign;
     }
   });
   return clone;
@@ -1621,7 +1629,7 @@ export interface LandmarkCollisionMesh {
 const MAX_LANDMARK_COLLISION_TRIS = 180_000;
 
 export interface GbaLandmarksLayer {
-  setRoads(roads: readonly SliceRoad[]): void;
+  setRoads(roads: readonly SliceRoad[], reserved?: (x:number,z:number,radius:number,height:number)=>boolean): void;
   update(
     focus: { x: number; z: number },
     dt: number,
@@ -1644,6 +1652,16 @@ export interface GbaLandmarksLayer {
 }
 
 const customGlbTemplateCache = new Map<string, Promise<THREE.Group | null>>();
+
+// Surveyed anchors use the native Blender origin and metre scale. Recentring
+// asymmetric spans would put piers in traffic and displace the arch from its path.
+const mappedBridgeSites = new Set([
+  "gba-pack-gz-haixin-bridge",
+  "gba-pack-gz-liede-bridge",
+  "gba-pack-dg-humen-bridge",
+  "gba-pack-zh-hzmb-tower",
+  "gba-pack-sz-bay-bridge",
+]);
 
 function loadCustomGlbTemplate(url: string): Promise<THREE.Group | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
@@ -1675,7 +1693,14 @@ function loadCustomGlbTemplate(url: string): Promise<THREE.Group | null> {
           if (isEmissive || /glow|neon|lamp|light|sign|led/.test(n)) {
             continue;
           }
-          if (/glass|window|curtain|atrium|crystal|water|pool/.test(n) || (std.transparent && std.opacity < 0.92)) {
+          if (/foliage|leaf|leaves|banyan/.test(n)) {
+            std.alphaTest = 0.42;
+            std.transparent = false;
+            std.side = THREE.DoubleSide;
+            std.roughness = 0.62;
+            std.metalness = 0.0;
+            std.envMapIntensity = 0.65;
+          } else if (/glass|window|curtain|atrium|crystal|water|pool/.test(n) || (std.transparent && std.opacity < 0.92)) {
             std.roughness = Math.min(0.16, Math.max(0.05, std.roughness || 0.10));
             std.metalness = Math.max(0.26, Math.min(0.52, std.metalness || 0.34));
             std.envMapIntensity = 1.55;
@@ -1688,6 +1713,9 @@ function loadCustomGlbTemplate(url: string): Promise<THREE.Group | null> {
             std.roughness = Math.max(0.76, std.roughness || 0.84);
             std.metalness = Math.min(0.06, std.metalness || 0.0);
             std.envMapIntensity = 0.56;
+          }
+          if (std.aoMap) {
+            std.aoMapIntensity = 1.25;
           }
           std.needsUpdate = true;
         }
@@ -1722,8 +1750,11 @@ function fitTemplateClone(tpl: THREE.Group, targetHeight: number, targetSpan: nu
   clone.scale.set(wScale, hScale, wScale);
   clone.traverse((node) => {
     if (node instanceof THREE.Mesh) {
-      node.castShadow = false;
-      node.receiveShadow = false;
+      const m = Array.isArray(node.material) ? node.material[0] : node.material;
+      const mn = `${m?.name || ""} ${node.name || ""}`.toLowerCase();
+      const isEmissiveSign = /led|sign|glow|neon/.test(mn);
+      node.castShadow = !isEmissiveSign;
+      node.receiveShadow = !isEmissiveSign;
     }
   });
   return clone;
@@ -1738,6 +1769,8 @@ export function createGbaLandmarks(
   groundHeightAt: (x: number, z: number) => number,
   physics?: PhysicsWorld,
   warmObject?: (object: THREE.Object3D, ready: () => void) => () => void,
+  groundGeometryId?: () => number,
+  onFoundationChange?: (id: string) => void,
 ): GbaLandmarksLayer {
   const root = new THREE.Group();
   root.name = "gba-11city-landmarks";
@@ -1749,13 +1782,15 @@ export function createGbaLandmarks(
     modelAttached: boolean;
     loadingCustom?: boolean;
     cancelWarmup?: () => void;
+    shadowMeshes?: THREE.Mesh[];
+    shadowsActive?: boolean;
   }> = [];
 
   const landmarkGroundY = (site: GbaLandmarkSite) => {
     // Window of the World park lies on the flat mapped street datum (y=0);
     // SRTM elevation around OCT/Window of the World rises 4-20m above the flat park grass
     // and would otherwise float central monuments (Eiffel, Bull, Arch, Big Ben) in mid-air.
-    if (site.id.includes("sz-wow-") || site.id === "gba-pack-sz-bay-bridge") return 0;
+    if (site.id === "gba-hk-wheel" || site.id.includes("sz-wow-") || mappedBridgeSites.has(site.id) || site.id === "gba-zq-chongxi") return 0;
     const y = groundHeightAt(site.x, site.z);
     return Number.isFinite(y) ? Math.max(0, y) : 0;
   };
@@ -1764,6 +1799,7 @@ export function createGbaLandmarks(
     const holder = new THREE.Group();
     holder.name = `gba-landmark-${site.id}`;
     holder.position.set(site.x, landmarkGroundY(site), site.z);
+    if (site.yaw) holder.rotation.y = site.yaw;
     holder.visible = false;
 
     root.add(holder);
@@ -1841,7 +1877,9 @@ export function createGbaLandmarks(
       void loadCustomGlbTemplate(node.site.customGlbUrl).then((tpl) => {
         node.loadingCustom = false;
         if (disposed || !tpl || node.modelAttached) return;
-        const model = fitTemplateClone(tpl, node.site.height, node.site.span);
+        const mappedBridge = mappedBridgeSites.has(node.site.id);
+        const model = mappedBridge ? tpl.clone(true) : fitTemplateClone(tpl, node.site.height, node.site.span);
+        if (mappedBridge) model.children[0]!.position.set(0, 0, 0);
         model.traverse((child) => {
           child.updateMatrix();
           child.matrixAutoUpdate = false;
@@ -1849,7 +1887,7 @@ export function createGbaLandmarks(
         // Outdoor Window-of-the-World miniatures and bespoke emissive urban-village blocks
         // already carry native PBR/emissive lighting; skipping custom onBeforeCompile night-window
         // shaders avoids dozens of heavy shader compiles and keeps narrow-alley driving silky at 80+ FPS!
-        if (node.site.id !== "gba-pack-sz-bay-bridge" &&
+        if (node.site.id !== "gba-zq-chongxi" && !mappedBridge &&
             !node.site.id.startsWith("gba-pack-sz-wow-") && !node.site.id.startsWith("gba-pack-sz-hqxc-")) {
           registerNightMats(model);
         }
@@ -1893,14 +1931,18 @@ export function createGbaLandmarks(
       if (disposed) return;
       node.holder.add(model);
       node.modelAttached = true;
+      const shadowMeshes: THREE.Mesh[] = [];
       model.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
+        if (child.castShadow) shadowMeshes.push(child);
         const surfaces = child.userData.walkableLandmarkFloor ? walkableFloors :
           child.userData.blocksLandmarkPedestrians ? pedestrianObstacles : null;
         if (!surfaces) return;
         child.updateWorldMatrix(true, false);
         surfaces.push({ holder: node.holder, mesh: child, bounds: new THREE.Box3().setFromObject(child) });
       });
+      node.shadowMeshes = shadowMeshes;
+      node.shadowsActive = true;
     };
     if (!warmObject) { attach(); return; }
     node.loadingCustom = true;
@@ -2130,6 +2172,7 @@ export function createGbaLandmarks(
   });
   let lastParkRoads = "";
 
+  let previousGround: number | undefined;
   let lastUpdateX = Infinity;
   let lastUpdateZ = Infinity;
   let lastRegionSig = "";
@@ -2153,7 +2196,8 @@ export function createGbaLandmarks(
   };
 
   return {
-    setRoads(roads) {
+    setRoads(roads, reserved) {
+      gbaScenicParks.setRoads(roads, reserved);
       const nearby = roads.filter((road) => !isElevatedRoad(road) && !road.tunnel && (road.layer ?? 0) === 0 &&
         road.points.some(([x, z], i) => {
           if (i === 0) return false;
@@ -2200,13 +2244,15 @@ export function createGbaLandmarks(
       wowPark.update(focus, szAllowedNow, dt);
       gbaScenicParks.update(focus, enabledRegions, dt);
       const regionSig = enabledRegions ? [...enabledRegions].sort().join(",") : "*";
-      if (
+      const currentGround = groundGeometryId?.();
+      if (currentGround === previousGround &&
         Math.hypot(focus.x - lastUpdateX, focus.z - lastUpdateZ) < 3.5 &&
         regionSig === lastRegionSig &&
         suppressFerris === lastSuppressFerris
       ) {
         return;
       }
+      previousGround = currentGround;
       lastUpdateX = focus.x;
       lastUpdateZ = focus.z;
       lastRegionSig = regionSig;
@@ -2257,12 +2303,19 @@ export function createGbaLandmarks(
       for (let i = 0; i < Math.min(MAX_VISIBLE_LANDMARKS, capped.length); i++) {
         allowedSet.add(capped[i]!.node);
       }
-      for (const { node } of inRangeCandidates) {
+      for (const { node, dist } of inRangeCandidates) {
         const shouldShow = allowedSet.has(node);
-        if (node.holder.visible !== shouldShow) {
+        // A new terrain grid can arrive without a camera move or visibility toggle.
+        const y = shouldShow ? landmarkGroundY(node.site) : node.holder.position.y;
+        const moved = Math.abs(node.holder.position.y - y) > 0.005;
+        if (node.holder.visible !== shouldShow || moved) {
           node.holder.visible = shouldShow;
           if (shouldShow) {
-            node.holder.position.y = landmarkGroundY(node.site);
+            node.holder.position.y = y;
+            if (moved) {
+              node.holder.updateWorldMatrix(true, true);
+              onFoundationChange?.(node.site.id);
+            }
             for (const surfaces of [walkableFloors, pedestrianObstacles]) {
               for (const surface of surfaces) {
                 if (surface.holder !== node.holder) continue;
@@ -2271,6 +2324,14 @@ export function createGbaLandmarks(
               }
             }
             ensureNodeModel(node);
+          }
+        }
+        // Only submit landmark triangles to the ±85m sun shadow map when within shadow-camera reach (<=185m)
+        if (shouldShow && node.shadowMeshes?.length) {
+          const inShadowReach = dist <= 185;
+          if (node.shadowsActive !== inShadowReach) {
+            node.shadowsActive = inShadowReach;
+            for (const sm of node.shadowMeshes) sm.castShadow = inShadowReach;
           }
         }
       }

@@ -43,6 +43,9 @@ export interface MetroAccessData {
   stations: Record<string, Station>;
   connections: Record<string, [line: string, points: TrackPoint[]]>;
   parallelConnections?: Record<string, Record<string, TrackPoint[]>>;
+  /** One code per edge in the canonical stop order. U tunnel, B bridge,
+   * S open surface, ? no unambiguous structure tag. Never a depth. */
+  trackCover?: Record<string, Record<string, string>>;
 }
 
 export interface StationAccess {
@@ -142,6 +145,8 @@ export function stationAccess(data: MetroAccessData, name: string, fallback: { x
 
 export function metroTrackPlan(data: MetroAccessData, stops: readonly { name: string; x: number; z: number }[], preferredLine?: string) {
   const profile: TrackPoint[] = [];
+  const cover: string[] = [];
+  const stopIndices: number[] = [];
   const lines: (string | undefined)[] = [];
   for (let i = 1; i < stops.length; i++) {
     const a = stops[i - 1]!, b = stops[i]!;
@@ -160,11 +165,16 @@ export function metroTrackPlan(data: MetroAccessData, stops: readonly { name: st
       : [[a.x, a.z, startHeight], [b.x, b.z, endHeight]];
     points[0]![2] = startHeight;
     points[points.length - 1]![2] = endHeight;
-    for (const point of points) {
+    const tags = line && data.trackCover?.[key]?.[line];
+    for (const [j,point] of points.entries()) {
       const previous = profile.at(-1);
       if (previous && Math.hypot(previous[0] - point[0], previous[1] - point[1]) < 0.25) continue;
+      // A join between two different platform points has no source edge.
+      if (previous) cover.push(j && tags?.length === points.length-1
+        ? tags[reverse ? points.length-1-j : j-1]! : "?");
       profile.push(point);
     }
+    if (i < stops.length-1 && link) stopIndices.push(profile.length-1);
   }
   const original = profile.map((point) => point[2]);
   const along = [0];
@@ -172,9 +182,21 @@ export function metroTrackPlan(data: MetroAccessData, stops: readonly { name: st
     const a = profile[i - 1]!, b = profile[i]!;
     along.push(along[i - 1]! + Math.hypot(a[0] - b[0], a[1] - b[1]));
   }
+  const platforms = new Set(stopIndices);
+  const portals = new Set<number>();
+  for (let i=1; i<cover.length; i++) {
+    const a=cover[i-1]!, b=cover[i]!;
+    if (!platforms.has(i) && a!=="?" && b!=="?" && (a==="U")!==(b==="U")) {
+      // Game street datum at a mapped portal. SRTM is the surface above
+      // the railway and cannot tell us the track's elevation inside a bore.
+      portals.add(i);
+      original[i]=profile[i]![2]=0;
+    }
+  }
   // Blend the grade at portals without making the whole station pair climb.
   // Preserve both station platform heights and the actual XZ rail alignment.
   for (let i = 1; i + 1 < profile.length; i++) {
+    if (platforms.has(i) || portals.has(i)) continue;
     let weighted = original[i]!, weight = 1;
     for (const side of [-1, 1]) {
       for (let j = i + side; j >= 0 && j < profile.length; j += side) {
@@ -183,11 +205,14 @@ export function metroTrackPlan(data: MetroAccessData, stops: readonly { name: st
         const factor = (1 - d / 58) * 0.75;
         weighted += original[j]! * factor;
         weight += factor;
+        if (portals.has(j)) break;
       }
     }
     profile[i]![2] = weighted / weight;
   }
   return {
+    stopIndices,
+    trackCover: cover.join(""),
     path: profile.map(([x, z]): [number, number] => [x, z]),
     altitudes: profile.map((point) => point[2]),
     fromLine: lines[0], toLine: lines.at(-1),

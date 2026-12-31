@@ -291,7 +291,7 @@ export function createShenzhenCity(
   const regionalMasses: THREE.Group[] = [];
   // The slice already uses this facade set. Landmarks outside it reuse the
   // same materials, so a named place is a modeled building, not a flat box.
-  const facades = createBuildingMaterials([], { variantCount: 2 });
+  const facades = createBuildingMaterials([], { variantCount: 2, skipNightShader: true });
   const detailRects = Array.from({ length: 16 }, () => new THREE.Vector4());
   const detailRectCount = { value: 0 };
   const detailFocus = { value: new THREE.Vector2() };

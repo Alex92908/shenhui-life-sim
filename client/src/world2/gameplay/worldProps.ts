@@ -7,19 +7,19 @@ import { roadWidth, sidewalkWidth } from "../render/roads";
 import { footprintBBox } from "../render/buildings";
 
 const ASSETS = [
-  { url: "./models/world/vegetation/gba-terminalia.glb", height: 7.4 },
-  { url: "./models/world/vegetation/gba-royal-palm.glb", height: 8.6 },
-  { url: "./models/world/vegetation/gba-banyan.glb", height: 7.2 },
-  { url: "./models/world/vegetation/gba-kapok-pink.glb", height: 6.8 },
-  { url: "./models/world/vegetation/gba-flamboyant.glb", height: 6.4 },
-  { url: "./models/world/vegetation/roadside-shrub.glb", height: 0.76 },
-  { url: "./models/world/vegetation/roadside-shrub.glb", height: 0.92 },
+  { url: "./models/world/vegetation/gba-terminalia.glb", height: 9.6 },
+  { url: "./models/world/vegetation/gba-royal-palm.glb", height: 10.8 },
+  { url: "./models/world/vegetation/gba-banyan.glb", height: 9.8 },
+  { url: "./models/world/vegetation/gba-kapok-pink.glb", height: 8.8 },
+  { url: "./models/world/vegetation/gba-flamboyant.glb", height: 8.4 },
+  { url: "./models/world/vegetation/roadside-shrub.glb", height: 0.88 },
+  { url: "./models/world/vegetation/roadside-shrub.glb", height: 1.06 },
 ] as const;
 const TREE_ASSET_COUNT = 5;
 const SHRUB = TREE_ASSET_COUNT;
 const ROUND_BUSH = TREE_ASSET_COUNT + 1;
-const ROADSIDE_PLANTING_CAP = 145;
-const WORLD_VEGETATION_CAP = 230;
+const ROADSIDE_PLANTING_CAP = 115;
+const WORLD_VEGETATION_CAP = 190;
 const loader = createGLTFLoader();
 // Streaming changes the visible tile set as you move. Re-decoding the same
 // vegetation GLBs for every tile replacement creates fresh GPU textures and can
@@ -145,7 +145,7 @@ function insideBuilding(x: number, z: number, nearbyBuildings: SliceCity["buildi
   return nearbyBuildings.some((building) => pointInRing(x, z, building.footprint));
 }
 
-function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, terrain?: (x: number, z: number) => number): Generator<PropPlacement | null, PropPlacement[], void> {
+export function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, terrain?: (x: number, z: number) => number): Generator<PropPlacement | null, PropPlacement[], void> {
   const placements: PropPlacement[] = [];
   const roads = city.roads.filter((r) => !r.bridge && (r.layer ?? 0) === 0 &&
     /^(primary|secondary|tertiary|residential|unclassified)$/.test(r.kind));
@@ -158,6 +158,11 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
   let roadsResult = roadIndex.next();
   while (!roadsResult.done) { yield null; roadsResult = roadIndex.next(); }
   const nearbyRoads = roadsResult.value;
+  // Mapped fixtures can predate a road widening. Check the same road as
+  // well as its neighbours at bends, and reserve space for tree supports.
+  const blocksRoad = (x: number, z: number) => nearbyRoads(x, z, 44).some(({ a, b, road }) =>
+    (road.layer ?? 0) >= 0 && (!road.tunnel || road.tunnel === "no") &&
+    pointSegmentDistance(x, z, a, b) < roadWidth(road.kind, road.widthM) / 2 + 2.3);
   const openGround: { footprint: [number, number][]; holes?: [number, number][][]; bounds: ReturnType<typeof footprintBBox> }[] = [];
   for (const area of city.greenAreas ?? []) {
     if (/^(water|aquaculture|beach|sand|bare_rock|scree|mud)$/.test(area.kind) && area.footprint.length >= 4) {
@@ -179,7 +184,7 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
     }
     yield null;
   }
-  const alongsideFixture = (x: number, z: number) => furnitureCells.get(cellKey(x, z))?.some(([fx, fz]) => (x - fx) ** 2 + (z - fz) ** 2 < 4);
+  const alongsideFixture = (x: number, z: number) => furnitureCells.get(cellKey(x, z))?.some(([fx, fz]) => (x - fx) ** 2 + (z - fz) ** 2 < 64);
   for (const road of roads) {
     for (let i = 0; i < road.points.length - 1 && placements.length < ROADSIDE_PLANTING_CAP; i++) {
       const a = road.points[i]!;
@@ -187,33 +192,35 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
       const dx = b[0] - a[0];
       const dz = b[1] - a[1];
       const length = Math.hypot(dx, dz);
-      if (length < 7) { yield null; continue; }
+      // Skip short junction connectors, slip lanes, and crosswalk aprons (< 28m)
+      if (length < 28) { yield null; continue; }
       const ux = dx / length;
       const uz = dz / length;
-      const interval = road.kind === "primary" || road.kind === "secondary" ? 13 : 12;
-      const offset = roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 1.45;
-      // Repeated roadside planting follows the measured OSM polyline, with
-      // deterministic gaps at junctions rather than scattering trees in lots.
-      for (let d = 6 + (hash(`${road.id}:${i}`) % 4); d < length - 3 && placements.length < ROADSIDE_PLANTING_CAP; d += interval) {
-        const side = (hash(`${road.id}:${i}:${Math.floor(d / interval)}`) & 1) ? 1 : -1;
-        const x = a[0] + ux * d - uz * offset * side;
-        const z = a[1] + uz * d + ux * offset * side;
-        if (focus && Math.max(Math.abs(x - focus.x), Math.abs(z - focus.z)) > localRadius) { yield null; continue; }
-        const buildings = nearbyBuildings(x, z, 12);
-        const clearance = minBuildingClearance(x, z, buildings);
-        const obstructsWay = nearbyRoads(x, z, 18).some(({ a, b, road: way }) => way.id !== road.id
-          && pointSegmentDistance(x, z, a, b) < roadWidth(way.kind, way.widthM) / 2 + sidewalkWidth(way.kind) + 0.9);
-        if (!obstructsWay && !onOpenGround(x, z) && !alongsideFixture(x, z) && !insideBuilding(x, z, buildings) && clearance >= 1.4
-          && !occupied.some(([px, pz]) => Math.hypot(px - x, pz - z) < 7)) {
-          const key = hash(`${road.id}:${i}:${Math.floor(d / interval)}:asset`);
-          const shrub = clearance < 3.6 || d < 14 || length - d < 14 || key % 5 < 2;
-          const bedLength = /^(primary|secondary|tertiary|residential)$/.test(road.kind)
-            && clearance > 2.0 && d > 7 && length - d > 7 ? (shrub ? 6.5 : 3.2) : undefined;
-          occupied.push([x, z]);
-          const placement = { x, z, yaw: Math.atan2(dx, dz), scale: shrub ? 0.78 + (key % 28) / 100 : 0.82 + (key % 38) / 100, asset: shrub ? (key % 3 === 0 ? ROUND_BUSH : SHRUB) : key % TREE_ASSET_COUNT, bedLength };
-          placements.push(placement);
-          yield placement;
-        } else yield null;
+      const interval = road.kind === "primary" || road.kind === "secondary" ? 22 : 20;
+      const offset = roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 1.35;
+      const sides = /^(primary|secondary|tertiary)$/.test(road.kind) ? ([1, -1] as const) : ([(hash(`${road.id}:${i}`) & 1) ? 1 : -1] as const);
+      for (let d = 14 + (hash(`${road.id}:${i}`) % 5); d < length - 14 && placements.length < ROADSIDE_PLANTING_CAP; d += interval) {
+        for (const side of sides) {
+          if (placements.length >= ROADSIDE_PLANTING_CAP) break;
+          const x = a[0] + ux * d - uz * offset * side;
+          const z = a[1] + uz * d + ux * offset * side;
+          if (focus && Math.max(Math.abs(x - focus.x), Math.abs(z - focus.z)) > localRadius) { yield null; continue; }
+          const buildings = nearbyBuildings(x, z, 12);
+          const clearance = minBuildingClearance(x, z, buildings);
+          // Strict 3.6m extra road/median buffer ensures dual-carriageway inner medians & intersections stay 100% clear
+          const obstructsWay = nearbyRoads(x, z, 24).some(({ a: ra, b: rb, road: way }) => way.id !== road.id
+            && pointSegmentDistance(x, z, ra, rb) < roadWidth(way.kind, way.widthM) / 2 + sidewalkWidth(way.kind) + 3.6);
+          if (!obstructsWay && !blocksRoad(x, z) && !onOpenGround(x, z) && !alongsideFixture(x, z) && !insideBuilding(x, z, buildings) && clearance >= 4.50
+            && !occupied.some(([px, pz]) => Math.hypot(px - x, pz - z) < 12)) {
+            const key = hash(`${road.id}:${i}:${Math.floor(d / interval)}:${side}:asset`);
+            const bedLength = /^(primary|secondary|tertiary|residential)$/.test(road.kind) ? 2.2 : undefined;
+            occupied.push([x, z]);
+            // Realistic urban sidewalk shade trees in neat stone tree pits (no low bush clutter along streets)
+            const placement = { x, z, yaw: Math.atan2(dx, dz), scale: 0.86 + (key % 32) / 100, asset: key % TREE_ASSET_COUNT, bedLength };
+            placements.push(placement);
+            yield placement;
+          } else yield null;
+        }
       }
       yield null;
     }
@@ -223,6 +230,9 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
     const [x, z] = fixture.position;
     if (focus && Math.max(Math.abs(x - focus.x), Math.abs(z - focus.z)) > localRadius) { yield null; continue; }
     if (occupied.some(([px, pz]) => Math.hypot(px - x, pz - z) < 9)) { yield null; continue; }
+    if (blocksRoad(x, z)) { yield null; continue; }
+    const fBuildings = nearbyBuildings(x, z, 12);
+    if (insideBuilding(x, z, fBuildings) || minBuildingClearance(x, z, fBuildings) < 4.10) { yield null; continue; }
     const key = hash(fixture.id);
     occupied.push([x, z]);
     const placement = { x, z, yaw: (key % 628) / 100, scale: 0.88 + (key % 27) / 100, asset: key % TREE_ASSET_COUNT };
@@ -236,6 +246,7 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
     if (!a || !b) continue;
     const x = (a[0] + b[0]) / 2, z = (a[1] + b[1]) / 2;
     if ((focus && Math.hypot(x - focus.x, z - focus.z) > 220) || occupied.some(([px, pz]) => Math.hypot(px - x, pz - z) < 3.5)) { yield null; continue; }
+    if (blocksRoad(x, z)) { yield null; continue; }
     const key = hash(area.id);
     const placement = { x, z, scale: 0.70 + (key % 20) / 100, yaw: (key % 628) / 100, asset: SHRUB };
     occupied.push([x, z]);
@@ -263,7 +274,7 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
         }
         if ((focus && Math.hypot(x - focus.x, z - focus.z) > localRadius) || pointInRing(x, z, ring) ||
           occupied.some(([ox, oz]) => Math.hypot(ox - x, oz - z) < 9) ||
-          minBuildingClearance(x, z, nearbyBuildings(x, z)) < 2 ||
+          minBuildingClearance(x, z, nearbyBuildings(x, z)) < 4.15 ||
           nearbyRoads(x, z, 20).some(({ a, b, road }) => pointSegmentDistance(x, z, a, b) < roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 1.3)) {
           yield null;
           continue;
@@ -324,7 +335,7 @@ function* placementsForSteps(city: SliceCity, focus?: { x: number; z: number }, 
       if (!pointInArea(x, z, ring, area.holes)) { yield null; continue; }
       if (onOpenGround(x, z) || alongsideFixture(x, z) || occupied.some(([px, pz]) => Math.hypot(px - x, pz - z) < 7)) { yield null; continue; }
       const buildings = nearbyBuildings(x, z, 12);
-      if (insideBuilding(x, z, buildings) || minBuildingClearance(x, z, buildings) < 3) { yield null; continue; }
+      if (insideBuilding(x, z, buildings) || minBuildingClearance(x, z, buildings) < (groundCover ? 2.2 : 4.2)) { yield null; continue; }
       const nearRoad = nearbyRoads(x, z, 24).some(({ a, b, road }) =>
         pointSegmentDistance(x, z, a, b) < Math.max(4, roadWidth(road.kind, road.widthM) / 2 + sidewalkWidth(road.kind) + 1.5));
       if (nearRoad) { yield null; continue; }
@@ -391,14 +402,60 @@ export function createWorldProps(
   // GPU-Instanced HD Blender modular granite hedge-bed GLB (7 draw calls TOTAL for the entire city
   // instead of 500-700 cloned mesh draw calls! Keeps street driving at 75-95+ FPS!)
   const MAX_BED_SEGS = 280;
+  const MAX_VEG_INSTANCES = 128;
   type BedInstPart = { mesh: THREE.InstancedMesh; localMatrix: THREE.Matrix4; geometry: THREE.BufferGeometry; materials: THREE.Material[] };
   let hdBedParts: BedInstPart[] = [];
+  const vegInstPartsByAsset = new Map<number, BedInstPart[]>();
   const hdBedRoot = new THREE.Group();
   hdBedRoot.name = "world-props-hd-beds-instanced";
   scene.add(hdBedRoot);
   const bedDummy = new THREE.Object3D();
   const bedTmpMat = new THREE.Matrix4();
   let lastBedSyncList: Array<(typeof actors)[number]> = [];
+
+  const syncInstancedVegetation = (visibleActors: ReadonlyArray<(typeof actors)[number]>) => {
+    for (const [assetIdx, parts] of vegInstPartsByAsset) {
+      let count = 0;
+      const isShrubAsset = assetIdx === SHRUB;
+      for (let i = 0; i < visibleActors.length && count < MAX_VEG_INSTANCES; i++) {
+        const actor = visibleActors[i]!;
+        if (actor.asset !== assetIdx) continue;
+        const gy = groundHeight?.(actor.x, actor.z) ?? 0;
+        const baseY = gy + (isShrubAsset && actor.bedLength ? 0.10 : 0);
+        bedDummy.position.set(actor.x, baseY, actor.z);
+        bedDummy.rotation.set(0, actor.group.rotation.y, 0);
+        bedDummy.scale.setScalar(actor.scale);
+        bedDummy.updateMatrix();
+        for (const part of parts) {
+          bedTmpMat.multiplyMatrices(bedDummy.matrix, part.localMatrix);
+          part.mesh.setMatrixAt(count, bedTmpMat);
+        }
+        count++;
+        if (isShrubAsset && actor.bedLength) {
+          const cosY = Math.cos(actor.group.rotation.y);
+          const sinY = Math.sin(actor.group.rotation.y);
+          for (const side of [-1, 1] as const) {
+            if (count >= MAX_VEG_INSTANCES) break;
+            const oz = side * actor.bedLength * 0.28;
+            bedDummy.position.set(actor.x + sinY * oz, baseY, actor.z + cosY * oz);
+            bedDummy.rotation.set(0, actor.group.rotation.y + side * 1.63, 0);
+            bedDummy.scale.setScalar(actor.scale * (side === 1 ? 0.81 : 1.08));
+            bedDummy.updateMatrix();
+            for (const part of parts) {
+              bedTmpMat.multiplyMatrices(bedDummy.matrix, part.localMatrix);
+              part.mesh.setMatrixAt(count, bedTmpMat);
+            }
+            count++;
+          }
+        }
+      }
+      for (const part of parts) {
+        part.mesh.count = count;
+        part.mesh.visible = count > 0;
+        part.mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  };
 
   const syncHdBeds = (visibleActors: ReadonlyArray<(typeof actors)[number]>) => {
     lastBedSyncList = [...visibleActors];
@@ -588,24 +645,8 @@ export function createWorldProps(
     (templateRadii.get(actor.asset) ?? 0) * actor.scale + (actor.bedLength ?? 0) * 0.5,
     (templateHeights.get(actor.asset) ?? 0) * actor.scale);
   const loaderTasks: Promise<void>[] = [];
-  let installQueue: typeof actors = [];
-  const installModel = (actor: (typeof actors)[number], template: THREE.Object3D) => {
-    const plant = actor.group.getObjectByName("plant")!;
-    plant.add(template.clone(true));
-    if (actor.asset === SHRUB && actor.bedLength) {
-      plant.position.y = 0.10;
-      for (const side of [-1, 1]) {
-        const bush = new THREE.Group();
-        bush.add(template.clone(true));
-        bush.position.z = side * actor.bedLength * 0.28;
-        bush.scale.setScalar(side === 1 ? 0.81 : 1.08);
-        bush.rotation.y = side * 1.63;
-        plant.add(bush);
-      }
-    }
-    actor.installed = true;
-  };
   let nextVisibilityAt = 0;
+  let lastParcels: object | undefined;
   let shopfrontTemplate: THREE.Object3D | null = null;
   let shopfrontSignGeometry: THREE.PlaneGeometry | null = null;
   let shopfrontSignMaterial: THREE.MeshBasicMaterial | null = null;
@@ -732,6 +773,8 @@ export function createWorldProps(
             material.alphaTest = Math.max(material.alphaTest, 0.44);
             material.depthWrite = true;
             material.depthTest = true;
+            material.roughness = Math.max(0.68, material.roughness ?? 0.72);
+            material.envMapIntensity = 0.62;
           }
         });
         for (const object of discarded) object.removeFromParent();
@@ -768,10 +811,30 @@ export function createWorldProps(
       if (disposed) return;
       const attach = () => {
         if (disposed) return;
+        template.updateMatrixWorld(true);
         const fitted = new THREE.Box3().setFromObject(template).getSize(new THREE.Vector3());
         templateRadii.set(index, Math.hypot(fitted.x, fitted.z) / 2);
         templateHeights.set(index, fitted.y);
         templates.set(index, template);
+        if (!vegInstPartsByAsset.has(index)) {
+          const parts: BedInstPart[] = [];
+          template.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+            const geo = obj.geometry.clone();
+            const rawMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            const mats = rawMats.map((m) => m.clone());
+            const inst = new THREE.InstancedMesh(geo, mats.length === 1 ? mats[0]! : mats, MAX_VEG_INSTANCES);
+            inst.count = 0;
+            inst.visible = false;
+            inst.castShadow = false;
+            inst.receiveShadow = false;
+            inst.frustumCulled = false;
+            inst.name = `world-veg-inst-${index}-${parts.length}`;
+            hdBedRoot.add(inst);
+            parts.push({ mesh: inst, localMatrix: obj.matrixWorld.clone(), geometry: geo, materials: mats });
+          });
+          vegInstPartsByAsset.set(index, parts);
+        }
         nextVisibilityAt = 0;
       };
       if (warmObject) {
@@ -797,28 +860,23 @@ export function createWorldProps(
   return {
     get count() { return actors.length; },
     get buildMaxBatchMs() { return placementBuildMaxBatchMs; },
-    update(focus: { x: number; z: number }) {
-      // Refresh visibility and limit tree shadows to the closest models.
+    update(focus: { x: number; z: number }, parcels?: object) {
+      // Refresh GPU-instanced vegetation visibility (~10 draw calls total instead of ~240 individual Group draws!).
       const now = performance.now();
-      const pending = installQueue.shift();
-      if (pending && fitsLot(pending)) {
-        const template = templates.get(pending.asset);
-        if (template) {
-          installModel(pending, template);
-          pending.group.position.y = groundHeight?.(pending.x, pending.z) ?? 0;
-          scene.add(pending.group);
-        }
-      }
-      if (now < nextVisibilityAt) return;
-      nextVisibilityAt = now + 240;
+      if (now < nextVisibilityAt && parcels === lastParcels) return;
+      lastParcels = parcels;
+      nextVisibilityAt = now + 260;
       const nearby = actors.map((actor) => ({ actor, d: Math.hypot(actor.x - focus.x, actor.z - focus.z) }))
-        .filter(({ actor, d }) => d < 118 && templates.has(actor.asset) && fitsLot(actor))
-        .sort((a, b) => a.d - b.d).slice(0, 108);
-      const shadowSet = new Set(nearby.filter(({ actor }) => actor.asset < SHRUB).slice(0, 3).map(({ actor }) => actor));
-      const nearbySet = new Set(nearby.map(({ actor }) => actor));
-      syncHdBeds(nearby.map(({ actor }) => actor));
-      syncTreeShades(nearby.map(({ actor }) => actor));
-      installQueue = nearby.flatMap(({ actor }) => actor.installed ? [] : [actor]);
+        .filter(({ actor, d }) => d < 108 && templates.has(actor.asset) && fitsLot(actor))
+        .sort((a, b) => a.d - b.d).slice(0, 88);
+      const nearbyActors = nearby.map(({ actor }) => {
+        actor.installed = true;
+        return actor;
+      });
+      const nearbySet = new Set(nearbyActors);
+      syncHdBeds(nearbyActors);
+      syncInstancedVegetation(nearbyActors);
+      syncTreeShades(nearbyActors);
       if (shopfrontGroup && shopfrontReady) {
         const visible = Math.hypot(shopfrontGroup.position.x - focus.x, shopfrontGroup.position.z - focus.z) < 96;
         if (shopfrontGroup.visible !== visible) {
@@ -827,13 +885,12 @@ export function createWorldProps(
         }
       }
       for (const actor of actors) {
-        const visible = actor.installed && nearbySet.has(actor);
+        const visible = nearbySet.has(actor);
         if (visible) {
-          if (!actor.group.parent) scene.add(actor.group);
           actor.group.position.y = groundHeight?.(actor.x, actor.z) ?? 0;
-        } else if (actor.group.parent) actor.group.removeFromParent();
+        }
         if (physics && actor.asset !== SHRUB) {
-          const close = visible && (actor.x - focus.x) ** 2 + (actor.z - focus.z) ** 2 < 52 ** 2;
+          const close = visible && (actor.x - focus.x) ** 2 + (actor.z - focus.z) ** 2 < 46 ** 2;
           if (close && !actor.collider) {
             actor.collider = physics.world.createCollider(
               physics.rapier.ColliderDesc.cylinder(0.83, actor.asset === 0 ? 0.42 : 0.22)
@@ -848,24 +905,24 @@ export function createWorldProps(
             actor.collider.setTranslation({ x: actor.x, y: actor.group.position.y + 0.83, z: actor.z });
           }
         }
-        const cast = visible && shadowSet.has(actor);
-        if (cast === actor.shadowCaster) continue;
-        actor.shadowCaster = cast;
-        actor.group.traverse((object) => {
-          const mesh = object as THREE.Mesh;
-          if (mesh.isMesh) mesh.castShadow = cast;
-        });
       }
     },
     dispose() {
       disposed = true;
       if (placementRaf) frameCallbacks.cancel(placementRaf);
-      installQueue.length = 0;
       for (const actor of actors) {
         if (actor.collider) physics?.world.removeCollider(actor.collider, true);
         scene.remove(actor.group);
       }
       lastBedSyncList = [];
+      for (const parts of vegInstPartsByAsset.values()) {
+        for (const p of parts) {
+          p.geometry.dispose();
+          for (const m of p.materials) m.dispose();
+          p.mesh.removeFromParent();
+        }
+      }
+      vegInstPartsByAsset.clear();
       for (const p of hdBedParts) {
         p.geometry.dispose();
         for (const m of p.materials) m.dispose();

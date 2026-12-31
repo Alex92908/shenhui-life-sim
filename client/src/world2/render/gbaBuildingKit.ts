@@ -1,3 +1,4 @@
+import { measuredLandmarkBounds } from "./landmarkBounds";
 import { hasPodiumVehiclePassage } from "./westKowloonVehiclePassages";
 import huaqiaoFacadePilot from "../data/huaqiaoFacadePilot.json";
 import huaqiaoMappedBuildings from "../data/huaqiaoMappedBuildings.json";
@@ -170,12 +171,12 @@ export function isInsideWowReplicaPark(x: number, z: number): boolean {
 // O(1) spatial index over ALL 232 bespoke 1:1 landmarks (pack100 + scenic) so generic OSM boxes
 // never clip through any hero landmark across all 11 GBA cities!
 const BESPOKE_CELL_M = 128;
-const bespokeGrid = new Map<string, Array<{ x: number; z: number; rSq: number }>>();
+const bespokeGrid = new Map<string, Array<{ x: number; z: number; rSq: number; bounds: ReturnType<typeof measuredLandmarkBounds> }>>();
 for (const lm of GBA_ICONIC_PACK70_SITES) {
   // Skip tiny outdoor WOW miniatures (handled as a whole by isInsideWowReplicaPark)
   if (isInsideWowReplicaPark(lm.x, lm.z)) continue;
   const rad = Math.max(22, Math.min(56, (lm.span ?? lm.radius ?? 34) * 0.56));
-  const entry = { x: lm.x, z: lm.z, rSq: rad * rad };
+  const entry = { x: lm.x, z: lm.z, rSq: rad * rad, bounds: measuredLandmarkBounds(lm) };
   const gx = Math.floor(lm.x / BESPOKE_CELL_M);
   const gz = Math.floor(lm.z / BESPOKE_CELL_M);
   const k = `${gx},${gz}`;
@@ -194,6 +195,9 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
   if (isHuaqiaoStreetBuilding(b)) return false;
   const name = b.name ?? "";
   if (
+    b.id === "b548648190" || // Scenic Hill twin portal
+    b.id === "b230576208" || // Guia lighthouse
+    b.id === "b1466968297" || // Chongxi pagoda
     b.id === "b37664321" || // Former Kowloon–Canton Railway Clock Tower
     b.id === "b268336867" ||
     b.id === "b489106862" ||
@@ -236,6 +240,12 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
       const bucket = bespokeGrid.get(`${gx + dx},${gz + dz}`);
       if (!bucket) continue;
       for (const entry of bucket) {
+        if (entry.bounds) {
+          const box = entry.bounds;
+          if (b.footprint.every(([x]) => x < box.minX) || b.footprint.every(([x]) => x > box.maxX) ||
+              b.footprint.every(([,z]) => z < box.minZ) || b.footprint.every(([,z]) => z > box.maxZ)) continue;
+          return true;
+        }
         if ((cx - entry.x) ** 2 + (cz - entry.z) ** 2 <= entry.rSq) return true;
       }
     }
@@ -254,11 +264,14 @@ export function isBespokeLandmarkOccupied(b: SliceBuilding): boolean {
     const ds = (cx - -8313.83) * -0.58034 + (cz - -2750.73) * 0.81437;
     const dt = (cx - -8313.83) * -0.81437 + (cz - -2750.73) * -0.58034;
     if (ds >= -118 && ds <= 440 && dt >= 3 && dt <= 118.0) return true;
-    // Exclude generic boxes on 宝安区福永人民医院, 福永柏林公寓小区, 宝安大仟里 & 财富港 parcels
+    // Exclude generic boxes on 宝安区福永人民医院, 福永柏林公寓小区, 宝安大仟里, 财富港, 宏发QCC前城中心, 壹方城 & 海岸城 real WGS-84 parcels
     if (Math.abs(cx - -14185.0) < 52 && Math.abs(cz - -13965.0) < 42) return true;
     if (Math.abs(cx - -13945.0) < 54 && Math.abs(cz - -14255.0) < 46) return true;
-    if (Math.abs(cx - -8845.0) < 82 && Math.abs(cz - -2425.0) < 58) return true;
-    if (Math.abs(cx - -9155.1) < 54 && Math.abs(cz - -2378.8) < 38) return true;
+    if (Math.abs(cx - -8701.8) < 82 && Math.abs(cz - -2593.0) < 68) return true;
+    if (Math.abs(cx - -9151.9) < 54 && Math.abs(cz - -2372.7) < 38) return true;
+    if (Math.abs(cx - -8711.5) < 38 && Math.abs(cz - -2633.9) < 38) return true;
+    if (Math.abs(cx - -7030.9) < 120 && Math.abs(cz - -747.0) < 95) return true;
+    if (Math.abs(cx - -1965.8) < 92 && Math.abs(cz - 3067.1) < 72) return true;
   }
   return false;
 }

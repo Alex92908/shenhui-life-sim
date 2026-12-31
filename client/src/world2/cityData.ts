@@ -1,3 +1,8 @@
+import { applyTunnelUpdate, hasPortalOpening, openPortalWall } from "./data/tunnelInventory";
+import { riverCells } from "./render/bridgeReaches";
+import nonSurface from "./data/undergroundBuildings.json";
+import overtureCells from "./data/overtureCells.json";
+import coveredIds from "./data/coveredWaterways.json";
 /**
  * Bay Area Life 2.0 — Stage 1 slice city data (Shenzhen vertical slice).
  *
@@ -158,16 +163,32 @@ export interface SliceStreetLine {
   layout?: boolean;
 }
 
-function withStreetGateOpenings(city: SliceCity): SliceCity {
+// Older exports flattened culverts into ordinary rivers. Filter before rendering,
+// collision, swimming and pedestrian routing consume the shared city data.
+// Scenic Hill west portal spans both carriageways. Its generic solid extrusion
+// plugs both openings. The tunnel models provide the walls and soffits instead.
+const nonSurfaceBuildings = new Set([...nonSurface.ids, 548648190]);
+const coveredWaterways = new Set(coveredIds);
+
+export function prepareStreetSurface(city: SliceCity): SliceCity {
+  if (city.buildings.some(b => nonSurfaceBuildings.has(b.osmId))) {
+    city = { ...city, buildings: city.buildings.filter(b => !nonSurfaceBuildings.has(b.osmId)) };
+  }
+  if (city.waterways?.length) {
+    city = { ...city, waterways: city.waterways.filter(w => !coveredWaterways.has(w.osmId)) };
+  }
   const gates = new Map<string, number>();
   for (const fixture of city.fixtures ?? []) {
     if (fixture.kind !== "barrier" || (fixture.subkind !== "gate" && fixture.subkind !== "lift_gate")) continue;
     gates.set(fixture.position.join(","), fixture.subkind === "lift_gate" ? 3.1 : 1.6);
   }
-  if (!gates.size || !city.streetLines?.length) return city;
+  if (!city.streetLines?.length) return city;
+  if (!gates.size && !city.streetLines.some(hasPortalOpening)) return city;
   return {
     ...city,
     streetLines: city.streetLines.map((line) => {
+      const clipped=openPortalWall(line);
+      if(clipped!==line) return clipped;
       if (line.kind === "guard_rail" || !line.points.some((point) => gates.has(point.join(",")))) return line;
       const runs: SliceStreetLine["runs"] = [];
       let run: SliceStreetLine["points"] = [];
@@ -197,6 +218,7 @@ function withStreetGateOpenings(city: SliceCity): SliceCity {
 }
 
 export interface SliceUndergroundFeature {
+  parkingAisle?: boolean;
   id: string;
   osmId: number;
   kind: "metro_station" | "metro_tunnel" | "pedestrian_tunnel" | "road_tunnel" | "underground_parking" | "subway_entrance" | "parking_entrance";
@@ -289,7 +311,7 @@ export async function loadSliceCity(): Promise<SliceCity> {
     fetchGzipJson<SliceCity>("world2/cities/sz-nanshan.json.gz", "深圳南山街区数据"),
     loadNeighborhoodIndex(),
   ]);
-  return withStreetGateOpenings({ ...city, buildings: city.buildings.filter((building) => !index.clearRoads.has(building.id)) });
+  return prepareStreetSurface({ ...city, buildings: city.buildings.filter((building) => !index.clearRoads.has(building.id)) });
 }
 
 /** Empty synchronous shell used while the asynchronous selected city loads. */
@@ -305,7 +327,7 @@ export function createEmptySliceCity(): SliceCity {
 export async function loadWorldCity(city: WorldCityId): Promise<SliceCity> {
   if (city === "sz") return await loadSliceCity();
   const file = city === "hk" ? "hk-mong-kok.json.gz" : "hz-huicheng.json.gz";
-  return withStreetGateOpenings(await fetchGzipJson<SliceCity>(`world2/cities/${file}`, `${WORLD_CITY_NAMES[city]}街区数据`));
+  return prepareStreetSurface(await fetchGzipJson<SliceCity>(`world2/cities/${file}`, `${WORLD_CITY_NAMES[city]}街区数据`));
 }
 
 export async function loadShenzhenCityDetail(): Promise<ShenzhenCityDetail> {
@@ -346,7 +368,7 @@ type NeighborhoodSupplement = Pick<SliceCity, "buildings" | "greenAreas" | "fixt
 export async function loadFullCityTile(key: string): Promise<SliceCity> {
   const filename = `${key.replace(",", "_")}.json.gz`;
   const indexPromise = loadNeighborhoodIndex();
-  const [tile, index, supplement] = await Promise.all([
+  const [tile, index, supplement, infill] = await Promise.all([
     fetchGzipJson<SliceCity>(`world2/cities/full/tiles/${filename}`, `全域细节区块 ${key}`),
     indexPromise,
     indexPromise.then((index) => {
@@ -355,12 +377,19 @@ export async function loadFullCityTile(key: string): Promise<SliceCity> {
       return (index.gzip ? fetchGzipJson<NeighborhoodSupplement>(`${path}.gz`, `街区细节 ${key}`)
         : fetchJson<NeighborhoodSupplement>(path, `街区细节 ${key}`)).catch(() => null);
     }),
+    Object.hasOwn(overtureCells,key)
+      ? fetchGzipJson<SliceBuilding[]>(`world2/cities/overture/${filename}`, "街区建筑轮廓").catch(() => [])
+      : [],
   ]);
+  applyTunnelUpdate(tile,key);
+  const riverAreas = riverCells.get(key);
+  if (riverAreas) tile.greenAreas = [...(tile.greenAreas ?? []), ...riverAreas];
   const excluded = new Set(supplement?.removeBuildings);
   const existingBuildings = tile.buildings.filter((building) => !excluded.has(building.id) && !index.clearRoads.has(building.id));
-  if (!supplement) return withStreetGateOpenings({ ...tile, buildings: existingBuildings });
+  existingBuildings.push(...infill);
+  if (!supplement) return prepareStreetSurface({ ...tile, buildings: existingBuildings });
   const existing = new Set(tile.buildings.map((building) => building.id));
-  return withStreetGateOpenings({
+  return prepareStreetSurface({
     ...tile,
     buildings: [
       ...existingBuildings.map((building) => supplement.lowRiseHeights?.[building.id] ? { ...building, ...supplement.lowRiseHeights[building.id] } : building),
@@ -404,7 +433,7 @@ export function mergeFullCityTiles(base: SliceCity, tiles: readonly SliceCity[])
     const identity = ringKey(ring);
     if (!seen.has(identity)) { seen.add(identity); walkable.push(ring); }
   }
-  return withStreetGateOpenings({
+  return prepareStreetSurface({
     ...base,
     bbox,
     buildings: mergeById<SliceBuilding>("buildings"),

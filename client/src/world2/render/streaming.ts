@@ -24,7 +24,7 @@ import { browserFrameCallbacks, type WorldFrameCallbacks } from "./worldFrameQue
 // Radii for 32 m chunks:
 //   * Street fog far is 88 m. A player at a chunk corner still sees loaded
 //     full-detail city through the fog boundary: (FULL_R + 1) * CHUNK = 96 m.
-//   * FULL_KEEP_R = FULL_R + 1, SIMPLE_R = FULL_KEEP_R, and
+//   * FULL_KEEP_R = FULL_R + 1, SIMPLE_R = FULL_KEEP_R + 1, and
 //     SIMPLE_KEEP_R = SIMPLE_R + 1 preserve one-chunk hysteresis. The wider
 //     detail ring lets the skyline read beyond the immediate block,
 //     exactly like 10g's distance-3 ring at 16 m chunks.
@@ -74,8 +74,9 @@ export const CHUNK = 32;
 export const FULL_R = 2;
 export const FULL_KEEP_R = 3;
 /** Simple (silhouette) ring: enter at SIMPLE_R, stay until SIMPLE_KEEP_R. */
-export const SIMPLE_R = 3;
-export const SIMPLE_KEEP_R = 4;
+// Reach past the 100 m street audit even at the edge of a 32 m chunk.
+export const SIMPLE_R = 4;
+export const SIMPLE_KEEP_R = SIMPLE_R + 1;
 /** Street fog far end (m). Hard invariant: inside the full-detail ring. */
 export const STREET_FOG_FAR = 88;
 /** Per-frame time budget for chunk work (10g `frameBudgetMs`). */
@@ -319,6 +320,7 @@ export interface ChunkStreamerOpts {
 
 export interface ChunkStreamer {
   readonly mode: "street" | "map";
+  readonly needsStreetSurface: boolean;
   readonly coverageRevision: number;
   /** Suspend updates and hide resident meshes without discarding the cache. */
   setActive(active: boolean): void;
@@ -333,7 +335,7 @@ export interface ChunkStreamer {
   refreshKeys(keys: string[]): void;
   /** Replace the current local data set and rebuild its resident chunks. */
   setCityData(city: SliceCity): void;
-  hasVisibleBuildingAt(id: string, x: number, z: number): boolean;
+  hasVisibleBuildingAt(id: string, x: number, z: number, anyChunk?: boolean): boolean;
   visitVisibleChunks(visit: (x: number, z: number, buildings: boolean, roads: boolean) => void): void;
   stats(): { loaded: number; simple: number; queued: number; inFlight: number; pending: number; total: number; maxChunkStepMs: number; maxChunkStepIndex: number };
   ledgerStats(): { chunks: number; geometryMB: number; unreferencedMB: number; budgetMB: number };
@@ -366,6 +368,7 @@ export function createChunkStreamer(
     steps: ChunkBuildStep[];
     next: number;
     activeStep?: Generator<void, THREE.Group>;
+    previewRoad?: THREE.Group;
     group: THREE.Group;
     buildId: number;
     hasFacadePlaceholder: boolean;
@@ -651,7 +654,10 @@ export function createChunkStreamer(
       // chunk that is already covered by its temporary facade.
       const empty = Number(Boolean(records.get(a)?.group || records.get(a)?.simpleGroup)) -
         Number(Boolean(records.get(b)?.group || records.get(b)?.simpleGroup));
-      return empty || dist2(a, px, pz) - dist2(b, px, pz) || tier;
+      // Do not let the outer preload ring delay replacement of nearby
+      // surfaces after a tile change. Sort by distance within each band.
+      const ahead = Number(d(a) > 3) - Number(d(b) > 3);
+      return ahead || empty || dist2(a, px, pz) - dist2(b, px, pz) || tier;
     });
     firstStreetSync = false;
   }
@@ -722,7 +728,19 @@ export function createChunkStreamer(
         coverageRevision++;
         scene.add(child);
       } else {
-        partial.group.add(child);
+        // Publish asphalt with the provisional facade. Reparent it on
+        // completion so there is just one owner, even on cancellation.
+        if (mode === "street" && child.userData.coverageRoads && !rec.group &&
+            (partial.hasFacadePlaceholder || !rec.simpleGroup) && partial.next < partial.steps.length) {
+          if (!rec.simpleGroup) {
+            rec.simpleGroup = new THREE.Group();
+            rec.simpleGroup.visible = active && simpleVisible;
+            scene.add(rec.simpleGroup);
+          }
+          rec.simpleGroup.add(child);
+          partial.previewRoad = child;
+          coverageRevision++;
+        } else partial.group.add(child);
       }
     }
     ledger.track(rec.key, [rec.group, rec.simpleGroup, partial.group].reduce(
@@ -733,6 +751,7 @@ export function createChunkStreamer(
       return;
     }
     partials.delete(rec.key);
+    if (partial.previewRoad) partial.group.add(partial.previewRoad);
     disposeGroup(rec.group);
     disposeGroup(rec.simpleGroup);
     rec.simpleGroup = rec.detail === "simple" ? partial.group : null;
@@ -762,7 +781,15 @@ export function createChunkStreamer(
       }
       queue.shift();
       if (rec.detail === "full" ? opts.buildChunkSteps : opts.buildSimpleSteps) {
-        stepRecord(rec, Math.min(2, cappedBudget - (performance.now() - t0)));
+        stepRecord(rec, Math.min(mode === "street" && cheb(key, streetCellX, streetCellZ) <= 2 ? 3.5 : 2, cappedBudget - (performance.now() - t0)));
+        // A vacant street cell should not wait an entire queue rotation for
+        // its road layer after publishing the temporary facade.
+        const part = partials.get(key);
+        if (mode === "street" && part && part.next <= Number(part.hasFacadePlaceholder) &&
+            cheb(key, streetCellX, streetCellZ) <= 3 && queue.at(-1) === key) {
+          queue.pop();
+          queue.unshift(key);
+        }
         // Yield between layers even if the nominal budget remains: browser
         // input and rendering must get an opportunity before the next layer.
         done++;
@@ -809,6 +836,12 @@ export function createChunkStreamer(
     get coverageRevision() {
       return coverageRevision;
     },
+    get needsStreetSurface() {
+      const key = queue[0];
+      if (!active || mode !== "street" || !key || cheb(key, streetCellX, streetCellZ) > 3) return false;
+      const part = partials.get(key);
+      return !part || part.next <= Number(part.hasFacadePlaceholder);
+    },
     get mode() {
       return mode;
     },
@@ -843,7 +876,7 @@ export function createChunkStreamer(
       return processQueue(Math.min(cap, workBudgetMs));
     },
     buildNow,
-    hasVisibleBuildingAt(id, x, z) {
+    hasVisibleBuildingAt(id, x, z, anyChunk = false) {
       if (!active) return false;
       const contains = (group: THREE.Object3D): boolean => group.visible &&
         (group.userData.buildingIds instanceof Set
@@ -855,6 +888,13 @@ export function createChunkStreamer(
         for (let cz = Math.floor((z - 0.1) / CHUNK); cz <= Math.floor((z + 0.1) / CHUNK); cz++) {
           const record = records.get(`${cx},${cz}`);
           if (record && ((record.group && contains(record.group)) || (record.simpleGroup && contains(record.simpleGroup)))) return true;
+        }
+      }
+      // Large podiums can span several chunks. Only the collision audit
+      // may search by identity across chunks. Door checks stay local.
+      if (anyChunk) {
+        for (const record of records.values()) {
+          if ((record.group && contains(record.group)) || (record.simpleGroup && contains(record.simpleGroup))) return true;
         }
       }
       return false;

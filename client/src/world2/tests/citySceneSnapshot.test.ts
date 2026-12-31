@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createCitySceneSnapshot, createCitySceneSnapshotSteps } from "../citySceneSnapshot";
-import { createEmptySliceCity } from "../cityData";
+import { createEmptySliceCity, prepareStreetSurface } from "../cityData";
 import type { SliceCity } from "../cityData";
 
 const base = {
@@ -38,3 +38,21 @@ while (!result.done) {
 }
 assert.ok(yields > 2);
 assert.deepEqual(result.value, snapshot);
+
+// Tree is in another grid cell. Its crown still has to clear the wall.
+const shop = createCitySceneSnapshot({
+  ...createEmptySliceCity(),
+  buildings: [{ id: "shop", footprint: [[33,1],[39,1],[39,8],[33,8],[33,1]] }],
+  roads: [{ id: "street", kind: "primary", points: [[28,0],[48,0]] }],
+} as unknown as SliceCity, [], 8, "1,0");
+assert.ok(shop.buildingIds.has("shop"));
+assert.equal(shop.canopy.overlaps(30, 4, 4), true);
+assert.equal(shop.canopy.overlaps(36, 4, 0), true);
+assert.equal(shop.canopy.overlaps(30, 4, 2), false);
+
+// The Xiaobei footpaths cross the covered Donghao channel, just before its open reach.
+const channel = [329433956, 329291536].map(osmId => ({
+  id: "w" + osmId, osmId, kind: "river" as const, name: "东濠涌", points: [],
+}));
+const surface = prepareStreetSurface({ ...createEmptySliceCity(), waterways: channel });
+assert.deepEqual(surface.waterways, [channel[1]]);

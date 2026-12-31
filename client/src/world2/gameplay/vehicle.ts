@@ -23,7 +23,7 @@ import { computeOpenPilotLateral, LongitudinalPidController, planLocalRoadChain,
 import { DETAILED_SEDAN_URL, fitSedanSteering, fitSedanWipers, finishSedan, SEDAN_WIPER_PIVOT, SEDAN_WIPER_ORIENTATION } from "./sedanFinish";
 import { matchesKeyAction } from "./keybindings";
 import { createDozerSoil } from "./dozerSoil";
-import type { VehicleSpec } from "../physics";
+import { PLAYER_HEIGHT, type VehicleSpec } from "../physics";
 import { roadWidth } from "../render/roads";
 
 /**
@@ -42,6 +42,7 @@ export interface VehicleBodyLike {
   speedKmh(): number;
   drive(steer: number, throttle: number, brake: boolean, boost?: boolean): void;
   consumeImpact?(): number;
+  setCollisionGroups?(groups: number): void;
   setParked?(parked: boolean): void;
   setEnabled?(enabled: boolean): void;
   configure(spec: VehicleSpec): void;
@@ -151,7 +152,9 @@ export interface VehicleControllerOpts {
   getPlayerPos: () => Vec3Like;
   getTimeOfDay?: () => number;
   resolveSpawn?: (position: Vec3Like, spec: VehicleSpec) => { x: number; z: number; heading: number; floorY?: number } | null;
+  inRoadTunnel?: () => boolean;
   groundHeightAt?: (x: number, z: number) => number;
+  shoreHeightAt?: (x: number, z: number) => number;
   exitFloor?: (x: number, z: number, floorY: number) => number | null;
   recoverEmbedded?: (position: Vec3Like, heading: number, spec: VehicleSpec) =>
     { x: number; z: number; heading: number; floorY: number } | null;
@@ -211,8 +214,10 @@ export interface AutopilotTelemetry {
 
 export interface VehicleController {
   readonly driving: boolean;
+  readonly inRoadTunnel?: boolean;
   readonly meshKind: "glb" | "primitive" | "loading";
   readonly vehicleName: string;
+  readonly vehicleSpec: VehicleSpec;
   readonly body: VehicleBodyLike;
   readonly carGroup: THREE.Group;
   /** Smoothed camera focus point (damps bridge ramp triangle-seam vertical micro-jitter). */
@@ -496,7 +501,15 @@ function buildWatercraftMesh(kind: "speedboat" | "yacht"): { root: THREE.Group; 
       rail.position.set(side * halfW * 0.58, hullH + 0.56, halfL * 0.56);
       root.add(rail);
     }
-    return { root, seat: new THREE.Vector3(0, hullH + 1.45, -0.1) };
+    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 0.38, 32), chromeMat);
+    pedestal.position.set(0, hullH + 1.62, -0.1);
+    root.add(pedestal);
+    const cushion = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.33, 12, 28), cushionMat);
+    cushion.rotation.z = Math.PI / 2;
+    cushion.scale.z = 2.1;
+    cushion.position.set(0, hullH + 1.86, -0.1);
+    root.add(cushion);
+    return { root, seat: new THREE.Vector3(0, hullH + 2.01, -0.1) };
   }
 
   // Speedboat cockpit console, wraparound windshield, luxury seats & wake tower
@@ -864,13 +877,16 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       detachModel();
       const built = buildWatercraftMesh(ride.watercraft);
       const fitted = built.root;
-      mountPoint = built.seat;
+      const helm = buildRideContacts(fitted, fitted, ride.name, opts.rightHandDrive, built.seat);
+      mountPoint = helm.seat;
+      bikeContacts = helm.contacts;
+      steeringWheel = fitted.getObjectByName(UTILITY_STEERING) as THREE.Group;
       inner.add(fitted);
       inner.visible = true;
       modelRoot = fitted;
       modelCache.set(ride.name, {
-        model: fitted, crank: null, fork: null, steering: null, pedals: [],
-        wheels: createVehicleWheelRig(fitted, fitted), seat: built.seat, contacts: null,
+        model: fitted, crank: null, fork: null, steering: steeringWheel, pedals: [],
+        wheels: createVehicleWheelRig(fitted, fitted), seat: mountPoint, contacts: bikeContacts,
       });
       meshKind = "glb";
       return;
@@ -1116,6 +1132,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   let lastEmbedCheckAt = 0;
   let suspPitch = 0;
   let suspRoll = 0;
+  let lastDeckContact = -Infinity;
   let prevSpeedMs = 0;
   const fsdLonPid = new LongitudinalPidController();
   let activeRider: THREE.Object3D | undefined = opts.rider;
@@ -1139,13 +1156,15 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       ride.name === "电动车" ||
       ride.name === "电助力自行车" ||
       ride.name === "摩托车" ||
+      ride.name === "重机街跑摩托" ||
       ride.name === "踏板摩托";
 
     if (isHighResSedanRide(ride)) {
-      // Enclosed cabin: strict headroom & shoulder clearance so tall builds, hats, helmets,
-      // and backpacks NEVER clip through the roof, windshield, or seat backrest.
-      const safeY = Math.min(0.68, 0.68 / Math.max(0.95, base.y));
-      const safeXZ = Math.min(0.69, 0.69 / Math.max(0.95, base.x));
+      // Enclosed cabin: scale proportionally to actual car length (so 3.8m hijacked street sedans
+      // and 4.65m player sedans share identical cabin headroom and steering-wheel reach!).
+      const lenRatio = THREE.MathUtils.clamp(ride.length / 4.65, 0.80, 1.08);
+      const safeY = Math.min(0.68, 0.68 / Math.max(0.95, base.y)) * lenRatio;
+      const safeXZ = Math.min(0.69, 0.69 / Math.max(0.95, base.x)) * lenRatio;
       activeRider.scale.set(base.x * safeXZ, base.y * safeY, base.z * safeXZ);
     } else if (bikeContacts?.driver) {
       const scale = bikeContacts.compactCabin ? 0.75 : 0.82;
@@ -1180,10 +1199,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     const driverSeatTarget = () => {
       if (!mountPoint) return null;
       if (!isStandingDeck && isHighResSedanRide(ride)) {
-        return mountPoint.clone().add(new THREE.Vector3(0, 0.10, 0.085));
+        const lenRatio = THREE.MathUtils.clamp(ride.length / 4.65, 0.80, 1.08);
+        return mountPoint.clone().add(new THREE.Vector3(0, 0.082 * lenRatio, 0.106 * lenRatio));
       }
       if (!isStandingDeck && bikeContacts?.driver) {
-        return mountPoint.clone().add(new THREE.Vector3(0, 0.015, 0.02));
+        return mountPoint.clone().add(new THREE.Vector3(0, 0.015, 0.045));
       }
       return mountPoint;
     };
@@ -1258,7 +1278,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     // Ground asphalt sits at ROAD_Y = 0.042m above physics y=0; lift ground-level vehicles
     // onto the rendered road plane so motorcycle/scooter/car tires never sink into the asphalt.
     const isTwoWheel = /摩托|踏板|自行车|电动车/.test(ride.name);
-    const roadLift = !ride.watercraft && (p.y - ride.spec.height / 2) < 0.25 ? (isTwoWheel ? 0.056 : 0.044) : 0;
+    const roadLift = !opts.inRoadTunnel?.() && !ride.watercraft && (p.y - ride.spec.height / 2) < 0.25 ? (isTwoWheel ? 0.056 : 0.044) : 0;
     let rawVisualY = p.y - ride.spec.height / 2 + roadLift + bobY;
     const heading = body.renderHeading?.() ?? body.heading();
     terrainPitch = 0;
@@ -1267,14 +1287,21 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
     wheelSurface = undefined;
     if (!ride.watercraft && opts.groundHeightAt) {
       const floor = p.y - ride.spec.height / 2;
-      const ground = opts.groundHeightAt;
-      const center = ground(p.x, p.z);
+      const sampleTerrain = opts.groundHeightAt;
+      const center = sampleTerrain(p.x, p.z);
+      const shore = opts.shoreHeightAt?.(p.x, p.z) ?? 0;
+      // A short coping or a turn in the seawall may not extend under all
+      // four hubs. Never fit a tilted chassis to the seabed beyond the lip.
+      const ground = shore > 0 && shore >= center
+        ? (x: number, z: number) => Math.max(sampleTerrain(x, z), shore)
+        : sampleTerrain;
       const centerDeck = opts.getDeckHeightAt?.(p.x, p.z, floor) ?? null;
       const onDeck = centerDeck !== null && centerDeck > center + 0.12 && Math.abs(floor - centerDeck) < 0.65;
       const centerSurface = onDeck ? centerDeck : center;
-      if (Math.abs(floor - centerSurface) < 0.75) {
-        // A parked chassis can retain the old physics floor after terrain
-        // streams in. Anchor its visual base to the current rendered surface.
+      if (Math.abs(floor - centerSurface) < 0.95 || (!driving && centerDeck === null && floor > centerSurface)) {
+        // A parked chassis can retain an elevated physics floor (0.8–2.0 m) after
+        // exiting near a curb/pole/traffic bump or before relief tiles settle.
+        // Anchor its visual base flush to the current rendered ground/deck surface.
         rawVisualY = centerSurface + (onDeck ? 0 : roadLift);
         wheelSurface = onDeck
           ? (x, z) => opts.getDeckHeightAt?.(x, z, floor) ?? ground(x, z)
@@ -1305,7 +1332,24 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       // Damp high-frequency vertical micro-jitter from trimesh bridge ramp triangle seams
       smoothedVisualY = THREE.MathUtils.damp(smoothedVisualY, rawVisualY, 18, syncDt);
     }
+    if (!ride.watercraft && opts.shoreHeightAt) {
+      smoothedVisualY = Math.max(smoothedVisualY, opts.shoreHeightAt(p.x, p.z));
+    }
     group.position.set(p.x, smoothedVisualY, p.z);
+    if (!ride.watercraft && opts.groundHeightAt) {
+      const groundBelow = opts.groundHeightAt(p.x, p.z);
+      const deckBelow = opts.getDeckHeightAt?.(p.x, p.z, p.y - ride.spec.height / 2) ?? null;
+      const surfaceBelow = deckBelow !== null && deckBelow > groundBelow + 0.12 ? deckBelow : groundBelow + roadLift;
+      // Keep the AO contact shadow pinned flush to the true surface underneath (never floating in mid-air!)
+      const airGap = Math.max(0, smoothedVisualY - surfaceBelow);
+      contactShadow.position.y = 0.024 - airGap;
+      contactShadow.visible = airGap < 0.45;
+      const sedanShadow = inner.getObjectByName("car-contact-shadow");
+      if (sedanShadow) {
+        sedanShadow.position.y = 0.025 - airGap;
+        sedanShadow.visible = airGap < 0.45;
+      }
+    }
     // Physics heading 0 = +x east; three rotation.y = -heading (see above).
     group.rotation.y = -heading;
     if (!driving && wheelRig && (
@@ -1367,12 +1411,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
   };
 
   const controller: VehicleController = {
+    get inRoadTunnel() { return !!opts.inRoadTunnel?.(); },
     get driving() {
       return driving;
     },
     get meshKind() {
       return meshKind;
     },
+    get vehicleSpec() { return currentRide().spec; },
     get vehicleName() { return currentRide().name; },
     get isWatercraft() { return Boolean(currentRide().watercraft); },
     aimMountedWeapon(target, dt) {
@@ -1460,7 +1506,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       };
     },
     riderContactPoints() {
-      return bikeContacts ? sampleRideContacts(bikeContacts, isHighResSedanRide(currentRide())) : null;
+      return bikeContacts ? sampleRideContacts(bikeContacts, Boolean(bikeContacts.driver || isHighResSedanRide(currentRide()))) : null;
     },
     toggleDozerBlade() {
       if (!driving || !wheelRig?.blade) return false;
@@ -1496,10 +1542,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       if (riderMounted && mountPoint && activeRider) {
         const ride = currentRide();
         const isStanding = ride.name === "游艇" || ride.name === "快艇";
+        const lenRatio = THREE.MathUtils.clamp(ride.length / 4.65, 0.80, 1.08);
         const target = !isStanding && isHighResSedanRide(ride)
-          ? mountPoint.clone().add(new THREE.Vector3(0, 0.10, 0.085))
+          ? mountPoint.clone().add(new THREE.Vector3(0, 0.082 * lenRatio, 0.106 * lenRatio))
           : !isStanding && bikeContacts?.driver
-            ? mountPoint.clone().add(new THREE.Vector3(0, 0.015, 0.02))
+            ? mountPoint.clone().add(new THREE.Vector3(0, 0.015, 0.045))
             : mountPoint;
         alignRideSeat(activeRider, target);
       }
@@ -1705,7 +1752,13 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       stowed = false;
       group.visible = true;
       inner.visible = Boolean(modelRoot);
-      const floorY = appearance?.floorY ?? opts.groundHeightAt?.(x, z) ?? 0;
+      // Boarding a car on an elevated road must preserve the player's level.
+      // Never snap a ground car to the bridge overhead or relocate a boat.
+      const player = opts.getPlayerPos();
+      const deck = appearance?.floorY == null && !currentRide().watercraft &&
+        (player.x - x) ** 2 + (player.z - z) ** 2 <= 4.5 ** 2
+        ? opts.getDeckHeightAt?.(x, z, player.y - PLAYER_HEIGHT / 2) : null;
+      const floorY = appearance?.floorY ?? deck ?? opts.groundHeightAt?.(x, z) ?? 0;
       smoothedVisualY = null;
       body.place(x, z, heading, floorY);
       syncMesh();
@@ -1728,7 +1781,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       return driving ? findExitPosition()?.position ?? null : null;
     },
     exit({ escorted = false } = {}) {
-      if (!driving) return false;
+      if (!driving || opts.inRoadTunnel?.()) return false;
       recoverEmbedded();
       const ride = currentRide();
       const p = body.position();
@@ -1748,7 +1801,20 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       driving = false;
       autopilotActive = false;
       fsdCarpetGroup.visible = false;
+      // Settle the car cleanly onto the ground or active bridge deck BEFORE locking RigidBodyType.Fixed
+      // so exiting mid-bounce or after brushing a curb/traffic car never freezes the vehicle in mid-air!
+      if (!ride.watercraft && opts.groundHeightAt) {
+        const cur = body.position();
+        const curFloor = cur.y - ride.spec.height / 2;
+        const groundY = opts.groundHeightAt(cur.x, cur.z);
+        const deckY = opts.getDeckHeightAt?.(cur.x, cur.z, curFloor) ?? null;
+        const targetFloor = deckY !== null && Math.abs(curFloor - deckY) < 1.55 ? deckY : groundY;
+        if (Math.abs(curFloor - targetFloor) > 0.03) {
+          body.snapToFloor?.(targetFloor);
+        }
+      }
       body.setParked?.(true);
+      syncMesh();
       if (!modelRoot) body.setEnabled?.(false);
       rideAudio.dispose();
       body.drive(0, 0, true);
@@ -1798,7 +1864,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const hour = opts.getTimeOfDay?.() ?? 12;
       const isNight = hour < 6.3 || hour >= 17.7;
       const ride = currentRide();
-      const lampsOn = isNight && headlightMode !== "off" && !ride.watercraft &&
+      const lampsOn = (isNight || opts.inRoadTunnel?.()) && headlightMode !== "off" && !ride.watercraft &&
         !/^(自行车|滑板车|滑板|轮滑)$/.test(ride.name) && (driving || modelRoot !== null);
       const highBeam = headlightMode === "high";
       headSpot.intensity = lampsOn ? (highBeam ? 185 : 104) : 0;
@@ -1813,12 +1879,14 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           if (!(node instanceof THREE.Mesh)) return;
           const fit = (material: THREE.Material): THREE.Material => {
             if (!(material instanceof THREE.MeshStandardMaterial) ||
-                !/^(clearlens|headlamp|headlight)(?:[ ._-]|$)/i.test(material.name)) return material;
+                (!/^(headlamp|headlight)(?:[ ._-]|$)/i.test(material.name) &&
+                 !/headlamp_reflector|projector_optical|transparent_headlamp_lens/i.test(node.name))) return material;
             let lens = lenses.get(material);
             if (!lens) {
               lens = ownedHeadlampMaterials.has(material) ? material : material.clone();
               ownedHeadlampMaterials.add(lens);
-              lens.emissive.setHex(0xffefd2);
+              lens.emissive.setHex(0xfff0d7);
+              lens.toneMapped = false;
               lenses.set(material, lens);
               headlampMaterials.push(lens);
             }
@@ -1827,7 +1895,7 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           node.material = Array.isArray(node.material) ? node.material.map(fit) : fit(node.material);
         });
       }
-      for (const lens of headlampMaterials) lens.emissiveIntensity = lampsOn ? (highBeam ? 2.1 : 1.25) : 0;
+      for (const lens of headlampMaterials) lens.emissiveIntensity = lampsOn ? (highBeam ? 6 : 3.5) : 0;
       const isCarLike = isHighResSedanRide(currentRide());
       cockpitGroup.visible = isCarLike;
       if (isCarLike) {
@@ -1897,7 +1965,12 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
           const floor = groundHeight(position.x, position.z);
           const wheelFloor = position.y - spec.height / 2;
           const deck = opts.getDeckHeightAt?.(position.x, position.z, wheelFloor) ?? null;
-          if (wheelFloor > floor + 2 && deck === null) body.snapToFloor?.(floor);
+          // Any parked car floating > 0.05 m above ground (and not resting on an elevated bridge deck)
+          // immediately settles onto the surface instead of waiting for a > 2.0 m cliff gap!
+          if (wheelFloor > floor + 0.05 && deck === null) {
+            if (body.snapToFloor) body.snapToFloor(floor);
+            else body.place(position.x, position.z, heading, floor);
+          }
           // A fixed parked body cannot settle when a higher slope tile streams in.
           // Only lift it, since the terrain height excludes elevated decks.
           if (floor > position.y - spec.height / 2 + 0.04) body.place(position.x, position.z, heading, floor);
@@ -1945,12 +2018,18 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         let lookTarget: { x: number; z: number } | null = null;
         let roadSpeedLimitKmh = 40;
 
-        // Detect nearest road speed limit (China urban road rules)
+        // Detect nearest road speed limit (China urban road rules) — fast local AABB reject
         let nearestRoadDistSq = 28 * 28;
         for (const r of roads) {
           if (/footway|steps|path|pedestrian/i.test(r.kind)) continue;
-          for (let i = 0; i < r.points.length; i += 2) {
-            const pt = r.points[i]!;
+          const pts = r.points;
+          if (pts.length === 0) continue;
+          const p0 = pts[0]!;
+          const pEnd = pts[pts.length - 1]!;
+          if (Math.abs(p0[0] - pos.x) > 420 && Math.abs(pEnd[0] - pos.x) > 420) continue;
+          if (Math.abs(p0[1] - pos.z) > 420 && Math.abs(pEnd[1] - pos.z) > 420) continue;
+          for (let i = 0; i < pts.length; i += 2) {
+            const pt = pts[i]!;
             const dSq = (pt[0] - pos.x) ** 2 + (pt[1] - pos.z) ** 2;
             if (dSq < nearestRoadDistSq) {
               nearestRoadDistSq = dSq;
@@ -2069,11 +2148,16 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
             fsdModeLabel = "🤖 L4 城市道路巡航 (FSD)";
             fsdRemainingMeters = 0;
           }
-          // Connected OSM Road-Chain Cruise: plan once and keep following until near chain end (NEVER reset every 2.4s!)
+          // Connected OSM Road-Chain Cruise: plan once and keep following until near chain end (NEVER replan every frame during reverse!)
           fsdLocalChainAge += dt;
           const tailPt = fsdLocalChain.length >= 2 ? fsdLocalChain[fsdLocalChain.length - 1]! : null;
           const nearChainEnd = !tailPt || Math.hypot(tailPt.x - pos.x, tailPt.z - pos.z) < 28;
-          if (fsdLocalChain.length < 2 || nearChainEnd || fsdLocalChainAge > 18.0) {
+          if (fsdReverseSec <= 0 && (fsdLocalChain.length < 2 || nearChainEnd || fsdLocalChainAge > 18.0) && fsdLocalChainAge >= 0.45) {
+            fsdLocalChain = planLocalRoadChain(pos, heading, dest, roads, opts.isWater);
+            fsdLocalChainAge = 0;
+            fsdRouteSegIdx = 0;
+          } else if (fsdLocalChain.length < 2 && fsdReverseSec <= 0 && fsdLocalChainAge === dt) {
+            // Immediate first-activation plan
             fsdLocalChain = planLocalRoadChain(pos, heading, dest, roads, opts.isWater);
             fsdLocalChainAge = 0;
             fsdRouteSegIdx = 0;
@@ -2817,8 +2901,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       if (!activeRide.watercraft) {
         postDeckY = opts.getDeckHeightAt?.(postPos.x, postPos.z, postFloorY) ?? null;
         const ground = opts.groundHeightAt?.(postPos.x, postPos.z);
-        if (ground !== undefined && postFloorY > ground + 2 && postDeckY === null && body.snapToFloor) {
-          // Recover vehicles stranded on roofs or obsolete streamed surfaces.
+        // A missing sample at a tile seam must not teleport the car beneath the bridge.
+        if (postDeckY !== null) lastDeckContact = performance.now();
+        if (ground !== undefined && postFloorY > ground + 0.65 && postDeckY === null &&
+            performance.now() - lastDeckContact > 750 && body.snapToFloor) {
+          // Recover vehicles popped upward by curb/vehicle collisions or stranded on obsolete streamed surfaces.
           // Preserve horizontal velocity when returning to supported terrain.
           body.snapToFloor(ground);
           postPos = body.position();
@@ -2842,7 +2929,11 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
       const onBridgeNow = postFloorY >= 0.14 ||
         (postDeckY !== null && postDeckY >= 0.02 && Math.abs(postDeckY - postFloorY) < 1.55) ||
         (aheadDeckY !== null && aheadDeckY >= 0.04 && Math.abs(aheadDeckY - postFloorY) < 1.55);
-      const hitWater = !onBridgeNow && movingForward && !activeRide.watercraft && opts.isWater?.(postPos.x, postPos.z);
+      // The chassis can rise over curbs. Only a reachable road deck supports a
+      // car over water, in either gear. Keep the pier lookahead separate.
+      const supported = postDeckY !== null || aheadDeckY !== null ||
+        (postFloorY > 0.14 && performance.now() - lastDeckContact < 750);
+      const hitWater = !supported && !activeRide.watercraft && opts.isWater?.(postPos.x, postPos.z);
       const hitBarrier = !onBridgeNow && movingForward && opts.isBlocked?.(postPos.x, postPos.z, Math.max(0.75, activeRide.spec.width * 0.44));
       // Recovery uses the previous local pose. A streamed move or vehicle relocation
       // must never make the prior driving location a rollback destination.
@@ -2857,7 +2948,13 @@ export function createVehicleController(opts: VehicleControllerOpts): VehicleCon
         const groundY = opts.groundHeightAt ? opts.groundHeightAt(pushX, pushZ) : 0;
         const pushDeckY = opts.getDeckHeightAt?.(pushX, pushZ, postFloorY) ?? null;
         const safeY = pushDeckY !== null ? Math.max(groundY, pushDeckY + 0.04) : groundY;
-        body.place(pushX, pushZ, postHeading, safeY);
+        if (hitWater && opts.isWater?.(pushX, pushZ)) {
+          body.place(previousPosition.x, previousPosition.z, postHeading, opts.groundHeightAt?.(previousPosition.x, previousPosition.z) ?? 0);
+        } else {
+          body.place(pushX, pushZ, postHeading, safeY);
+        }
+        postPos = body.position();
+        postFloorY = postPos.y - activeRide.spec.height * 0.5;
         if (autopilotActive && fsdReverseSec <= 0) {
           const openSide = fsdReverseSteer >= 0 ? -1 : 1;
           fsdReverseSec = 1.0;

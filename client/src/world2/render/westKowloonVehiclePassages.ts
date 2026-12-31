@@ -1,12 +1,13 @@
 import * as THREE from "three";
+import tunnelCuts from "../data/tunnelCuts.json";
 import accessRoads from "../data/westKowloonVehiclePassages.json";
 
 // The mapped access roads pass through the West Kowloon and Maritime Square podiums.
 // Keep the enclosing buildings and cut the same sloped passage in both
 // their facade triangles and their static collision triangles.
-const podiumIds = new Set(["b25608839", "b1415166820", "b114437465"]);
+const podiumIds = new Set(["b25608839", "b1415166820", "b114437465",...tunnelCuts.flatMap(c=>c.buildings)]);
 type Plane = (x: number, y: number, z: number) => number;
-const passages = accessRoads.flatMap(({ width, points }) => points.slice(1).map((to, i) => {
+const passages = [...accessRoads,...tunnelCuts].flatMap(({ width, points }) => points.slice(1).map((to, i) => {
   const [ax, ay, az] = points[i] as [number, number, number];
   const [bx, by, bz] = to as [number, number, number];
   const length = Math.hypot(bx - ax, bz - az);
@@ -35,16 +36,32 @@ const passages = accessRoads.flatMap(({ width, points }) => points.slice(1).map(
 }));
 const bounds = passages.reduce((box, p) => box.union(p.bounds), new THREE.Box3());
 
+// The cuts now span the whole bay. Keep point and block queries local.
+const cells = new Map<number,typeof passages>();
+const cell = (v:number) => Math.floor(v/256);
+const key = (x:number,z:number) => x*65536+z;
+for (const p of passages) {
+  for (let x=cell(p.bounds.min.x);x<=cell(p.bounds.max.x);x++)
+    for (let z=cell(p.bounds.min.z);z<=cell(p.bounds.max.z);z++) {
+      const k=key(x,z);
+      if (!cells.has(k)) cells.set(k,[]);
+      cells.get(k)!.push(p);
+    }
+}
+
 export function overlapsPodiumVehiclePassages(rect: { minX: number; maxX: number; minZ: number; maxZ: number }): boolean {
-  return passages.some(({ bounds: cut }) => rect.maxX >= cut.min.x && rect.minX <= cut.max.x &&
-    rect.maxZ >= cut.min.z && rect.minZ <= cut.max.z);
+  for (let x=cell(Math.max(rect.minX,bounds.min.x));x<=cell(Math.min(rect.maxX,bounds.max.x));x++)
+    for (let z=cell(Math.max(rect.minZ,bounds.min.z));z<=cell(Math.min(rect.maxZ,bounds.max.z));z++)
+      if (cells.get(key(x,z))?.some(({ bounds: cut }) => rect.maxX >= cut.min.x && rect.minX <= cut.max.x &&
+        rect.maxZ >= cut.min.z && rect.minZ <= cut.max.z)) return true;
+  return false;
 }
 
 export const hasPodiumVehiclePassage = (buildingId: string) => podiumIds.has(buildingId);
 
 export function isInsidePodiumVehiclePassage(x: number, y: number, z: number): boolean {
   if (x < bounds.min.x || x > bounds.max.x || y < bounds.min.y || y > bounds.max.y || z < bounds.min.z || z > bounds.max.z) return false;
-  return passages.some(({ planes }) => planes.every((plane) => plane(x, y, z) >= 0));
+  return cells.get(key(cell(x),cell(z)))?.some(({ planes }) => planes.every((plane) => plane(x, y, z) >= 0)) ?? false;
 }
 
 type Vertex = { world: number[]; attributes: number[]; index?: number };

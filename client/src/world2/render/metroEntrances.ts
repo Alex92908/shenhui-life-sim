@@ -6,10 +6,12 @@ import type { CityMapLabel } from "../citySceneSnapshot";
 import { elevatedStationBuilding, EMPTY_METRO_ACCESS, metroStationLabel, stationAccess, stationName, type MetroAccessData, type StationAccess } from "../data/metroAccess";
 import { footprintBBox } from "./buildings";
 import { createCurbPlacement } from "./curbPlacement";
+import { isElevatedRoad, roadWidth } from "./roads";
 import { ringContains, ringDistance } from "./shoreGeometry";
 
 type Entrance = StationAccess & { name: string };
 const MAPPED_SEARCH_RADIUS = 24;
+const MAPPED_OBSTRUCTED_FALLBACK_RADIUS = 56;
 const SIMULATED_SEARCH_RADIUS = 144;
 const entranceLabel = (entry: StationAccess): Entrance => {
   const service = entry.line && !/^\d/.test(entry.line) ? ` · ${entry.line}` : "";
@@ -19,8 +21,8 @@ const entranceLabel = (entry: StationAccess): Entrance => {
 
 export function locateMetroEntrance(city: SliceCity, curb: ReturnType<typeof createCurbPlacement>, entry: StationAccess,
   atSea: (x: number, z: number) => boolean = () => false) {
-  const maxRadius = entry.mapped ? MAPPED_SEARCH_RADIUS : SIMULATED_SEARCH_RADIUS;
-  const margin = maxRadius + 5;
+  const maxRadius = entry.mapped ? MAPPED_OBSTRUCTED_FALLBACK_RADIUS : SIMULATED_SEARCH_RADIUS;
+  const margin = maxRadius + 14;
   const nearby = (footprint: [number, number][]) => {
     const b = footprintBBox(footprint);
     return b.minX <= entry.x + margin && b.maxX >= entry.x - margin && b.minZ <= entry.z + margin && b.maxZ >= entry.z - margin;
@@ -28,19 +30,62 @@ export function locateMetroEntrance(city: SliceCity, curb: ReturnType<typeof cre
   const solids = city.buildings.map((b) => b.footprint).filter(nearby);
   const water = (city.greenAreas ?? []).filter((a) => /water|wetland|aquaculture/.test(a.kind) && nearby(a.footprint));
   const barriers = (city.streetLines ?? []).flatMap((line) => line.runs ?? [line.points]).filter(nearby);
-  const radii = [0, 2, 4, 6, 8, 12, 16, MAPPED_SEARCH_RADIUS];
-  if (!entry.mapped) radii.push(32, 42, 56, 72, 90, 116, SIMULATED_SEARCH_RADIUS);
+  // Keep 3.05m x 2.15m x 2.9m metro entrance pavilions strictly clear of overpass staircases,
+  // elevated viaduct/footbridge decks, and footpath centerlines (zero stair-soffit clipping!).
+  const overheadOrSteps: { points: [number, number][]; clearance: number }[] = [];
+  const groundFootways: { points: [number, number][]; clearance: number }[] = [];
+  const nearbyGroundRoads: { points: [number, number][] }[] = [];
+  for (const road of city.roads ?? []) {
+    if (!road.points || road.points.length < 2 || !nearby(road.points)) continue;
+    const isOverhead = road.kind === "steps" || Boolean(road.bridge) || isElevatedRoad(road) || (road.layer ?? 0) !== 0;
+    if (isOverhead) {
+      const halfW = roadWidth(road.kind, road.widthM) * 0.5;
+      overheadOrSteps.push({ points: road.points, clearance: halfW + 3.05 });
+    } else if (/^(footway|pedestrian|path|cycleway)$/i.test(road.kind)) {
+      groundFootways.push({ points: road.points, clearance: 1.85 });
+    } else if (!/^(bridleway|construction)$/i.test(road.kind)) {
+      nearbyGroundRoads.push({ points: road.points });
+    }
+  }
+  const alignYawToCurb = (x: number, z: number, fallbackYaw: number): number => {
+    let bestD2 = 34 * 34;
+    let bestYaw = fallbackYaw;
+    for (const r of nearbyGroundRoads) {
+      for (let i = 0; i + 1 < r.points.length; i++) {
+        const ax = r.points[i]![0], az = r.points[i]![1];
+        const bx = r.points[i + 1]![0], bz = r.points[i + 1]![1];
+        const vx = bx - ax, vz = bz - az;
+        const len2 = vx * vx + vz * vz;
+        if (len2 < 0.25) continue;
+        const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / len2));
+        const px = ax + vx * t, pz = az + vz * t;
+        const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          // Entrance front faces +Z in local coordinates; orient parallel to the sidewalk curb
+          bestYaw = Math.atan2(vx, vz);
+        }
+      }
+    }
+    return bestYaw;
+  };
+  const radii = [0, 2, 4, 6, 8, 12, 16, 20, MAPPED_SEARCH_RADIUS];
+  if (entry.mapped) radii.push(30, 38, 46, MAPPED_OBSTRUCTED_FALLBACK_RADIUS);
+  else radii.push(32, 42, 56, 72, 90, 116, SIMULATED_SEARCH_RADIUS);
   for (const radius of radii) {
-    const samples = radius ? Math.max(8, Math.ceil(radius / 3)) : 1;
+    const samples = radius ? Math.max(12, Math.ceil(radius * 0.75)) : 1;
     for (let i = 0; i < samples; i++) {
       const angle = i * 2 * Math.PI / samples;
       const x = entry.x + Math.cos(angle) * radius, z = entry.z + Math.sin(angle) * radius;
-      if (!curb.roadClear(x, z, 2.25) || (!entry.mapped && !curb.walkAccess(x, z)) || atSea(x, z) ||
-        solids.some((ring) => ringContains(ring, x, z) || ringDistance(ring, x, z) < 2.55) ||
+      if (!curb.roadClear(x, z, 2.35) || (!entry.mapped && !curb.walkAccess(x, z)) || atSea(x, z) ||
+        overheadOrSteps.some((seg) => ringDistance(seg.points, x, z, false) < seg.clearance) ||
+        (radius > 0 && groundFootways.some((seg) => ringDistance(seg.points, x, z, false) < seg.clearance)) ||
+        solids.some((ring) => ringContains(ring, x, z) || ringDistance(ring, x, z) < 2.85) ||
         water.some((area) => ringDistance(area.footprint, x, z) < 2.4 ||
           (ringContains(area.footprint, x, z) && !area.holes?.some((ring) => ringContains(ring, x, z) && ringDistance(ring, x, z) > 2.4))) ||
-        barriers.some((line) => ringDistance(line, x, z, false) < 2)) continue;
-      return { ...entry, x, z };
+        barriers.some((line) => ringDistance(line, x, z, false) < 2.15)) continue;
+      const yaw = radius > 0 ? alignYawToCurb(x, z, entry.yaw) : entry.yaw;
+      return { ...entry, x, z, yaw };
     }
   }
   return null;
@@ -187,7 +232,7 @@ export function createMetroEntrances(
   function nearest(entries: readonly Entrance[], x: number, z: number, limit: number) {
     let best: Entrance | null = null;
     for (const candidate of entries) {
-      if (Math.hypot(candidate.x - x, candidate.z - z) > limit + (candidate.mapped ? MAPPED_SEARCH_RADIUS : SIMULATED_SEARCH_RADIUS)) continue;
+      if (Math.hypot(candidate.x - x, candidate.z - z) > limit + (candidate.mapped ? MAPPED_OBSTRUCTED_FALLBACK_RADIUS : SIMULATED_SEARCH_RADIUS)) continue;
       const entry = position(candidate);
       if (!entry) continue;
       const distance = Math.hypot(entry.x - x, entry.z - z);

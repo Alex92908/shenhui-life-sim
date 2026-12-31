@@ -609,6 +609,80 @@ def build_jm_chikan():
 
 
 # ── 8. Zhaoqing Seven Star Crags Archway (肇庆七星岩牌坊广场) ──────────────────
+def imperial_eaves(i, rx, rz, rw, rd, rh, gold_tile):
+    # Sweep nested rectangular eaves up to the ridge. A rotated and
+    # non-uniformly scaled cone skewed each roof away from the beams.
+    base = rz - rh/2
+    verts, faces = [], []
+    steps = 16
+    for layer in range(-1, 13):
+        t = max(0, layer/12)
+        w, d = rw/2 - t*rd*0.42, rd/2*(1-t)+0.10*t
+        corners = [(-w,-d),(w,-d),(w,d),(-w,d)]
+        for side, (x, y) in enumerate(corners):
+            end_x, end_y = corners[(side+1)%4]
+            for j in range(steps):
+                u = j/steps
+                curl = 0.48*(2*u-1)**4*(1-t)**2
+                z = base + rh*(0.34*t+0.66*t*t) + curl
+                verts.append((rx+x+(end_x-x)*u, y+(end_y-y)*u, z-(0.22 if layer < 0 else 0)))
+    n = 4*steps
+    for k in range(13):
+        for j in range(n):
+            a, b = k*n+j, k*n+(j+1)%n
+            faces.append((a,b,b+n,a+n))
+    # Flat soffit with a fan to follow the lifted corners.
+    verts.append((rx, 0, base-0.22))
+    for j in range(n):
+        faces.append((len(verts)-1, (j+1)%n, j))
+    faces.append(tuple(range(13*n,14*n)))
+    mesh = bpy.data.meshes.new(f'Imperial_Eaves_{i}')
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    rf = bpy.data.objects.new(mesh.name, mesh)
+    bpy.context.collection.objects.link(rf)
+    mesh.materials.append(gold_tile)
+    cyl('Imperial_Ridge', (rx,0,base+rh), 0.18, rw-rd*0.76, gold_tile, 32, (0,pi/2,0))
+
+
+def build_zh_yuanming():
+    reset_scene()
+    stone = build_ashlar_stone_textures('ym_stone', (0.78, 0.76, 0.70), (0.6, 0.58, 0.54), seed=981)
+    tiles = build_roof_tile_textures('ym_tiles', (0.91, 0.63, 0.14), (0.53, 0.28, 0.04), seed=982)
+    marble = make_textured_mat('Yuanming granite', *stone, roughness=0.82, metallic=0, normal_strength=0.65)
+    gold = make_textured_mat('Yuanming glazed tiles', *tiles, roughness=0.32, metallic=0.18, normal_strength=0.95)
+    red = make_mat('Yuanming lacquer', (0.54, 0.055, 0.032), 0.38, 0.05)
+    teal = make_mat('Yuanming painted beams', (0.025, 0.19, 0.2), 0.5, 0.04)
+    gilt = make_mat('Yuanming gilding', (0.92, 0.62, 0.13), 0.3, 0.7)
+    # Keep the courtyard and individual plinths separate for surface queries.
+    floor = box('Yuanming_Court', (0, 0, 0.05), (88, 38, 0.1), marble)
+    floor['walkableLandmarkFloor'] = floor['preserveFacade'] = True
+    apply_world_box_uv(floor, tile_m=7)
+    for x in range(-27, 28, 6):
+        for y in (-10, 10):
+            foot = box('Yuanming_Platform', (x, y, 0.45), (1.65, 1.65, 0.8), marble)
+            foot['blocksLandmarkPedestrians'] = foot['preserveFacade'] = True
+            apply_world_box_uv(foot, tile_m=4)
+            cyl('Column', (x,y,6.8), 0.57, 12, red, 48)
+            for z in (0.94, 11.45, 12.55):
+                cyl('Collar', (x,y,z), 0.64, 0.18, gilt, 48)
+            for k in range(4):
+                box('Bracket', (x,y,12.8+k*0.35), (1.45+k*0.55,2+k*1.15,0.38), teal if k%2 else red)
+    for y in (-10, 10):
+        box('Beam', (0,y,12.15), (56,1.05,1.2), teal)
+        for z in (11.57,12.7):
+            box('Gold trim', (0,y,z), (56,1.13,0.1), gilt)
+    imperial_eaves(0, 0, 17, 66, 30, 6, gold)
+    box('Clerestory', (0,0,18.6), (49,14,3.8), red)
+    for y in (-7,7):
+        box('Upper beam', (0,y,19.7), (51,1.25,1.4), teal)
+        for x in range(-24,25,3):
+            box('Screen', (x,y,18.6), (0.22,0.52,2.6), gilt)
+            box('Spar', (x,y,20.25), (0.56,7,0.53), red)
+    imperial_eaves(1, 0, 24, 57, 22, 7, gold)
+    batch_and_export('sc-zh-yuanming.glb', [(gold,5), (red,5), (teal,4), (gilt,4)])
+
+
 def build_zq_qixing_arch():
     reset_scene()
     m_alb, m_nrm = build_ashlar_stone_textures('zq_marble', (0.90, 0.89, 0.86), (0.70, 0.69, 0.66), seed=971)
@@ -620,12 +694,20 @@ def build_zq_qixing_arch():
     plaque_gold = make_mat('Qixing inscribed gold plaque', (0.94, 0.76, 0.24), 0.24, 0.82, emission=(0.98, 0.78, 0.26), emission_strength=0.75)
 
     # Grand lakeside marble plaza
-    box('ZQ_Plaza', (0, 0, 0.7), (62.0, 42.0, 1.4), marble)
+    # Keep the public square at walking height. Separate the floor and
+    # column feet so their bounds never turn the entire plaza into a wall.
+    floor = box('ZQ_Plaza', (0, 0, 0.05), (62.0, 42.0, 0.10), marble)
+    floor["walkableLandmarkFloor"] = True
+    floor["preserveFacade"] = True
+    apply_world_box_uv(floor, tile_m=8.0)
     # Monumental 5-bay 6-pillar ceremonial paifang archway rising to 28m
     pillar_xs = [-18.0, -11.0, -4.5, 4.5, 11.0, 18.0]
     pillar_hs = [15.0, 19.0, 23.0, 23.0, 19.0, 15.0]
     for idx, (px, ph) in enumerate(zip(pillar_xs, pillar_hs)):
-        box(f'ZQ_DrumBase_{idx}', (px, 0, 2.6), (2.2, 3.0, 2.6), marble)
+        foot = box(f'ZQ_DrumBase_{idx}', (px, 0, 2.6), (2.2, 3.0, 2.6), marble)
+        foot["blocksLandmarkPedestrians"] = True
+        foot["preserveFacade"] = True
+        apply_world_box_uv(foot, tile_m=8.0)
         cyl(f'ZQ_Pillar_{idx}', (px, 0, 1.4 + ph * 0.5), 0.68, ph, vermilion, 16)
     # Crossbeams + central gilded inscription plaque ("七星岩")
     box('ZQ_BeamMid', (0, 0, 18.5), (22.0, 1.6, 2.2), vermilion)
@@ -641,12 +723,17 @@ def build_zq_qixing_arch():
         (14.5, 16.4, 8.2, 3.8, 2.2),
     ]
     for i, (rx, rz, rw, rd, rh) in enumerate(roof_specs):
-        bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=rw * 0.72, radius2=rw * 0.25, depth=rh, location=(rx, 0, rz), rotation=(0, 0, pi / 4))
-        rf = bpy.context.object
-        rf.scale = (1.1, rd / rw * 1.1, 1.0)
-        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-        rf.data.materials.append(gold_tile)
-    batch_and_export('zq-qixing-arch.glb', [(marble, 8.0), (gold_tile, 4.0), (vermilion, 6.0), (plaque_gold, 4.0)])
+        imperial_eaves(i, rx, rz, rw, rd, rh, gold_tile)
+        box('Qixing_Lintel', (rx,0,base-0.84), (rw-1.35,1.58,1.34), vermilion)
+        for j in range(-4,5):
+            x = rx + j*(rw-1.8)/8
+            box('Qixing_Bracket', (x,0,base-0.53), (0.32,rd*0.72,0.48), vermilion)
+            box('Qixing_GiltCap', (x,0,base-0.29), (0.50,rd*0.78,0.2), plaque_gold)
+    box('Qixing_TabletFrame', (0,0,21.45), (9.0,1.68,3.82), vermilion)
+    for obj in bpy.context.scene.objects:
+        if obj.type == 'MESH' and obj != floor:
+            obj.location.z -= 1.30
+    batch_and_export('zq-qixing-arch.glb', [ (gold_tile, 4.0), (vermilion, 6.0), (plaque_gold, 4.0)])
 
 
 if __name__ == '__main__':
@@ -658,3 +745,4 @@ if __name__ == '__main__':
     build_hz_hejiang()
     build_jm_chikan()
     build_zq_qixing_arch()
+    build_zh_yuanming()

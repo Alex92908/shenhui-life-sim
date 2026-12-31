@@ -1,8 +1,10 @@
+import { createRailSchedule, railInTunnel } from "./railSchedule";
 import * as THREE from "three";
 import type { SliceRoad } from "../cityData";
 import { createGLTFLoader } from "./modelLoader";
 import { createRemoteRideVisual } from "./vehicle";
 import { createTransportAudio } from "../../sound";
+import { createRailBore } from "../render/railBore";
 import { createMetroRideScenes } from "../render/metroRideScenes";
 import { createCityBus } from "./busBoarding";
 import type { CharacterActor, CharacterRig } from "./character";
@@ -348,6 +350,7 @@ type TripOptions = {
   path: Point[];
   model: THREE.Object3D;
   altitudes?: readonly number[];
+  trackCover?: string;
   stationNames?: readonly [string, string];
   startAboard?: boolean;
   peopleRig?: CharacterRig;
@@ -356,10 +359,11 @@ type TripOptions = {
   railRegion?: string;
   railLine?: string;
   railStops?: readonly string[];
+  stopIndices?: readonly number[];
   crowdTime?: () => { day: number; hour: number };
 };
 
-export function createPassengerTrip({ kind, scene, path, model, altitudes, stationNames, startAboard, peopleRig, peopleRigs, playerActor, railRegion, railLine, railStops, crowdTime }: TripOptions) {
+export function createPassengerTrip({ kind, scene, path, stopIndices, model, altitudes, trackCover, stationNames, startAboard, peopleRig, peopleRigs, playerActor, railRegion, railLine, railStops, crowdTime }: TripOptions) {
   const root = new THREE.Group();
   root.name = `passenger-${kind}`;
   root.add(model);
@@ -374,8 +378,10 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
   const travelDuration = seaTrip ? THREE.MathUtils.clamp(total / 165, 24, 120) : Math.max(6, total / speed);
   const platformTime = kind === "metro" ? 4.5 : 0;
   const departureTime = startAboard ? 0 : platformTime;
-  const intermediateStop = kind === "metro" ? 14 : 0;
-  const duration = travelDuration + departureTime + platformTime + intermediateStop;
+  const railLengths = kind === "metro" ? curve.getCurveLengths() : [];
+  const timetable = kind === "metro" ? createRailSchedule(railLengths,stopIndices ?? [],travelDuration) : null;
+  const journeyTime = timetable?.duration ?? travelDuration;
+  const duration = journeyTime + departureTime + platformTime;
   const audio = createTransportAudio();
   const view = new THREE.Vector3();
   const target = new THREE.Vector3();
@@ -398,32 +404,15 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
     node.material = Array.isArray(node.material) ? node.material.map(tint) : tint(node.material);
   });
   const planeCabin = kind === "plane" ? createPlaneCabinScene(root, peopleRig) : null;
-  const tube = metroRide ? new THREE.CylinderGeometry(5.6, 5.6, 120, 48, 1, true, Math.PI / 2, Math.PI * 2) : null;
-  const tunnelMaterial = new THREE.MeshStandardMaterial({ color: 0x26353d, roughness: 0.85, side: THREE.BackSide });
-  const ribMaterial = new THREE.MeshStandardMaterial({ color: 0x3a4d57, roughness: 0.72 });
-  const lightMaterial = new THREE.MeshBasicMaterial({ color: isHsr ? 0xfef08a : 0x7dd3fc });
-  const lampShape = new THREE.BoxGeometry(0.28, 0.05, 3.2);
-  const panelShape = new THREE.BoxGeometry(0.08, 0.45, 3.2);
-  const tunnelMarkers: THREE.Group[] = [];
-  if (tube) {
-    const lining = new THREE.Mesh(tube, tunnelMaterial);
-    lining.rotation.x = -Math.PI / 2;
-    tunnel.add(lining);
-    for (let i = -7; i <= 7; i++) {
-      const section = new THREE.Group();
-      section.position.z = i * 7.5;
-      const lamp = new THREE.Mesh(lampShape, lightMaterial);
-      lamp.position.set(0, 5.05, 0);
-      section.add(lamp);
-      for (const side of [-1, 1]) {
-        const panel = new THREE.Mesh(panelShape, ribMaterial);
-        panel.position.set(side * 5.46, 0.1, 0);
-        section.add(panel);
-      }
-      tunnel.add(section);
-      tunnelMarkers.push(section);
-    }
-    scene.add(tunnel);
+  const bore = metroRide ? createRailBore(tunnel,curve,isHsr) : null;
+  // Keep all street-layer terrain, ocean and weather out of the sealed tube.
+  // Reparent only at portals so passengers retain their local transforms.
+  const below = metro ? new THREE.Scene() : null;
+  const darkness = new THREE.Color(0x161c23);
+  let exteriorCabin = false;
+  if (below) {
+    below.background = darkness;
+    below.add(tunnel,new THREE.HemisphereLight(0xfff9ed,0x9dacbd,1.6));
   }
   const rotors: THREE.Object3D[] = [];
   if (kind === "helicopter") model.traverse((object) => { if (/rotor/.test(object.name.toLowerCase())) rotors.push(object); });
@@ -432,6 +421,25 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
   const aircraft = kind === "plane" || kind === "helicopter";
   let first = true;
   return {
+    renderRail(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
+      if (!below || root.parent !== below) return false;
+      if (!exteriorCabin) {
+        renderer.render(below,camera);
+        return true;
+      }
+      // Keep the world visible through the windows. Clear only its depth
+      // before drawing the cabin, so trees cannot pass through passengers.
+      const autoClear = renderer.autoClear;
+      try {
+        renderer.render(scene,camera);
+        renderer.autoClear = false;
+        renderer.clearDepth();
+        renderer.render(below,camera);
+      } finally {
+        renderer.autoClear = autoClear;
+      }
+      return true;
+    },
     cabinAction(action: RailCabinAction): string | null { return metro?.requestAction(action) ?? null; },
     update(dt: number, cabinInput?: { x: number; y: number; cameraYaw: number }): {
       position: THREE.Vector3; view: THREE.Vector3; target: THREE.Vector3;
@@ -440,10 +448,9 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
       elapsed = Math.min(duration, elapsed + dt);
       const progress = elapsed / duration;
       const travelTime = elapsed - departureTime;
-      const stopStart = travelDuration / 2;
-      const stopTime = THREE.MathUtils.clamp(travelTime - stopStart, 0, intermediateStop);
-      const travel = THREE.MathUtils.clamp((travelTime - stopTime) / travelDuration, 0, 1);
-      const at = kind === "taxi" || kind === "bus" ? travel : THREE.MathUtils.smootherstep(travel, 0, 1);
+      const rail = timetable?.sample(travelTime);
+      const travel = THREE.MathUtils.clamp(travelTime / journeyTime, 0, 1);
+      const at = rail?.at ?? (kind === "taxi" || kind === "bus" ? travel : THREE.MathUtils.smootherstep(travel, 0, 1));
       const pos = curve.getPoint(at) ?? points[0]!;
       const lookAhead = curve.getPoint(Math.min(1, at + 0.004)) ?? pos;
       const lookBehind = curve.getPoint(Math.max(0, at - 0.004)) ?? pos;
@@ -456,18 +463,20 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
         vessel.rotation.z = Math.sin(elapsed * 1.09) * 0.019;
         vessel.rotation.x = Math.sin(elapsed * 1.38) * 0.013;
       }
-      const inTunnel = metroRide && pos.y < -2;
+      const inTunnel = metroRide && railInTunnel(railLengths,trackCover,at,pos.y);
+      if (metro && below) {
+        exteriorCabin = !inTunnel && elapsed >= departureTime && travel < 1;
+        below.background = exteriorCabin ? null : darkness;
+        const layer = inTunnel || exteriorCabin ? below : scene;
+        if (root.parent !== layer) layer.add(root,metro.stationRoot);
+      }
       root.position.copy(pos);
       root.rotation.y = first ? heading : root.rotation.y + Math.atan2(Math.sin(heading - root.rotation.y), Math.cos(heading - root.rotation.y)) * (1 - Math.exp(-dt * 8));
       first = false;
       for (const rotor of rotors) rotor.rotation.y += dt * 22;
       if (inTunnel) {
-        tunnel.position.set(pos.x, pos.y + 0.9, pos.z);
-        tunnel.rotation.y = root.rotation.y;
-        const speedScroll = (elapsed * (isHsr ? 32 : 19)) % 7.5;
-        for (let i = 0; i < tunnelMarkers.length; i++) {
-          tunnelMarkers[i]!.position.z = (i - 7) * 7.5 - speedScroll;
-        }
+        tunnel.position.y = altitudes ? 0 : pos.y;
+        bore?.update(at);
       }
       const distance = seaTrip ? 30 : metroRide ? 18 : kind === "plane" ? 47 : aircraft ? 23 : 8.4;
       const side = seaTrip ? 14 : metroRide ? (inTunnel ? 2.6 : 9.5) : kind === "plane" ? 17 : aircraft ? 9 : 2.7;
@@ -478,16 +487,16 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
       if (metro) {
         const departing = elapsed < departureTime;
         const arriving = travel === 1;
-        tunnel.visible = inTunnel;
+        tunnel.visible = inTunnel && !rail?.stopping;
         model.visible = true;
         if (departing || arriving) {
           tunnel.visible = false;
           metro.stage(pos, h, arriving ? 1 : 0, inTunnel,
-            departing ? elapsed / departureTime : 1 - (elapsed - departureTime - travelDuration) / platformTime, view, target);
+            departing ? elapsed / departureTime : 1 - (elapsed - departureTime - journeyTime) / platformTime, view, target);
         } else {
           model.visible = false;
           metro.inside(view, target, dt, playerActor, cabinInput,
-            travelTime >= stopStart ? stopTime : undefined);
+            rail?.stopTime);
         }
       } else if (planeCabin) {
         // Showcase the sleek airliner during takeoff & approach, and switch smoothly to the
@@ -501,11 +510,11 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
         }
       }
       audio.update(metroRide ? "rail" : seaTrip ? "boat" : kind === "taxi" || kind === "bus" ? "car" : kind,
-        metroRide && (travel === 0 || travel === 1) ? 0 : seaTrip ? 26 * climb : speed * 3.6 * (kind === "taxi" || kind === "bus" ? 0.7 : 0.24 + climb * 0.76), 0.65);
+        metroRide && (travel === 0 || travel === 1 || rail?.stopping) ? 0 : seaTrip ? 26 * climb : speed * 3.6 * (kind === "taxi" || kind === "bus" ? 0.7 : 0.24 + climb * 0.76), 0.65);
       const interior = Boolean(metro && elapsed >= departureTime && travel < 1);
       return { position: pos, view, target, progress, done: progress === 1, tunnel: inTunnel,
         interior, cabinYaw: root.rotation.y + Math.PI,
-        stopping: metroRide && travelTime >= stopStart && stopTime < intermediateStop };
+        stopping: rail?.stopping ?? false };
     },
     dispose() {
       audio.dispose();
@@ -514,7 +523,7 @@ export function createPassengerTrip({ kind, scene, path, model, altitudes, stati
       planeCabin?.dispose();
       root.removeFromParent();
       tunnel.removeFromParent();
-      tube?.dispose(); tunnelMaterial.dispose(); ribMaterial.dispose(); lightMaterial.dispose(); lampShape.dispose(); panelShape.dispose();
+      bore?.dispose();
       if (kind !== "taxi" && kind !== "bus" && !model.userData.sharedRailAssets) {
         model.traverse((object) => {
           const mesh = object as THREE.Mesh;

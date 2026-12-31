@@ -1,0 +1,5155 @@
+{
+  "counts": {
+    "named": 335,
+    "landmark": 301,
+    "podium": 3,
+    "huaqiao": 96
+  },
+  "records": [
+    {
+      "region": "dg",
+      "tile": "-24_-26",
+      "id": "b1494983807",
+      "name": "表海黄公祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-18_-14",
+      "id": "b583396711",
+      "name": "威远炮台",
+      "reason": "landmark"
+    },
+    {
+      "region": "dg",
+      "tile": "-11_-27",
+      "id": "b1496423336",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "dg",
+      "tile": "-11_-27",
+      "id": "observed-bd085b7f-ac31-4a0d-b9d1-6a7f9e5fb55e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "dg",
+      "tile": "-11_-17",
+      "id": "b1237683027",
+      "name": "鄧氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-10_-26",
+      "id": "b1311436810",
+      "name": "民盈·国贸城",
+      "reason": "landmark"
+    },
+    {
+      "region": "dg",
+      "tile": "-8_-11",
+      "id": "b1445692970",
+      "name": "义德堂沙井陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-8_-11",
+      "id": "b1445692971",
+      "name": "驸马祖雍睦堂陈氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-6_-26",
+      "id": "b344966677",
+      "name": "东莞银行篮球中心",
+      "reason": "landmark"
+    },
+    {
+      "region": "dg",
+      "tile": "-6_-15",
+      "id": "b1445998666",
+      "name": "勉耕黄公祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-3_-30",
+      "id": "b17706820",
+      "name": "晚节公祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-3_-29",
+      "id": "b17706818",
+      "name": "樵谷公祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-3_-23",
+      "id": "b1301307392",
+      "name": "兰义黎公祠",
+      "reason": "named"
+    },
+    {
+      "region": "dg",
+      "tile": "-1_-23",
+      "id": "b1199220921",
+      "name": "叶氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-55_-33",
+      "id": "b1497655015",
+      "name": "陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-53_-32",
+      "id": "b1420665871",
+      "name": "胡氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-53_-32",
+      "id": "b1421537515",
+      "name": "冼氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-51_-21",
+      "id": "b8284667",
+      "name": "西樵黄大仙祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-47_-19",
+      "id": "b885415565",
+      "name": "赖氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-46_-23",
+      "id": "b653885740",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-46_-19",
+      "id": "b704097102",
+      "name": "张氏九世祠-市级",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-45_-22",
+      "id": "b1287296801",
+      "name": "陈氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-44_-27",
+      "id": "b208796059",
+      "name": "佛山岭南天地康得思酒店",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-44_-27",
+      "id": "b282843890",
+      "name": "岭南站",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-41_-31",
+      "id": "b21531973",
+      "name": "邵边邵氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-38_-22",
+      "id": "b723298532",
+      "name": "梁氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-38_-21",
+      "id": "b936947537",
+      "name": "广教杨氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414962",
+      "name": "澄漪亭",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414973",
+      "name": "真砚斋",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414977",
+      "name": "木楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414993",
+      "name": "启明居",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414952",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414964",
+      "name": "检票处",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414968",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414969",
+      "name": "船厅",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414971",
+      "name": "丫环楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414972",
+      "name": "惜阴书屋",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414975",
+      "name": "归寄庐",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414976",
+      "name": "小蓬瀛",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414979",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312414981",
+      "name": "蕉叶轩",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-17",
+      "id": "b1312415000",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-14",
+      "id": "b1234938087",
+      "name": "马冈冯氏大祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-37_-14",
+      "id": "b1234938127",
+      "name": "广孙李公祠",
+      "reason": "named"
+    },
+    {
+      "region": "fs",
+      "tile": "-36_-16",
+      "id": "b675915071",
+      "name": "怡景楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583837976",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583837987",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583837988",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583837989",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583837990",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583838003",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583838004",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583838005",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "fs",
+      "tile": "-35_-15",
+      "id": "b1583838006",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-42_-36",
+      "id": "b1553391429",
+      "name": "沈氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-41_-34",
+      "id": "b1190376506",
+      "name": "符氏世祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-38_-31",
+      "id": "b12107544",
+      "name": "黄大仙祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-37_-35",
+      "id": "b1299307375",
+      "name": "颜氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-37_-34",
+      "id": "b394794302",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-37_-33",
+      "id": "b527333007",
+      "name": "梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-37_-33",
+      "id": "b1308924931",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-37_-32",
+      "id": "b509641349",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-40",
+      "id": "b1303886379",
+      "name": "谢氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-39",
+      "id": "b1303411909",
+      "name": "禄清杜公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-39",
+      "id": "b1303442243",
+      "name": "胡氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-34",
+      "id": "b511196166",
+      "name": "越秀公园",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-33",
+      "id": "observed-451a2e5f-0ea4-4ac8-8bee-3f13a8f9ad5a",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-33",
+      "id": "observed-83435f49-6b1b-48a8-860a-c969f7292bd6",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-33",
+      "id": "observed-0342ec0e-4b91-440f-90ac-cc7d11947b63",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-33",
+      "id": "observed-6325c535-ffce-473f-ba5c-56076b845b0e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-36_-33",
+      "id": "observed-ce45bd18-421b-4721-b062-1b02511a307a",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-35_-41",
+      "id": "b933924277",
+      "name": "周氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-35_-41",
+      "id": "b933924278",
+      "name": "周氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-35_-36",
+      "id": "b1151590947",
+      "name": "广州白云国际会议中心国际会堂",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-35_-33",
+      "id": "b407466819",
+      "name": "区家祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-34_-31",
+      "id": "b1312560871",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-34_-31",
+      "id": "b1312560872",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-34_-31",
+      "id": "b1312560873",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-34_-31",
+      "id": "b1464132012",
+      "name": "车氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-34_-29",
+      "id": "b1435912741",
+      "name": "沥滘卫氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b240402425",
+      "name": "正佳广场",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b240498647",
+      "name": "太古汇",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b240498649",
+      "name": "天河城",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757246",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757247",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757248",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757249",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757250",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757252",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-33",
+      "id": "b540757254",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-32",
+      "id": "b240896441",
+      "name": "广州图书馆",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-32",
+      "id": "b484548950",
+      "name": "猎德祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-32",
+      "id": "b735437858",
+      "name": "珠江帝景苑",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-32",
+      "id": "b10061850",
+      "name": "广州大剧院",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-33_-31",
+      "id": "b1308000957",
+      "name": "观蔭李公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-32_-34",
+      "id": "b360054608",
+      "name": "5号楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-32_-34",
+      "id": "b1313962899",
+      "name": "East 11 Dormitory Building",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-31_-30",
+      "id": "b502186977",
+      "name": "梁氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-31_-30",
+      "id": "b1492979625",
+      "name": "黄氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-31_-29",
+      "id": "b397406271",
+      "name": "简氏祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-31_-29",
+      "id": "b969692711",
+      "name": "粤梅简公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-30_-31",
+      "id": "b1151575955",
+      "name": "郑氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-30_-31",
+      "id": "b1151575960",
+      "name": "徐氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-30_-28",
+      "id": "b1092267485",
+      "name": "陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-32",
+      "id": "b1393465333",
+      "name": "同章简公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1086463233",
+      "name": "冯氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1086463236",
+      "name": "文堦冯公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1086463243",
+      "name": "梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1086463246",
+      "name": "胡氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1086463253",
+      "name": "主山冯公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1086463256",
+      "name": "晃亭梁公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-31",
+      "id": "b1349510009",
+      "name": "化隆馮公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-29",
+      "id": "b398813211",
+      "name": "乐黄公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-26",
+      "id": "b1564720809",
+      "name": "善言邬公祠 Shanyan Wugong Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-26",
+      "id": "b1564801494",
+      "name": "文昌苑",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-26",
+      "id": "b1564801487",
+      "name": "卧瓢庐（四学窗） Wopiaolu (Four Seasons Window)",
+      "reason": "landmark"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380577118",
+      "name": "绍宗古公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380577120",
+      "name": "乘务朗古公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380577121",
+      "name": "古氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380577126",
+      "name": "陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380577132",
+      "name": "文璲古公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380581976",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380581979",
+      "name": "震东古公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-29_-23",
+      "id": "b1380581982",
+      "name": "宏勋古公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-28_-58",
+      "id": "b21033797",
+      "name": "济尧梁公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-28_-27",
+      "id": "b13324049",
+      "name": "迪光曾公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-28_-23",
+      "id": "b1416706840",
+      "name": "广源江公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-28_-23",
+      "id": "b1416706841",
+      "name": "广琚江公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-26_-26",
+      "id": "b1035392999",
+      "name": "浩明艺社(旧白石祠)",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-26_-26",
+      "id": "b1035398144",
+      "name": "潭山许氏大宗祠(旧红石祠)",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-25_-33",
+      "id": "b972636819",
+      "name": "国秀林公祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-23_-36",
+      "id": "b1537396039",
+      "name": "寅堂祖祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-23_-36",
+      "id": "b1537396041",
+      "name": "凌孟祖祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-23_-36",
+      "id": "b1547087376",
+      "name": "德轩祖祠",
+      "reason": "named"
+    },
+    {
+      "region": "gz",
+      "tile": "-23_-36",
+      "id": "b1547087377",
+      "name": "行三祖祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "-3_14",
+      "id": "b448889701",
+      "name": "陳氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "-3_16",
+      "id": "b396857659",
+      "name": "天壇大佛",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "-1_12",
+      "id": "b28069671",
+      "name": "機場 Airport",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "-1_12",
+      "id": "b1524072409",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "-1_12",
+      "id": "b1524086139",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "1_18",
+      "id": "b700447104",
+      "name": "范氏祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "2_15",
+      "id": "b700985478",
+      "name": "曾氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "2_15",
+      "id": "b700985477",
+      "name": "溫氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "2_15",
+      "id": "b700985480",
+      "name": "黃大仙祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "2_15",
+      "id": "b700985515",
+      "name": "甘氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "3_10",
+      "id": "b257554707",
+      "name": "黃貴安堂宗祠 Wong Kwai On Tong",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "3_10",
+      "id": "b257554709",
+      "name": "胡氏家祠 Wu's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "4_10",
+      "id": "b961485222",
+      "name": "圓墩村鍾氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "4_10",
+      "id": "b961485223",
+      "name": "圓墩村廷彩祖祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "4_13",
+      "id": "b961427135",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "5_10",
+      "id": "b351379362",
+      "name": "陳氏家祠 Chan's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "5_10",
+      "id": "b744545674",
+      "name": "深井村祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "6_9",
+      "id": "b448591135",
+      "name": "汀九村戴氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_9",
+      "id": "b300687154",
+      "name": "李氏宗祠 Li's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_9",
+      "id": "b300687153",
+      "name": "李氏宗祠 Li's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b114437465",
+      "name": "青衣城1 Maritime Square 1",
+      "reason": "podium"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899172",
+      "name": "鄧氏宗祠 Tang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899173",
+      "name": "張氏家祠 Cheung Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899174",
+      "name": "鄧氏家祠 Tang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899175",
+      "name": "陳氏家祠 Chan Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899176",
+      "name": "鄧氏家祠 Tang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899177",
+      "name": "陳氏家祠 Chan Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899190",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_10",
+      "id": "b687899191",
+      "name": "鄧氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_11",
+      "id": "b687889737",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "7_11",
+      "id": "b687889738",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b533367207",
+      "name": "何氏家祠 Ho's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b997735041",
+      "name": "義璋陳公祠 Chan Yi Cheung Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b533304241",
+      "name": "祠堂 Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b744545541",
+      "name": "楊氏家祠 Yeung Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b744545641",
+      "name": "侯德陳公祠 Hau Tak Chan Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b744545642",
+      "name": "邱氏家祠 Yau Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "8_9",
+      "id": "b744545653",
+      "name": "張氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b741691283",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b741691284",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b741691285",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b742244811",
+      "name": "鄧氏家祠 Tang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b742413202",
+      "name": "曾氏家祠 Tsang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b742612578",
+      "name": "陳氏家祠 Chan Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b744545640",
+      "name": "鍾氏家祠 Chung Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_9",
+      "id": "b744545645",
+      "name": "何氏家祠 Ho Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_10",
+      "id": "b744545572",
+      "name": "鄧氏家祠 Tang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "9_14",
+      "id": "b2424275",
+      "name": "本部大樓 Main Building",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_6",
+      "id": "b188914811",
+      "name": "馬氏宗祠 Ma Sze Yu Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "10_6",
+      "id": "b525946155",
+      "name": "黃氏家祠 Wongs Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b25608839",
+      "name": "擎天半島 Sorrento",
+      "reason": "podium"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b549702815",
+      "name": "M+",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b791245504",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b1001704136",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b1001704137",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b1415166820",
+      "name": "圓方 Elements",
+      "reason": "podium"
+    },
+    {
+      "region": "hk",
+      "tile": "10_13",
+      "id": "b1518633716",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_14",
+      "id": "b64897826",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_14",
+      "id": "b295407347",
+      "name": "滙豐總行大廈 HSBC Main Building",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_15",
+      "id": "b41498759",
+      "name": "香港港麗酒店 Conrad Hong Kong",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_15",
+      "id": "b41498903",
+      "name": "太古廣場 Pacific Place",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "10_15",
+      "id": "b143716612",
+      "name": "凌霄閣 Peak Tower",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_9",
+      "id": "b390465281",
+      "name": "韋氏宗祠 Wai's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "11_10",
+      "id": "b740142871",
+      "name": "曾氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b26490011",
+      "name": "新翼 New Wing",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b184761789",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b693489169",
+      "name": "K11 ARTUS 寓館 K11 ARTUS",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b745737163",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b745737164",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1044263638",
+      "name": "K11人文購物藝術館 K11 MUSEA",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1117587224",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b37664321",
+      "name": "尖沙咀鐘樓 Tsim Sha Tsui Clock Tower",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b745737162",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b14941149",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b14941146",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b14941147",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b14941148",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b14941150",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1202347167",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1202347168",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1202347169",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1202347170",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_14",
+      "id": "b1202347171",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "11_15",
+      "id": "b19022421",
+      "name": "合和中心二期 Hopewell Centre II",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "12_6",
+      "id": "b1024849527",
+      "name": "溫家祖祠 Wan Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_6",
+      "id": "b1024849530",
+      "name": "燦斐邱公祠 Yau Chan Fei Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_7",
+      "id": "b527852768",
+      "name": "李氏宗祠 Li's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_7",
+      "id": "b527854083",
+      "name": "丘氏宗祠 Yau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_7",
+      "id": "b598163600",
+      "name": "羅氏宗祠 Law's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_7",
+      "id": "b598163622",
+      "name": "羅氏宗祠 Law's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_9",
+      "id": "b495510425",
+      "name": "王氏家祠 Wong's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_9",
+      "id": "b495792626",
+      "name": "謝氏家祠 Tse's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_9",
+      "id": "b495806699",
+      "name": "李氏家祠 Lee's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_9",
+      "id": "b496593953",
+      "name": "曾氏宗祠 Tsang's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "12_11",
+      "id": "b263310040",
+      "name": "吳氏宗祠 Ng's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "13_9",
+      "id": "b503676737",
+      "name": "劉氏家祠 Lau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "13_9",
+      "id": "b838549862",
+      "name": "鄭氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "13_9",
+      "id": "b1197274107",
+      "name": "許氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "13_9",
+      "id": "b1197674464",
+      "name": "葉氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "13_18",
+      "id": "b96843417",
+      "name": "美利樓 Murray House",
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "14_4",
+      "id": "b527827133",
+      "name": "黃氏宗祠 Wong's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "14_4",
+      "id": "b527833597",
+      "name": "李氏宗祠 Lee's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "14_7",
+      "id": "b495363888",
+      "name": "張氏宗祠 Cheung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "14_8",
+      "id": "b186299278",
+      "name": "吳氏宗祠 Ng's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "14_9",
+      "id": "b1197020788",
+      "name": "劉氏宗祠 Lau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "14_10",
+      "id": "b313398145",
+      "name": "曾氏宗祠 Tsang's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "14_11",
+      "id": "b1484401499",
+      "name": "邱氏宗祠 Yau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "15_11",
+      "id": "b742063644",
+      "name": "溫氏家祠 Wan's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "15_12",
+      "id": "b981921223",
+      "name": "李氏家祠 Lee's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "15_12",
+      "id": "b546312750",
+      "name": "朱氏宗祠 Chu's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "15_12",
+      "id": "b1486346553",
+      "name": "鐘氏家祠 Chung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "15_12",
+      "id": "b1486346554",
+      "name": "俞氏家祠 Yu's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "15_12",
+      "id": "b1486880639",
+      "name": "曾氏宗祠 Tsang's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "16_8",
+      "id": "b1222404726",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "16_11",
+      "id": "b741657670",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hk",
+      "tile": "16_13",
+      "id": "b1096214626",
+      "name": "俞氏家祠 Yu's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "16_13",
+      "id": "b1096214627",
+      "name": "成氏家祠 Shing's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "16_13",
+      "id": "b1096214628",
+      "name": "劉氏家祠 Lau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "16_13",
+      "id": "b1106333900",
+      "name": "陳氏家祠 Chan's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "17_5",
+      "id": "b1216976779",
+      "name": "許氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "17_6",
+      "id": "b1214947942",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "17_13",
+      "id": "b1489275592",
+      "name": "劉氏家祠前進 Lau's Ancestral Front Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "17_13",
+      "id": "b1489455135",
+      "name": "劉氏家祠 Lau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "17_13",
+      "id": "b1491526349",
+      "name": "劉氏宗祠 Lau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "17_14",
+      "id": "b38099882",
+      "name": "劉氏宗祠 Lau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "19_4",
+      "id": "b1217927712",
+      "name": "翁氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "19_4",
+      "id": "b1217927718",
+      "name": "翁家祠",
+      "reason": "named"
+    },
+    {
+      "region": "hk",
+      "tile": "30_-1",
+      "id": "b17034912",
+      "name": "周氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "16_-17",
+      "id": "b1493938634",
+      "name": "卢氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "17_-22",
+      "id": "b21073050",
+      "name": "宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "18_-45",
+      "id": "b1485243956",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "18_-23",
+      "id": "b22123678",
+      "name": "罗氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "23_-32",
+      "id": "b534201593",
+      "name": "华贸天地",
+      "reason": "landmark"
+    },
+    {
+      "region": "hz",
+      "tile": "23_-32",
+      "id": "b1055011658",
+      "name": "佳兆业中心ICITY立体潮购物公园",
+      "reason": "landmark"
+    },
+    {
+      "region": "hz",
+      "tile": "23_-32",
+      "id": "observed-5a4e94c7-7ee6-40f2-9c0a-060c288a859e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hz",
+      "tile": "23_-31",
+      "id": "b1578193091",
+      "name": "王氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "23_-31",
+      "id": "observed-3fb0a652-44e4-4b06-a052-9d0e66cd35cf",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "hz",
+      "tile": "23_-30",
+      "id": "b988779805",
+      "name": "港惠新天地",
+      "reason": "landmark"
+    },
+    {
+      "region": "hz",
+      "tile": "27_-25",
+      "id": "b683717932",
+      "name": "赖式宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "42_-56",
+      "id": "b1412988095",
+      "name": "练氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "72_-20",
+      "id": "b573257076",
+      "name": "颜氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "74_-44",
+      "id": "b1389234295",
+      "name": "洪真公祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "74_-44",
+      "id": "b1389234296",
+      "name": "石下祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "77_-46",
+      "id": "b19298590",
+      "name": "范氏文清公祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "81_-48",
+      "id": "b1390330756",
+      "name": "张屋祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "85_-49",
+      "id": "b1434049093",
+      "name": "大陂祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "85_-49",
+      "id": "b19660604",
+      "name": "龙田祠",
+      "reason": "named"
+    },
+    {
+      "region": "hz",
+      "tile": "85_-48",
+      "id": "b19660603",
+      "name": "五星祠",
+      "reason": "named"
+    },
+    {
+      "region": "jm",
+      "tile": "-72_14",
+      "id": "b860536521",
+      "name": "黄氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "jm",
+      "tile": "-66_9",
+      "id": "b154260193",
+      "name": "义祠站",
+      "reason": "named"
+    },
+    {
+      "region": "jm",
+      "tile": "-60_7",
+      "id": "b860536099",
+      "name": "东麓伍公祠",
+      "reason": "named"
+    },
+    {
+      "region": "jm",
+      "tile": "-47_-14",
+      "id": "b1243460947",
+      "name": "乔霖钟公祠",
+      "reason": "named"
+    },
+    {
+      "region": "jm",
+      "tile": "-45_-4",
+      "id": "observed-bd33b529-69b4-4f5c-9159-7725e5056623",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "jm",
+      "tile": "-45_-2",
+      "id": "observed-388d334f-e535-48cc-b3a7-ea831d10dde8",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "jm",
+      "tile": "-45_-2",
+      "id": "observed-fa6076f8-d8b7-423d-94ef-8affe44197c2",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "jm",
+      "tile": "-45_-2",
+      "id": "observed-c9c43c39-5f5d-4bda-91ec-80927c2f5d6f",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "jm",
+      "tile": "-45_-2",
+      "id": "observed-e5689f1e-3d61-4219-9baa-2a631461d4aa",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "jm",
+      "tile": "-45_-2",
+      "id": "observed-3241d718-9323-4a10-a527-bd87d21dbad4",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "jm",
+      "tile": "-41_-7",
+      "id": "b1125981222",
+      "name": "魏氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "jm",
+      "tile": "-36_-12",
+      "id": "b1256076277",
+      "name": "胡氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "mo",
+      "tile": "-30_27",
+      "id": "b1512937731",
+      "name": "儒習杜公祠",
+      "reason": "named"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_17",
+      "id": "b1141752647",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_17",
+      "id": "b1141752661",
+      "name": "宜必思尚品（富华里）酒店",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_17",
+      "id": "b1141752662",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_17",
+      "id": "b1245619364",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_17",
+      "id": "b1245619366",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_17",
+      "id": "b1245619367",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_19",
+      "id": "b192183185",
+      "name": "大三巴牌坊 Ruínas de São Paulo",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_20",
+      "id": "b192187333",
+      "name": "媽閣廟 Templo de A-Ma",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_20",
+      "id": "b470233572",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_20",
+      "id": "b819176922",
+      "name": "百姓祠",
+      "reason": "named"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_20",
+      "id": "b21176879",
+      "name": "澳門旅遊塔 Macau Tower",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-22_24",
+      "id": "b14449694",
+      "name": "长隆横琴湾酒店",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b192182404",
+      "name": "新葡京 Grand Lisboa",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b230576209",
+      "name": "聖母雪地殿教堂 Capela de Nossa Senhora da Guia",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b404191639",
+      "name": "勵宮酒店 Legend Palace Hotel",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b740768095",
+      "name": "雀仔園福德祠 Templo Foc Tac Chi do Bairro da Horta da Mitra",
+      "reason": "named"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b230576208",
+      "name": "東望洋燈塔 Farol da Guia",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b755265986",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_19",
+      "id": "b1111251975",
+      "name": "何氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_21",
+      "id": "b306158843",
+      "name": "喜來登廣場 Hei Loi Tang Plaza",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_21",
+      "id": "b1243435244",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_21",
+      "id": "b1243435245",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-21_22",
+      "id": "b432827870",
+      "name": "嘉模托兒所 Creche Infantário de Nossa Senhora do Carmo",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-20_19",
+      "id": "b548115235",
+      "name": "澳門來往珠海邊檢大樓 Sala de Inspecção de Passageiros Zhuhai-Macau",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-20_19",
+      "id": "b1482100529",
+      "name": "DSAT通訊匯聚點 (入境)",
+      "reason": "landmark"
+    },
+    {
+      "region": "mo",
+      "tile": "-20_22",
+      "id": "b1460255057",
+      "name": "永利皇宮活動中心 Wynn Palace Event Marquee",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-8_-10",
+      "id": "b1449376688",
+      "name": "陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-8_-7",
+      "id": "b1454640785",
+      "name": "怀德潘氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-8_-7",
+      "id": "b1454640786",
+      "name": "梅桃松三公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-8_-7",
+      "id": "b1455170791",
+      "name": "梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-8_-5",
+      "id": "b222145025",
+      "name": "3号航站楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-7_-11",
+      "id": "b1447624760",
+      "name": "新桥翠松曾公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-7_-11",
+      "id": "b1447624761",
+      "name": "曾氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-7_-11",
+      "id": "b1447624762",
+      "name": "古乔曾公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b258357756",
+      "name": "财富港",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b965005682",
+      "name": "前城中心",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1435557615",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1442092538",
+      "name": "王大中丞祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443620604",
+      "name": "3栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864402",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864403",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864481",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864482",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864483",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864485",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864497",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864499",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864501",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443864502",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "observed-b5494473-5116-4371-80c2-ed2e01ef32bf",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "observed-918a621b-f9fe-45bf-95c4-395e0f6e86aa",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "observed-ab20c0d7-bfaf-4999-8125-df77ee37ab85",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-kindergarten-perp",
+      "name": "华侨新村幼儿园",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-north-row1",
+      "name": null,
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-3",
+      "name": "华侨新村西堤一巷1号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-huaqiao-apt",
+      "name": "华侨公寓",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-5",
+      "name": "华侨新村西堤二巷1号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-6",
+      "name": "华侨新村西堤三巷1号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-7",
+      "name": "华侨新村西堤三巷2号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-8",
+      "name": "华侨新村西堤三巷3号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-9",
+      "name": "华侨新村西堤一巷2号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-loufengju",
+      "name": "楼凤居",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-11",
+      "name": "华侨新村西堤一巷3号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-12",
+      "name": "华侨新村西堤一巷4号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-13",
+      "name": "华侨新村西堤一巷5号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-14",
+      "name": "华侨新村西堤二巷2号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-15",
+      "name": "华侨新村西堤二巷3号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-16",
+      "name": "华侨新村西堤二巷4号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-17",
+      "name": "华侨新村西堤二巷5号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-18",
+      "name": "华侨新村西堤二巷6号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-19",
+      "name": "华侨新村西堤三巷4号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-20",
+      "name": "华侨新村西堤三巷5号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-21",
+      "name": "华侨新村西堤三巷6号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-22",
+      "name": "华侨新村西堤三巷7号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-23",
+      "name": "华侨新村西堤一巷6号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-24",
+      "name": "华侨新村西堤一巷7号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-25",
+      "name": "华侨新村西堤一巷8号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-26",
+      "name": "华侨新村西堤一巷9号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-27",
+      "name": "华侨新村西堤一巷10号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-28",
+      "name": "华侨新村西堤二巷7号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-29",
+      "name": "华侨新村西堤二巷8号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-30",
+      "name": "华侨新村西堤二巷9号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-31",
+      "name": "华侨新村西堤二巷10号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-32",
+      "name": "华侨新村西堤二巷11号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-33",
+      "name": "华侨新村西堤二巷12号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-34",
+      "name": "华侨新村西堤三巷8号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-35",
+      "name": "华侨新村西堤三巷9号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-qiaofeng",
+      "name": "侨丰苑",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-37",
+      "name": "华侨新村西堤一巷11号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-38",
+      "name": "华侨新村西堤一巷12号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-39",
+      "name": "华侨新村西堤一巷13号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-40",
+      "name": "华侨新村西堤一巷14号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-41",
+      "name": "华侨新村西堤一巷15号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-42",
+      "name": "华侨新村西堤一巷16号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-43",
+      "name": "华侨新村西堤二巷13号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-44",
+      "name": "华侨新村西堤二巷14号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-45",
+      "name": "华侨新村西堤二巷15号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-46",
+      "name": "华侨新村西堤二巷16号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-47",
+      "name": "华侨新村西堤二巷17号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-48",
+      "name": "华侨新村西堤二巷18号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-49",
+      "name": "华侨新村西堤三巷10号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-50",
+      "name": "华侨新村西堤三巷11号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-51",
+      "name": "华侨新村西堤三巷12号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-pingan",
+      "name": "平安大楼",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-53",
+      "name": "华侨新村西堤一巷17号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-54",
+      "name": "华侨新村西堤一巷18号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-55",
+      "name": "华侨新村西堤一巷19号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-56",
+      "name": "华侨新村西堤一巷20号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-57",
+      "name": "华侨新村西堤一巷21号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-58",
+      "name": "华侨新村西堤一巷22号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-59",
+      "name": "华侨新村西堤二巷19号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-60",
+      "name": "华侨新村西堤二巷20号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-61",
+      "name": "华侨新村西堤二巷21号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-62",
+      "name": "华侨新村西堤二巷22号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-63",
+      "name": "华侨新村西堤二巷23号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-64",
+      "name": "华侨新村西堤二巷24号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-65",
+      "name": "华侨新村西堤三巷13号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-66",
+      "name": "华侨新村西堤三巷14号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-67",
+      "name": "华侨新村西堤三巷15号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-68",
+      "name": "华侨新村西堤三巷16号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-69",
+      "name": "华侨新村西堤三巷17号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-70",
+      "name": "华侨新村西堤一巷23号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-71",
+      "name": "华侨新村西堤一巷24号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-72",
+      "name": "华侨新村西堤一巷25号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-73",
+      "name": "华侨新村西堤一巷26号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-74",
+      "name": "华侨新村西堤一巷27号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-75",
+      "name": "华侨新村西堤二巷25号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-76",
+      "name": "华侨新村西堤二巷26号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-77",
+      "name": "华侨新村西堤二巷27号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-baojinhua",
+      "name": "宝金华大厦",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-79",
+      "name": "华侨新村西堤三巷18号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-80",
+      "name": "华侨新村西堤三巷19号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-81",
+      "name": "华侨新村西堤三巷20号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "hqxc-v4-82",
+      "name": "华侨新村西堤三巷21号",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443842997",
+      "name": "11栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443842998",
+      "name": "13栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443842999",
+      "name": "12栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843001",
+      "name": null,
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843002",
+      "name": null,
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843003",
+      "name": null,
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843004",
+      "name": null,
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843005",
+      "name": null,
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843006",
+      "name": "5栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843007",
+      "name": "6栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843008",
+      "name": "9栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843009",
+      "name": "10栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843010",
+      "name": "8栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b1443843011",
+      "name": "7栋",
+      "reason": "huaqiao"
+    },
+    {
+      "region": "sz",
+      "tile": "-5_-2",
+      "id": "b19740575",
+      "name": "宝安大仟里",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-2",
+      "id": "b1445751646",
+      "name": "温氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "b535309683",
+      "name": "7栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "b535309689",
+      "name": "前海壹方城 Uniwalk",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "b535309691",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "b688293086",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "b1287934571",
+      "name": "D座",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "b1287934572",
+      "name": "C座",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "observed-85d495d2-7637-4f8c-b053-12c49812d18b",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "observed-cb9f2475-cf18-419a-8a56-e9ccbbeba95e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-4_-1",
+      "id": "observed-bfdb69f5-1455-4e24-93d2-d6a4e3108785",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-3_1",
+      "id": "b256666751",
+      "name": "陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-3_1",
+      "id": "b256666757",
+      "name": "南园村祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-3_3",
+      "id": "b783232529",
+      "name": "汇港购物中心二期",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-3_3",
+      "id": "b1303505492",
+      "name": "海上世界站",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-2_0",
+      "id": "b707365790",
+      "name": "汉京中心",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-2_0",
+      "id": "b1303250678",
+      "name": "信国文公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-2_1",
+      "id": "b235151190",
+      "name": "海岸城西座",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-2_1",
+      "id": "b242308042",
+      "name": "叶氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-2_1",
+      "id": "b565468012",
+      "name": "凤孙吴公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-2_8",
+      "id": "b570584400",
+      "name": "劉氏宗祠 Lau Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_-7",
+      "id": "b1259280280",
+      "name": "谢氏祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_-5",
+      "id": "b1447029820",
+      "name": "张氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_-2",
+      "id": "b1110477836",
+      "name": "云城万科里",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_-2",
+      "id": "b1462297504",
+      "name": "石鼓站",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b268336867",
+      "name": "东座",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b435011158",
+      "name": "威盛科技大廈",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b488734080",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b489106862",
+      "name": "西座",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b555327984",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b555327988",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b614907361",
+      "name": "大冲郑氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b629940892",
+      "name": "致真楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_0",
+      "id": "b555327994",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_1",
+      "id": "b235150410",
+      "name": "海岸城东座",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_1",
+      "id": "b529272471",
+      "name": "万家大厦",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_1",
+      "id": "b545699484",
+      "name": "百度国际大厦西塔",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_1",
+      "id": "b663078273",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_1",
+      "id": "b1415189514",
+      "name": "深圳字节跳动后海中心",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "-1_1",
+      "id": "b1498932037",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b245754223",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b245754224",
+      "name": "凯撒宫",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b264187657",
+      "name": "巴黎凯旋门微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b264187661",
+      "name": "埃菲尔铁塔",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b264350257",
+      "name": "阿尔卑斯冰雪世界",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b264350258",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b264350263",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b264353334",
+      "name": "罗马假日广场",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b533679845",
+      "name": "万象府",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b533679846",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b533679848",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b694607672",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b1150884224",
+      "name": "基撒金字塔群微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b1150884225",
+      "name": "基撒金字塔群微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b1150884226",
+      "name": "基撒金字塔群微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b1150884235",
+      "name": "巴黎春天购物广场",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b1150884237",
+      "name": "罗马斗兽场微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b1300201194",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b9653205",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b694607674",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "0_0",
+      "id": "b694607675",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b610762993",
+      "name": "世界之窗",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053667",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053668",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053674",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053675",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053676",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053677",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053678",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053679",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053680",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053682",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053683",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053684",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053685",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053686",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620053687",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b620127964",
+      "name": "东华花园会所",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b741503069",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b1150884223",
+      "name": "泰姬玛哈尔陵微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "b1150884236",
+      "name": "桂离宫微缩模型",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-99da6d22-deeb-494e-8113-4c8c4a43a435",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-ace002de-a052-489e-885c-570e55d075f1",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-f0e6a867-9075-4ff0-89c3-3e421faf5454",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-46961231-c3ee-407c-a0d6-4545acf4422a",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-6a355422-69bf-485d-9514-e2fcf1b754b3",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-f82b68d6-e810-4487-ba46-2f5512d2c19a",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-6b3c61bc-f69e-417a-af77-760c25fc551a",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-29586721-4f2a-42ba-9aee-987b98e1c5a2",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-5f5f547f-1a60-408e-910a-c655be5a6768",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-c527dfc9-118b-4642-b60c-d2c86b84e822",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-921de882-ab69-42c0-b63e-9c1c9bfcbdd9",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-a0b18dcc-62b7-4b95-9042-3fe6a7652492",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-2f61c2f1-c515-4e68-b4b0-33560b081e7d",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-31b872a1-c3d9-43c2-bd93-80b13e40054c",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-f9abd30f-6fba-4392-a1bb-140952ee8037",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-24adabce-c1fe-4ae1-bcbd-f0629c79366f",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-4faa1218-3e20-4b6d-8a00-e6757127baff",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-20a330db-09cc-4e0e-a464-65f88496636e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-8f8b7ad5-374a-4487-8505-23f3e5c5073b",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-b508a499-a710-4265-91f2-5c23197ea20f",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-9a3b52dc-0dfb-4fed-9c4e-f97dc56b4a5e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-1c366bad-2bad-470e-a20c-0c8c0eddb612",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-50c6ebbe-9944-404f-bdab-67b7647a6454",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-acae8d63-efe7-4f09-b386-72f9630132ec",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-312823ae-d014-4efa-b6f8-8e708beb4f7c",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-5c3e9bf5-8164-45ec-b494-223455b053f1",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-9b726e0c-0e72-4c06-8b59-20a6cdfd0a4a",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-e752e532-77ae-4e83-b5d5-10ea84f42ab3",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-9c608f14-5e14-4811-b6ce-ec016cc45b9b",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "1_0",
+      "id": "observed-505e0d82-2599-437a-ae83-baee957074ca",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "2_-3",
+      "id": "b1360556608",
+      "name": "南方科技大学行政楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "2_-3",
+      "id": "b1425708864",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "2_-3",
+      "id": "b1425708867",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "2_-3",
+      "id": "b19537217",
+      "name": "Xili Campus, The Chinese University of Hong Kong, Shenzhen",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "2_5",
+      "id": "b114392698",
+      "name": "愈喬二公祠 Yu Kiu Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "2_5",
+      "id": "b114392703",
+      "name": "鄧氏宗祠 Tang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "2_9",
+      "id": "b448598568",
+      "name": "陳氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "3_-7",
+      "id": "b693802003",
+      "name": "青悦汇",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "3_-4",
+      "id": "b1212433645",
+      "name": "深圳北站",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "3_0",
+      "id": "b779229114",
+      "name": "万科滨海置地大厦",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "3_0",
+      "id": "b1163682851",
+      "name": "本元大厦",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "3_0",
+      "id": "b1305286514",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "3_1",
+      "id": "b349913644",
+      "name": "黄思铭公世祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "4_-4",
+      "id": "b1410503117",
+      "name": "2栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "5_0",
+      "id": "b456331569",
+      "name": "深圳市当代艺术与城市规划馆",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "5_0",
+      "id": "b612997285",
+      "name": "皇庭中心",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "5_0",
+      "id": "b923157986",
+      "name": "深圳证券交易所",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "5_0",
+      "id": "observed-9e192c1d-0ed8-4f76-b2ef-d137bd856328",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "5_0",
+      "id": "b10837975",
+      "name": "市民中心",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "5_7",
+      "id": "b836998794",
+      "name": "范氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "5_7",
+      "id": "b836998799",
+      "name": "胡氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "5_7",
+      "id": "b836998802",
+      "name": "苑氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_-9",
+      "id": "b1419653193",
+      "name": "文扬陈公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_2",
+      "id": "b260760028",
+      "name": "麟峰文公祠 Man Lun Fung Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_2",
+      "id": "b260760029",
+      "name": "萃野文公祠 Man Shui Yeh Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_2",
+      "id": "b260760031",
+      "name": "永秀文公祠 Man Wing Sau Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_2",
+      "id": "b260760032",
+      "name": "文氏宗祠 Man's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_6",
+      "id": "b449876495",
+      "name": "八鄉梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "6_7",
+      "id": "b887841550",
+      "name": "鄧氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "7_0",
+      "id": "b182958974",
+      "name": "万象城中区",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "7_3",
+      "id": "b722694787",
+      "name": "魏氏宗祠 Ngai“s Temple",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "7_6",
+      "id": "b888531712",
+      "name": "豫章羅氏公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "8_-6",
+      "id": "b1360847956",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "8_0",
+      "id": "b1336450323",
+      "name": "向西爱月张公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "8_2",
+      "id": "b185460579",
+      "name": "居石侯公祠 Hau Ku Shek Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "8_6",
+      "id": "b530702805",
+      "name": "梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_2",
+      "id": "b8761684",
+      "name": "彭氏宗祠 Pang Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_3",
+      "id": "b788884929",
+      "name": "張氏家祠 Cheung‘s Temple",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_3",
+      "id": "b356629814",
+      "name": "小滘村李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_3",
+      "id": "b619408316",
+      "name": "羅氏宗祠  Law\"s Temple",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_3",
+      "id": "b619408317",
+      "name": "鄭氏宗祠 Cheng's Temple",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b147224406",
+      "name": "林氏宗祠 Lam's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b523967502",
+      "name": "溫氏家祠 Wan's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b524272231",
+      "name": "陳氏祠堂 Chan's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b523957221",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b523963214",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b527801939",
+      "name": "奇陞黃公祠 Wong Ki Sing Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b527804286",
+      "name": "梁氏家祠 Leung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b529236718",
+      "name": "張氏宗祠 Cheung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b529459836",
+      "name": "邱氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_5",
+      "id": "b530684552",
+      "name": "鍾氏家祠 Chung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "9_6",
+      "id": "b530705735",
+      "name": "邱氏宗祠 Yau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_0",
+      "id": "b840162585",
+      "name": "邱氏宗祠 Yau's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_3",
+      "id": "b527397504",
+      "name": "陳氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_4",
+      "id": "b529096709",
+      "name": "泰亨祠堂村村公所 Tai Hang Tsz Tong Tsuen Village Office",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_4",
+      "id": "b8520798",
+      "name": "文氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_4",
+      "id": "b8522603",
+      "name": "張氏宗祠 Cheung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_5",
+      "id": "b522416616",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "10_5",
+      "id": "b523772263",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_2",
+      "id": "b784747043",
+      "name": "溫氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_4",
+      "id": "b614003632",
+      "name": "麥氏宗祠 Mak's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_4",
+      "id": "observed-5f0a0af3-2d5d-47a6-afe3-ad527aaba5cb",
+      "name": "葉氏宗祠 Yip Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_4",
+      "id": "observed-2478e3a6-2af1-464c-a078-4c60a743b835",
+      "name": "薛氏家祠 Sit's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_4",
+      "id": "b8503710",
+      "name": "薛氏宗祠 Sit's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_4",
+      "id": "b614003722",
+      "name": "薛氏家祠 Sit's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_5",
+      "id": "b525320094",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "11_5",
+      "id": "b525329724",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_0",
+      "id": "b1420847164",
+      "name": "曾氏家祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_1",
+      "id": "b674374726",
+      "name": "祠堂 Tsz Tong",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_3",
+      "id": "b622703927",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_4",
+      "id": "b466551515",
+      "name": "張氏宗祠 Cheung's Ancestor Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_4",
+      "id": "b527722749",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_4",
+      "id": "b528266992",
+      "name": "葉氏宗祠 Yip's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "12_4",
+      "id": "b624032416",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_-8",
+      "id": "b675768172",
+      "name": "逸夫书院A栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "13_1",
+      "id": "b255502095",
+      "name": "張氏宗祠 Cheung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_3",
+      "id": "b528165527",
+      "name": "梁氏宗祠 Leung's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b518881826",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b530444314",
+      "name": "羅家祠 Law Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b518885849",
+      "name": "詹氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b530442519",
+      "name": "陳氏家祠 Chan's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b530544677",
+      "name": "曾氏宗祠 Tsang's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b530563056",
+      "name": "葉氏家祠 Yip's Ancestral Hall",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b623963329",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b623963331",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b623963332",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b623963357",
+      "name": "鄧氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "13_4",
+      "id": "b624125208",
+      "name": "陳氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "14_-10",
+      "id": "b1492457019",
+      "name": "西区22栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "14_-10",
+      "id": "b1492457020",
+      "name": "西区19栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "14_-10",
+      "id": "b1492457023",
+      "name": "西区21栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "14_-10",
+      "id": "b1492457024",
+      "name": "西区18栋",
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "14_2",
+      "id": "b511793649",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "14_2",
+      "id": "b511793650",
+      "name": "劉氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "14_2",
+      "id": "b511793651",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "14_2",
+      "id": "b784727744",
+      "name": "王氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "14_2",
+      "id": "b784727813",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "14_2",
+      "id": "b784727814",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "15_1",
+      "id": "b1213480537",
+      "name": "黃公維興祖祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "15_1",
+      "id": "b1213492419",
+      "name": "曾氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "15_1",
+      "id": "b1260443049",
+      "name": "祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "16_1",
+      "id": "b1215961382",
+      "name": "曾氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "19_-6",
+      "id": "b955331699",
+      "name": "罗氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "19_-6",
+      "id": "b955331705",
+      "name": "赖氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "21_-11",
+      "id": "b822250770",
+      "name": "西坑黄氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "21_-11",
+      "id": "b822250771",
+      "name": "东坑祠堂",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "28_-3",
+      "id": "b565200018",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "28_-3",
+      "id": "b565200027",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "28_-3",
+      "id": "b1494659536",
+      "name": "赵公祠",
+      "reason": "named"
+    },
+    {
+      "region": "sz",
+      "tile": "28_-3",
+      "id": "b565200019",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "28_-3",
+      "id": "b565200029",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "sz",
+      "tile": "28_-3",
+      "id": "b1494659528",
+      "name": "福德祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-28_11",
+      "id": "b1254792462",
+      "name": "平陽鄭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-28_11",
+      "id": "b1254792463",
+      "name": "圣忠林公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-28_11",
+      "id": "b1254792464",
+      "name": "德俭郭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-28_11",
+      "id": "b1254792465",
+      "name": "乐平郑公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-28_11",
+      "id": "b1254792467",
+      "name": "信道郑公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-28_11",
+      "id": "b1254793886",
+      "name": "东楚吴公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-25_12",
+      "id": "b1295003441",
+      "name": "瀾海鄭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-25_12",
+      "id": "b1295003442",
+      "name": "伯瑤鄭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-24_10",
+      "id": "b1284288546",
+      "name": "古元大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-23_10",
+      "id": "b305246453",
+      "name": "调梅祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-23_10",
+      "id": "b1217299358",
+      "name": "莫氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zh",
+      "tile": "-22_16",
+      "id": "b1245619301",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zh",
+      "tile": "-19_11",
+      "id": "b13761892",
+      "name": "海琴三号",
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-89_-9",
+      "id": "b909221249",
+      "name": "悦梅黎公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-80_-23",
+      "id": "b1551999748",
+      "name": "牛渡头梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-78_-23",
+      "id": "b1260664234",
+      "name": "赵氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "b823459899",
+      "name": "披云楼",
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "b1420490223",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "b1420490227",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "b1420490229",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "b1420490232",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "observed-203228d7-b31e-460c-a348-ac1e0a60daad",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "observed-2af1020b-ed27-466f-a7ba-1d408cf193a4",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-28",
+      "id": "observed-16b13d7c-b5e7-46cc-b3b1-1fd91a7bf64c",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-77_-23",
+      "id": "b1551960417",
+      "name": "孔氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-76_-28",
+      "id": "b1466968297",
+      "name": "崇禧塔",
+      "reason": "landmark"
+    },
+    {
+      "region": "zq",
+      "tile": "-75_-31",
+      "id": "b1497109876",
+      "name": "周氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-75_-30",
+      "id": "b1204232325",
+      "name": "李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-75_-30",
+      "id": "b1208228164",
+      "name": "光耀李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-75_-29",
+      "id": "b1315379267",
+      "name": "梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-71_-28",
+      "id": "b1569107613",
+      "name": "腰岗村骆氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-71_-28",
+      "id": "b1569107625",
+      "name": "腰岗李氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zq",
+      "tile": "-67_-44",
+      "id": "b1425996990",
+      "name": "贞仙祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-35_4",
+      "id": "b9322558",
+      "name": "蕭氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-34_1",
+      "id": "b952588601",
+      "name": "李氏祠堂（岚霞祠堂）",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-30_0",
+      "id": "b639920276",
+      "name": "大信新都汇A座",
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-30_0",
+      "id": "observed-464f73cf-5248-40ee-b81f-69c94f22782e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-30_0",
+      "id": "observed-3d0d52e1-e4b2-4900-b9ab-3d0cf2f880f5",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-30_1",
+      "id": "b639269558",
+      "name": "阿二奶茶店",
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-30_1",
+      "id": "b639269559",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-30_1",
+      "id": "b639269561",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-1cd167cb-c750-4c62-b5d4-c5c31f271fea",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-50607108-137e-45cd-bb69-c04e36c0151e",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-4b8c2e4a-304d-4cf7-ac27-bcfb49dd98e9",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-c5db8d79-3936-4950-b670-b7bd05d92e86",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-dc7d0ea4-a2b0-414f-b2da-12d37871be33",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-82fb28ab-fe61-4bb1-a293-87c90f69c853",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-29_1",
+      "id": "observed-5d73acf5-d888-43be-84e6-b3ada0009b29",
+      "name": null,
+      "reason": "landmark"
+    },
+    {
+      "region": "zs",
+      "tile": "-28_10",
+      "id": "b1254792468",
+      "name": "南桥郑公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-28_10",
+      "id": "b1254792469",
+      "name": "桥西郑公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-23_2",
+      "id": "b1241267444",
+      "name": "阮氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-23_5",
+      "id": "b1240443279",
+      "name": "聘珍甘公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-23_5",
+      "id": "b1313901770",
+      "name": "杨仰仙祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_1",
+      "id": "b1074991102",
+      "name": "茶东陈氏宗祠群",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_1",
+      "id": "b1077954515",
+      "name": "茶西村陈氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_3",
+      "id": "b1241023735",
+      "name": "竹侣许公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_3",
+      "id": "b1241023750",
+      "name": "起东王公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_3",
+      "id": "b1241023758",
+      "name": "许海东公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_3",
+      "id": "b1241023776",
+      "name": "西湖程公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_4",
+      "id": "b1240458831",
+      "name": "可庵谭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_4",
+      "id": "b1240458832",
+      "name": "东墅谭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_4",
+      "id": "b1240458833",
+      "name": "心月谭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-22_4",
+      "id": "b1240458834",
+      "name": "荆玉谭公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-21_2",
+      "id": "b1242136466",
+      "name": "绣延孙公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-21_2",
+      "id": "b1242136477",
+      "name": "梁氏宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-21_2",
+      "id": "b1537896100",
+      "name": "阮氏大宗祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-21_2",
+      "id": "b21093657",
+      "name": "双壮孙公祠",
+      "reason": "named"
+    },
+    {
+      "region": "zs",
+      "tile": "-21_4",
+      "id": "b1240458837",
+      "name": "云谷谭公祠",
+      "reason": "named"
+    }
+  ]
+}

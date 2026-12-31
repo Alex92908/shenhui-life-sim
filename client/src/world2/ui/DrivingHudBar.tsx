@@ -1,7 +1,39 @@
 import React from "react";
 
+// Only the speedometer and L4 display subscribe to frequent telemetry.
+// Mounting either display mid-drive reads the current value immediately.
+export function createDrivingInstruments() {
+  let reading = { speed: 0, remaining: 0 };
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: () => reading,
+    publish(speed: number, remaining: number) {
+      if (reading.speed === speed && reading.remaining === remaining) return;
+      reading = { speed, remaining };
+      for (const notify of listeners) notify();
+    },
+  };
+}
+
+type DrivingInstruments = ReturnType<typeof createDrivingInstruments>;
+
+export function SpeedReadout({ instruments, navigation = false }: {
+  instruments: DrivingInstruments; navigation?: boolean;
+}) {
+  const { speed, remaining } = React.useSyncExternalStore(instruments.subscribe, instruments.snapshot);
+  if (!navigation) return <>{speed} km/h</>;
+  return <>
+    <span>⚡ {speed} km/h</span>
+    {remaining > 0 && <span>📍 剩余 {remaining} m</span>}
+  </>;
+}
+
 export interface DrivingHudBarProps {
-  speedKmh: number;
+  instruments: DrivingInstruments;
   autopilot: boolean;
   autopilotKey: string;
   driveBoost: boolean;
@@ -15,7 +47,7 @@ export interface DrivingHudBarProps {
 const TWO_WHEELER_RE = /^(自行车|电助力自行车|滑板车|滑板|轮滑|电动车|踏板摩托|摩托车)$/;
 
 export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
-  speedKmh,
+  instruments,
   autopilot,
   autopilotKey,
   driveBoost,
@@ -51,7 +83,7 @@ export const DrivingHudBar: React.FC<DrivingHudBarProps> = ({
           whiteSpace: "nowrap",
         }}
       >
-        {Math.round(speedKmh)} km/h
+        <SpeedReadout instruments={instruments} />
       </span>
       <button
         type="button"

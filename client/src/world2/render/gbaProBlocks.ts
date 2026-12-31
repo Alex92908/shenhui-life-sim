@@ -1,3 +1,6 @@
+import nonSurface from "../data/undergroundBuildings.json";
+import { measuredLandmarkBounds } from "./landmarkBounds";
+import { ringContains } from "./shoreGeometry";
 import { cutPodiumVehiclePassageSteps, overlapsPodiumVehiclePassages } from "./westKowloonVehiclePassages";
 import { browserFrameCallbacks } from "./worldFrameQueue";
 import * as THREE from "three";
@@ -8,7 +11,7 @@ import type { SliceRoad, WorldRegionId } from "../cityData";
 import { roadWidth } from "./roads";
 import { attachWorldSpaceNightWindows, type NightWindowUniform } from "./nightBuildingShader";
 import { GBA_ICONIC_PACK70_SITES } from "../data/gbaIconicPack";
-import { FACADE_TILE, type BuildingMaterials } from "./buildings";
+
 
 export interface ProBlockMeta {
   id: string;
@@ -94,6 +97,7 @@ export interface GbaProBlocksLayer {
     focus: { x: number; z: number },
     enabled: boolean,
     enabledRegions?: ReadonlySet<WorldRegionId> | null,
+    waterfront?: boolean,
   ): void;
   setRoadCorridors?(roads: readonly SliceRoad[], revision: number): void;
   setExcludedBuildings?(boxes: readonly ExcludedBuildingBox[], revision: number): void;
@@ -101,7 +105,9 @@ export interface GbaProBlocksLayer {
   /** Prefer mapped facades while the tile index or its GPU resources load. */
   hasPlannedBlockAt(x: number, z: number, regions?: ReadonlySet<WorldRegionId> | null): boolean;
   /** True only if an actual visible Pro-Block building mesh exists at (x, z) (prevents invisible walls on empty parcels). */
+  hasStreetWall(footprint: readonly [number, number][]): boolean;
   hasVisibleMeshAt?(x: number, z: number): boolean;
+  streetFootprint(footprint: [number, number][]): [number, number][] | null;
   overlapsGroundRoad(footprint: readonly [number, number][]): boolean;
   roofHeightAt(x: number, z: number): number | undefined;
   /** Bumped whenever a loaded block visually punches out more ground-level buildings. */
@@ -145,6 +151,9 @@ interface ProBlockExclusionBox {
 }
 
 const MANUAL_PRO_BLOCK_EXCLUSIONS: readonly ProBlockExclusionBox[] = [
+  // Centre of b548648190, the solid extrusion over both Scenic Hill bores.
+  { minX: -1941, maxX: -1934, minZ: 28514, maxZ: 28521 },
+  { minX: -151526, maxX: -151509, minZ: -55496, maxZ: -55479 }, // Chongxi pagoda
   { minX: 1880.9 - 330, maxX: 1880.9 + 330, minZ: 1349 - 335, maxZ: 1349 + 335 },       // Window of the World
   { minX: 22320.0 - 72, maxX: 22320.0 + 72, minZ: 28160.0, maxZ: 28405.0 },             // HK Harbour City + Ocean Terminal
   { minX: -85846.3 - 68, maxX: -85846.3 + 68, minZ: -53283.3 - 56, maxZ: -53283.3 + 56 }, // FS Lingnan Tiandi
@@ -158,9 +167,12 @@ const MANUAL_PRO_BLOCK_EXCLUSIONS: readonly ProBlockExclusionBox[] = [
 // so generic OSM Pro-Block shells never clip through any upgraded PBR landmark.
 const PRO_BLOCK_EXCLUSIONS: readonly ProBlockExclusionBox[] = [
   ...MANUAL_PRO_BLOCK_EXCLUSIONS,
+  ...nonSurface.cuts,
   ...GBA_ICONIC_PACK70_SITES
     .filter((s) => !s.id.startsWith("gba-pack-sz-wow-"))
     .map((s) => {
+      const measured = measuredLandmarkBounds(s);
+      if (measured) return measured;
       const half = Math.max(24, Math.min(96, ((s.span ?? 56) * 0.55) + 6));
       return {
         minX: s.x - half,
@@ -186,75 +198,6 @@ function overlappingExclusions(originX: number, originZ: number, cell: number): 
   return hits;
 }
 
-function punchExcludedParcels(root: THREE.Object3D, boxes: readonly ProBlockExclusionBox[]): void {
-  if (boxes.length === 0) return;
-  // Force-update child matrixWorlds even when gltf.scene nodes have matrixAutoUpdate = false!
-  root.updateMatrixWorld(true);
-  root.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return;
-    const geom = node.geometry;
-    const pos = geom.getAttribute("position");
-    if (!pos) return;
-    const e = node.matrixWorld.elements;
-    const worldXZ = (vi: number): [number, number] => {
-      const x = pos.getX(vi);
-      const y = pos.getY(vi);
-      const z = pos.getZ(vi);
-      return [
-        e[0] * x + e[4] * y + e[8] * z + e[12],
-        e[2] * x + e[6] * y + e[10] * z + e[14],
-      ];
-    };
-    const pointExcluded = (wx: number, wz: number): boolean => {
-      for (let i = 0; i < boxes.length; i++) {
-        const b = boxes[i]!;
-        if (wx > b.minX && wx < b.maxX && wz > b.minZ && wz < b.maxZ) return true;
-      }
-      return false;
-    };
-    const index = geom.getIndex();
-    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
-    const groups = geom.groups.length > 0 ? geom.groups.map((g: { start: number; count: number; materialIndex?: number }) => ({ ...g })) : [{ start: 0, count: index ? index.count : pos.count, materialIndex: 0 }];
-    const kept: number[] = [];
-    const nextGroups: { start: number; count: number; materialIndex?: number }[] = [];
-    for (const group of groups) {
-      const startTri = Math.floor(group.start / 3);
-      const triCount = Math.floor(group.count / 3);
-      const groupStart = kept.length;
-      for (let t = 0; t < triCount; t++) {
-        const a = triAt(startTri + t, 0);
-        const b = triAt(startTri + t, 1);
-        const c = triAt(startTri + t, 2);
-        const [ax, az] = worldXZ(a);
-        const [bx, bz] = worldXZ(b);
-        const [cx, cz] = worldXZ(c);
-        if (
-          pointExcluded((ax + bx + cx) / 3, (az + bz + cz) / 3) ||
-          pointExcluded(ax, az) ||
-          pointExcluded(bx, bz) ||
-          pointExcluded(cx, cz)
-        ) continue;
-        kept.push(a, b, c);
-      }
-      const count = kept.length - groupStart;
-      if (count > 0) nextGroups.push({ start: groupStart, count, materialIndex: group.materialIndex });
-    }
-    if (kept.length === (index ? index.count : pos.count)) return;
-    if (kept.length === 0) {
-      root.userData.meshPresenceCache = undefined;
-      node.visible = false;
-      return;
-    }
-    root.userData.meshPresenceCache = undefined;
-    geom.disposeBoundsTree?.();
-    geom.setIndex(kept);
-    geom.clearGroups();
-    for (const group of nextGroups) geom.addGroup(group.start, group.count, group.materialIndex ?? 0);
-    geom.computeBoundingBox();
-    geom.computeBoundingSphere();
-  });
-}
-
 const ARTERIAL_MOTOR_ROAD_RE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$/;
 const ROAD_GRID_CELL = 24;
 
@@ -275,10 +218,14 @@ interface RoadCorridorGrid {
   maxZ: number;
 }
 
-function buildRoadCorridorGrid(roads: readonly SliceRoad[], revision: number): RoadCorridorGrid {
+function* buildRoadCorridorGridSteps(
+  roads: readonly SliceRoad[],
+  revision: number,
+): Generator<void, RoadCorridorGrid> {
   const cells = new Map<string, RoadSeg[]>();
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (let i = 0; i < roads.length; i++) {
+    if (i > 0 && i % 384 === 0) yield;
     const r = roads[i]!;
     if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || !ARTERIAL_MOTOR_ROAD_RE.test(r.kind)) continue;
     const isLocalAlley = r.kind === "residential" || r.kind === "service" || r.kind === "unclassified";
@@ -318,6 +265,13 @@ function buildRoadCorridorGrid(roads: readonly SliceRoad[], revision: number): R
   return { revision, cells, minX, maxX, minZ, maxZ };
 }
 
+export function buildRoadCorridorGrid(roads: readonly SliceRoad[], revision: number): RoadCorridorGrid {
+  const gen = buildRoadCorridorGridSteps(roads, revision);
+  let res = gen.next();
+  while (!res.done) res = gen.next();
+  return res.value;
+}
+
 function pointOnRoadCorridor(x: number, z: number, grid: RoadCorridorGrid): boolean {
   if (x < grid.minX || x > grid.maxX || z < grid.minZ || z > grid.maxZ) return false;
   const list = grid.cells.get(`${Math.floor(x / ROAD_GRID_CELL)},${Math.floor(z / ROAD_GRID_CELL)}`);
@@ -337,6 +291,97 @@ function pointOnRoadCorridor(x: number, z: number, grid: RoadCorridorGrid): bool
   return false;
 }
 
+// Recover the part of a street parcel outside the carriageway. Each cut
+// keeps the largest continuous side of the road, closing the new facade.
+export function trimRoadParcel(ring: [number, number][], segments: Iterable<RoadSeg>) {
+  type Point = [number, number];
+  const area = (p: Point[]) => Math.abs(p.reduce((sum, [x,z], i) => {
+    const [a,b] = p[(i+1)%p.length]!;
+    return sum + x*b - a*z;
+  },0)) / 2;
+  let polygon = ring.slice(0,-1);
+  for (const {ax,az,bx,bz,halfW2} of segments) {
+    const len = Math.hypot(bx-ax,bz-az);
+    if (len < 0.01) continue;
+    const ux = (bx-ax)/len, uz = (bz-az)/len;
+    const offset = Math.sqrt(halfW2)+0.12;
+    // Support planes along the roadway and beyond both segment endpoints.
+    let largest: Point[] = [];
+    let best = 0;
+    for (const [nx,nz,extra] of [[uz,-ux,0],[-uz,ux,0],[-ux,-uz,0],[ux,uz,len]] as const) {
+      const d = ([x,z]: Point) => (x-ax)*nx + (z-az)*nz - offset - extra;
+      if (polygon.every(p => d(p) >= -1e-6)) { largest = polygon; break; }
+      const part: Point[] = [];
+      for (let i=0; i<polygon.length; i++) {
+        const a=polygon[i]!, b=polygon[(i+1)%polygon.length]!;
+        const da=d(a), db=d(b);
+        if (da>=0) part.push(a);
+        if (da*db<0) {
+          const t=da/(da-db);
+          part.push([a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t]);
+        }
+      }
+      const size = area(part);
+      if (size>best) { largest=part; best=size; }
+    }
+    polygon=largest;
+    if (polygon.length<3) return null;
+  }
+  if (area(polygon)<4) return null;
+  return [...polygon,polygon[0]!];
+}
+
+type ParcelRing = [number,number][];
+
+export function overlapsCorridor(footprint: Readonly<ParcelRing>, grid: RoadCorridorGrid) {
+  return footprint.some(([x, z], i) => {
+    const [nextX, nextZ] = footprint[(i + 1) % footprint.length]!;
+    return pointOnRoadCorridor(x, z, grid) || edgeCrossesRoadCorridor(x, z, nextX, nextZ, grid);
+  });
+}
+
+// Area divided by bounding diagonal estimates the usable depth of a road remnant.
+// A diagonal strip has a large bounding box but little enclosed area.
+export function usableParcelDepth(points: ParcelRing) {
+  let twiceArea = 0;
+  let x0=Infinity, z0=Infinity, x1=-Infinity, z1=-Infinity;
+  for (let i=1; i<points.length; i++) {
+    const [x,z]=points[i]!, [px,pz]=points[i-1]!;
+    twiceArea += px*z-pz*x;
+    x0=Math.min(x0,x); z0=Math.min(z0,z);
+    x1=Math.max(x1,x); z1=Math.max(z1,z);
+  }
+  return Math.abs(twiceArea)/(2*(Math.hypot(x1-x0,z1-z0) || 1));
+}
+
+export function usableRoadParcel(footprint: ParcelRing, roadGrid: RoadCorridorGrid) {
+  // Cutting a concave footprint can expose a second road inside the original
+  // boundary. Recheck the new edges before deciding the entire lot is unusable.
+  for (let pass=0;pass<6;pass++) {
+    const segments = new Set<RoadSeg>();
+    for (let i=1; i<footprint.length; i++) {
+      const [x,z]=footprint[i-1]!, [bx,bz]=footprint[i]!;
+      const steps = Math.ceil(Math.hypot(bx-x,bz-z)/2) || 1;
+      for (let j=0; j<=steps; j++) {
+        const px=x+(bx-x)*j/steps, pz=z+(bz-z)*j/steps;
+        const key = `${Math.floor(px/ROAD_GRID_CELL)},${Math.floor(pz/ROAD_GRID_CELL)}`;
+        for (const s of roadGrid.cells.get(key) ?? []) {
+          const dx=s.bx-s.ax, dz=s.bz-s.az;
+          const t=Math.max(0,Math.min(1,((px-s.ax)*dx+(pz-s.az)*dz)/(dx*dx+dz*dz || 1)));
+          if ((px-s.ax-t*dx)**2+(pz-s.az-t*dz)**2<=s.halfW2) segments.add(s);
+        }
+      }
+    }
+    const trimmed = trimRoadParcel(footprint, segments);
+    if (!trimmed || !segments.size) return null;
+    if (!overlapsCorridor(trimmed,roadGrid)) {
+      return usableParcelDepth(trimmed) < 2.8 ? null : trimmed;
+    }
+    footprint = trimmed;
+  }
+  return null;
+}
+
 function edgeCrossesRoadCorridor(
   x0: number,
   z0: number,
@@ -354,6 +399,13 @@ function edgeCrossesRoadCorridor(
     if (pointOnRoadCorridor(x0 + dx * t, z0 + dz * t, grid)) return true;
   }
   return false;
+}
+
+// A holder contains one tile. Its second UV channel is a tile-local
+// parcel ID split into two bytes by the Blender baker. Retain the
+// connectivity fallback for older tiles without this channel.
+function parcelIndex(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, vertex: number) {
+  return Math.round(attribute.getX(vertex)) + 256 * Math.round(attribute.getY(vertex));
 }
 
 /**
@@ -418,6 +470,7 @@ function* punchRoadCorridorSteps(root: THREE.Object3D, grid: RoadCorridorGrid): 
     if (ra !== rb) parent[rb] = ra;
   };
 
+  const parcels = new Map<number, number>();
   const vertOwner = new Map<string, number>();
   const triHitsRoad = new Uint8Array(totalTris);
   const triMinY = new Float32Array(totalTris);
@@ -430,6 +483,7 @@ function* punchRoadCorridorSteps(root: THREE.Object3D, grid: RoadCorridorGrid): 
 
   for (const entry of entries) {
     const { pos, index, e, groups } = entry;
+    const parcel = entry.geom.getAttribute("uv1");
     const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
     let globalTri = entry.baseTri;
     for (const group of groups) {
@@ -453,16 +507,22 @@ function* punchRoadCorridorSteps(root: THREE.Object3D, grid: RoadCorridorGrid): 
         const wyc = e[1] * cx + e[5] * cy + e[9] * cz + e[13];
         const wzc = e[2] * cx + e[6] * cy + e[10] * cz + e[14];
 
-        const ka = `${Math.round(wxa * 10)},${Math.round(wya * 10)},${Math.round(wza * 10)}`;
-        const kb = `${Math.round(wxb * 10)},${Math.round(wyb * 10)},${Math.round(wzb * 10)}`;
-        const kc = `${Math.round(wxc * 10)},${Math.round(wyc * 10)},${Math.round(wzc * 10)}`;
-        const oa = vertOwner.get(ka);
-        if (oa !== undefined) union(globalTri, oa); else vertOwner.set(ka, globalTri);
-        const ob = vertOwner.get(kb);
-        if (ob !== undefined) union(globalTri, ob); else vertOwner.set(kb, globalTri);
-        const oc = vertOwner.get(kc);
-        if (oc !== undefined) union(globalTri, oc); else vertOwner.set(kc, globalTri);
-
+        if (parcel) {
+          const id = parcelIndex(parcel, a);
+          const owner = parcels.get(id);
+          if (owner === undefined) parcels.set(id, globalTri);
+          else union(globalTri, owner);
+        } else {
+          const ka = `${Math.round(wxa * 10)},${Math.round(wya * 10)},${Math.round(wza * 10)}`;
+          const kb = `${Math.round(wxb * 10)},${Math.round(wyb * 10)},${Math.round(wzb * 10)}`;
+          const kc = `${Math.round(wxc * 10)},${Math.round(wyc * 10)},${Math.round(wzc * 10)}`;
+          const oa = vertOwner.get(ka);
+          if (oa !== undefined) union(globalTri, oa); else vertOwner.set(ka, globalTri);
+          const ob = vertOwner.get(kb);
+          if (ob !== undefined) union(globalTri, ob); else vertOwner.set(kb, globalTri);
+          const oc = vertOwner.get(kc);
+          if (oc !== undefined) union(globalTri, oc); else vertOwner.set(kc, globalTri);
+        }
         const minY = Math.min(wya, wyb, wyc);
         triMinY[globalTri] = minY;
         triMaxY[globalTri] = Math.max(wya, wyb, wyc);
@@ -520,43 +580,12 @@ function* punchRoadCorridorSteps(root: THREE.Object3D, grid: RoadCorridorGrid): 
     if (triHitsRoad[i]) compTouchesRoad[r] = 1;
   }
 
-  // Pass 2b: Also remove detached floating roof/parapet slabs (thin horizontal plates whose walls
-  // were punched out on a road corridor or that hover directly above a road with no walls beneath).
-  const removedBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  // Only remove components that actually meet the carriageway here.
+  // Detached roofs are checked against surviving walls in pruneFloatingRooftopSteps.
+  // The bounding box of an entire connected row also contains intact neighbours.
   const compRemove = new Uint8Array(totalTris);
   for (const r of rootsSet) {
-    if (compTouchesRoad[r] && compMinY[r]! < 5.5) {
-      compRemove[r] = 1;
-      removedBoxes.push({
-        minX: compMinX[r]! - 1.2,
-        maxX: compMaxX[r]! + 1.2,
-        minZ: compMinZ[r]! - 1.2,
-        maxZ: compMaxZ[r]! + 1.2,
-      });
-    }
-  }
-  for (const r of rootsSet) {
-    if (compRemove[r]) continue;
-    const thickness = compMaxY[r]! - compMinY[r]!;
-    if (compMinY[r]! >= 3.0) {
-      const cx = (compMinX[r]! + compMaxX[r]!) * 0.5;
-      const cz = (compMinZ[r]! + compMaxZ[r]!) * 0.5;
-      const overRemoved = removedBoxes.some(
-        (b) => cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ,
-      );
-      // Remove ANY detached roof slab OR rooftop mechanical penthouse (even 3-6m tall!) above a removed building,
-      // and thin floating slabs hovering directly above a road corridor.
-      if (
-        overRemoved ||
-        (thickness < 2.2 && (
-          pointOnRoadCorridor(cx, cz, grid) ||
-          pointOnRoadCorridor(compMinX[r]!, compMinZ[r]!, grid) ||
-          pointOnRoadCorridor(compMaxX[r]!, compMaxZ[r]!, grid)
-        ))
-      ) {
-        compRemove[r] = 1;
-      }
-    }
+    if (compTouchesRoad[r] && compMinY[r]! < 5.5) compRemove[r] = 1;
   }
 
   // Record tight XZ bounds of every removed GROUND component so physics can drop the matching
@@ -637,7 +666,7 @@ function* punchRoadCorridorSteps(root: THREE.Object3D, grid: RoadCorridorGrid): 
   punchCounter++;
 }
 
-function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void {
+export function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void {
   for (const _ of punchRoadCorridorSteps(root, grid)) { /* complete initial block preparation */ }
 }
 
@@ -646,7 +675,7 @@ function punchRoadCorridors(root: THREE.Object3D, grid: RoadCorridorGrid): void 
  * (enterable interiors, Huaqiao street pilot buildings, ancestral halls) so the two
  * layers never share coplanar walls and Z-fight.
  */
-function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBuildingBox[]): void {
+function* punchExcludedBuildingSteps(root: THREE.Object3D, boxes: readonly ExcludedBuildingBox[]): Generator<void> {
   if (!boxes.length) return;
   root.updateMatrixWorld(true);
   const vA = new THREE.Vector3();
@@ -682,13 +711,21 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
   });
   if (totalTris === 0) return;
 
-  // Quick AABB reject against the tile's boxes
+  // Quick AABB reject against the tile's boxes (and fast tile-bounds skip before scanning 150k tris!)
   let minBX = Infinity, maxBX = -Infinity, minBZ = Infinity, maxBZ = -Infinity;
   for (const b of boxes) {
     if (b.minX < minBX) minBX = b.minX;
     if (b.maxX > maxBX) maxBX = b.maxX;
     if (b.minZ < minBZ) minBZ = b.minZ;
     if (b.maxZ > maxBZ) maxBZ = b.maxZ;
+  }
+  const tileOriginX = root.position.x;
+  const tileOriginZ = root.position.z;
+  if (tileOriginX !== 0 || tileOriginZ !== 0) {
+    if (maxBX < tileOriginX - 1150 || minBX > tileOriginX + 1150 ||
+        maxBZ < tileOriginZ - 1150 || minBZ > tileOriginZ + 1150) {
+      return;
+    }
   }
 
   const parent = new Int32Array(totalTris);
@@ -703,24 +740,32 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
     }
     return r;
   };
+  // Exclusions belong to complete buildings. A single corner in a neighbouring
+  // landmark parcel must never delete a wall or the entire adjacent building.
+  const bounds = new Float64Array(totalTris * 4);
   const union = (a: number, b: number) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent[ra] = rb;
+    const ra = find(a), rb = find(b);
+    if (ra === rb) return;
+    parent[ra] = rb;
+    const from = ra * 4, to = rb * 4;
+    bounds[to] = Math.min(bounds[to]!, bounds[from]!);
+    bounds[to+1] = Math.max(bounds[to+1]!, bounds[from+1]!);
+    bounds[to+2] = Math.min(bounds[to+2]!, bounds[from+2]!);
+    bounds[to+3] = Math.max(bounds[to+3]!, bounds[from+3]!);
   };
 
+  const parcels = new Map<number, number>();
   const vertOwner = new Map<string, number>();
-  const triHitsBox = new Uint8Array(totalTris);
-  let anyHit = false;
-
   for (const entry of entries) {
     const { pos, index, groups, matWorld } = entry;
+    const parcel = entry.geom.getAttribute("uv1");
     const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
     let globalTri = entry.baseTri;
     for (const group of groups) {
       const startTri = Math.floor(group.start / 3);
       const triCount = Math.floor(group.count / 3);
       for (let t = 0; t < triCount; t++, globalTri++) {
+        if (t % 384 === 0) yield;
         const ia = triAt(startTri + t, 0);
         const ib = triAt(startTri + t, 1);
         const ic = triAt(startTri + t, 2);
@@ -728,36 +773,44 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
         vB.set(pos.getX(ib), pos.getY(ib), pos.getZ(ib)).applyMatrix4(matWorld);
         vC.set(pos.getX(ic), pos.getY(ic), pos.getZ(ic)).applyMatrix4(matWorld);
 
-        const ka = `${Math.round(vA.x * 20)},${Math.round(vA.y * 20)},${Math.round(vA.z * 20)}`;
-        const kb = `${Math.round(vB.x * 20)},${Math.round(vB.y * 20)},${Math.round(vB.z * 20)}`;
-        const kc = `${Math.round(vC.x * 20)},${Math.round(vC.y * 20)},${Math.round(vC.z * 20)}`;
-        for (const k of [ka, kb, kc]) {
-          const prev = vertOwner.get(k);
-          if (prev !== undefined) union(globalTri, prev);
-          else vertOwner.set(k, globalTri);
-        }
-
-        const cx = (vA.x + vB.x + vC.x) / 3;
-        const cz = (vA.z + vB.z + vC.z) / 3;
-        if (cx >= minBX && cx <= maxBX && cz >= minBZ && cz <= maxBZ) {
-          for (let i = 0; i < boxes.length; i++) {
-            const b = boxes[i]!;
-            if (cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ) {
-              triHitsBox[globalTri] = 1;
-              anyHit = true;
-              break;
-            }
+        const offset = globalTri * 4;
+        bounds[offset] = Math.min(vA.x, vB.x, vC.x);
+        bounds[offset+1] = Math.max(vA.x, vB.x, vC.x);
+        bounds[offset+2] = Math.min(vA.z, vB.z, vC.z);
+        bounds[offset+3] = Math.max(vA.z, vB.z, vC.z);
+        if (parcel) {
+          const id = parcelIndex(parcel, ia);
+          const owner = parcels.get(id);
+          if (owner === undefined) parcels.set(id, globalTri);
+          else union(globalTri, owner);
+        } else {
+          const ka = `${Math.round(vA.x * 20)},${Math.round(vA.y * 20)},${Math.round(vA.z * 20)}`;
+          const kb = `${Math.round(vB.x * 20)},${Math.round(vB.y * 20)},${Math.round(vB.z * 20)}`;
+          const kc = `${Math.round(vC.x * 20)},${Math.round(vC.y * 20)},${Math.round(vC.z * 20)}`;
+          for (const k of [ka, kb, kc]) {
+            const prev = vertOwner.get(k);
+            if (prev !== undefined) union(globalTri, prev);
+            else vertOwner.set(k, globalTri);
           }
         }
       }
     }
   }
-  if (!anyHit) return;
-
   const compRemove = new Uint8Array(totalTris);
+  let anyHit = false;
   for (let i = 0; i < totalTris; i++) {
-    if (triHitsBox[i]) compRemove[find(i)] = 1;
+    if (i % 1024 === 0) yield;
+    if (parent[i] !== i) continue;
+    const offset = i * 4;
+    const cx = (bounds[offset]! + bounds[offset+1]!) / 2;
+    const cz = (bounds[offset+2]! + bounds[offset+3]!) / 2;
+    if (cx < minBX || cx > maxBX || cz < minBZ || cz > maxBZ) continue;
+    if (boxes.some(b => cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ)) {
+      compRemove[i] = 1;
+      anyHit = true;
+    }
   }
+  if (!anyHit) return;
 
   for (const entry of entries) {
     const { node, geom, index, groups } = entry;
@@ -771,6 +824,7 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
       const triCount = Math.floor(group.count / 3);
       const groupStart = kept.length;
       for (let t = 0; t < triCount; t++, globalTri++) {
+        if (t % 384 === 0) yield;
         if (compRemove[find(globalTri)]) {
           removedAny = true;
           continue;
@@ -800,127 +854,8 @@ function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBu
   }
 }
 
-/**
- * Eliminate Z-fighting on coplanar overlapping OSM building walls & roofs
- * (e.g. `building=yes` podiums sharing exact wall planes with `building:part=yes`
- * towers or duplicate footprints inside a 2 km × 2 km Pro-Block tile).
- *
- * Groups each wall mesh into watertight per-height building shells (keyed by
- * corner XZ + shell top height) and applies a tiny, deterministic outward radial
- * micro-nudge (0.4–8.8 cm, taller shells nudged slightly proud of shorter ones)
- * so no two overlapping prisms ever share the exact same depth plane.
- */
-function* separateCoplanarBuildingSteps(root: THREE.Object3D): Generator<void> {
-  const meshes: THREE.Mesh[] = [];
-  root.traverse((node) => {
-    if (node instanceof THREE.Mesh && node.visible) meshes.push(node);
-  });
-  for (const node of meshes) {
-    const geom = node.geometry as THREE.BufferGeometry | undefined;
-    if (!geom) continue;
-    const pos = geom.getAttribute("position") as THREE.BufferAttribute | undefined;
-    if (!pos || pos.count < 3) continue;
-    const index = geom.getIndex();
-    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-    if (triCount <= 0) continue;
-
-    const mat = Array.isArray(node.material) ? node.material[0] : node.material;
-    const matName = ((mat as THREE.Material | undefined)?.name || "").toLowerCase();
-    const isRoof = matName.includes("roof") || matName.includes("cap") || matName.includes("slab");
-
-    const vCount = pos.count;
-    const parent = new Int32Array(vCount);
-    for (let i = 0; i < vCount; i++) parent[i] = i;
-    const find = (x: number): number => {
-      let r = x;
-      while (parent[r] !== r) r = parent[r]!;
-      while (parent[x] !== r) {
-        const next = parent[x]!;
-        parent[x] = r;
-        x = next;
-      }
-      return r;
-    };
-    const union = (a: number, b: number) => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent[ra] = rb;
-    };
-
-    const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
-    const cornerOwner = new Map<string, number>();
-
-    for (let t = 0; t < triCount; t++) {
-      if (t % 384 === 0) yield;
-      const ia = triAt(t, 0);
-      const ib = triAt(t, 1);
-      const ic = triAt(t, 2);
-      union(ia, ib);
-      union(ib, ic);
-      const maxY = Math.max(pos.getY(ia), pos.getY(ib), pos.getY(ic));
-      const hBucket = Math.round(maxY * 2);
-      for (const vi of [ia, ib, ic]) {
-        const key = `${Math.round(pos.getX(vi) * 10)},${Math.round(pos.getZ(vi) * 10)},${hBucket}`;
-        const prev = cornerOwner.get(key);
-        if (prev !== undefined) union(vi, prev);
-        else cornerOwner.set(key, vi);
-      }
-    }
-
-    // Accumulate XZ centroid & maxY per connected building shell
-    const sumX = new Map<number, number>();
-    const sumZ = new Map<number, number>();
-    const cnt = new Map<number, number>();
-    const compMaxY = new Map<number, number>();
-    for (let vi = 0; vi < vCount; vi++) {
-      if (vi % 1024 === 0) yield;
-      const r = find(vi);
-      sumX.set(r, (sumX.get(r) ?? 0) + pos.getX(vi));
-      sumZ.set(r, (sumZ.get(r) ?? 0) + pos.getZ(vi));
-      cnt.set(r, (cnt.get(r) ?? 0) + 1);
-      const y = pos.getY(vi);
-      const prevY = compMaxY.get(r);
-      if (prevY === undefined || y > prevY) compMaxY.set(r, y);
-    }
-
-    // Precompute deterministic nudge per component
-    const compNudge = new Map<number, { cx: number; cz: number; radial: number; dy: number }>();
-    let components = 0;
-    for (const [r, c] of cnt) {
-      if (components++ % 256 === 0) yield;
-      const cx = (sumX.get(r) ?? 0) / c;
-      const cz = (sumZ.get(r) ?? 0) / c;
-      const maxY = compMaxY.get(r) ?? 12;
-      const h = Math.abs(Math.imul(Math.round(cx * 3) ^ Math.imul(Math.round(cz * 3), 2654435761) ^ Math.imul(Math.round(maxY * 4), 2246822519), 1597334677));
-      const heightRank = Math.max(0, Math.min(1, maxY / 85));
-      const radial = isRoof ? 0 : 0.004 + heightRank * 0.036 + (h % 9) * 0.006;
-      const dy = isRoof ? ((h % 7) - 3) * 0.012 : 0;
-      compNudge.set(r, { cx, cz, radial, dy });
-    }
-
-    for (let vi = 0; vi < vCount; vi++) {
-      if (vi % 1024 === 0) yield;
-      const info = compNudge.get(find(vi));
-      if (!info) continue;
-      if (isRoof) {
-        const y = pos.getY(vi);
-        if (y > 0.5) pos.setY(vi, y + info.dy);
-      } else if (info.radial > 0) {
-        const x = pos.getX(vi);
-        const z = pos.getZ(vi);
-        const dx = x - info.cx;
-        const dz = z - info.cz;
-        const len = Math.hypot(dx, dz);
-        if (len > 0.25) {
-          const inv = info.radial / len;
-          pos.setX(vi, x + dx * inv);
-          pos.setZ(vi, z + dz * inv);
-        }
-      }
-    }
-    pos.needsUpdate = true;
-    yield;
-  }
+export function punchExcludedBuildings(root: THREE.Object3D, boxes: readonly ExcludedBuildingBox[]): void {
+  for (const _ of punchExcludedBuildingSteps(root, boxes)) { /* complete initial block preparation */ }
 }
 
 /**
@@ -984,6 +919,8 @@ function* pruneFloatingRooftopSteps(root: THREE.Object3D): Generator<void> {
   };
 
   const vertOwner = new Map<string, number>();
+  // Keep the actual flat triangles for validating detached mechanical rooms.
+  const decks = new Map<string, number[]>();
   const triMinY = new Float32Array(totalTris);
   const triMaxY = new Float32Array(totalTris);
   const triMinX = new Float32Array(totalTris);
@@ -997,7 +934,7 @@ function* pruneFloatingRooftopSteps(root: THREE.Object3D): Generator<void> {
     const triAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
     let globalTri = entry.baseTri;
     for (const group of groups) {
-      const mat = mats[group.materialIndex ?? 0];
+      const mat = mats.length === 1 ? mats[0] : mats[group.materialIndex ?? 0];
       const matName = (mat?.name || "").toLowerCase();
       const isRoofMat = matName.includes("roof") || matName.includes("cap") || matName.includes("slab") ? 1 : 0;
       const startTri = Math.floor(group.start / 3);
@@ -1027,6 +964,17 @@ function* pruneFloatingRooftopSteps(root: THREE.Object3D): Generator<void> {
         triMinZ[globalTri] = Math.min(vA.z, vB.z, vC.z);
         triMaxZ[globalTri] = Math.max(vA.z, vB.z, vC.z);
         triIsRoofMat[globalTri] = isRoofMat;
+        if (triMinY[globalTri]! > 3 && triMaxY[globalTri]! - triMinY[globalTri]! < 0.03) {
+          const face = [globalTri, vA.x, vA.z, vB.x, vB.z, vC.x, vC.z];
+          for (let x = Math.floor(triMinX[globalTri]! / 32); x <= Math.floor(triMaxX[globalTri]! / 32); x++) {
+            for (let z = Math.floor(triMinZ[globalTri]! / 32); z <= Math.floor(triMaxZ[globalTri]! / 32); z++) {
+              const key = x + "," + z;
+              const bucket = decks.get(key);
+              if (bucket) bucket.push(...face);
+              else decks.set(key, face.slice());
+            }
+          }
+        }
       }
     }
   }
@@ -1059,29 +1007,65 @@ function* pruneFloatingRooftopSteps(root: THREE.Object3D): Generator<void> {
     if (!triIsRoofMat[i]) compHasNonRoof[r] = 1;
   }
 
-  const grounded: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; maxY: number }> = [];
-  for (const r of rootsSet) {
-    if (compMinY[r]! < 3.0) {
-      grounded.push({
-        minX: compMinX[r]! - 1.5,
-        maxX: compMaxX[r]! + 1.5,
-        minZ: compMinZ[r]! - 1.5,
-        maxZ: compMaxZ[r]! + 1.5,
-        maxY: compMaxY[r]!,
-      });
-    }
+  // Adjacent buildings often share base vertices. A connected block's
+  // maximum height cannot tell us where the shorter buildings end. Index
+  // individual wall tops by height, allowing for Draco quantization.
+  const supports = new Map<number, number[]>();
+  for (let i = 0; i < totalTris; i++) {
+    if (i % 1024 === 0) yield;
+    if (triMinY[i]! >= 3 || triMaxY[i]! < 3 || triMaxY[i]! - triMinY[i]! < 2) continue;
+    const key = Math.round(triMaxY[i]!);
+    const bucket = supports.get(key);
+    if (bucket) bucket.push(i);
+    else supports.set(key, [i]);
   }
 
+  const onRoof = (x: number, z: number, y: number) => {
+    const faces = decks.get(Math.floor(x/32) + "," + Math.floor(z/32));
+    if (!faces) return false;
+    for (let k = 0; k < faces.length; k += 7) {
+      const i = faces[k]!;
+      if (compMinY[find(i)]! >= 3 || Math.abs(triMaxY[i]! - y) > 0.08) continue;
+      const ax = faces[k+1]! - x, az = faces[k+2]! - z;
+      const bx = faces[k+3]! - x, bz = faces[k+4]! - z;
+      const cx = faces[k+5]! - x, cz = faces[k+6]! - z;
+      const a = ax*bz-az*bx, b = bx*cz-bz*cx, c = cx*az-cz*ax;
+      if (Math.abs(a+b+c) > 0.0001 && (Math.min(a,b,c) >= -1e-6 || Math.max(a,b,c) <= 1e-6)) return true;
+    }
+    return false;
+  };
   const compRemove = new Uint8Array(totalTris);
   let anyRemoved = false;
   for (const r of rootsSet) {
     if (compMinY[r]! < 3.0) continue;
-    const cx = (compMinX[r]! + compMaxX[r]!) * 0.5;
-    const cz = (compMinZ[r]! + compMaxZ[r]!) * 0.5;
     const baseY = compMinY[r]!;
-    const supported = grounded.some(
-      (g) => cx >= g.minX && cx <= g.maxX && cz >= g.minZ && cz <= g.maxZ && g.maxY >= baseY - 2.0,
-    );
+    // A penthouse can only rest on a surviving deck, not an unrelated
+    // neighbouring wall sharing its height or enclosing bounding rectangle.
+    if (compHasNonRoof[r] === 0 && compMaxY[r]! - baseY > 1.5) {
+      const left = compMinX[r]!, right = compMaxX[r]!, near = compMinZ[r]!, far = compMaxZ[r]!;
+      if (!onRoof(left,near,baseY) || !onRoof(right,near,baseY) ||
+          !onRoof(left,far,baseY) || !onRoof(right,far,baseY) ||
+          !onRoof((left+right)/2,(near+far)/2,baseY)) {
+        compRemove[r] = 1;
+        anyRemoved = true;
+      }
+      continue;
+    }
+    let supported = false;
+    for (let h = Math.round(baseY)-1; h <= Math.round(baseY)+1 && !supported; h++) {
+      const walls = supports.get(h);
+      if (!walls) continue;
+      for (const i of walls) {
+        if (Math.abs(triMaxY[i]! - baseY) > 0.55) continue;
+        const x = (triMinX[i]! + triMaxX[i]!) / 2;
+        const z = (triMinZ[i]! + triMaxZ[i]!) / 2;
+        if (x >= compMinX[r]! - 0.35 && x <= compMaxX[r]! + 0.35 &&
+            z >= compMinZ[r]! - 0.35 && z <= compMaxZ[r]! + 0.35) {
+          supported = true;
+          break;
+        }
+      }
+    }
     if (supported) continue;
     const isRoofOnly = compHasNonRoof[r] === 0;
     const thickness = compMaxY[r]! - baseY;
@@ -1140,7 +1124,19 @@ function* pruneFloatingRooftopSteps(root: THREE.Object3D): Generator<void> {
   }
 }
 
-function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
+// Test the inside of this parcel, even when its longest edge is shared.
+export function roofProbe(footprint: readonly [number, number][], edge: number): [number, number] | undefined {
+  const [ax,az] = footprint[edge]!, [bx,bz] = footprint[(edge+1)%footprint.length]!;
+  const length = Math.hypot(bx-ax,bz-az);
+  if (!length) return;
+  for (const inset of [0.65,-0.65,0.16,-0.16]) {
+    const x = (ax+bx)/2 + (bz-az)*inset/length;
+    const z = (az+bz)/2 + (ax-bx)*inset/length;
+    if (ringContains(footprint,x,z)) return [x,z];
+  }
+}
+
+export function pruneFloatingRooftopComponents(root: THREE.Object3D): void {
   for (const _ of pruneFloatingRooftopSteps(root)) { /* complete initial block preparation */ }
 }
 
@@ -1172,7 +1168,6 @@ export function createGbaProBlocksLayer(
   scene: THREE.Scene,
   warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: boolean) => void,
   frameCallbacks = browserFrameCallbacks,
-  facades?: BuildingMaterials,
 ): GbaProBlocksLayer {
   const root = new THREE.Group();
   root.name = "world2-gba-pro-blocks";
@@ -1250,6 +1245,7 @@ export function createGbaProBlocksLayer(
     });
   };
   let roadGrid: RoadCorridorGrid | null = null;
+  let buildingRoadGridRev = -1;
   let excludedBoxes: readonly ExcludedBuildingBox[] = [];
   let excludedRev = -1;
 
@@ -1265,27 +1261,28 @@ export function createGbaProBlocksLayer(
   const nightUniform: NightWindowUniform = { value: 0 };
 
   const texLoader = typeof document !== "undefined" ? new THREE.TextureLoader() : null;
-  const loadAcgPack = (style: "office" | "commercial" | "residential", repU: number, repV: number) => {
+  const loadAcgPack = (style: "office" | "commercial" | "residential" | "residential_cool", repU: number, repV: number) => {
     if (!texLoader) return null;
     const loadMap = (channel: "color" | "rough" | "normal") => {
-      const texture = texLoader.load(`./textures/ambientcg/${style}_${channel}.jpg?v=3`);
+      const texture = texLoader.load(`./textures/ambientcg/${style}_${channel}.jpg?v=9`);
       texture.colorSpace = channel === "color" ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       texture.wrapS = THREE.RepeatWrapping;
       texture.wrapT = THREE.RepeatWrapping;
       texture.repeat.set(repU, repV);
-      texture.anisotropy = channel === "color" ? 4 : 2;
+      texture.anisotropy = channel === "color" ? 8 : 4;
       return texture;
     };
     return { map: loadMap("color"), roughnessMap: loadMap("rough"), normalMap: loadMap("normal") };
   };
-  // Exact 1:1 real-world UV scaling for 1024x1024 Skyworth-grade GBA Pro-Block PBR maps
-  // (where 1.0 UV = 16m wide x 20m tall -> ~3.1m-3.4m crisp real-world floor height):
+  // Exact 1:1 real-world floor-height UV scaling for 1024x1024 photorealistic GBA PBR maps
+  // (Pro-Blocks UV 1.0 = 16.0m wide x 20.0m tall -> ~3.10m residential floors, ~3.70m commercial, ~3.45m office):
   const sharedAcgTextures = new Set<THREE.Texture>();
   const createAcgPacks = () => {
     const packs = {
-      office: loadAcgPack("office", 0.72, 0.78),
-      commercial: loadAcgPack("commercial", 0.80, 0.92),
-      residential: loadAcgPack("residential", 0.88, 0.78),
+      office: loadAcgPack("office", 1.00, 1.15),
+      commercial: loadAcgPack("commercial", 1.05, 1.35),
+      residential: loadAcgPack("residential", 1.32, 1.28),
+      residentialCool: loadAcgPack("residential_cool", 1.32, 1.56),
     };
     for (const pack of Object.values(packs)) {
       if (!pack) continue;
@@ -1296,34 +1293,6 @@ export function createGbaProBlocksLayer(
     return packs;
   };
   let acgPacks: ReturnType<typeof createAcgPacks> | undefined;
-  const facadeBenchmark = typeof window !== "undefined"
-    ? new URLSearchParams(window.location.search).get("world2FacadeBench")
-    : null;
-  // Baked walls use 16 m horizontal and 20 m vertical UV units. Reuse the
-  // street facade tiles at their native bay size when the Hong Kong tile
-  // replaces a streamed facade. The old stone packs had no windows.
-  const streetFacadeTextures = new Set<THREE.Texture>();
-  const streetFacadePacks = new Map<THREE.MeshStandardMaterial, {
-    map: THREE.Texture | null; roughnessMap: THREE.Texture | null; bumpMap: THREE.Texture | null;
-  }>();
-  const streetFacadePack = (source: THREE.MeshStandardMaterial) => {
-    const cached = streetFacadePacks.get(source);
-    if (cached) return cached;
-    const tile = (texture: THREE.Texture | null) => {
-      if (!texture) return null;
-      const copy = texture.clone();
-      copy.wrapS = copy.wrapT = THREE.RepeatWrapping;
-      copy.repeat.set(16 / FACADE_TILE, 20 / FACADE_TILE);
-      copy.needsUpdate = true;
-      streetFacadeTextures.add(copy);
-      sharedAcgTextures.add(copy);
-      return copy;
-    };
-    const pack = { map: tile(source.map), roughnessMap: tile(source.roughnessMap), bumpMap: tile(source.bumpMap) };
-    streetFacadePacks.set(source, pack);
-    return pack;
-  };
-
   // Regional architectural color harmony across all 11 GBA cities (subtle PBR albedo tinting
   // on top of 2K ambientCG facade textures — zero extra VRAM, zero extra draw calls!)
   const REGION_RESIDENTIAL_TINT: Partial<Record<WorldRegionId, number>> = {
@@ -1380,45 +1349,35 @@ export function createGbaProBlocksLayer(
           std.needsUpdate = true;
           continue;
         }
-        if (region === "hk" && facades && facadeBenchmark !== "legacy") {
-          const source = isEmerald ? facades.commercial : isGlass ? facades.office : facades.residential;
-          const pack = streetFacadePack(source);
-          if (std.map && !sharedAcgTextures.has(std.map)) std.map.dispose();
-          if (std.normalMap && !sharedAcgTextures.has(std.normalMap)) std.normalMap.dispose();
-          if (std.roughnessMap && !sharedAcgTextures.has(std.roughnessMap)) std.roughnessMap.dispose();
-          std.color.setHex(isGlass ? 0xe6f2ff : isEmerald ? 0xfaf2e4 : resTint);
-          std.map = pack.map;
-          std.roughnessMap = facadeBenchmark === "light" ? null : pack.roughnessMap;
-          std.bumpMap = facadeBenchmark === "light" ? null : pack.bumpMap;
-          std.bumpScale = 0.04;
-          std.normalMap = null;
-          std.roughness = 0.72;
-          std.metalness = isGlass ? 0.30 : 0.16;
-          std.envMapIntensity = isGlass ? 1.25 : 0.85;
-          attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry");
-          std.needsUpdate = true;
-          continue;
-        }
         acgPacks ??= createAcgPacks();
-        const pack = isEmerald ? acgPacks.commercial : isGlass ? acgPacks.office : acgPacks.residential;
+        const pack = isEmerald
+          ? acgPacks.commercial
+          : isGlass
+            ? acgPacks.office
+            : isCoolStone
+              ? (acgPacks.residentialCool ?? acgPacks.residential)
+              : acgPacks.residential;
         if (pack) {
           if (std.map && std.map !== pack.map) std.map.dispose();
           if (std.roughnessMap && std.roughnessMap !== pack.roughnessMap) std.roughnessMap.dispose();
-          std.color.setHex(isGlass ? 0xe6f2ff : isEmerald ? 0xfaf2e4 : resTint);
+          // Separate Pro_WarmStone (warm ceramic mosaic) from Pro_CoolStone (modern HK pearl-white mosaic)
+          const stoneBase = isCoolStone ? 0xf3f6fa : resTint;
+          std.color.setHex(isGlass ? 0xd8e8f8 : isEmerald ? 0xe6f0ec : stoneBase);
           std.map = pack.map;
           if (std.normalMap && !sharedAcgTextures.has(std.normalMap)) std.normalMap.dispose();
           std.normalMap = pack.normalMap;
-          // Crisp architectural window-recess & masonry normal depth across all 352,987 GBA Pro-Block buildings
-          std.normalScale.set(isGlass ? 0.54 : isEmerald ? 0.72 : 0.96, isGlass ? 0.54 : isEmerald ? 0.72 : 0.96);
+          // Refined architectural window-frame bevel depth (flat glass normals + subtle 0.42..0.48 frame relief, zero hammered metal noise!)
+          const nScale = isGlass ? 0.36 : isEmerald ? 0.44 : 0.48;
+          std.normalScale.set(nScale, nScale);
           std.roughnessMap = pack.roughnessMap;
           std.metalnessMap = null;
-          std.roughness = 1.0; // driven per-pixel by roughnessMap (glossy glass vs matte concrete mullions)
-          // Keep residential masonry authentically matte (0.04) while glass curtain walls catch sky reflections
-          std.metalness = isGlass ? 0.44 : isEmerald ? 0.30 : 0.04;
-          std.envMapIntensity = isGlass ? 1.72 : isEmerald ? 1.32 : 0.72;
+          std.roughness = 1.0; // driven per-pixel by roughnessMap (0.10 glass panes vs 0.58 mullions vs 0.85 matte mosaic)
+          std.metalness = isGlass ? 0.42 : isEmerald ? 0.24 : 0.04;
+          std.envMapIntensity = isGlass ? 1.55 : isEmerald ? 1.18 : 0.58;
           std.needsUpdate = true;
         }
-        attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry");
+        attachWorldSpaceNightWindows(std, nightUniform, isGlass ? 1.28 : 0.94, isCommercial ? "shop" : "entry",
+          isEmerald ? [4, 4] : isGlass ? [6, 5] : isCoolStone ? [4, 4] : [4, 5]);
       }
     });
   };
@@ -1439,7 +1398,7 @@ export function createGbaProBlocksLayer(
   };
 
   const evictIfNeeded = () => {
-    const MAX_CACHED_BLOCKS = 25;
+    const MAX_CACHED_BLOCKS = 16;
     if (loadedEntries.size <= MAX_CACHED_BLOCKS) return;
     const candidates = [...loadedEntries.entries()]
       .filter(([, e]) => !e.holder.visible && !e.loading)
@@ -1479,6 +1438,8 @@ export function createGbaProBlocksLayer(
           }
           gltf.scene.traverse((node) => {
             if (node instanceof THREE.Mesh) {
+              // Skip shadow-map re-rasterization on 2km×2km Pro-Block tiles (506k buildings already have
+              // zero-cost world-space contact AO in nightBuildingShader.ts; hero landmarks/trees/cars/NPCs still cast shadows)
               node.castShadow = false;
               // Skip 9-tap PCFSoftShadowMap sampling on glass skyscraper facades (huge GPU fillrate win)
               node.receiveShadow = false;
@@ -1537,17 +1498,17 @@ export function createGbaProBlocksLayer(
             targetEntry.punchedRoadRev = grid?.revision ?? -1;
             const revision = excludedRev;
             if (excludedBoxes.length && targetEntry.punchedExclRev !== revision) {
-              punchExcludedBuildings(targetEntry.holder, excludedBoxes);
+              yield* punchExcludedBuildingSteps(targetEntry.holder, excludedBoxes);
             }
             targetEntry.punchedExclRev = revision;
           };
           const prepareNewTile = function* () {
             const excl = overlappingExclusions(next.meta.originX, next.meta.originZ, cellSizeM);
-            if (excl.length > 0) punchExcludedParcels(targetEntry.holder, excl);
+            if (excl.length > 0) yield* punchExcludedBuildingSteps(targetEntry.holder, excl);
             yield;
             yield* updateTileCuts();
             yield;
-            yield* separateCoplanarBuildingSteps(targetEntry.holder);
+            // The baker trims shared facades. Keep roof and wall vertices welded.
             yield* pruneFloatingRooftopSteps(targetEntry.holder);
             yield* preparePassages();
           };
@@ -1594,11 +1555,66 @@ export function createGbaProBlocksLayer(
         (err) => {
           activeLoads = Math.max(0, activeLoads - 1);
           targetEntry.loading = false;
+          punchCounter++;
           console.warn(`[world2] Failed to load Pro Block ${key}:`, err);
           pumpQueue();
         },
       );
     }
+  };
+
+  const rebuildMissingRoofBvhs = (holder: THREE.Object3D) => {
+    holder.traverseVisible((node) => {
+      if (node instanceof THREE.Mesh && !node.geometry.boundsTree) {
+        void queueRoofBvh(node.geometry);
+      }
+    });
+  };
+
+  const scheduleIncrementalExclusionPunch = (
+    entriesToPunch: Array<{ holder: THREE.Group; punchedExclRev: number }>,
+    boxesSnapshot: readonly ExcludedBuildingBox[],
+    targetRevision: number,
+  ) => {
+    if (!entriesToPunch.length) return;
+    if (typeof requestAnimationFrame !== "function") {
+      for (const entry of entriesToPunch) {
+        punchExcludedBuildings(entry.holder, boxesSnapshot);
+        pruneFloatingRooftopComponents(entry.holder);
+        entry.punchedExclRev = targetRevision;
+      }
+      return;
+    }
+    let active: { entry: (typeof entriesToPunch)[number]; steps: Generator<void> } | null = null;
+    const runOne = () => {
+      if (disposed || excludedRev !== targetRevision) return;
+      if (active && (active.entry.holder.parent !== root || !active.entry.holder.visible)) {
+        active = null;
+      }
+      if (!active) {
+        const entry = entriesToPunch.shift();
+        if (entry?.holder.parent === root && entry.holder.visible && entry.punchedExclRev !== targetRevision) {
+          const work = function* () {
+            yield* punchExcludedBuildingSteps(entry.holder, boxesSnapshot);
+            yield;
+            yield* pruneFloatingRooftopSteps(entry.holder);
+          };
+          active = { entry, steps: work() };
+        }
+      }
+      if (active) {
+        const deadline = performance.now() + 1.8;
+        let step = active.steps.next();
+        while (!step.done && performance.now() < deadline) step = active.steps.next();
+        if (step.done) {
+          active.entry.punchedExclRev = targetRevision;
+          rebuildMissingRoofBvhs(active.entry.holder);
+          active = null;
+        }
+      }
+      if (active || entriesToPunch.length) frameCallbacks.request(runOne);
+    };
+    frameCallbacks.request(runOne);
   };
 
   const enqueueCellLoad = (key: string, meta: ProBlockMeta, distSq: number) => {
@@ -1616,9 +1632,7 @@ export function createGbaProBlocksLayer(
     entry.holder.visible = true;
     entry.lastUsed = tickSeq;
     if (entry.loaded && excludedBoxes.length && entry.punchedExclRev !== excludedRev) {
-      punchExcludedBuildings(entry.holder, excludedBoxes);
-      pruneFloatingRooftopComponents(entry.holder);
-      entry.punchedExclRev = excludedRev;
+      scheduleIncrementalExclusionPunch([entry], excludedBoxes, excludedRev);
     }
     if (entry.loaded || entry.loading || disposed) return;
     const existing = pendingQueue.find((q) => q.key === key);
@@ -1630,7 +1644,7 @@ export function createGbaProBlocksLayer(
   };
 
   return {
-    update(focus, enabled, enabledRegions = null) {
+    update(focus, enabled, enabledRegions = null, waterfront = false) {
       if (root.visible !== enabled) punchCounter++;
       root.visible = enabled;
       if (!enabled) return;
@@ -1641,111 +1655,134 @@ export function createGbaProBlocksLayer(
       const cx = Math.floor(focus.x / cellSizeM);
       const cz = Math.floor(focus.z / cellSizeM);
       const regionSig = enabledRegions ? [...enabledRegions].sort().join(",") : "*";
-      const cellKey = `${cx}_${cz}|${regionSig}`;
+      // Re-evaluate before crossing an edge. At a corner all four parcels
+      // must stay visible, regardless of the building count of the centre tile.
+      // At open water there are no intervening street facades to hide the
+      // opposite bank. Request it earlier without expanding the 3x3 cache.
+      const margin = waterfront ? Math.min(950, cellSizeM * 0.48) : Math.min(650, cellSizeM * 0.4);
+      const side = (offset: number) => offset < margin ? -1 : offset > cellSizeM - margin ? 1 : 0;
+      const sx = side(focus.x - cx * cellSizeM), sz = side(focus.z - cz * cellSizeM);
+      const cellKey = `${cx}_${cz}|${sx},${sz}|${margin}|${regionSig}`;
       if (cellKey === lastCellKey) return;
       lastCellKey = cellKey;
       punchCounter++;
       tickSeq++;
 
-      // Cap visible 2km×2km Pro Blocks by density:
-      // - Ultra-dense HK/Macau tiles (>=1400 buildings in a single 2km×2km tile!): 1 block (already ~2,000-2,861 buildings!)
-      // - Dense CBD tiles (>=600 buildings/tile): 2 blocks
-      // - Standard tiles: 3 blocks
       const activeKeys = new Set<string>();
-      const centerMeta = metaByCell.get(`${cx}_${cz}`);
-      const MAX_VISIBLE_BLOCKS = centerMeta && centerMeta.buildingCount >= 1400
-        ? 1
-        : centerMeta && centerMeta.buildingCount >= 600
-          ? 2
-          : 3;
       const candidates: Array<{ k: string; meta: ProBlockMeta; distSq: number }> = [];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
           const k = `${cx + dx}_${cz + dz}`;
+          const retain = loadedEntries.get(k)?.holder.visible;
+          const inRange = (!dx || dx === sx) && (!dz || dz === sz);
+          if (!inRange && !retain) continue;
           const meta = metaByCell.get(k);
           if (!meta) continue;
           if (enabledRegions && !enabledRegions.has(meta.region)) continue;
           const ddx = meta.originX - focus.x;
           const ddz = meta.originZ - focus.z;
+          if (!inRange && Math.max(Math.abs(ddx), Math.abs(ddz)) > cellSizeM / 2 + margin + 150) continue;
           const distSq = ddx * ddx + ddz * ddz;
           candidates.push({ k, meta, distSq });
         }
       }
       candidates.sort((a, b) => a.distSq - b.distSq);
-      for (let i = 0; i < Math.min(MAX_VISIBLE_BLOCKS, candidates.length); i++) {
-        const c = candidates[i]!;
+      for (const c of candidates) {
         activeKeys.add(c.k);
         enqueueCellLoad(c.k, c.meta, c.distSq);
       }
-      pumpQueue();
-
       for (const [k, entry] of loadedEntries) {
         if (!activeKeys.has(k) && entry.holder.visible) {
           if (entry.loaded) punchCounter++;
           entry.holder.visible = false;
         }
       }
+      pumpQueue();
       evictIfNeeded();
     },
     setRoadCorridors(roads: readonly SliceRoad[], revision: number) {
-      if (roadGrid && roadGrid.revision === revision) return;
-      roadGrid = buildRoadCorridorGrid(roads, revision);
-      // Punch at most 1 already-loaded visible block per frame via rAF so crossing a tile
-      // boundary NEVER causes a synchronous multi-block driving stutter!
-      const pendingBlocks: Array<{ holder: THREE.Group; punchedRoadRev: number }> = [];
-      for (const entry of loadedEntries.values()) {
-        if (!entry.loaded || !entry.holder.visible || entry.punchedRoadRev === revision) continue;
-        pendingBlocks.push(entry);
-      }
-      if (!pendingBlocks.length) return;
-      const gridSnapshot = roadGrid;
-      let active: { entry: (typeof pendingBlocks)[number]; steps: Generator<void>; exclusionRevision: number } | null = null;
-      const runOne = () => {
-        if (disposed || roadGrid !== gridSnapshot) return;
-        if (active && (active.entry.holder.parent !== root || !active.entry.holder.visible || active.exclusionRevision !== excludedRev)) {
-          if (active.entry.holder.parent === root && active.entry.holder.visible) pendingBlocks.unshift(active.entry);
-          active = null;
+      if ((roadGrid && roadGrid.revision === revision) || buildingRoadGridRev === revision) return;
+      const startBlockPunch = (gridSnapshot: RoadCorridorGrid) => {
+        roadGrid = gridSnapshot;
+        // Punch at most 1 already-loaded visible block per frame via rAF so crossing a tile
+        // boundary NEVER causes a synchronous multi-block driving stutter!
+        const pendingBlocks: Array<{ holder: THREE.Group; punchedRoadRev: number }> = [];
+        for (const entry of loadedEntries.values()) {
+          if (!entry.loaded || !entry.holder.visible || entry.punchedRoadRev === revision) continue;
+          pendingBlocks.push(entry);
         }
-        if (!active) {
-          const entry = pendingBlocks.shift();
-          if (entry?.holder.parent === root && entry.holder.visible) {
-            const work = function* () {
-              yield* punchRoadCorridorSteps(entry.holder, gridSnapshot);
-              yield;
-              yield* pruneFloatingRooftopSteps(entry.holder);
-            };
-            active = { entry, steps: work(), exclusionRevision: excludedRev };
-          }
-        }
-        if (active) {
-          const deadline = performance.now() + 2.2;
-          let step = active.steps.next();
-          while (!step.done && performance.now() < deadline) step = active.steps.next();
-          if (step.done) {
-            active.entry.punchedRoadRev = revision;
+        if (!pendingBlocks.length) return;
+        let active: { entry: (typeof pendingBlocks)[number]; steps: Generator<void>; exclusionRevision: number } | null = null;
+        const runOne = () => {
+          if (disposed || roadGrid !== gridSnapshot) return;
+          if (active && (active.entry.holder.parent !== root || !active.entry.holder.visible || active.exclusionRevision !== excludedRev)) {
+            if (active.entry.holder.parent === root && active.entry.holder.visible) pendingBlocks.unshift(active.entry);
             active = null;
           }
+          if (!active) {
+            const entry = pendingBlocks.shift();
+            if (entry?.holder.parent === root && entry.holder.visible) {
+              const work = function* () {
+                yield* punchRoadCorridorSteps(entry.holder, gridSnapshot);
+                yield;
+                yield* pruneFloatingRooftopSteps(entry.holder);
+              };
+              active = { entry, steps: work(), exclusionRevision: excludedRev };
+            }
+          }
+          if (active) {
+            const deadline = performance.now() + 1.8;
+            let step = active.steps.next();
+            while (!step.done && performance.now() < deadline) step = active.steps.next();
+            if (step.done) {
+              active.entry.punchedRoadRev = revision;
+              rebuildMissingRoofBvhs(active.entry.holder);
+              active = null;
+            }
+          }
+          if (active || pendingBlocks.length) frameCallbacks.request(runOne);
+        };
+        if (typeof requestAnimationFrame === "function") frameCallbacks.request(runOne);
+        else for (const entry of pendingBlocks) {
+          punchRoadCorridors(entry.holder, gridSnapshot);
+          pruneFloatingRooftopComponents(entry.holder);
+          entry.punchedRoadRev = revision;
         }
-        if (active || pendingBlocks.length) frameCallbacks.request(runOne);
       };
-      if (typeof requestAnimationFrame === "function") frameCallbacks.request(runOne);
-      else for (const entry of pendingBlocks) {
-        punchRoadCorridors(entry.holder, gridSnapshot);
-        pruneFloatingRooftopComponents(entry.holder);
-        entry.punchedRoadRev = revision;
+
+      if (typeof requestAnimationFrame !== "function" || !roadGrid) {
+        // Synchronous path for Node tests and initial first-tile seed
+        startBlockPunch(buildRoadCorridorGrid(roads, revision));
+        return;
       }
+      // Amortize 15,000+ road-segment spatial hashing across 1.5ms frame slices while driving!
+      buildingRoadGridRev = revision;
+      const gridSteps = buildRoadCorridorGridSteps(roads, revision);
+      const stepGrid = () => {
+        if (disposed || buildingRoadGridRev !== revision) return;
+        const deadline = performance.now() + 1.5;
+        let res = gridSteps.next();
+        while (!res.done && performance.now() < deadline) res = gridSteps.next();
+        if (res.done) {
+          buildingRoadGridRev = -1;
+          startBlockPunch(res.value);
+        } else {
+          frameCallbacks.request(stepGrid);
+        }
+      };
+      frameCallbacks.request(stepGrid);
     },
     setExcludedBuildings(boxes: readonly ExcludedBuildingBox[], revision: number) {
       if (excludedRev === revision) return;
       excludedBoxes = boxes;
       excludedRev = revision;
       if (!boxes.length) return;
+      const pendingBlocks: Array<{ holder: THREE.Group; punchedExclRev: number }> = [];
       for (const entry of loadedEntries.values()) {
         if (!entry.loaded || !entry.holder.visible || entry.punchedExclRev === revision) continue;
-        punchExcludedBuildings(entry.holder, boxes);
-        pruneFloatingRooftopComponents(entry.holder);
-        entry.punchedExclRev = revision;
+        pendingBlocks.push(entry);
       }
+      scheduleIncrementalExclusionPunch(pendingBlocks, boxes, revision);
     },
     get punchRevision() {
       return punchCounter;
@@ -1779,16 +1816,72 @@ export function createGbaProBlocksLayer(
       const meta = metaByCell.get(`${Math.floor(x / cellSizeM)}_${Math.floor(z / cellSizeM)}`);
       return Boolean(meta && (!regions || regions.has(meta.region)));
     },
+    hasStreetWall(footprint) {
+      if (!root.visible || !manifestLoaded || footprint.length < 3) return false;
+      // A roof, courtyard canopy or neighbouring tower is not a street wall.
+      // Probe the longest mapped wall at pedestrian height, in both directions.
+      let best = 0, lengthSq = 0;
+      for (let i = 0; i < footprint.length; i++) {
+        const a = footprint[i]!, b = footprint[(i + 1) % footprint.length]!;
+        const d = (a[0]-b[0])**2 + (a[1]-b[1])**2;
+        if (d > lengthSq) { best = i; lengthSq = d; }
+      }
+      if (!lengthSq) return false;
+      const [ax, az] = footprint[best]!, [bx, bz] = footprint[(best + 1) % footprint.length]!;
+      const x = (ax+bx)/2, z = (az+bz)/2;
+      const probe = roofProbe(footprint, best);
+      const cacheKey = `wall:${ax},${az},${bx},${bz}:${probe}`;
+      for (const entry of loadedEntries.values()) {
+        const holder = entry.holder;
+        if (!entry.loaded || !holder.visible || Math.abs(holder.position.x-x) > cellSizeM/2+250 ||
+            Math.abs(holder.position.z-z) > cellSizeM/2+250) continue;
+        const cache: Map<string, number | undefined> = holder.userData.meshPresenceCache ??= new Map();
+        if (cache.has(cacheKey)) {
+          if (cache.get(cacheKey)) return true;
+          continue;
+        }
+        installMeshBvh();
+        const dir = new THREE.Vector3(bz-az, 0, ax-bx).normalize();
+        const ray = new THREE.Raycaster(new THREE.Vector3(x, 1.35, z).addScaledVector(dir, -0.6), dir, 0, 1.2);
+        ray.firstHitOnly = true;
+        const hits: THREE.Intersection[] = [];
+        holder.traverseVisible(node => {
+          if (!(node instanceof THREE.Mesh) || hits.length) return;
+          ray.intersectObject(node, false, hits);
+          if (!hits.length) {
+            ray.ray.origin.addScaledVector(dir, 1.2);
+            dir.negate();
+            ray.intersectObject(node, false, hits);
+          }
+        });
+        if (cache.size > 4000) cache.clear();
+        if (hits.length && probe) {
+          // A neighbouring party wall can survive a road cut that removed
+          // this building. Keep its fallback until its own roof is present.
+          hits.length = 0;
+          ray.ray.origin.set(probe[0], 1000, probe[1]);
+          ray.ray.direction.set(0, -1, 0);
+          ray.far = 998;
+          holder.traverseVisible(node => {
+            if (node instanceof THREE.Mesh && !hits.length) ray.intersectObject(node, false, hits);
+          });
+        }
+        cache.set(cacheKey, hits.length);
+        if (hits.length) return true;
+      }
+      return false;
+    },
     hasVisibleMeshAt(x: number, z: number): boolean {
       return this.roofHeightAt(x, z) !== undefined;
+    },
+    streetFootprint(footprint) {
+      if (!roadGrid || !this.overlapsGroundRoad(footprint)) return footprint;
+      return usableRoadParcel(footprint,roadGrid);
     },
     overlapsGroundRoad(footprint) {
       const grid = roadGrid;
       if (!grid) return false;
-      return footprint.some(([x, z], i) => {
-        const [nextX, nextZ] = footprint[(i + 1) % footprint.length]!;
-        return pointOnRoadCorridor(x, z, grid) || edgeCrossesRoadCorridor(x, z, nextX, nextZ, grid);
-      });
+      return overlapsCorridor(footprint,grid);
     },
     roofHeightAt(x: number, z: number): number | undefined {
       if (!root.visible || !manifestLoaded) return undefined;
@@ -1840,9 +1933,6 @@ export function createGbaProBlocksLayer(
         disposeObject3D(entry.holder, sharedAcgTextures);
       }
       loadedEntries.clear();
-      for (const texture of streetFacadeTextures) texture.dispose();
-      streetFacadeTextures.clear();
-      streetFacadePacks.clear();
       for (const texture of sharedAcgTextures) texture.dispose();
       metaByCell.clear();
       root.removeFromParent();

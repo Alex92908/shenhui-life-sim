@@ -1,3 +1,4 @@
+import { railInTunnel } from "../gameplay/railSchedule";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -140,3 +141,32 @@ function assertPlayableRide(region: string, data: MetroAccessData) {
 for (const region of ["dg", "fs", "gz", "hk", "hz", "jm", "mo", "zh", "zq", "zs"]) assertPlayableRide(region, load(region));
 const shenzhenUrl = new URL("../../../public/world2/cities/shenzhen-metro-access.json.gz", import.meta.url);
 if (existsSync(shenzhenUrl)) assertPlayableRide("sz", JSON.parse(gunzipSync(readFileSync(shenzhenUrl)).toString()));
+
+// Source coverage is per edge, including parallel services and reversed rides.
+// A missing match may never be silently borrowed from an adjacent track.
+for (const region of ["dg","fs","gz","hk","hz","jm","mo","zh","zq","zs","sz"]) {
+  const pack: MetroAccessData = region==="sz" ? readGzip("shenzhen-metro-access.json.gz") : load(region);
+  for (const [pair,[line,points]] of Object.entries(pack.connections)) {
+    const stops=pair.split("|").map(name=>({ name, ...pack.stations[name]! }));
+    for(const [service,track] of [[line,points] as const,...Object.entries(pack.parallelConnections?.[pair]??{})]) {
+      const tags=pack.trackCover?.[pair]?.[service];
+      assert.ok(tags && /^[UBS?]+$/.test(tags) && tags.length===track.length-1,region+pair);
+      const plan=metroTrackPlan(pack,stops,service);
+      const back=metroTrackPlan(pack,[...stops].reverse(),service);
+      assert.equal(plan.trackCover,tags,region+pair);
+      assert.equal(back.trackCover,[...tags].reverse().join(""),region+pair);
+      assert.equal(plan.path.length,plan.trackCover.length+1);
+      for(let i=1;i<tags.length;i++) {
+        if(["UB","BU","US","SU"].includes(tags.slice(i-1,i+1)))
+          assert.equal(plan.altitudes[i],0,region+pair);
+      }
+    }
+  }
+}
+assert.match(load("mo").trackCover!["橫琴|蓮花"]!["橫琴線"]!,/^U+B+$/);
+assert.match(load("hk").trackCover!["海洋公園|金鐘"]!["南港島綫"]!,/^B+U+$/);
+assert.match(load("hk").trackCover!["利東|海怡半島"]!["南港島綫"]!,/^U+$/);
+assert.equal(railInTunnel([30,100],"BU",.299,-5),false);
+assert.equal(railInTunnel([30,100],"BU",.30,0),true);
+assert.equal(railInTunnel([30,100],"U?",.70,-5),true);
+assert.equal(railInTunnel([30,100],"UB",1,-5),false);

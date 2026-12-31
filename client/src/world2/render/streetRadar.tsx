@@ -47,6 +47,49 @@ function bounds(points: [number, number][]): Bounds {
 }
 const buildingBounds = new WeakMap<SliceBuilding, Bounds>();
 const roadBounds = new WeakMap<SliceRoad, Bounds>();
+const RADAR_BUCKET_M = 256;
+type RadarSpatialGrid = {
+  roads: Map<string, SliceRoad[]>;
+  buildings: Map<string, SliceBuilding[]>;
+};
+const citySpatialCache = new WeakMap<SliceCity, RadarSpatialGrid>();
+function getCitySpatialGrid(city: SliceCity): RadarSpatialGrid {
+  const existing = citySpatialCache.get(city);
+  if (existing) return existing;
+  const roadsMap = new Map<string, SliceRoad[]>();
+  const bldMap = new Map<string, SliceBuilding[]>();
+  for (const road of city.roads) {
+    if (!road.points.length) continue;
+    const b = roadBounds.get(road) ?? bounds(road.points);
+    roadBounds.set(road, b);
+    const x0 = Math.floor(b.minX / RADAR_BUCKET_M), x1 = Math.floor(b.maxX / RADAR_BUCKET_M);
+    const z0 = Math.floor(b.minZ / RADAR_BUCKET_M), z1 = Math.floor(b.maxZ / RADAR_BUCKET_M);
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const k = `${gx},${gz}`;
+        const list = roadsMap.get(k);
+        if (list) list.push(road); else roadsMap.set(k, [road]);
+      }
+    }
+  }
+  for (const building of city.buildings) {
+    if (building.footprint.length < 3) continue;
+    const b = buildingBounds.get(building) ?? bounds(building.footprint);
+    buildingBounds.set(building, b);
+    const x0 = Math.floor(b.minX / RADAR_BUCKET_M), x1 = Math.floor(b.maxX / RADAR_BUCKET_M);
+    const z0 = Math.floor(b.minZ / RADAR_BUCKET_M), z1 = Math.floor(b.maxZ / RADAR_BUCKET_M);
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const k = `${gx},${gz}`;
+        const list = bldMap.get(k);
+        if (list) list.push(building); else bldMap.set(k, [building]);
+      }
+    }
+  }
+  const built = { roads: roadsMap, buildings: bldMap };
+  citySpatialCache.set(city, built);
+  return built;
+}
 let streamedCity: SliceCity | null = null;
 export function setStreetRadarCity(city: SliceCity): void {
   streamedCity = city;
@@ -81,8 +124,18 @@ export function StreetRadar({
     let cell = "";
     let lastRoads: SliceRoad[] | undefined, lastBuildings: SliceBuilding[] | undefined;
     let lastFallbackCount = -1;
+    // Store local metre coordinates, not screen pixels. Moving or turning only
+    // changes the canvas transform, preserving all footprint and road vertices.
+    let footprints = new Path2D();
+    const streets = new Map<number, Path2D>();
+    let originX = 0, originZ = 0;
     let roads: SliceRoad[] = [],
       buildings: SliceBuilding[] = [];
+    let lastDrawnX = Infinity,
+      lastDrawnZ = Infinity,
+      lastDrawnYaw = Infinity;
+    let lastDrawnWaypoint: { x: number; z: number } | null | undefined;
+    let lastDrawnRouteLen = -1;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
       if (now - lastDrawAt < REDRAW_INTERVAL_MS) return;
@@ -94,24 +147,55 @@ export function StreetRadar({
       const gx = Math.floor(here.x / 64),
         gz = Math.floor(here.z / 64);
       const key = gx + "," + gz;
-      if (
+      const dataChanged =
         key !== cell ||
         lastRoads !== streamedCity?.roads ||
         lastBuildings !== streamedCity?.buildings ||
-        lastFallbackCount !== radarFallbackTiles.size
+        lastFallbackCount !== radarFallbackTiles.size;
+      if (
+        !dataChanged &&
+        Math.hypot(here.x - lastDrawnX, here.z - lastDrawnZ) < 0.25 &&
+        Math.abs(here.yaw - lastDrawnYaw) < 0.006 &&
+        waypoint === lastDrawnWaypoint &&
+        route.length === lastDrawnRouteLen
       ) {
+        return;
+      }
+      lastDrawnX = here.x;
+      lastDrawnZ = here.z;
+      lastDrawnYaw = here.yaw;
+      lastDrawnWaypoint = waypoint;
+      lastDrawnRouteLen = route.length;
+      if (dataChanged) {
         cell = key;
         lastRoads = streamedCity?.roads;
         lastBuildings = streamedCity?.buildings;
         lastFallbackCount = radarFallbackTiles.size;
         const pad = RANGE_M * 1.6;
+        const minX = gx * 64 - pad, maxX = (gx + 1) * 64 + pad;
+        const minZ = gz * 64 - pad, maxZ = (gz + 1) * 64 + pad;
         const overlaps = (b: Bounds) =>
-          b.maxX >= gx * 64 - pad &&
-          b.minX <= (gx + 1) * 64 + pad &&
-          b.maxZ >= gz * 64 - pad &&
-          b.minZ <= (gz + 1) * 64 + pad;
-        const srcRoads: SliceRoad[] = [...(lastRoads ?? [])];
-        const srcBuildings: SliceBuilding[] = [...(lastBuildings ?? [])];
+          b.maxX >= minX && b.minX <= maxX && b.maxZ >= minZ && b.minZ <= maxZ;
+        const roadSet = new Set<SliceRoad>();
+        const buildingSet = new Set<SliceBuilding>();
+        const collectFromGrid = (grid: RadarSpatialGrid) => {
+          const bx0 = Math.floor(minX / RADAR_BUCKET_M), bx1 = Math.floor(maxX / RADAR_BUCKET_M);
+          const bz0 = Math.floor(minZ / RADAR_BUCKET_M), bz1 = Math.floor(maxZ / RADAR_BUCKET_M);
+          for (let bx = bx0; bx <= bx1; bx++) {
+            for (let bz = bz0; bz <= bz1; bz++) {
+              const bk = `${bx},${bz}`;
+              for (const r of grid.roads.get(bk) ?? []) {
+                const b = roadBounds.get(r);
+                if (b && overlaps(b)) roadSet.add(r);
+              }
+              for (const bld of grid.buildings.get(bk) ?? []) {
+                const b = buildingBounds.get(bld);
+                if (b && overlaps(b)) buildingSet.add(bld);
+              }
+            }
+          }
+        };
+        if (streamedCity) collectFromGrid(getCitySpatialGrid(streamedCity));
         // Pull nearby explorationAtlas 2km map tiles as fallback so minimap ALWAYS has roads & buildings
         // in all 11 GBA cities even immediately after teleporting before full-detail tiles finish!
         const tx0 = Math.floor((here.x - pad) / 2000), tx1 = Math.floor((here.x + pad) / 2000);
@@ -121,8 +205,7 @@ export function StreetRadar({
             const tk = `${tx},${tz}`;
             const cached = radarFallbackTiles.get(tk);
             if (cached) {
-              if (srcRoads.length === 0) srcRoads.push(...cached.roads);
-              if (srcBuildings.length === 0) srcBuildings.push(...cached.buildings);
+              if (roadSet.size === 0 || buildingSet.size === 0) collectFromGrid(getCitySpatialGrid(cached));
             } else if (cached === undefined && !radarLoadingTiles.has(tk)) {
               radarLoadingTiles.add(tk);
               void loadMapTile(tk).then((tile) => {
@@ -135,16 +218,31 @@ export function StreetRadar({
             }
           }
         }
-        roads = srcRoads.filter((road) => {
-          const b = roadBounds.get(road) ?? bounds(road.points);
-          roadBounds.set(road, b);
-          return overlaps(b);
-        });
-        buildings = srcBuildings.filter((building) => {
-          const b = buildingBounds.get(building) ?? bounds(building.footprint);
-          buildingBounds.set(building, b);
-          return overlaps(b);
-        });
+        roads = [...roadSet];
+        buildings = [...buildingSet];
+        originX = gx * 64;
+        originZ = gz * 64;
+        footprints = new Path2D();
+        streets.clear();
+        const append = (path: Path2D, points: readonly [number, number][]) => {
+          for (let i = 0; i < points.length; i++) {
+            const [x, z] = points[i]!;
+            if (i) path.lineTo(x - originX, z - originZ);
+            else path.moveTo(x - originX, z - originZ);
+          }
+        };
+        for (const building of buildings) {
+          append(footprints, building.footprint);
+          footprints.closePath();
+        }
+        for (const road of roads) {
+          const wide = road.kind === "primary" || road.kind === "trunk" || road.kind === "motorway";
+          const tier = FOOT_KIND.has(road.kind) ? 1.6 : wide ? 4.8 :
+            road.kind === "residential" || road.kind === "service" ? 2.2 : 3.4;
+          let path = streets.get(tier);
+          if (!path) streets.set(tier, path = new Path2D());
+          append(path, road.points);
+        }
       }
       const cx = SIZE / 2;
       const cy = SIZE / 2;
@@ -164,61 +262,34 @@ export function StreetRadar({
       g.fillStyle = "#1f2e38";
       g.fillRect(0, 0, SIZE, SIZE);
 
-      g.fillStyle = "#485d68";
-      for (const building of buildings) {
-        const ring = building.footprint;
-        if (ring.length < 3) continue;
-        g.beginPath();
-        ring.forEach(([x, z], index) => {
-          const p = project(x, z);
-          if (index) g.lineTo(p.x, p.y);
-          else g.moveTo(p.x, p.y);
-        });
-        g.closePath();
-        g.fill();
-      }
-
       g.lineCap = "round";
-      const inTile = roads.length > 0;
-      if (inTile) {
-        // Draw park/plaza walkways subtly first, then crisp white motor roads on top
-        g.strokeStyle = "rgba(168, 192, 208, 0.45)";
-        g.lineWidth = 1.6;
-        for (const road of roads) {
-          if (!FOOT_KIND.has(road.kind)) continue;
-          g.beginPath();
-          road.points.forEach(([x, z], index) => {
-            const p = project(x, z);
-            if (index) g.lineTo(p.x, p.y);
-            else g.moveTo(p.x, p.y);
-          });
-          g.stroke();
-        }
-        g.strokeStyle = "rgba(225, 236, 242, 0.94)";
-        for (const road of roads) {
-          if (FOOT_KIND.has(road.kind)) continue;
-          const wide = road.kind === "primary" || road.kind === "trunk" || road.kind === "motorway";
-          g.lineWidth = wide ? 4.8 : road.kind === "residential" || road.kind === "service" ? 2.2 : 3.4;
-          g.beginPath();
-          road.points.forEach(([x, z], index) => {
-            const p = project(x, z);
-            if (index) g.lineTo(p.x, p.y);
-            else g.moveTo(p.x, p.y);
-          });
-          g.stroke();
-        }
-      } else {
+      g.save();
+      g.translate(cx, cy);
+      g.rotate(here.yaw);
+      g.scale(scale, scale);
+      g.translate(originX - here.x, originZ - here.z);
+      g.fillStyle = "#485d68";
+      g.fill(footprints);
+      for (const tier of [1.6, 2.2, 3.4, 4.8]) {
+        const path = streets.get(tier);
+        if (!path) continue;
+        g.strokeStyle = tier === 1.6 ? "rgba(168, 192, 208, 0.45)" : "rgba(225, 236, 242, 0.94)";
+        g.lineWidth = tier / scale;
+        g.stroke(path);
+      }
+      g.restore();
+      if (!roads.length) {
         g.strokeStyle = "rgba(225, 236, 242, 0.92)";
         g.lineWidth = 3;
+        g.beginPath();
         for (const [x1, z1, x2, z2] of cityRoads()) {
           if (!near(x1, z1, 40) && !near(x2, z2, 40)) continue;
           const a = project(x1, z1);
           const b = project(x2, z2);
-          g.beginPath();
           g.moveTo(a.x, a.y);
           g.lineTo(b.x, b.y);
-          g.stroke();
         }
+        g.stroke();
       }
 
       g.strokeStyle = "#3d9be9";

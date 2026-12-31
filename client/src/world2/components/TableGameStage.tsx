@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { applyCyclingLimbIK, loadCharacterRig, mixamoBone, rotateBoneToward } from "../gameplay/character";
+import { applyCyclingLimbIK, loadCharacterRig, mixamoBone, orientHandWorld } from "../gameplay/character";
 import { configureGLTFRenderer, createGLTFLoader } from "../gameplay/modelLoader";
 
 export interface TablePiece {
@@ -220,11 +220,13 @@ export function TableGameStage({ mode, frame }: { mode: "mahjong" | "cards" | "b
           const hand = mixamoBone(active.group, "RightHand");
           const finger = mixamoBone(active.group, "RightHandMiddle1");
           if (hand && finger) {
-            const contact = active.group.localToWorld(palm);
-            rotateBoneToward(active.group, hand, finger, contact);
-            active.gripHand?.("Right");
+            // Pronated palm-down precision 3-finger pinch placing tile / poker card / chess piece onto felt
+            const along = new THREE.Vector3(0.08, -0.24, 0.96).transformDirection(active.group.matrixWorld);
+            const downPalm = new THREE.Vector3(0.0, -0.96, -0.24).transformDirection(active.group.matrixWorld);
+            orientHandWorld(active.group, "Right", along, downPalm);
+            active.gripHand?.("Right", "pinch");
             finger.getWorldPosition(moving.position);
-            moving.position.y -= .016;
+            moving.position.y -= .018;
           }
           if (t < 1) {
             renderer.render(scene, camera);

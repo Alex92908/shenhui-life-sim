@@ -63,3 +63,48 @@ assert.deepEqual(rankAtlasSearch(places, "越秀公园", { x: 0, z: 0 }), [place
 const park = { name: "盧廉若公園", simplifiedName: "卢廉若公园", x: 12, z: 34 };
 assert.deepEqual(rankAtlasSearch([park], "卢廉若公园", { x: 0, z: 0 }), [park]);
 console.log("exploration atlas: cross-cell routing, one-way streets, pedestrian links and bridges match the OSM topology");
+
+// The street under the player can belong to any quadrant of a corner.
+const cornerLoads: string[] = [];
+const cornerViews: string[][] = [];
+const corner = new FullCityTileStreamer(
+  { version: 1, cellSizeM: 2000, origin: { lat: 0, lon: 0 },
+    cells: ["0,0","-1,0","0,-1","-1,-1"], source: "test" },
+  async key => { cornerLoads.push(key); return { ...city, source: key }; },
+  (_, tiles) => cornerViews.push(tiles.map(t => t.source).sort()),
+);
+corner.update({ x: 5, z: 6 });
+await Promise.resolve();
+assert.deepEqual(cornerViews.at(-1), ["-1,-1","-1,0","0,-1","0,0"]);
+const viewCount = cornerViews.length;
+for (const x of [-5, 120, 330, 280]) corner.update({ x, z: 20 });
+assert.equal(cornerViews.length, viewCount);
+assert.equal(cornerLoads.length, 4);
+corner.update({ x: 450, z: 20 });
+assert.deepEqual(cornerViews.at(-1), ["0,-1","0,0"]);
+corner.dispose();
+
+const coastViews: string[] = [];
+const coast = new FullCityTileStreamer(
+  { version: 1, cellSizeM: 2000, origin: { lat: 0, lon: 0 }, cells: ["-1,-1"], source: "test" },
+  async () => city,
+  (key, tiles) => { if (tiles.length) coastViews.push(key); },
+);
+coast.update({ x: 12, z: 15 });
+await Promise.resolve();
+assert.deepEqual(coastViews, ["-1,-1"]);
+coast.dispose();
+
+// On long spans, load the next coast before the nearby deck disappears.
+const bridgeKeys: string[] = [];
+const spanStreamer = new FullCityTileStreamer(
+  { version: 1, cellSizeM: 2000, origin: { lat: 0, lon: 0 }, cells: ["0,0","1,0"], source: "bridge" },
+  async key => { bridgeKeys.push(key); return city; }, () => {},
+);
+spanStreamer.update({x: 1300, z: 1000});
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(bridgeKeys, ["0,0"]);
+spanStreamer.update({x: 1300, z: 1000}, true);
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(bridgeKeys, ["0,0","1,0"]);
+spanStreamer.dispose();

@@ -301,9 +301,10 @@ export function createStreetAmenities(
       for (const road of city.roads) {
         if (baseRoads.has(road.id)) { yield; continue; }
         for (const point of roadsideLampPoints(road)) {
-          if (!isClearOfAllMotorRoads(point.x, point.z, 1.15)) continue;
-          if (!isClearOfElevatedBridges(point.x, point.z, 2.6)) continue;
-          if (nearby(occupancy, point.x, point.z, 1).some((lamp) => (point.x - lamp.x) ** 2 + (point.z - lamp.z) ** 2 < 12 ** 2)) continue;
+          if (!isClearOfAllMotorRoads(point.x, point.z, 1.45)) continue;
+          if (!isClearOfElevatedBridges(point.x, point.z, 2.8)) continue;
+          if (crossings.some(({ position: [cx, cz] }) => (point.x - cx) ** 2 + (point.z - cz) ** 2 < 5.2 ** 2)) continue;
+          if (nearby(occupancy, point.x, point.z, 1).some((lamp) => (point.x - lamp.x) ** 2 + (point.z - lamp.z) ** 2 < 14 ** 2)) continue;
           append(occupancy, point);
           append(nextLamps, point);
         }

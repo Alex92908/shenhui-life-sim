@@ -863,7 +863,7 @@ export function createBaoanDaqianliShowcase(base: ZhuyahomeShowcase): ZhuyahomeS
       item("pub-mall-escalator", 1680, 580, 0),
       item("pub-vitrine", 920, 820, 0),
       item("pub-vitrine", 1280, 820, 0),
-      item("pub-cosmetics", 1100, 1180, 0),
+      item("pub-cosmetics", 280, 1180, 90),
       item("pub-mall-kiosk", 540, 1440, 0),
       item("pub-mall-kiosk", 1660, 1440, 0),
     ], [], "#ECE7DE", "#F4F1EA",

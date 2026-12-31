@@ -1,11 +1,12 @@
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
+import { batchVehicleBody } from "../gameplay/vehicleRig";
 
 export interface OutdoorPublicSpacesOptions {
   scene: THREE.Scene;
   groundHeightAt: (x: number, z: number) => number;
   isBlocked: (x: number, z: number, radius: number) => boolean;
-  anchor: { x: number; z: number };
+  parcels?: Partial<Record<"open_parking" | "community_park" | "residential_compound", { x: number; z: number }>>;
 }
 
 export interface OutdoorActivitySpot {
@@ -26,32 +27,12 @@ export interface OutdoorPublicSpaces {
   setActiveSportHide: (mode: "none" | "basketball" | "pingpong") => void;
   setSwingAngle: (rad: number) => { x: number; y: number; z: number };
   setWalkerPhase: (rad: number) => void;
-  relocateToAnchor: (anchor: { x: number; z: number }) => void;
   nearestActivity: (playerPos: { x: number; z: number }) => OutdoorActivitySpot | null;
   listZones: () => { id: string; name: string; x: number; z: number }[];
   dispose: () => void;
 }
 
-const MAX_RENDER_DIST_SQ = 185 * 185;
-
-function findClearSite(
-  preferredX: number,
-  preferredZ: number,
-  radius: number,
-  isBlocked: (x: number, z: number, r: number) => boolean,
-): { x: number; z: number } {
-  if (!isBlocked(preferredX, preferredZ, radius)) return { x: preferredX, z: preferredZ };
-  for (let ring = 1; ring <= 14; ring++) {
-    const dist = ring * 18;
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2;
-      const x = preferredX + Math.cos(a) * dist;
-      const z = preferredZ + Math.sin(a) * dist;
-      if (!isBlocked(x, z, radius)) return { x, z };
-    }
-  }
-  return { x: preferredX, z: preferredZ };
-}
+const MAX_RENDER_DIST_SQ = 76 * 76;
 
 function flushSurfaceMat(color: number, roughness: number, offsetFactor: number) {
   return new THREE.MeshStandardMaterial({
@@ -116,6 +97,7 @@ export function createOutdoorPublicSpaces(opts: OutdoorPublicSpacesOptions): Out
       inst.position.set(x, 0.0, z);
       inst.rotation.y = rotY;
       inst.scale.setScalar(scale);
+      batchVehicleBody(inst, false);
       parent.add(inst);
     });
   };
@@ -123,8 +105,7 @@ export function createOutdoorPublicSpaces(opts: OutdoorPublicSpacesOptions): Out
   interface ZoneDef {
     id: string;
     name: string;
-    dx: number;
-    dz: number;
+
     radius: number;
     x: number;
     z: number;
@@ -133,21 +114,27 @@ export function createOutdoorPublicSpaces(opts: OutdoorPublicSpacesOptions): Out
   }
   const zones: ZoneDef[] = [];
 
-  const createZone = (id: string, name: string, dx: number, dz: number, radius: number) => {
-    const pos = findClearSite(opts.anchor.x + dx, opts.anchor.z + dz, radius, opts.isBlocked);
+  // These are optional, surveyed parcels. Never infer a venue from the player spawn.
+  const createZone = (id: keyof NonNullable<OutdoorPublicSpacesOptions["parcels"]>, name: string, radius: number) => {
+    const pos = opts.parcels?.[id];
+    if (!pos || opts.isBlocked(pos.x, pos.z, radius)) return null;
+    const floor = opts.groundHeightAt(pos.x, pos.z);
+    for (const dx of [-radius, 0, radius]) for (const dz of [-radius, 0, radius]) {
+      if (Math.abs(opts.groundHeightAt(pos.x + dx, pos.z + dz) - floor) > 0.12) return null;
+    }
     const group = new THREE.Group();
     group.name = `outdoor-zone-${id}`;
     // Sit flush on the real ground (y = groundHeightAt) so feet NEVER sink into thick slabs!
     group.position.set(pos.x, opts.groundHeightAt(pos.x, pos.z), pos.z);
     root.add(group);
-    const zone: ZoneDef = { id, name, dx, dz, radius, x: pos.x, z: pos.z, group, localActivities: [] };
+    const zone: ZoneDef = { id, name, radius, x: pos.x, z: pos.z, group, localActivities: [] };
     zones.push(zone);
     return zone;
   };
 
   // 1. 露天地面智慧停车场 & 新能源超充站 (24m x 18m)
-  const parkLotZone = createZone("open_parking", "露天地面智慧停车场 · 超充站", 42, -52, 14);
-  {
+  const parkLotZone = createZone("open_parking", "露天地面智慧停车场 · 超充站", 14);
+  if (parkLotZone) {
     const parkLot = parkLotZone.group;
     parkLot.add(makeFlushPlane(24, 18, flushSurfaceMat(0x363b42, 0.88, -1), 0.005));
     const lineMat = flushSurfaceMat(0xeff3f8, 0.65, -2);
@@ -172,8 +159,8 @@ export function createOutdoorPublicSpaces(opts: OutdoorPublicSpacesOptions): Out
   }
 
   // 2. 社区体育休闲公园 (26m x 20m) — flush surface + playable basketball, ping-pong, fitness, playground & pavilion!
-  const commParkZone = createZone("community_park", "湾区社区体育休闲公园", -46, -54, 15);
-  {
+  const commParkZone = createZone("community_park", "湾区社区体育休闲公园", 15);
+  if (commParkZone) {
     const commPark = commParkZone.group;
     commPark.add(makeFlushPlane(26, 20, flushSurfaceMat(0x4b7d42, 0.92, -1), 0.004));
     commPark.add(sportHideGroups.basketball);
@@ -241,8 +228,8 @@ export function createOutdoorPublicSpaces(opts: OutdoorPublicSpacesOptions): Out
   }
 
   // 3. 住宅小区公共院落 & 丰巢驿站/夜市角 (20m x 16m)
-  const compoundZone = createZone("residential_compound", "住宅小区公共院落 · 驿站与苍蝇馆子外摆", 48, 52, 13);
-  {
+  const compoundZone = createZone("residential_compound", "住宅小区公共院落 · 驿站与苍蝇馆子外摆", 13);
+  if (compoundZone) {
     const compound = compoundZone.group;
     compound.add(makeFlushPlane(20, 16, flushSurfaceMat(0xc9c3b8, 0.86, -1), 0.004));
     placeProp(compound, "life_parking_barrier", -6.2, 6.2, 0);
@@ -271,30 +258,22 @@ export function createOutdoorPublicSpaces(opts: OutdoorPublicSpacesOptions): Out
       sportHideGroups.pingpong.visible = mode !== "pingpong";
     },
     setSwingAngle(rad) {
-      const pivot = commParkZone.group.userData.swingPivot as THREE.Group | undefined;
-      const anchor = commParkZone.group.userData.swingSeatAnchor as THREE.Object3D | undefined;
+      const pivot = commParkZone?.group.userData.swingPivot as THREE.Group | undefined;
+      const anchor = commParkZone?.group.userData.swingSeatAnchor as THREE.Object3D | undefined;
       if (pivot && anchor) {
         pivot.rotation.x = rad;
         pivot.updateMatrixWorld(true);
         const wp = anchor.getWorldPosition(new THREE.Vector3());
         return { x: wp.x, y: wp.y, z: wp.z };
       }
+      if (!commParkZone) return { x: 0, y: 0, z: 0 };
       return { x: commParkZone.x + 10.22, y: commParkZone.group.position.y + 0.56, z: commParkZone.z + 5.8 };
     },
     setWalkerPhase(rad) {
-      const pL = commParkZone.group.userData.walkerPivotL as THREE.Group | undefined;
-      const pR = commParkZone.group.userData.walkerPivotR as THREE.Group | undefined;
+      const pL = commParkZone?.group.userData.walkerPivotL as THREE.Group | undefined;
+      const pR = commParkZone?.group.userData.walkerPivotR as THREE.Group | undefined;
       if (pL) pL.rotation.z = -rad;
       if (pR) pR.rotation.z = rad;
-    },
-    relocateToAnchor(anchor) {
-      for (const z of zones) {
-        const pos = findClearSite(anchor.x + z.dx, anchor.z + z.dz, z.radius, opts.isBlocked);
-        z.x = pos.x;
-        z.z = pos.z;
-        z.group.position.set(pos.x, opts.groundHeightAt(pos.x, pos.z), pos.z);
-        z.group.visible = true;
-      }
     },
     nearestActivity(playerPos) {
       let best: OutdoorActivitySpot | null = null;

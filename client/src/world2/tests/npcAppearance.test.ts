@@ -1,3 +1,6 @@
+import { createPhysicsWorld, addGroundPlane, createVehicle } from "../physics";
+import { createCityLawSystem } from "../gameplay/cityLaw";
+import { createWorldEventBus } from "../gameplay/worldEventBus";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { actorHeading, setActorHeading } from "../gameplay/actorFacing";
@@ -73,9 +76,53 @@ for (const heading of [Math.PI - 0.02, -Math.PI + 0.02]) {
       const forward = Math.sin(avatar.rotation.y) * dx + Math.cos(avatar.rotation.y) * dz;
       assert.ok(forward >= distance * 0.49, "A pedestrian must face each committed step, including detours around the player");
     }
+    assert.equal(pedestrian.pedestrianPositions().length, 1);
+    avatar.visible = false;
+    assert.equal(pedestrian.pedestrianPositions().length, 0, "hidden walkers cannot stop traffic");
     assert.ok(avatar.position.z > 5, "The pedestrian must resume moving and pass the player after turning");
   } finally {
     pedestrian.dispose();
   }
 }
 console.log("PASS pedestrian reversals turn before moving, then face the committed detour");
+
+{
+  const physics = await createPhysicsWorld();
+  const scene = new THREE.Scene();
+  const avatar = new THREE.Group();
+  const bus = createWorldEventBus();
+  let injuries = 0;
+  const law = createCityLawSystem(scene, () => 0, {
+    jurisdiction:"mainland",physics,onArrest() {},onFine() {},onFireExtinguished() {},onFireHeatDamage() {},
+  });
+  bus.on("pedestrian_injury", event => {
+    injuries++;
+    law.reportOffense(1,"车辆撞伤行人",event.pos);
+    law.dispatchAmbulance(event.pos,"npc");
+  });
+  const pedestrian = createNpcGroup({
+    scene,physics,crowd:null,nav:null,
+    onNpcVehicleInjured(info) {
+      bus.emit({type:"pedestrian_injury",pos:{x:info.x,z:info.z},severity:info.severe ? 1 : .5,radius:16});
+    },
+    rig: {kind:"glb", variant:"remy",url:null,createActor:()=>({
+      group:avatar,isGlb:true,setState(){},setFacing(){},setBikePedaling(){},playJump(){},update(){},dispose(){},
+    })},
+    cast:[{npc:sz[0]!,role:"commuter",home:p,waypoints:[p]}],
+  });
+  try {
+    addGroundPlane(physics,40);
+    const car=createVehicle(physics,0,-8,Math.PI/2);
+    for (let i=0;i<150;i++) {
+      car.drive(0,1,false);
+      physics.step(1/60);
+    }
+    assert.equal(injuries,1,"one report per knockdown");
+    assert.equal(law.snapshot().wantedStars,1);
+    assert.ok(law.snapshot().ambulanceActive);
+  } finally {
+    pedestrian.dispose();
+    law.dispose();
+    physics.dispose();
+  }
+}

@@ -16,7 +16,6 @@ export class FullCityTileStreamer {
   private center = "";
   private centerCx: number | null = null;
   private centerCz: number | null = null;
-  private stickyNeighbor: string | null = null;
   private viewSignature = "";
   private committedCenter = "";
   private emittedCenter = "";
@@ -33,7 +32,7 @@ export class FullCityTileStreamer {
     this.cellSize = index.cellSizeM > 0 ? index.cellSizeM : CELL_M;
   }
 
-  update(position: { x: number; z: number }): void {
+  update(position: { x: number; z: number }, onSpan = false): void {
     let cx = Math.floor(position.x / this.cellSize);
     let cz = Math.floor(position.z / this.cellSize);
     // Keep the active center cell until the player moves >160 m past its border.
@@ -49,35 +48,29 @@ export class FullCityTileStreamer {
         cz = this.centerCz;
       }
     }
-    const center = `${cx},${cz}`;
-    const centerKnown = this.known.has(center);
-    if (centerKnown) {
+    // Select both axes independently. A single nearest edge skips two
+    // quadrants at a junction, including the tile diagonally across it.
+    const desired = new Set<string>();
+    const home = `${cx},${cz}`;
+    const sideX = position.x - cx*this.cellSize < this.cellSize/2 ? -1 : 1;
+    const sideZ = position.z - cz*this.cellSize < this.cellSize/2 ? -1 : 1;
+    const edgeX = sideX < 0 ? position.x - cx*this.cellSize : (cx+1)*this.cellSize - position.x;
+    const edgeZ = sideZ < 0 ? position.z - cz*this.cellSize : (cz+1)*this.cellSize - position.z;
+    const add = (x: number, z: number, distance: number) => {
+      const key = `${x},${z}`;
+      const margin = (onSpan ? Math.min(850, this.cellSize * 0.45) : PREFETCH_M) + (this.desiredKeys.has(key) ? 80 : 0);
+      if (distance < margin && this.known.has(key)) desired.add(key);
+    };
+    add(cx, cz, 0);
+    add(cx+sideX, cz, edgeX);
+    add(cx, cz+sideZ, edgeZ);
+    add(cx+sideX, cz+sideZ, Math.max(edgeX, edgeZ));
+    // On sparse coastlines the cell under the player may have no data.
+    // A neighbouring tile can still own a street that reaches this cell.
+    const center = desired.values().next().value ?? home;
+    if (this.known.has(home)) {
       this.centerCx = cx;
       this.centerCz = cz;
-    }
-    const desired = new Set<string>();
-    if (centerKnown) desired.add(center);
-    if (centerKnown) {
-      const dxWest = position.x - cx * this.cellSize;
-      const dxEast = (cx + 1) * this.cellSize - position.x;
-      const dzNorth = position.z - cz * this.cellSize;
-      const dzSouth = (cz + 1) * this.cellSize - position.z;
-      const edges = [
-        { dist: dxWest, key: `${cx - 1},${cz}` },
-        { dist: dxEast, key: `${cx + 1},${cz}` },
-        { dist: dzNorth, key: `${cx},${cz - 1}` },
-        { dist: dzSouth, key: `${cx},${cz + 1}` },
-      ].filter((e) => this.known.has(e.key)).sort((a, b) => a.dist - b.dist);
-      const best = edges[0];
-      const sticky = this.stickyNeighbor ? edges.find((e) => e.key === this.stickyNeighbor) : undefined;
-      if (sticky && sticky.dist < 400 && (!best || best.dist + 80 >= sticky.dist)) {
-        desired.add(sticky.key);
-      } else if (best && best.dist < PREFETCH_M) {
-        this.stickyNeighbor = best.key;
-        desired.add(best.key);
-      } else {
-        this.stickyNeighbor = null;
-      }
     }
     const signature = [...desired].sort().join("|");
     const changed = center !== this.center || signature !== this.viewSignature;
@@ -94,8 +87,7 @@ export class FullCityTileStreamer {
       this.activeKeys = new Set(desired);
     }
     for (const key of desired) this.request(key);
-    // Keep just the active set and the requested set. This adds at most one
-    // short transition cell to the normal center + edge-prefetch footprint.
+    // Retain the last published set while the new center is loading.
     this.pruneCache();
     if (changed && (centerReady || this.activeKeys.size === 0)) this.emit();
   }

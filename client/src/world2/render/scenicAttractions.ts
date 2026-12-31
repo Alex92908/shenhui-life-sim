@@ -2608,11 +2608,13 @@ export function createScenicAttractionsSystem(
           hikeSlopeDeg = Math.round(activeMtn.slopeDegAtLocal(hikeFreeLocalX, hikeFreeLocalZ));
           // Slope-driven speed: 0-15° walk/run, 15-32° uphill lean, 32-48° scrambling, >48° steep rock climb
           const slopeSpeed =
-            hikeSlopeDeg < 15 ? 5.6 : hikeSlopeDeg < 32 ? 3.8 : hikeSlopeDeg < 48 ? 2.4 : 1.4;
+            5.6 - 1.8 * THREE.MathUtils.smoothstep(hikeSlopeDeg, 10, 20)
+                - 1.4 * THREE.MathUtils.smoothstep(hikeSlopeDeg, 26, 38)
+                - THREE.MathUtils.smoothstep(hikeSlopeDeg, 42, 54);
           if (hasStick && hikeInput) {
             const camYaw = hikeInput.camYaw;
-            const dx = (-Math.sin(camYaw) * -hikeInput.moveZ + Math.cos(camYaw) * hikeInput.moveX) * slopeSpeed * dt;
-            const dz = (-Math.cos(camYaw) * -hikeInput.moveZ - Math.sin(camYaw) * hikeInput.moveX) * slopeSpeed * dt;
+            const dx = (-Math.sin(camYaw) * hikeInput.moveZ + Math.cos(camYaw) * hikeInput.moveX) * slopeSpeed * dt;
+            const dz = (-Math.cos(camYaw) * hikeInput.moveZ - Math.sin(camYaw) * hikeInput.moveX) * slopeSpeed * dt;
             hikeFreeLocalX = THREE.MathUtils.clamp(hikeFreeLocalX + dx, -halfSpan, halfSpan);
             hikeFreeLocalZ = THREE.MathUtils.clamp(hikeFreeLocalZ + dz, -halfSpan, halfSpan);
             hikeFreeYaw = Math.atan2(dx, dz);
@@ -2642,9 +2644,8 @@ export function createScenicAttractionsSystem(
           const tan = activeCurve.getTangentAt(Math.min(0.99, hikeT));
           hikeSlopeDeg = activeMtn?.ready ? Math.round(activeMtn.slopeDegAtLocal(pt.x, pt.z)) : 18;
           hikingMoving = hikeT < 1;
-          const stepBob = hikeT < 1 ? Math.abs(Math.sin(elapsed * 6.4)) * 0.055 : 0;
           const wx = activeOrigin.x + pt.x;
-          const wy = activeBaseY + pt.y + 0.86 + stepBob;
+          const wy = activeBaseY + (activeMtn?.ready ? activeMtn.heightAtLocal(pt.x, pt.z) : pt.y) + 0.86;
           const wz = activeOrigin.z + pt.z;
           const yaw = hikeT >= 1 ? Math.PI : Math.atan2(tan.x, tan.z);
           hikeFreeLocalX = pt.x;

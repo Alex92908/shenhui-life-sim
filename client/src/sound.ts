@@ -740,45 +740,476 @@ export function sfx(name: Sfx) {
   else if (name === "mahjong") { tone(NOTE(72), t, 0.08, "square", 0.06, master, 0.003); tone(NOTE(72), t + 0.11, 0.08, "square", 0.05, master, 0.003); } // synth knock — MAHJONG_SFX_FILE is still null, see the placeholder above
 }
 
-export function playCombatSfx(kind: "pistol" | "smg" | "shotgun" | "melee" | "hit" | "reload" | "hurt" | "wasted") {
+export type CombatSfxKind =
+  | "pistol"
+  | "smg"
+  | "akm"
+  | "shotgun"
+  | "sniper"
+  | "minigun"
+  | "explosion"
+  | "melee"
+  | "blade"
+  | "cqc_grapple"
+  | "hit"
+  | "hit_flesh"
+  | "hit_metal"
+  | "hit_glass"
+  | "hit_concrete"
+  | "ricochet"
+  | "reload"
+  | "hurt"
+  | "wasted";
+
+function shapedNoiseBurst(
+  at: number,
+  dur: number,
+  vol: number,
+  filterType: BiquadFilterType,
+  freq: number,
+  q: number,
+  decayPow = 2.4,
+) {
+  if (!ctx || !master) return;
+  const len = Math.max(64, Math.floor(ctx.sampleRate * dur));
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    const env = Math.pow(1 - i / len, decayPow);
+    ch[i] = (Math.random() * 2 - 1) * env;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const filter = ctx.createBiquadFilter();
+  filter.type = filterType;
+  filter.frequency.setValueAtTime(freq, at);
+  filter.Q.setValueAtTime(q, at);
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(Math.max(0.001, vol), at);
+  gain.gain.exponentialRampToValueAtTime(0.0008, at + dur);
+  src.connect(filter).connect(gain).connect(master);
+  src.start(at);
+}
+
+function sweepTone(
+  fStart: number,
+  fEnd: number,
+  at: number,
+  dur: number,
+  type: OscillatorType,
+  vol: number,
+) {
+  if (!ctx || !master) return;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(Math.max(20, fStart), at);
+  o.frequency.exponentialRampToValueAtTime(Math.max(20, fEnd), at + dur);
+  g.gain.setValueAtTime(Math.max(0.001, vol), at);
+  g.gain.exponentialRampToValueAtTime(0.0008, at + dur);
+  o.connect(g).connect(master);
+  o.start(at);
+  o.stop(at + dur + 0.03);
+}
+
+export function playCombatSfx(kind: CombatSfxKind) {
   if (!soundOn() || !ctx || !master) return;
-  const t = ctx.currentTime + 0.005;
-  if (kind === "pistol" || kind === "smg" || kind === "shotgun") {
-    const dur = kind === "shotgun" ? 0.24 : kind === "pistol" ? 0.14 : 0.09;
-    const len = Math.floor(ctx.sampleRate * dur);
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const env = Math.pow(1 - i / len, kind === "shotgun" ? 1.8 : 2.6);
-      ch[i] = (Math.random() * 2 - 1) * env;
+  const t = ctx.currentTime + 0.004;
+
+  if (
+    kind === "pistol" ||
+    kind === "smg" ||
+    kind === "akm" ||
+    kind === "shotgun" ||
+    kind === "sniper" ||
+    kind === "minigun"
+  ) {
+    const isHeavy = kind === "shotgun" || kind === "sniper";
+    const isAkm = kind === "akm";
+    const isFast = kind === "smg" || kind === "minigun";
+    // 1. Sub-bass chest punch (chamber pressure wave)
+    sweepTone(
+      kind === "sniper" ? 185 : kind === "shotgun" ? 150 : isAkm ? 170 : 195,
+      kind === "sniper" ? 36 : kind === "shotgun" ? 38 : 48,
+      t,
+      isHeavy ? 0.14 : isAkm ? 0.10 : 0.075,
+      "triangle",
+      kind === "sniper" ? 0.36 : kind === "shotgun" ? 0.34 : isAkm ? 0.28 : 0.20,
+    );
+    // 2. Supersonic muzzle blast + transient crack
+    shapedNoiseBurst(
+      t,
+      kind === "sniper" ? 0.30 : kind === "shotgun" ? 0.26 : isAkm ? 0.16 : isFast ? 0.095 : 0.13,
+      kind === "sniper" ? 0.48 : kind === "shotgun" ? 0.44 : isAkm ? 0.36 : isFast ? 0.22 : 0.30,
+      "bandpass",
+      kind === "sniper" ? 920 : kind === "shotgun" ? 740 : isAkm ? 1180 : isFast ? 1580 : 1320,
+      0.75,
+      isHeavy ? 1.7 : 2.3,
+    );
+    shapedNoiseBurst(t, 0.032, isHeavy ? 0.30 : 0.22, "highpass", 2600, 0.9, 3.2);
+    // 3. Metallic bolt-carrier / slide / pump action click
+    tone(isAkm ? 1820 : 2150, t + 0.028, 0.026, "square", 0.045, master, 0.001);
+    if (kind === "shotgun") {
+      // M870 walnut pump rack "chuk-chak"
+      shapedNoiseBurst(t + 0.25, 0.055, 0.11, "bandpass", 1950, 1.8, 2.0);
+      shapedNoiseBurst(t + 0.34, 0.055, 0.13, "bandpass", 2350, 2.0, 2.0);
+    } else if (kind === "sniper") {
+      // AWM bolt-action throw
+      tone(1680, t + 0.34, 0.04, "triangle", 0.06, master, 0.002);
+      shapedNoiseBurst(t + 0.36, 0.07, 0.11, "bandpass", 2100, 2.2, 2.1);
+      shapedNoiseBurst(t + 0.52, 0.06, 0.12, "bandpass", 2480, 2.4, 2.1);
     }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = "bandpass";
-    filter.frequency.value = kind === "shotgun" ? 680 : kind === "pistol" ? 1150 : 1450;
-    filter.Q.value = 0.8;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(kind === "shotgun" ? 0.42 : kind === "pistol" ? 0.28 : 0.20, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    src.connect(filter).connect(gain).connect(master);
-    src.start(t);
-    tone(kind === "shotgun" ? 95 : 150, t, 0.09, "sawtooth", kind === "shotgun" ? 0.22 : 0.12, master, 0.002);
+    // 4. GBA Urban Skyscraper Canyon Slapback Echo (115ms & 240ms street reflections!)
+    if (kind !== "minigun" || Math.random() < 0.35) {
+      const echoVol = kind === "sniper" ? 0.17 : kind === "shotgun" ? 0.14 : isAkm ? 0.11 : 0.075;
+      shapedNoiseBurst(t + 0.115, 0.22, echoVol, "lowpass", 920, 0.7, 1.9);
+      shapedNoiseBurst(t + 0.245, 0.28, echoVol * 0.55, "lowpass", 640, 0.6, 1.7);
+    }
+    // 5. Brass shell casing bouncing on asphalt ("ting-ting")
+    if (kind !== "minigun" && kind !== "shotgun") {
+      const dropDelay = 0.37 + Math.random() * 0.07;
+      const pingF = kind === "sniper" || isAkm ? 4650 : 5420;
+      tone(pingF, t + dropDelay, 0.045, "sine", 0.032, master, 0.001);
+      tone(pingF * 1.27, t + dropDelay + 0.085, 0.038, "sine", 0.020, master, 0.001);
+    }
+  } else if (kind === "explosion") {
+    // Deep seismic sub-boom + fiery mid roar + falling masonry rumble tail
+    sweepTone(125, 24, t, 0.62, "sine", 0.50);
+    sweepTone(92, 28, t + 0.02, 0.48, "sawtooth", 0.28);
+    shapedNoiseBurst(t, 0.75, 0.52, "lowpass", 540, 0.85, 1.35);
+    shapedNoiseBurst(t + 0.04, 0.36, 0.32, "bandpass", 1250, 0.7, 2.0);
+    shapedNoiseBurst(t + 0.28, 0.65, 0.20, "lowpass", 380, 0.6, 1.5);
+  } else if (kind === "blade") {
+    // Crisp steel air-whoosh + metallic ring
+    shapedNoiseBurst(t, 0.085, 0.16, "bandpass", 3200, 1.4, 2.2);
+    sweepTone(1850, 760, t, 0.075, "triangle", 0.07);
   } else if (kind === "melee") {
-    tone(260, t, 0.07, "triangle", 0.11, master, 0.004);
-    tone(140, t + 0.03, 0.08, "sine", 0.09, master, 0.004);
-  } else if (kind === "hit") {
-    tone(120, t, 0.09, "sawtooth", 0.16, master, 0.002);
-    tone(78, t + 0.02, 0.12, "triangle", 0.15, master, 0.003);
+    shapedNoiseBurst(t, 0.075, 0.14, "bandpass", 920, 1.1, 2.4);
+    sweepTone(240, 95, t, 0.08, "triangle", 0.13);
+  } else if (kind === "cqc_grapple") {
+    // Clothing grab + shoulder impact + metallic cuff ratchet click
+    shapedNoiseBurst(t, 0.11, 0.20, "bandpass", 780, 1.0, 2.0);
+    sweepTone(145, 62, t + 0.015, 0.13, "triangle", 0.22);
+    tone(2640, t + 0.09, 0.028, "square", 0.05, master, 0.001);
+  } else if (kind === "hit" || kind === "hit_flesh") {
+    // Visceral wet body/flesh impact thud
+    sweepTone(148, 54, t, 0.095, "triangle", 0.24);
+    shapedNoiseBurst(t, 0.07, 0.18, "lowpass", 980, 1.1, 2.6);
+  } else if (kind === "hit_metal") {
+    // Hollow automotive steel sheet-metal punch + spark ping
+    sweepTone(420, 165, t, 0.11, "triangle", 0.20);
+    tone(1290, t, 0.09, "sine", 0.10, master, 0.001);
+    shapedNoiseBurst(t, 0.06, 0.18, "bandpass", 2850, 1.8, 2.8);
+  } else if (kind === "hit_glass") {
+    // Tempered windshield / curtain-wall glass shatter cascade
+    shapedNoiseBurst(t, 0.22, 0.26, "highpass", 3400, 1.2, 1.7);
+    for (let i = 0; i < 4; i++) {
+      tone(3200 + Math.random() * 2900, t + i * 0.032, 0.055, "sine", 0.055, master, 0.001);
+    }
+  } else if (kind === "hit_concrete" || kind === "ricochet") {
+    // Gritty concrete spall + supersonic ricochet whine!
+    shapedNoiseBurst(t, 0.09, 0.20, "bandpass", 1750, 1.1, 2.4);
+    if (kind === "ricochet" || Math.random() < 0.45) {
+      sweepTone(2650 + Math.random() * 600, 820, t + 0.015, 0.16, "sine", 0.075);
+    }
   } else if (kind === "reload") {
-    tone(880, t, 0.04, "square", 0.06, master, 0.002);
-    tone(1120, t + 0.14, 0.05, "square", 0.07, master, 0.002);
+    // Mag release click -> mag insertion thud -> bolt rack clack
+    tone(940, t, 0.035, "square", 0.06, master, 0.001);
+    shapedNoiseBurst(t + 0.34, 0.055, 0.11, "bandpass", 1250, 1.6, 2.2);
+    tone(1480, t + 0.72, 0.04, "square", 0.075, master, 0.001);
+    shapedNoiseBurst(t + 0.74, 0.05, 0.12, "bandpass", 2450, 1.9, 2.2);
   } else if (kind === "hurt") {
-    tone(160, t, 0.16, "sawtooth", 0.16, master, 0.005);
-    tone(95, t + 0.06, 0.22, "sine", 0.14, master, 0.005);
+    sweepTone(185, 82, t, 0.19, "sawtooth", 0.19);
+    shapedNoiseBurst(t, 0.11, 0.15, "lowpass", 820, 1.0, 2.2);
   } else if (kind === "wasted") {
-    tone(110, t, 0.9, "sawtooth", 0.15, master, 0.02);
-    tone(73, t + 0.25, 1.3, "sine", 0.18, master, 0.04);
+    sweepTone(115, 44, t, 0.95, "sawtooth", 0.18);
+    tone(73, t + 0.22, 1.35, "sine", 0.20, master, 0.04);
+  }
+}
+
+/* ---- Dynamic Tactical Combat Tension Score (声乐: Delta Force / GTA 6 Dark Pulse) ---- */
+let combatTensionLevel = 0;
+let combatPulseTimer: number | null = null;
+let combatPulseStep = 0;
+
+function combatPulseTick() {
+  if (!ctx || !master || !soundOn() || backgroundMuted || combatTensionLevel < 0.10) {
+    combatPulseTimer = null;
+    if (ctx && musicBus) {
+      musicBus.gain.setTargetAtTime(0.32, ctx.currentTime, 0.45);
+    }
+    return;
+  }
+  const now = ctx.currentTime + 0.02;
+  const lv = Math.min(1, combatTensionLevel);
+  // Duck cheerful street BGM smoothly so combat tension owns the low-mid pocket
+  if (musicBus) {
+    musicBus.gain.setTargetAtTime(0.32 * (1 - lv * 0.76), now, 0.28);
+  }
+  // 128 BPM 8th-note tactical dark bass pulse (D1 -> F1 -> C1 -> C#1)
+  const roots = [36.71, 36.71, 43.65, 36.71, 32.70, 32.70, 34.65, 41.20];
+  const f = roots[combatPulseStep % roots.length]!;
+  const sub = ctx.createOscillator();
+  const saw = ctx.createOscillator();
+  const lp = ctx.createBiquadFilter();
+  const g = ctx.createGain();
+  sub.type = "sine";
+  sub.frequency.setValueAtTime(f, now);
+  saw.type = "sawtooth";
+  saw.frequency.setValueAtTime(f * 2, now);
+  lp.type = "lowpass";
+  lp.frequency.setValueAtTime(210 + lv * 340, now);
+  lp.Q.setValueAtTime(2.4, now);
+  const accent = combatPulseStep % 4 === 0 ? 1.25 : combatPulseStep % 2 === 0 ? 0.92 : 0.68;
+  const vol = 0.085 * lv * accent;
+  g.gain.setValueAtTime(0.0008, now);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.002, vol), now + 0.014);
+  g.gain.exponentialRampToValueAtTime(0.0008, now + 0.21);
+  sub.connect(lp);
+  saw.connect(lp);
+  lp.connect(g).connect(master);
+  sub.start(now);
+  saw.start(now);
+  sub.stop(now + 0.23);
+  saw.stop(now + 0.23);
+
+  // Tense metallic hi-hat / industrial rim tick on high-intensity gunfights (lv > 0.45)
+  if (lv > 0.45 && combatPulseStep % 2 === 1) {
+    shapedNoiseBurst(now, 0.038, 0.036 * lv, "highpass", 4800, 1.2, 3.0);
+  }
+  if (lv > 0.72 && combatPulseStep % 8 === 4) {
+    // Deep cinematic braam swell on 3★+ / active shootout
+    sweepTone(f * 4, f * 3.85, now, 0.42, "sawtooth", 0.038 * lv);
+  }
+  combatPulseStep++;
+  combatPulseTimer = window.setTimeout(combatPulseTick, 234);
+}
+
+export function setCombatTension(intensity: number) {
+  const clamped = Math.max(0, Math.min(1, intensity));
+  combatTensionLevel = clamped;
+  if (clamped >= 0.12 && combatPulseTimer === null && soundOn() && !backgroundMuted) {
+    combatPulseTick();
+  } else if (clamped < 0.08 && ctx && musicBus) {
+    musicBus.gain.setTargetAtTime(0.32, ctx.currentTime, 0.5);
+  }
+}
+
+/* ---- Continuous Doppler Police Siren (追逐: Wail / Yelp / Cruiser Airhorn) ---- */
+let sirenNodes: {
+  osc: OscillatorNode;
+  sub: OscillatorNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+} | null = null;
+let sirenPhase = 0;
+let lastSirenTickAt = 0;
+
+export function updatePoliceSirenAudio(
+  distM: number | null,
+  mode: "off" | "wail" | "yelp" | "airhorn",
+) {
+  if (!ctx || !master || !soundOn() || mode === "off" || distM === null || distM > 145) {
+    if (sirenNodes && ctx) {
+      sirenNodes.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.08);
+    }
+    return;
+  }
+  const now = ctx.currentTime;
+  if (!sirenNodes) {
+    const osc = ctx.createOscillator();
+    const sub = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    sub.type = "triangle";
+    filter.type = "bandpass";
+    filter.frequency.value = 1150;
+    filter.Q.value = 1.6;
+    gain.gain.value = 0;
+    osc.connect(filter);
+    sub.connect(filter);
+    filter.connect(gain).connect(master);
+    osc.start();
+    sub.start();
+    sirenNodes = { osc, sub, filter, gain };
+    lastSirenTickAt = now;
+  }
+  const dt = Math.min(0.1, Math.max(0.005, now - lastSirenTickAt));
+  lastSirenTickAt = now;
+  const atten = 1 / (1 + Math.max(0, distM) / 22);
+  if (mode === "airhorn") {
+    sirenNodes.osc.frequency.setTargetAtTime(315, now, 0.02);
+    sirenNodes.sub.frequency.setTargetAtTime(398, now, 0.02);
+    sirenNodes.filter.frequency.setTargetAtTime(680, now, 0.03);
+    sirenNodes.gain.gain.setTargetAtTime(0.11 * atten, now, 0.03);
+    return;
+  }
+  // Authentic HK 999 / Mainland 110 electronic siren sweep: slow Wail (>22m) vs urgent rapid Yelp (<=22m)
+  const rate = mode === "yelp" ? 19.5 : 2.35;
+  sirenPhase = (sirenPhase + dt * rate) % (Math.PI * 2);
+  const wave = 0.5 + 0.5 * Math.sin(sirenPhase);
+  const freq = 640 + wave * 690;
+  sirenNodes.osc.frequency.setTargetAtTime(freq, now, 0.025);
+  sirenNodes.sub.frequency.setTargetAtTime(freq * 0.5, now, 0.025);
+  sirenNodes.filter.frequency.setTargetAtTime(900 + wave * 620, now, 0.03);
+  sirenNodes.gain.gain.setTargetAtTime(0.072 * atten, now, 0.05);
+}
+
+/* ---- Human Vocalizations & Regional Police Radio/Bullhorn (人声: 粤语 / 普通话) ---- */
+export type HumanVoiceKind =
+  | "civilian_scream"
+  | "npc_pain"
+  | "npc_taunt"
+  | "police_radio"
+  | "police_bullhorn";
+
+const lastVoiceAtByKind: Record<HumanVoiceKind, number> = {
+  civilian_scream: 0,
+  npc_pain: 0,
+  npc_taunt: 0,
+  police_radio: 0,
+  police_bullhorn: 0,
+};
+
+const HK_SCREAM_LINES = [
+  "救命啊！有人开枪啊！",
+  "唔好开枪啊！快啲走啊！",
+  "打九九九报警啊！痴线㗎！",
+  "蹲低啊！前面驳火啊！",
+] as const;
+
+const MAINLAND_SCREAM_LINES = [
+  "救命啊！有人当街开枪！",
+  "快跑啊！赶紧躲起来！",
+  "快打110报警！前面动枪了！",
+  "趴下别动！太危险了！",
+] as const;
+
+const HK_TAUNT_LINES = [
+  "够胆咪走！同你死过！",
+  "敢郁我？睇我点收拾你！",
+] as const;
+
+const MAINLAND_TAUNT_LINES = [
+  "敢在这动手？看招！",
+  "找死是吧？别跑！",
+] as const;
+
+const HK_POLICE_RADIO_LINES = [
+  "EU冲锋队呼叫总部，疑犯持械拒捕，各单位搵掩体火力还击！",
+  "西九龙总区注意，疑犯极度危险，批准使用武力压制！",
+  "飞虎队已到场，封锁街口掩体推进！",
+] as const;
+
+const MAINLAND_POLICE_RADIO_LINES = [
+  "110指挥中心注意，嫌犯持械开火，各特警小组依托警车掩体还击！",
+  "各巡逻车组呈战术夹角封控，注意避弹遮蔽！",
+  "特警突击组就位，实施交叉火力压制！",
+] as const;
+
+const HK_BULLHORN_LINES = [
+  "香港警察！前面疑犯听住，你已经被包围，即刻放低武器投降！",
+  "警察警告！唔好再反抗，即刻双手抱头蹲低！",
+] as const;
+
+const MAINLAND_BULLHORN_LINES = [
+  "前面嫌犯听着！你已被公安特警包围，立刻放下武器放弃抵抗！",
+  "警方严正警告！立即停止拒捕行为，双手抱头蹲下！",
+] as const;
+
+function playVocalFormantBurst(kind: HumanVoiceKind) {
+  if (!ctx || !master || !soundOn()) return;
+  const t = ctx.currentTime + 0.005;
+  if (kind === "police_radio" || kind === "police_bullhorn") {
+    // Authentic Motorola Astro P25 digital PTT squelch chirp ("kshh-bweep!")
+    shapedNoiseBurst(t, 0.045, 0.09, "bandpass", 2200, 2.2, 1.5);
+    tone(1820, t + 0.04, 0.032, "sine", 0.055, master, 0.001);
+    tone(2240, t + 0.075, 0.038, "sine", 0.06, master, 0.001);
+    return;
+  }
+  // Two-formant glottal vocal tract burst (instant zero-latency human pain grunt or startle gasp!)
+  const female = kind === "civilian_scream" ? Math.random() < 0.65 : Math.random() < 0.32;
+  const f0Start = kind === "civilian_scream"
+    ? (female ? 540 + Math.random() * 140 : 285 + Math.random() * 75)
+    : (female ? 310 + Math.random() * 60 : 158 + Math.random() * 42);
+  const f0End = kind === "civilian_scream" ? f0Start * 0.82 : f0Start * 0.64;
+  const dur = kind === "civilian_scream" ? 0.34 : 0.19;
+
+  const glottal = ctx.createOscillator();
+  glottal.type = "sawtooth";
+  glottal.frequency.setValueAtTime(f0Start, t);
+  glottal.frequency.exponentialRampToValueAtTime(Math.max(65, f0End), t + dur);
+
+  // Vowel /a/ ("啊!" / "呃!") vocal tract resonances F1 (~750 Hz) + F2 (~1320 Hz)
+  const f1 = ctx.createBiquadFilter();
+  f1.type = "bandpass";
+  f1.frequency.setValueAtTime(female ? 860 : 710, t);
+  f1.Q.setValueAtTime(4.2, t);
+
+  const f2 = ctx.createBiquadFilter();
+  f2.type = "bandpass";
+  f2.frequency.setValueAtTime(female ? 1560 : 1240, t);
+  f2.Q.setValueAtTime(5.0, t);
+
+  const vGain = ctx.createGain();
+  const peak = kind === "civilian_scream" ? 0.14 : 0.13;
+  vGain.gain.setValueAtTime(0.001, t);
+  vGain.gain.exponentialRampToValueAtTime(peak, t + 0.022);
+  vGain.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+
+  glottal.connect(f1);
+  glottal.connect(f2);
+  f1.connect(vGain);
+  f2.connect(vGain);
+  vGain.connect(master);
+  glottal.start(t);
+  glottal.stop(t + dur + 0.03);
+  // Breathy aspiration noise through F1
+  shapedNoiseBurst(t, dur * 0.75, 0.05, "bandpass", female ? 1450 : 1080, 2.4, 2.0);
+}
+
+export function playHumanVoiceCue(
+  kind: HumanVoiceKind,
+  region: "hk" | "mo" | "mainland" = "mainland",
+  customLine?: string,
+) {
+  if (!soundWanted()) return;
+  const nowMs = performance.now();
+  const minGap =
+    kind === "npc_pain" ? 260
+    : kind === "civilian_scream" ? 2400
+    : kind === "npc_taunt" ? 2800
+    : kind === "police_radio" ? 4200
+    : 5200;
+  if (nowMs - lastVoiceAtByKind[kind] < minGap) return;
+  lastVoiceAtByKind[kind] = nowMs;
+
+  // Always fire instant zero-latency WebAudio formant gasp/grunt or Motorola PTT squelch
+  playVocalFormantBurst(kind);
+  if (kind === "npc_pain") return;
+
+  // Layer real Cantonese (zh-HK) / Mandarin (zh-CN) spoken callout when speechSynthesis is free!
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  const synth = window.speechSynthesis;
+  if (!synth || synth.speaking || synth.pending) return;
+
+  const isCantonese = region === "hk" || region === "mo";
+  const pool =
+    kind === "civilian_scream" ? (isCantonese ? HK_SCREAM_LINES : MAINLAND_SCREAM_LINES)
+    : kind === "npc_taunt" ? (isCantonese ? HK_TAUNT_LINES : MAINLAND_TAUNT_LINES)
+    : kind === "police_radio" ? (isCantonese ? HK_POLICE_RADIO_LINES : MAINLAND_POLICE_RADIO_LINES)
+    : (isCantonese ? HK_BULLHORN_LINES : MAINLAND_BULLHORN_LINES);
+  const text = customLine ?? pool[Math.floor(Math.random() * pool.length)]!;
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = isCantonese ? "zh-HK" : "zh-CN";
+    u.rate = kind === "civilian_scream" ? 1.32 : kind === "police_radio" ? 1.24 : 1.16;
+    u.pitch = kind === "civilian_scream" ? 1.28 : kind === "police_bullhorn" ? 0.88 : 0.96;
+    u.volume = kind === "police_bullhorn" ? 0.85 : 0.72;
+    synth.speak(u);
+  } catch {
+    // Ignore browser TTS restrictions cleanly
   }
 }
 
@@ -814,62 +1245,39 @@ export function playVehicleImpact(severity: number) {
   noiseHit(now + 0.012, 0.09 + strength * 0.09, 0.11 * strength, 280 + strength * 550);
 }
 
-let footstepNoiseBuf: AudioBuffer | undefined;
+// Precompute a small set of broadband heel, sole and toe contacts. Vary the
+// samples independently of the distance-based stride clock.
+const soleSounds: AudioBuffer[] = [];
 let footstepIndex = 0;
-
-/**
- * Clean, natural sneaker-on-pavement procedural footstep (heel thud + subtle sole scuff).
- * Replaces abrupt 0.18s gated slices of a noisy street MP3 recording that sounded choppy/hissy.
- */
 export function playPlayerFootstep(running: boolean) {
   if (!ctx || !master || !soundOn()) return;
-  const now = ctx.currentTime;
-  const side = footstepIndex++ % 2; // subtle left/right foot pitch & timbre alternation
-  const jitter = (Math.random() - 0.5) * 0.06;
-
-  // 1. Soft heel-strike weight thud (warm low-end body, zero harsh click)
-  const osc = ctx.createOscillator();
-  const thudGain = ctx.createGain();
-  osc.type = "triangle";
-  const fStart = (running ? 112 : 96) * (side === 0 ? 1.0 : 0.94) * (1 + jitter);
-  osc.frequency.setValueAtTime(fStart, now);
-  osc.frequency.exponentialRampToValueAtTime(42, now + 0.055);
-  const thudVol = running ? 0.115 : 0.075;
-  thudGain.gain.setValueAtTime(0.0001, now);
-  thudGain.gain.linearRampToValueAtTime(thudVol, now + 0.006);
-  thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
-  osc.connect(thudGain).connect(master);
-  osc.onended = () => { osc.disconnect(); thudGain.disconnect(); };
-  osc.start(now);
-  osc.stop(now + 0.072);
-
-  // 2. Crisp rubber-sole-on-granite scuff (band-pass filtered short noise burst)
-  if (!footstepNoiseBuf) {
-    const len = Math.floor(ctx.sampleRate * 0.09);
-    footstepNoiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = footstepNoiseBuf.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < len; i++) {
-      // Gentle pink-ish filtered noise for natural shoe-sole texture
-      const white = Math.random() * 2 - 1;
-      last = (last + 0.28 * white) / 1.28;
-      data[i] = last * 1.8;
+  const index = (running ? 4 : 0) + footstepIndex++ % 4;
+  let sample = soleSounds[index];
+  if (!sample || sample.sampleRate !== ctx.sampleRate) {
+    const rate = ctx.sampleRate;
+    sample = ctx.createBuffer(1, Math.ceil(rate*.24), rate);
+    const data = sample.getChannelData(0);
+    const roll = (running ? .035 : .066) + Math.random()*.014;
+    let low=0, mid=0, prior=0;
+    for (let i=0; i<data.length; i++) {
+      const t=i/rate, u=Math.max(0,t-roll);
+      const noise=Math.random()*2-1;
+      low += (noise-low)*(1-Math.exp(-1050/rate));
+      mid += (noise-mid)*(1-Math.exp(-6700/rate));
+      const heel=(1-Math.exp(-t*950))*Math.exp(-t*46);
+      const sole=(1-Math.exp(-u*240))*Math.exp(-u*32);
+      data[i]=(low*2.3+(mid-low)*.35)*(heel+.58*sole)+(noise-prior)*.044*sole;
+      prior=noise;
     }
+    soleSounds[index]=sample;
   }
-  const src = ctx.createBufferSource();
-  src.buffer = footstepNoiseBuf;
-  const bp = ctx.createBiquadFilter();
-  bp.type = "bandpass";
-  bp.frequency.setValueAtTime((running ? 1050 : 820) * (side === 0 ? 1.04 : 0.96) * (1 + jitter), now);
-  bp.Q.setValueAtTime(1.35, now);
-  const scuffGain = ctx.createGain();
-  const scuffVol = running ? 0.095 : 0.058;
-  scuffGain.gain.setValueAtTime(0.0001, now);
-  scuffGain.gain.linearRampToValueAtTime(scuffVol, now + 0.01);
-  scuffGain.gain.exponentialRampToValueAtTime(0.0001, now + (running ? 0.075 : 0.065));
-  src.connect(bp).connect(scuffGain).connect(master);
-  src.onended = () => { src.disconnect(); bp.disconnect(); scuffGain.disconnect(); };
-  src.start(now, 0, 0.085);
+  const src=ctx.createBufferSource(), gain=ctx.createGain();
+  src.buffer=sample;
+  src.playbackRate.value=.94+Math.random()*.12;
+  gain.gain.value=(running ? .32 : .21)*(.88+Math.random()*.22);
+  src.connect(gain).connect(master);
+  src.onended=()=>{src.disconnect(); gain.disconnect();};
+  src.start();
 }
 
 type TransportSound = "car" | "motorcycle" | "electric" | "bicycle" | "helicopter" | "plane" | "rail" | "boat";

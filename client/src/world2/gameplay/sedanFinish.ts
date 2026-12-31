@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { createGLTFLoader } from "./modelLoader";
+
+let taxiBeacon: Promise<THREE.Group> | undefined;
 
 export const DETAILED_SEDAN_URL = "./models/vehicles/graphite-sedan-street.glb";
 
@@ -79,7 +82,7 @@ export function fitSedanWipers(model: THREE.Object3D): THREE.Object3D[] {
 
 let sharedCarContactShadow: THREE.CanvasTexture | null = null;
 
-function getCarContactShadowTex(): THREE.CanvasTexture | null {
+export function getCarContactShadowTex(): THREE.CanvasTexture | null {
   if (typeof document === "undefined") return null;
   if (sharedCarContactShadow) return sharedCarContactShadow;
   const c = document.createElement("canvas");
@@ -104,51 +107,71 @@ function getCarContactShadowTex(): THREE.CanvasTexture | null {
   return tex;
 }
 
+const sedanPaintSwatchCache = new WeakMap<THREE.MeshPhysicalMaterial, Map<number, THREE.MeshPhysicalMaterial>>();
+
 /**
  * Upgrade sedan & supercar materials with Three.js `webgl_materials_car` showroom recipe:
  * metallic flake micro-normal map + clearcoat=1.0 + deep glass tint + grounded contact shadow.
  */
-export function finishSedan(model: THREE.Object3D, fitted: THREE.Group, livery: "private" | "taxi" | "robotaxi", length: number) {
+export function finishSedan(
+  model: THREE.Object3D,
+  fitted: THREE.Group,
+  livery: "private" | "taxi" | "robotaxi",
+  length: number,
+  customPaintHex?: number,
+  rightHandDrive = false,
+) {
   fitSedanWipers(model);
-  const materials = new Set<THREE.MeshPhysicalMaterial>();
   model.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
-    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-      materials.add(material as THREE.MeshPhysicalMaterial);
-    }
+    const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const next = list.map((raw) => {
+      const material = raw as THREE.MeshPhysicalMaterial;
+      if (!material) return raw;
+      if (/^glass\./.test(material.name)) {
+        material.color.set(0x6b90a8);
+        material.transparent = true;
+        material.opacity = 0.38;
+        material.depthWrite = false;
+        material.transmission = 0;
+        material.roughness = 0.08;
+        material.metalness = 0.22;
+        if ("clearcoat" in material) material.clearcoat = 0;
+        material.envMapIntensity = 1.25;
+        return material;
+      }
+      if (material.name === "paint") {
+        const resolvedHex = livery === "taxi"
+          ? (rightHandDrive ? 0xc81e1e : 0x0284c7)
+          : livery === "robotaxi"
+            ? 0xe2e8f0
+            : (customPaintHex ?? 0x334155);
+        let bucket = sedanPaintSwatchCache.get(material);
+        if (!bucket) {
+          bucket = new Map();
+          sedanPaintSwatchCache.set(material, bucket);
+        }
+        const hit = bucket.get(resolvedHex);
+        if (hit) return hit;
+        const cloned = material.clone();
+        cloned.color.set(resolvedHex);
+        cloned.roughness = 0.14;
+        cloned.metalness = 0.42;
+        cloned.normalMap = null;
+        if ("clearcoat" in cloned) {
+          cloned.clearcoat = 0.92;
+          cloned.clearcoatRoughness = 0.06;
+        }
+        cloned.envMapIntensity = 1.05;
+        cloned.needsUpdate = true;
+        bucket.set(resolvedHex, cloned);
+        return cloned;
+      }
+      return material;
+    });
+    mesh.material = Array.isArray(mesh.material) ? next : next[0]!;
   });
-  for (const material of materials) {
-    if (/^glass\./.test(material.name)) {
-      material.color.set(0x6b90a8);
-      material.transparent = true;
-      material.opacity = 0.38;
-      material.depthWrite = false;
-      material.transmission = 0;
-      material.roughness = 0.08;
-      material.metalness = 0.22;
-      if ("clearcoat" in material) {
-        // Skip per-pixel clearcoat on transparent glass to keep Apple Silicon WebGL at 60-85+ FPS
-        material.clearcoat = 0;
-      }
-      material.envMapIntensity = 1.25;
-    } else if (material.name === "paint") {
-      if (livery !== "private") {
-        material.color.set(livery === "taxi" ? 0x1e8eb0 : 0xdde3ea);
-      }
-      // Silky analytical clearcoat (without heavy 512x512 FlakesTexture normal-map sampling)
-      // keeps Ferrari Red / Lambo Yellow showroom-glossy AND locked at 60-85+ FPS up close!
-      material.roughness = 0.14;
-      material.metalness = 0.40;
-      material.normalMap = null;
-      if ("clearcoat" in material) {
-        material.clearcoat = 0.92;
-        material.clearcoatRoughness = 0.06;
-      }
-      material.envMapIntensity = 0.88;
-      material.needsUpdate = true;
-    }
-  }
   // Soft feathered ground contact shadow so luxury vehicles look heavily planted on asphalt
   const shadowTex = getCarContactShadowTex();
   if (shadowTex && !fitted.getObjectByName("car-contact-shadow")) {
@@ -174,11 +197,17 @@ export function finishSedan(model: THREE.Object3D, fitted: THREE.Group, livery: 
   badge.name = "sedan-front-emblem";
   badge.position.set(0, 0.57 * length / 4.2, length / 2 + 0.004);
   fitted.add(badge);
-  if (livery === "taxi") {
-    const light = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.093, 0.20),
-      new THREE.MeshStandardMaterial({ color: 0xf5eed7, emissive: 0xffdab0, emissiveIntensity: 0.25, roughness: 0.72 }));
-    light.name = "taxi-roof-light";
-    light.position.set(0, 1.39 * length / 4.2, 0);
-    fitted.add(light);
+  if (livery === "taxi" && typeof document !== "undefined") {
+    const socket = new THREE.Group();
+    socket.name = "taxi-roof-light";
+    // The model is already fitted. Seat the rubber flange on the actual roof.
+    model.updateWorldMatrix(true,true);
+    const top = new THREE.Box3().setFromObject(model,true).max.y;
+    const origin = fitted.getWorldPosition(new THREE.Vector3());
+    origin.y = top;
+    socket.position.y = fitted.worldToLocal(origin).y - 0.009;
+    fitted.add(socket);
+    taxiBeacon ??= createGLTFLoader().loadAsync("./models/vehicles/taxi-beacon.glb").then(asset => asset.scene);
+    void taxiBeacon.then(template => socket.add(template.clone())).catch(() => { taxiBeacon = undefined; });
   }
 }

@@ -1,3 +1,4 @@
+import { createFallbackBatches } from "../render/fallbackBatches";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { buildBuildings, disposeBuildings, facadeOwnership, GBA_STOREFRONT_CATALOG, selectGbaStorefrontKey, type BuildingMaterials } from "../render/buildings";
@@ -132,3 +133,32 @@ assert.equal(selectGbaStorefrontKey({ ...building, id: "gz-shop-1", kind: "comme
 assert.equal(selectGbaStorefrontKey({ ...building, id: "sz-school", kind: "public", name: "南山小学" }, { x: 10, z: 10 }), "style:civic", "public schools map to civic portal");
 assert.equal(selectGbaStorefrontKey({ ...building, id: "sz-mart", kind: "commercial", name: "美宜佳便利店" }, { x: 10, z: 10 }), "style:convenience", "convenience stores map to convenience portal");
 console.log("PASS streamed building silhouette, setback alignment and finite geometry");
+
+{
+  const root = new THREE.Group();
+  const cells = createFallbackBatches(root);
+  const shells = [0, 1, 2].map(x => {
+    const group = new THREE.Group();
+    group.add(new THREE.Mesh(new THREE.BoxGeometry().translate(x, 0, 0), material));
+    root.add(group);
+    cells.add(group, [x, 0]);
+    return group;
+  });
+  cells.update();
+  assert.ok(root.getObjectByName("fallback-cell"));
+  assert.ok(shells.every(g => !g.children[0]!.visible));
+  cells.show(shells[0]!, false);
+  assert.equal(root.getObjectByName("fallback-cell"), undefined);
+  assert.equal(shells[1]!.children[0]!.visible, true);
+  cells.show(shells[0]!, true);
+  cells.update();
+  cells.remove(shells[2]!);
+  assert.equal(root.getObjectByName("fallback-cell"), undefined);
+  assert.ok(shells.every(g => g.children[0]!.visible));
+  cells.update();
+  assert.ok(root.getObjectByName("fallback-cell"), "two remaining facades still share a draw");
+  cells.remove(shells[1]!);
+  cells.update();
+  assert.equal(root.getObjectByName("fallback-cell"), undefined);
+  assert.ok(shells[0]!.children[0]!.visible, "last facade survives neighbour eviction");
+}
