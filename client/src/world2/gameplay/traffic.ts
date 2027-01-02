@@ -3,7 +3,11 @@ import * as THREE from "three";
 import { BusRouteSpatialIndex, type BusRouteAssignment, type MappedBusRoute } from "../data/busRoutes";
 import { attachBusLedDisplays } from "../data/gbaTransitLivery";
 import { createGLTFLoader } from "./modelLoader";
-import type { SliceRoad } from "../cityData";
+import { BORE_GROUPS, STREET_GROUPS } from "../physics";
+import { mappedChain, mappedPath } from "../render/mappedBores";
+import { tunnelConnectorWidth } from "../render/roads";
+import tunnelTraffic from "../data/tunnelTraffic.json";
+import type { SliceCity, SliceRoad } from "../cityData";
 import type { PhysicsWorld } from "../physics";
 import { setGroundedKinematicTarget } from "./kinematicGround";
 import type { NpcCombatTarget } from "./npcs";
@@ -138,6 +142,43 @@ interface Route {
   width: number;
   laneOffset: number;
   elevated: boolean;
+  bore?: { id: number; heights: number[] };
+}
+
+// The vehicle path is the same sampled polyline as the Rapier tunnel shell.
+// Never split it at surface intersections, even where a road crosses at y=0.
+const permissions: Record<string, number> = tunnelTraffic;
+function* motorTunnels(features: SliceCity["underground"]) {
+  const seen = new Set<number>();
+  for (const feature of features ?? []) {
+    if (feature.kind !== "road_tunnel") continue;
+    const chain = mappedChain(feature);
+    if (!chain) continue;
+    const id = chain.ids[0]!, flags = permissions[id];
+    if (flags === undefined || seen.has(id)) continue;
+    seen.add(id);
+    const path = mappedPath(chain);
+    if (!path) continue;
+    const width = path.widths ? Math.min(...path.widths) : path.width;
+    const oneWay = !!(flags & 1);
+    if (!oneWay && width < 6) continue;
+    yield {
+      roadId: "ug"+id, width, oneWay, busAllowed: width >= 6 && !!(flags & 2),
+      points: path.points, cumulative: path.distances, length: path.total,
+      laneOffset: Math.max(0,(width-4.4)/2), elevated: false,
+      bore: { id, heights: path.heights },
+    } satisfies Route;
+  }
+}
+
+function floorOnRoute(route: Route, distance: number) {
+  const h = route.bore!.heights, s = route.cumulative;
+  let lo=0, hi=s.length-1;
+  while (hi-lo>1) {
+    const mid=(lo+hi)>>1;
+    if (s[mid]! < distance) lo=mid; else hi=mid;
+  }
+  return THREE.MathUtils.lerp(h[lo]!,h[hi]!,THREE.MathUtils.clamp((distance-s[lo]!)/(s[hi]!-s[lo]!),0,1));
 }
 
 function makeRoute(road: SliceRoad, extended = false): Route | null {
@@ -170,18 +211,41 @@ function reverseRoute(route: Route): Route {
     const b = points[i]!;
     cumulative.push(cumulative[i - 1]! + Math.hypot(b[0] - a[0], b[1] - a[1]));
   }
-  return { ...route, points, cumulative, length: route.length };
+  return { ...route, points, cumulative, length: route.length,
+    bore: route.bore && { id: route.bore.id, heights: [...route.bore.heights].reverse() } };
 }
 
 type TrafficGraph = { directions: Route[]; nextRoute: Map<Route, Route | null>; outgoingByRoute: Map<Route, Route[]> };
 
-function* createRouteGraphSteps(roads: SliceRoad[], extended = false): Generator<void, TrafficGraph, void> {
+function* createRouteGraphSteps(roads: SliceRoad[], extended = false, features?: SliceCity["underground"]): Generator<void, TrafficGraph, void> {
   const routes: Route[] = [];
   const nodeKey = (x: number, z: number) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
   const roadAtNode = new Map<string, string>();
   const junctionNodes = new Set<string>();
+  const bores: Route[] = [];
+  const mouths = new Set<string>();
+  for (const route of motorTunnels(features)) {
+    bores.push(route);
+    for (const p of [route.points[0]!,route.points.at(-1)!]) {
+      mouths.add(nodeKey(...p));
+      junctionNodes.add(nodeKey(...p));
+    }
+    yield;
+  }
+  const approaches = new Set<SliceRoad>();
+  const constructionEnds = new Set<string>();
   for (const road of roads) {
-    if (extended ? eligibleRouteRoad(road, "drive") && (!road.tunnel || road.tunnel === "no") :
+    if (road.kind === "construction" && road.points.length >= 2) {
+      constructionEnds.add(road.points[0]!.join(","));
+      constructionEnds.add(road.points.at(-1)!.join(","));
+      continue;
+    }
+    // Include bridges immediately adjoining the portals (e.g. Ká Hó), and
+    // short open cuts. Layer alone must never connect an overpass to a bore.
+    if (mouths.size && road.points.length >= 2 &&
+        (mouths.has(nodeKey(...road.points[0]!)) || mouths.has(nodeKey(...road.points.at(-1)!))) &&
+        (isElevatedRoad(road) || tunnelConnectorWidth(road) !== null)) approaches.add(road);
+    if (extended || approaches.has(road) ? eligibleRouteRoad(road, "drive") && (!road.tunnel || road.tunnel === "no") :
       (road.layer ?? 0) === 0 && !road.bridge && !/footway|pedestrian|path|steps|cycleway|bridleway|service|track|corridor/i.test(road.kind)) {
       for (const [x, z] of road.points) {
         const key = nodeKey(x, z);
@@ -193,17 +257,21 @@ function* createRouteGraphSteps(roads: SliceRoad[], extended = false): Generator
     yield;
   }
   for (const road of roads) {
+    if (road.kind === "construction") continue;
+    const approach = approaches.has(road);
+    const source = approach && !isElevatedRoad(road) ? {...road,layer:0,widthM:tunnelConnectorWidth(road)} : road;
     let start = 0;
     for (let i = 1; i < road.points.length; i++) {
       const [x, z] = road.points[i]!;
       if (i < road.points.length - 1 && !junctionNodes.has(nodeKey(x, z))) continue;
-      const route = makeRoute({ ...road, points: road.points.slice(start, i + 1) }, extended);
+      const route = makeRoute({ ...source, points: road.points.slice(start, i + 1) }, extended || approach);
       if (route) routes.push(route);
       start = i;
       yield;
     }
     yield;
   }
+  routes.push(...bores);
   const directions: Route[] = [];
   for (const route of routes) {
     directions.push(route);
@@ -222,6 +290,7 @@ function* createRouteGraphSteps(roads: SliceRoad[], extended = false): Generator
   }
   const nextRoute = new Map<Route, Route | null>();
   const outgoingByRoute = new Map<Route, Route[]>();
+  const closed = new Set<Route>();
   for (const route of directions) {
     const end = route.points.at(-1)!;
     const prev = route.points.at(-2)!;
@@ -233,7 +302,8 @@ function* createRouteGraphSteps(roads: SliceRoad[], extended = false): Generator
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
       for (const candidate of startBins.get(`${bx + dx},${bz + dz}`) ?? []) {
         const start = candidate.points[0]!;
-        const tolerance = extended && (route.elevated || candidate.elevated) ? 0.24 : 1.5;
+        if (route.bore && route.roadId === candidate.roadId) continue;
+        const tolerance = route.bore || candidate.bore ? 0.04 : extended && (route.elevated || candidate.elevated) ? 0.24 : 1.5;
         if (candidate !== route && Math.hypot(end[0] - start[0], end[1] - start[1]) <= tolerance) outgoing.push(candidate);
       }
     }
@@ -249,15 +319,40 @@ function* createRouteGraphSteps(roads: SliceRoad[], extended = false): Generator
       const score = continuity + (continuity > 0 && candidate.roadId === route.roadId ? 0.11 : 0) + Math.random() * 0.08;
       if (score > bestScore) { best = candidate; bestScore = score; }
     }
+    if (!best && route.oneWay && constructionEnds.size && constructionEnds.has(end.join(","))) closed.add(route);
     nextRoute.set(route, best);
     outgoingByRoute.set(route, outgoing);
     yield;
   }
+  // Do not seed traffic into one-way stubs ending at a mapped construction
+  // boundary. Propagate upstream only until a usable alternative remains.
+  if (closed.size) {
+    const incoming = new Map<Route, Route[]>();
+    for (const route of directions) {
+      const exits = outgoingByRoute.get(route)!;
+      for (const exit of exits) {
+        let predecessors = incoming.get(exit);
+        if (!predecessors) incoming.set(exit, predecessors = []);
+        predecessors.push(route);
+      }
+      yield;
+    }
+    for (const stub of closed) {
+      for (const from of incoming.get(stub) ?? []) {
+        const open = outgoingByRoute.get(from)!.filter(r => !closed.has(r));
+        outgoingByRoute.set(from, open);
+        if (nextRoute.get(from) === stub) nextRoute.set(from, open[0] ?? null);
+        if (from.oneWay && !open.length) closed.add(from);
+      }
+      yield;
+    }
+    return { directions: directions.filter(r => !closed.has(r)), nextRoute, outgoingByRoute };
+  }
   return { directions, nextRoute, outgoingByRoute };
 }
 
-function createRouteGraph(roads: SliceRoad[]) {
-  const work = createRouteGraphSteps(roads);
+function createRouteGraph(roads: SliceRoad[], features?: SliceCity["underground"]) {
+  const work = createRouteGraphSteps(roads, false, features);
   let result = work.next();
   while (!result.done) result = work.next();
   return result.value;
@@ -287,7 +382,13 @@ function closestRoutePose(route: Route, focus: { x: number; z: number }): { dist
 function routePoint(route: Route, distance: number, lane: number): [number, number] {
   const d = THREE.MathUtils.clamp(distance, 0, route.length);
   let i = 1;
-  while (i < route.cumulative.length - 1 && route.cumulative[i]! < d) i++;
+  if (route.bore) {
+    let hi=route.cumulative.length-1;
+    while (i<hi) {
+      const mid=(i+hi)>>1;
+      if (route.cumulative[mid]! < d) i=mid+1; else hi=mid;
+    }
+  } else while (i < route.cumulative.length - 1 && route.cumulative[i]! < d) i++;
   const a = route.points[i - 1]!;
   const b = route.points[i]!;
   const segment = Math.max(0.001, route.cumulative[i]! - route.cumulative[i - 1]!);
@@ -349,6 +450,8 @@ export function createTraffic(
     frameCallbacks?: WorldFrameCallbacks;
     warmObject?: (object: THREE.Object3D, onReady: () => void, priority?: "street", prepareMorphs?: boolean) => (() => void) | void;
     physics?: PhysicsWorld;
+    underground?: SliceCity["underground"];
+    activeBore?: () => number | undefined;
     rightHandDrive?: boolean;
     onTrafficBlocked?: (ev: TrafficBlockedEvent) => void;
     playerVehiclePosition?: () => { x: number; z: number } | null;
@@ -380,7 +483,24 @@ export function createTraffic(
   ];
   let activeSignals = signals;
   let busRouteIndex: BusRouteSpatialIndex | null = null;
-  let { directions, nextRoute, outgoingByRoute } = createRouteGraph(roads);
+  let { directions, nextRoute, outgoingByRoute } = createRouteGraph(roads,options.underground);
+  const tunnelGroups = new Map<number,THREE.Group>();
+  const crossing = new Map<THREE.Group,number>();
+  // A detached group is rendered only with its own tunnel, even when the
+  // mapped road directly above has the same simulated elevation.
+  function placeInLayer(group: THREE.Group, id?: number) {
+    let parent: THREE.Object3D = scene;
+    if (id !== undefined) {
+      let root = tunnelGroups.get(id);
+      if (!root) { root = new THREE.Group(); root.userData.bore = id; root.name = "traffic-bore-"+id; tunnelGroups.set(id,root); }
+      parent = root;
+    }
+    if (group.parent !== parent) {
+      const old = group.parent;
+      parent.add(group);
+      if (old && old !== scene && !old.children.length) tunnelGroups.delete(old.userData.bore);
+    }
+  }
   const count = Math.min(34, Math.max(4, directions.length));
   // Shared soft contact patch keeps traffic grounded without a shadow-map
   // pass for every vehicle.
@@ -399,7 +519,8 @@ export function createTraffic(
   });
   const actors = Array.from({ length: count }, (_, index) => {
     const modelId = TRAFFIC_ROSTER[index % TRAFFIC_ROSTER.length]!;
-    const candidates = busModel(modelId) ? directions.filter(r => r.busAllowed) : directions;
+    const candidates = busModel(modelId) ? directions.filter(r => r.busAllowed) :
+      modelId === "ebike" || modelId === "bicycle" ? directions.filter(r=>!r.bore) : directions;
     const route = candidates[index % Math.max(1, candidates.length)] ?? null;
     const group = new THREE.Group();
     group.name = `traffic-${modelId}-${index}`;
@@ -431,7 +552,8 @@ export function createTraffic(
     collisionBody?.setEnabled(false);
     const actor = {
       group,
-      collisionBody,
+      collisionBody, collisionShape, collisionLayer: STREET_GROUPS,
+      leavingBore: undefined as number | undefined,
       blocker,
       width,
       height,
@@ -585,7 +707,9 @@ export function createTraffic(
         if (travel + stopAt > 7 && (!best || score < best.score)) best = { last: route, stopAt, score };
       }
       for (const next of graph.outgoingByRoute.get(route) ?? []) {
-        if (bus && !next.busAllowed) continue;
+        // Passenger routing still uses the street camera and needs a safe
+        // street drop-off. Do not hand it an isolated underground segment.
+        if (next.bore || (bus && !next.busAllowed)) continue;
         if (previous.has(next)) continue;
         previous.set(next, route);
         distance.set(next, travel + route.length);
@@ -1016,7 +1140,7 @@ export function createTraffic(
         ebike: "电动踏板车",
       };
     return actors.flatMap((actor) => {
-      if (!actor.group.visible || !actor.loaded || !actor.visual || streetRide?.actor === actor) return [];
+      if (actor.route?.bore || !actor.group.visible || !actor.loaded || !actor.visual || streetRide?.actor === actor) return [];
       if (passengerOnly && (!actor.route || !actor.bindings?.seat || actor.driverExit || !passengerDoor(actor))) return [];
       const { x, z } = actor.group.position;
       const dist = Math.hypot(x - pos.x, z - pos.z);
@@ -1055,7 +1179,9 @@ export function createTraffic(
       driverVariants = variants;
     },
     get stats() { return { vehicles: actors.length, routeDirections: directions.length, routeBuilding, routeBuildElapsedMs: routeBuilding ? performance.now() - routeBuildStartedAt : routeBuildElapsedMs, routeBuildMaxBatchMs, types: [...new Set(actors.map((actor) => actor.modelId))] }; },
-    setRoads(nextRoads: SliceRoad[], focus: { x: number; z: number }, fixtures?: readonly { kind: string; position: [number, number] }[]) {
+    tunnelGroup: (id: number) => tunnelGroups.get(id),
+    crossing,
+    setRoads(nextRoads: SliceRoad[], focus: { x: number; z: number }, fixtures?: readonly { kind: string; position: [number, number] }[], features?: SliceCity["underground"]) {
       const generation = ++routeBuildGeneration;
       if (routeBuildRaf) frameCallbacks.cancel(routeBuildRaf);
       routeBuilding = true;
@@ -1063,7 +1189,7 @@ export function createTraffic(
       routeBuildElapsedMs = 0;
       routeBuildMaxBatchMs = 0;
       function* setup(): Generator<void, { graph: TrafficGraph; signals: TrafficSignal[]; poses: Array<{ route: Route; distance: number; distanceSquared: number }> }, void> {
-        const graphWork = createRouteGraphSteps(nextRoads);
+        const graphWork = createRouteGraphSteps(nextRoads, false, features);
         let graphResult = graphWork.next();
         while (!graphResult.done) { yield; graphResult = graphWork.next(); }
         const graph = graphResult.value;
@@ -1114,15 +1240,24 @@ export function createTraffic(
         const nearby = result.poses.filter((item) => item.distanceSquared <= 3_200 ** 2 && item.route.length >= 22).sort((a, b) => a.distanceSquared - b.distanceSquared);
         const all = nearby.length ? nearby : result.poses;
         const busPool = all.filter(p => p.route.busAllowed);
+        const cyclePool = all.filter(p => !p.route.bore);
         for (let i = 0; i < actors.length; i++) {
           const actor = actors[i]!;
           if (streetRide?.actor === actor && actor.route) {
             if (!streetRide.journey) actor.route = matchRoute(actor.route) ?? actor.route;
             continue;
           }
-          const pool = busModel(actor.modelId) ? busPool : all;
+          if (actor.route && actor.group.visible) {
+            const retained = matchRoute(actor.route);
+            if (retained && (retained.bore || nextRoute.get(retained)?.bore)) { actor.route = retained; continue; }
+          }
+          const pool = busModel(actor.modelId) ? busPool : actor.cycle ? cyclePool : all;
           const candidate = pool.length ? pool[i % pool.length]! : null;
           actor.route = candidate?.route ?? null;
+          actor.collisionBody?.setEnabled(false);
+          actor.collisionEnabled = false;
+          actor.leavingBore = undefined;
+          crossing.delete(actor.group);
           actor.distance = candidate?.distance ?? 0;
           actor.currentSpeed = 0;
           actor.stoppedAtEnd = 0;
@@ -1162,6 +1297,7 @@ export function createTraffic(
     },
     update(dt: number, focus?: { x: number; y?: number; z: number }, exterior = true, pedestrians: readonly { x: number; z: number }[] = [], hour = 12, _scenicRide = false) {
       elapsed += Math.max(0, dt);
+      const activeBore = options.activeBore?.();
       const isNight = hour < 6.3 || hour >= 17.7;
       const trafficFrameSeq = Math.floor(elapsed * 60);
       const recycleNearFocus = (
@@ -1180,7 +1316,7 @@ export function createTraffic(
         const step = Math.max(1, Math.floor(n / 48));
         for (let checked = 0; checked < Math.min(n, 48); checked++) {
           const route = directions[(startIdx + checked * step) % n]!;
-          if ((busModel(actor.modelId) && !route.busAllowed) || route.length < 14) continue;
+          if ((route.bore && actor.cycle) || (busModel(actor.modelId) && !route.busAllowed) || route.length < 14) continue;
           const frac = ((actorSeed * 0.37 + checked * 0.23) % 0.72) + 0.14;
           const dist = route.length * frac;
           const [ptX, ptZ] = routePoint(route, dist, laneFor(route, actor.cycle));
@@ -1312,6 +1448,9 @@ export function createTraffic(
         const forwardX = Math.sin(pose.yaw), forwardZ = Math.cos(pose.yaw);
         for (const other of actors) {
           if (other === actor || !other.group.visible || Math.abs(other.group.position.y - previousY) > 2.7) continue;
+          if (other.route?.bore?.id !== actor.route.bore?.id &&
+              ((actor.route.bore && Math.min(actor.distance,actor.route.length-actor.distance)>12) ||
+               (other.route?.bore && Math.min(other.distance,other.route.length-other.distance)>12))) continue;
           const dx = other.group.position.x - pose.x, dz = other.group.position.z - pose.z;
           const ahead = dx * forwardX + dz * forwardZ;
           const lateral = Math.abs(dx * forwardZ - dz * forwardX);
@@ -1329,6 +1468,7 @@ export function createTraffic(
         const journey = streetRide?.actor === actor ? streetRide.journey : undefined;
         const nextFor = (route: Route): Route | null => {
           const next = journey ? journey.next.get(route) : nextRoute.get(route);
+          if ((actor.cycle || streetRide?.actor === actor) && next?.bore) return outgoingByRoute.get(route)?.find(r=>!r.bore) ?? null;
           if (!busModel(actor.modelId) || next?.busAllowed) return next ?? null;
           return outgoingByRoute.get(route)?.find(r => r.busAllowed) ?? null;
         };
@@ -1351,8 +1491,11 @@ export function createTraffic(
           if (actor.stoppedAtEnd > 0.6) {
             const endPose = pointOnRoute(actor.route, actor.route.length, laneFor(actor.route, actor.cycle));
             const reverse = directions.find((r) => {
-              if ((busModel(actor.modelId) && !r.busAllowed) || r === actor.route || r.length < 15) return false;
+              if (r.bore || (busModel(actor.modelId) && !r.busAllowed) || r === actor.route || r.length < 15) return false;
               const start = r.points[0]!;
+              // A neighbouring viaduct can be many metres above this road.
+              // Never interpolate a U-turn through empty space or across levels.
+              if (r.elevated || actor.route!.elevated || actor.route!.bore) return false;
               return Math.hypot(start[0] - endPose.x, start[1] - endPose.z) < 36;
             });
             if (reverse) {
@@ -1363,7 +1506,7 @@ export function createTraffic(
               actor.turnFromYaw = endPose.yaw;
               actor.stoppedAtEnd = 0;
             } else if (actor.stoppedAtEnd > 2.0 && focus && !actor.group.visible) {
-              const replacements = directions.filter((route) => (!busModel(actor.modelId) || route.busAllowed) && route !== actor.route && route.length > 35 && nextRoute.get(route));
+              const replacements = directions.filter((route) => !route.bore && (!busModel(actor.modelId) || route.busAllowed) && route !== actor.route && route.length > 35 && nextRoute.get(route));
               let best: { route: Route; distance: number; score: number } | null = null;
               for (const route of replacements) {
                 const point = routePoint(route, 12, laneFor(route, actor.cycle));
@@ -1385,7 +1528,7 @@ export function createTraffic(
           actor.stoppedAtEnd = 0;
         }
         let waitingForSignal = false;
-        for (const signal of activeSignals) {
+        if (!actor.route.bore) for (const signal of activeSignals) {
           const dx = signal.x - pose.x;
           const dz = signal.z - pose.z;
           const forward = dx * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw);
@@ -1401,7 +1544,7 @@ export function createTraffic(
           }
         }
         // Street buses assigned to a real 11-city OSM route briefly pause at mapped bus stops along their path.
-        if (actor.modelId === "bus" && actor.busRoute && streetRide?.actor !== actor) {
+        if (!actor.route.bore && actor.modelId === "bus" && actor.busRoute && streetRide?.actor !== actor) {
           if (actor.busStopDwell > 0) {
             actor.busStopDwell = Math.max(0, actor.busStopDwell - dt);
             targetSpeed = 0;
@@ -1431,6 +1574,8 @@ export function createTraffic(
             ? streetRide && streetRide.phase !== "pickup" ? undefined : focus
             : pedestrians[pedestrianIndex]!;
           if (!pedestrian) continue;
+          if (actor.route.bore && (pedestrianIndex >= 0 || activeBore !== actor.route.bore.id)) continue;
+          if (!actor.route.bore && pedestrianIndex < 0 && activeBore) continue;
           const dx = pedestrian.x - pose.x;
           const dz = pedestrian.z - pose.z;
           const forward = dx * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw);
@@ -1499,7 +1644,7 @@ export function createTraffic(
         const p = pointOnRoute(route, actor.distance, laneFor(route, actor.cycle) + actor.bypassOffset);
         const blend = 1 - THREE.MathUtils.smoothstep(actor.distance, 0, 5);
         const roadY = actor.modelId === "motorcycle" || actor.modelId === "bicycle" || actor.modelId === "ebike" ? 0.095 : 0.054;
-        const ground = options.groundHeightAt?.(p.x, p.z) ?? 0;
+        const ground = route.bore ? 0 : options.groundHeightAt?.(p.x, p.z) ?? 0;
         const deck = route.elevated ? options.deckHeightAt?.(route.roadId, p.x, p.z) : ground;
         if (route.elevated && deck == null) {
           actor.route = previousRoute;
@@ -1513,6 +1658,7 @@ export function createTraffic(
           // a vehicle suspended at its last deck height while support is absent.
           actor.group.visible = false;
           if (actor.rider) actor.rider.group.visible = false;
+          crossing.delete(actor.group);
           if (actor.collisionEnabled) {
             actor.collisionBody?.setEnabled(false);
             actor.collisionEnabled = false;
@@ -1521,13 +1667,16 @@ export function createTraffic(
         }
         const visualX = p.x + actor.connector.x * blend;
         const visualZ = p.z + actor.connector.y * blend;
-        const surfaceY = !route.elevated ? (options.groundHeightAt?.(visualX, visualZ) ?? ground) : (deck ?? ground);
+        const surfaceY = route.bore ? floorOnRoute(route,actor.distance) : !route.elevated ? (options.groundHeightAt?.(visualX, visualZ) ?? ground) : (deck ?? ground);
         actor.group.position.set(visualX, surfaceY + roadY, visualZ);
         const yawDelta = actor.turnFromYaw === null ? 0 : Math.atan2(Math.sin(actor.turnFromYaw - p.yaw), Math.cos(actor.turnFromYaw - p.yaw));
         const bypassYaw = THREE.MathUtils.clamp((actor.targetBypassOffset - actor.bypassOffset) * 0.14, -0.32, 0.32);
         actor.group.rotation.y = p.yaw + yawDelta * blend + bypassYaw;
         let targetPitch = 0;
-        if (route.elevated && deck != null && options.deckHeightAt) {
+        if (route.bore) {
+          const span = Math.max(2,MODEL_LENGTHS[actor.modelId]);
+          targetPitch = Math.atan2(floorOnRoute(route,actor.distance-span/2)-floorOnRoute(route,actor.distance+span/2),span);
+        } else if (route.elevated && deck != null && options.deckHeightAt) {
           const halfSpan = Math.min(1.8, Math.max(0.6, MODEL_LENGTHS[actor.modelId] * 0.35));
           const pAhead = pointOnRoute(route, Math.min(route.length, actor.distance + halfSpan), laneFor(route, actor.cycle) + actor.bypassOffset);
           const pBehind = pointOnRoute(route, Math.max(0, actor.distance - halfSpan), laneFor(route, actor.cycle) + actor.bypassOffset);
@@ -1573,10 +1722,17 @@ export function createTraffic(
           const rotation = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
           const moveX = position.x - previousX, moveZ = position.z - previousZ;
           const blocked = options.physics.world.intersectionWithShape(position, rotation, actor.blocker,
-            undefined, undefined, undefined, actor.collisionBody, (collider) => {
-              // On or entering an elevated bridge ramp, ignore static deck geometry so a
-              // level bounding box never catches on the ascending road surface and stalls.
-              if (approachingElevated && !options.physics!.isVehicleCollider(collider) && collider.parent()?.isFixed()) return false;
+            undefined, route.bore ? BORE_GROUPS : STREET_GROUPS, undefined, actor.collisionBody, (collider) => {
+              // Bore walls and pavement are one trimesh. The route follows
+              // the pavement, so the slope itself is not a stopped vehicle.
+              if (route.bore && !options.physics!.isVehicleCollider(collider)) return false;
+              // Deck trimeshes have no parent body. Skip only the supporting
+              // pavement, keeping barriers, piers and unrelated levels solid.
+              if (approachingElevated || previousRoute.elevated) {
+                const deckId = options.physics!.deckRoadId(collider);
+                if (deckId && (deckId === route.roadId || deckId === previousRoute.roadId ||
+                  (upcoming?.roadId === deckId && left < MODEL_LENGTHS[actor.modelId] + 4))) return false;
+              }
               // A following car can touch the expanded rear safety box.
               // Allow separation from it, while keeping the forward and
               // lateral clearances and all static obstacles active.
@@ -1637,7 +1793,7 @@ export function createTraffic(
             });
           }
           // Stage 2: Intelligent lane-change detour around the blocking vehicle
-          if (!actor.driverExit && actor.blockedSec >= (avoidScenery ? 0.35 : isPlayerRide ? 1.6 : 2.2) && elapsed >= actor.nextProbeAt && options.physics && actor.blocker) {
+          if (!route.bore && !actor.driverExit && actor.blockedSec >= (avoidScenery ? 0.35 : isPlayerRide ? 1.6 : 2.2) && elapsed >= actor.nextProbeAt && options.physics && actor.blocker) {
             actor.nextProbeAt = elapsed + 0.55;
             const base = laneFor(route, actor.cycle);
             const physics = options.physics, shape = actor.blocker;
@@ -1679,7 +1835,7 @@ export function createTraffic(
             }
           }
           // Stage 3: Completely pinned (> 5.2s) -> driver steps out beside the door to confront!
-          if (stalledByBlocker && !isPlayerRide && actor.blockedSec >= 5.2 && nearPlayer && actor.cabinDriver && riderRig && actor.bindings?.contacts &&
+          if (!route.bore && stalledByBlocker && !isPlayerRide && actor.blockedSec >= 5.2 && nearPlayer && actor.cabinDriver && riderRig && actor.bindings?.contacts &&
               Math.abs(actor.targetBypassOffset) < 0.5 && (actor.driverExit || (actor.driverExit = findDriverExit(actor)))) {
             actor.confronting = true;
             if (!actor.confrontAnnounced && elapsed - lastGlobalBlockMsgAt > 2.5) {
@@ -1734,9 +1890,26 @@ export function createTraffic(
           }
         }
         if (streetRide?.actor === actor) show = exterior;
+        const travel = actor.route;
+        // While the front and rear bumpers straddle a portal, draw the
+        // same moving vehicle on both sides of the depth-tested opening.
+        const halfLength = MODEL_LENGTHS[actor.modelId]/2;
+        const deep = travel?.bore && Math.min(actor.distance,travel.length-actor.distance) > halfLength;
+        if (travel !== previousRoute) actor.leavingBore = previousRoute.bore?.id;
+        if (actor.distance > halfLength) actor.leavingBore = undefined;
+        const atGate = travel?.bore?.id ?? actor.leavingBore ??
+          (travel && travel.length-actor.distance < halfLength ? nextFor(travel)?.bore?.id : undefined);
+        if (show && !deep && atGate !== undefined) crossing.set(actor.group,atGate);
+        else crossing.delete(actor.group);
+        placeInLayer(actor.group,deep ? travel.bore?.id : undefined);
+        const groups = travel?.bore ? BORE_GROUPS : STREET_GROUPS;
+        if (actor.collisionShape && actor.collisionLayer !== groups) {
+          actor.collisionShape.setCollisionGroups(groups);
+          actor.collisionLayer = groups;
+        }
         actor.group.visible = show;
-        if (actor.nightLights) actor.nightLights.visible = show && isNight;
-        if (show && isNight) {
+        if (actor.nightLights) actor.nightLights.visible = show && (isNight || !!travel?.bore);
+        if (show && (isNight || travel?.bore)) {
           const braking = actor.currentSpeed < 0.35 || previousSpeed - actor.currentSpeed > dt * 0.8;
           for (const lamp of actor.tailLamps) lamp.material = braking ? brakeLampMat : tailLampMat;
         }
@@ -2057,7 +2230,7 @@ export function createTraffic(
       let bestDist = maxDist;
       for (let i = 0; i < actors.length; i++) {
         const a = actors[i]!;
-        if (!a.group.visible || !a.loaded || !a.visual || streetRide?.actor === a || (targetId && a.group.uuid !== targetId)) continue;
+        if (a.route?.bore || !a.group.visible || !a.loaded || !a.visual || streetRide?.actor === a || (targetId && a.group.uuid !== targetId)) continue;
         const d = Math.hypot(a.group.position.x - playerPos.x, a.group.position.z - playerPos.z);
         if (d < bestDist) {
           bestDist = d;
@@ -2079,6 +2252,7 @@ export function createTraffic(
         options.physics?.world.removeRigidBody(target.collisionBody);
         target.collisionBody = null;
       }
+      crossing.delete(target.group);
       target.route = null;
       const rideTypeName =
         modelId === "motorcycle" ? "摩托车"
@@ -2177,8 +2351,10 @@ export function createTraffic(
         });
         actor.cancelRiderWarmup?.();
         actor.rider?.dispose();
-        scene.remove(actor.group);
+        actor.group.removeFromParent();
       }
+      crossing.clear();
+      tunnelGroups.clear();
       for (const template of templates.values()) disposeModel(template);
       trafficShadowGeometry.dispose(); trafficShadowMaterial.dispose(); trafficShadowTexture.dispose();
       lampLensGeo.dispose(); headLampMat.dispose(); tailLampMat.dispose(); brakeLampMat.dispose();

@@ -143,6 +143,8 @@ export interface EnterableDef {
   transit?: "airport" | "rail" | "metro";
   station?: string;
   metroGrade?: MetroGrade;
+  metroPlaza?: boolean;
+  metroDoorId?: string;
   metroLine?: string;
   railService?: RailService;
   layout?: CommercialLayout;
@@ -180,12 +182,15 @@ export interface Interiors {
   airportBoardingStatus(): AirportBoardingStatus | null;
   resetAirportBoarding(): Vec3Like | null;
   enterDefinition(building: EnterableDef, atPlatform?: boolean): Vec3Like | null;
+  metroMallLink(player: Vec3Like): "station" | "mall" | null;
+  transferMetroMall(player: Vec3Like): Vec3Like | null;
   metroZone(player: Vec3Like): MetroStationZone | null;
   openMetroGate(): boolean;
   readonly metroGateOpen: boolean;
   metroLiftAt(player: Vec3Like): MetroLiftFloor | null;
   metroLiftCabin(): Vec3Like | null;
   metroLiftExit(floor: MetroLiftFloor): Vec3Like | null;
+  alignEscalator(player: Vec3Like, forward: number): number;
   metroGroundMotion(player: Vec3Like): number;
   metroStaffAt(player: Vec3Like): keyof typeof METRO_STAFF | null;
   beginMetroBoarding(): boolean;
@@ -713,7 +718,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
     group.position.set(origin.x, origin.y, origin.z);
     if (def.station && def.metroGrade) {
       const colliders: ActiveRoom["colliders"] = [];
-      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro", def.metroLine);
+      const metro = buildMetroStationInterior(group, opts.physics, origin, def.station, def.metroGrade, colliders, opts.peopleRig, def.metroLine === "有轨电车", def.railService ?? "metro", def.metroLine, def.metroPlaza);
       opts.scene.add(group);
       return { def, group, colliders, metro, furnitureColliders: [], scheduled: new Set(), models: new Map(),
         estimatedBytes: 0, triangles: 0, airport: null, people: [], roleActors: [], swingDoors: [] };
@@ -878,7 +883,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
           label: cleanName ? `${defaultTag} ${cleanName}` : defaultTag,
         };
       });
-      const defaultL1Spawn = bCount > 0 ? zhuyahomeFloorSpawns[Math.min(bCount, zhuyahomeFloorSpawns.length - 1)] : null;
+      const defaultL1Spawn = def.metroPlaza && def.layout === "daqianli" ? zhuyahomeFloorSpawns[Math.max(0, bCount - 1)] : bCount > 0 ? zhuyahomeFloorSpawns[Math.min(bCount, zhuyahomeFloorSpawns.length - 1)] : null;
       const zhuyahomeSpawn =
         spawnFloorY > 0
           ? { x: origin.x + 0.0, y: origin.y + spawnFloorY, z: origin.z - 0.1 }
@@ -3054,10 +3059,37 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       active.airport.resetBoarding();
       return { x: origin.x - 3.15, y: origin.y, z: origin.z - 8.1 };
     },
+    metroMallLink(player) {
+      if (!active?.def.metroPlaza) return null;
+      const door = active.metro?.mallDoor ?? active.zhuyahomeSpawn;
+      if (!door || Math.abs(player.y - door.y - .9) > .6 ||
+          Math.abs(player.x - door.x) > 1.65 || Math.abs(player.z - door.z) > 1.95) return null;
+      if (active.metro) return "mall";
+      return active.def.id === "passage:pingzhou-b1" ? "station" : null;
+    },
+    transferMetroMall(player) {
+      const link = this.metroMallLink(player);
+      if (!active || !link) return null;
+      const from = active.def;
+      // A return from the shops goes back to the unpaid end of the
+      // corridor. Rebuild the closed gates, without initiating a ride.
+      const target: EnterableDef | undefined = link === "station"
+        ? definitions.get("active-metro-station")
+        : {
+          id: "passage:pingzhou-b1", role: "shop", layout: "daqianli", metroPlaza: true,
+          name: "宝安大仟里", door: from.door, normal: from.normal, size: { w: 32, d: 30, h: 4.5 },
+        };
+      if (!target?.metroPlaza || opts.isDoorReady?.(target) === false) return null;
+      this.exit();
+      const spawn = this.enterDefinition(target);
+      if (!spawn) return this.enterDefinition(from);
+      return active?.metro?.mallDoor ?? spawn;
+    },
     metroZone(player) { return active?.metro?.zone(player) ?? null; },
     metroLiftAt(player) { return active?.metro?.liftAt(player) ?? null; },
     metroLiftCabin() { return active?.metro?.liftCabin ?? null; },
     metroLiftExit(floor) { return active?.metro?.liftExit(floor) ?? null; },
+    alignEscalator(player, forward) { return active?.metro?.alignEscalator(player, forward) ?? 0; },
     metroGroundMotion(player) { return active?.metro?.groundMotion(player) ?? 0; },
     metroStaffAt(player) { return active?.metro?.staffAt(player) ?? null; },
     get metroGateOpen() { return active?.metro?.gateOpen ?? false; },
@@ -3103,6 +3135,8 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       let nearest: EnterableDef | null = null;
       let bestDist = Infinity;
       for (const def of definitions.values()) {
+        // A transferred room has no independent door on the street.
+        if (def.metroPlaza || def.id === "active-metro-station") continue;
         const maxR = def.doorRadius ?? DOOR_TRIGGER_RADIUS;
         const distance = Math.hypot(playerPos.x - def.door.x, playerPos.z - def.door.z);
         if (def.id.startsWith("commercial:pack:") && def.normal &&
@@ -3115,7 +3149,7 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       return nearest;
     },
     nearExit(playerPos) {
-      if (active?.metro) return playerPos.z - origin.z > 15.3 && Math.abs(playerPos.x - origin.x) < 2.9;
+      if (active?.metro) return playerPos.z - origin.z > 15.3 && Math.abs(playerPos.x - origin.x) < (active.def.metroPlaza ? 4.9 : 2.9);
       if (!active) return false;
       if (active.zhuyahomeExit) {
         const groundY = origin.y + (active.zhuyahomeGroundY ?? 0);
@@ -3130,7 +3164,8 @@ export function createInteriors(opts: InteriorsOpts): Interiors {
       return Math.hypot(playerPos.x - (origin.x + exitX), playerPos.z - (origin.z + active.def.size.d / 2)) <= DOOR_TRIGGER_RADIUS;
     },
     shouldAutoExit(playerPos) {
-      if (!active || active.metro || active.airport) return false;
+      if (active?.metro) return playerPos.z - origin.z > 16.25;
+      if (!active || active.airport) return false;
       const lx = playerPos.x - origin.x;
       const lz = playerPos.z - origin.z;
       if (active.zhuyahomeAutoExitBox) {

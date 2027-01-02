@@ -80,7 +80,8 @@ export interface PhysicsWorld {
   /** Register a camera-only sensor for a projecting architectural feature. */
   markCameraOccluder(collider: RAPIER.Collider): void;
   isBuildingCollider(collider: RAPIER.Collider): boolean;
-  markWalkableSlope(collider: RAPIER.Collider): void;
+  markWalkableSlope(collider: RAPIER.Collider, roadId?: string): void;
+  deckRoadId(collider: RAPIER.Collider): string | undefined;
   markVehicleCollider(collider: RAPIER.Collider): void;
   isVehicleCollider(collider: RAPIER.Collider): boolean;
   slopeBelow(
@@ -155,6 +156,7 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
   world.timestep = FIXED_DT;
   const buildingColliders = new WeakSet<RAPIER.Collider>();
   const cameraOccluders = new WeakSet<RAPIER.Collider>();
+  const deckRoads = new WeakMap<RAPIER.Collider, string>();
   const walkableSlopes = new WeakSet<RAPIER.Collider>();
   const vehicleColliders = new WeakSet<RAPIER.Collider>();
   const vehicleImpactListeners = new WeakMap<RAPIER.Collider, (direction: { x: number; z: number }, speed: number) => void>();
@@ -302,7 +304,11 @@ export async function createPhysicsWorld(): Promise<PhysicsWorld> {
     markBuildingCollider: (collider) => buildingColliders.add(collider),
     markCameraOccluder: (collider) => cameraOccluders.add(collider),
     isBuildingCollider: (collider) => buildingColliders.has(collider),
-    markWalkableSlope: (collider) => walkableSlopes.add(collider),
+    markWalkableSlope: (collider, roadId) => {
+      walkableSlopes.add(collider);
+      if (roadId) deckRoads.set(collider, roadId);
+    },
+    deckRoadId: (collider) => deckRoads.get(collider),
     markVehicleCollider: (collider) => vehicleColliders.add(collider),
     isVehicleCollider: (collider) => vehicleColliders.has(collider),
     slopeBelow(origin, range, footYRange, groups = STREET_GROUPS) {

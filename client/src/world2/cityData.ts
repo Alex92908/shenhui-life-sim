@@ -378,7 +378,7 @@ export async function loadFullCityTile(key: string): Promise<SliceCity> {
         : fetchJson<NeighborhoodSupplement>(path, `街区细节 ${key}`)).catch(() => null);
     }),
     Object.hasOwn(overtureCells,key)
-      ? fetchGzipJson<SliceBuilding[]>(`world2/cities/overture/${filename}`, "街区建筑轮廓").catch(() => [])
+      ? fetchGzipJson<SliceBuilding[]>(`world2/cities/overture/${filename}?n=${overtureCells[key as keyof typeof overtureCells]}`, "街区建筑轮廓").catch(() => [])
       : [],
   ]);
   applyTunnelUpdate(tile,key);

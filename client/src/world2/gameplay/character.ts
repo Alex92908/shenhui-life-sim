@@ -1675,7 +1675,7 @@ export function createGlbActor(
   let hitFlinchTimer = 0;
   let hitFlinchZone: HitReactionZone = "torso";
   let hitFlinchSide = 1;
-  let woundDecalCount = 0;
+  const woundDecals: THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial>[] = [];
   let collapsedActive = false;
   let collapseProgress = 0;
   let collapseSide = 1;
@@ -2889,7 +2889,7 @@ export function createGlbActor(
       hitFlinchTimer = zone === "leg" ? 0.56 : 0.44;
       facialExpression = "hurt";
       // Stamp up to 4 persistent 3D crimson blood wound patches onto the struck anatomical bone!
-      if (woundDecalCount < 4) {
+      if (woundDecals.length < 4) {
         const targetBone =
           zone === "head"
             ? (mixamoBone(group, "Neck") ?? mixamoBone(group, "Spine2"))
@@ -2918,7 +2918,7 @@ export function createGlbActor(
             (zone === "head" ? 0.075 : 0.115) * inv,
           );
           targetBone.add(stain);
-          woundDecalCount++;
+          woundDecals.push(stain);
         }
       }
     },
@@ -2930,10 +2930,13 @@ export function createGlbActor(
         collapseProgress = 0;
         model.rotation.set(0, 0, 0);
         model.position.set(0, modelBaseY, 0);
-        group.traverse((n) => {
-          if (n.name === "actor-wound-stain") n.removeFromParent();
-        });
-        woundDecalCount = 0;
+        for (const stain of woundDecals) {
+          stain.removeFromParent();
+          stain.geometry.dispose();
+          stain.material.dispose();
+        }
+        woundDecals.length = 0;
+        hitFlinchTimer = 0;
       } else {
         gestureTimer = 0;
         facialExpression = "hurt";
@@ -6014,7 +6017,11 @@ export function createGlbActor(
           }
           if (spine1B) spine1B.rotation.x += 0.26 * p;
           if (headB) headB.rotation.x += 0.20 * p;
-          if (weaponPosture === "none" && p > 0.25) {
+          if (
+            weaponPosture === "none" && p > 0.20 && cqcGrappleRole === "none" &&
+            !alignSeat && !bench && !sitActionActive && bikeCadence === 0 && sportsPoseMode === "none" &&
+            !umbrellaActive && umbrellaOpenProgress <= 0.01 && !group.userData.carriesTote
+          ) {
             group.updateMatrixWorld(true);
             applyCyclingLimbIK(
               group,
@@ -6023,9 +6030,21 @@ export function createGlbActor(
               "ForeArm",
               "Hand",
               1,
-              _spTarget.set(-0.04 * hitFlinchSide, 1.12, 0.19),
-              _spPole.set(0.32, 0.96, -0.08),
+              _spTarget.set(-0.02 * hitFlinchSide, 1.19, 0.21),
+              _spPole.set(0.32, 1.05, 0.04),
             );
+            applyCyclingLimbIK(
+              group,
+              "Right",
+              "Arm",
+              "ForeArm",
+              "Hand",
+              -1,
+              _spTarget.set(-0.18, 0.96, 0.12),
+              _spPole.set(-0.34, 1.00, -0.10),
+            );
+            poseGrip("Left", "light", 1.75);
+            poseGrip("Right", "light", 1.55);
           }
         } else {
           model.position.y -= 0.17 * p;
@@ -6048,19 +6067,19 @@ export function createGlbActor(
         const lUpB = mixamoBone(group, "LeftUpLeg");
         const rUpB = mixamoBone(group, "RightUpLeg");
         if (cqcGrappleRole === "officer_lock") {
-          model.position.y -= 0.09 * gb;
-          if (spineB) spineB.rotation.x += 0.24 * gb;
-          if (spine1B) spine1B.rotation.y -= 0.18 * gb;
+          model.position.y -= 0.10 * gb;
+          if (spineB) spineB.rotation.x += 0.30 * gb;
+          if (spine1B) spine1B.rotation.y -= 0.14 * gb;
           if (lUpB) lUpB.rotation.x -= 0.36 * gb;
-          if (lLegB) lLegB.rotation.x += 0.44 * gb;
+          if (lLegB) lLegB.rotation.x += 0.46 * gb;
           if (rUpB) rUpB.rotation.x += 0.22 * gb;
           group.updateMatrixWorld(true);
           applyCyclingLimbIK(group, "Left", "Arm", "ForeArm", "Hand", 1,
-            _spTarget.set(0.12, 1.18 + shake, 0.48),
-            _spPole.set(0.38, 1.08, 0.08));
+            _spTarget.set(0.13, 1.24 + shake, 0.57),
+            _spPole.set(0.36, 1.08, 0.12));
           applyCyclingLimbIK(group, "Right", "Arm", "ForeArm", "Hand", -1,
-            _spTarget.set(-0.06, 0.98 - shake, 0.44),
-            _spPole.set(-0.36, 0.96, 0.06));
+            _spTarget.set(-0.02, 0.89 - shake, 0.52),
+            _spPole.set(-0.34, 0.94, 0.10));
           poseGrip("Left", "wrap");
           poseGrip("Right", "wrap");
         } else if (cqcGrappleRole === "suspect_pinned") {
@@ -6753,6 +6772,7 @@ export interface CharacterControllerOpts {
   stick: { x: number; y: number };
   autoForward?: () => boolean;
   walkTarget?: () => { x: number; z: number } | null;
+  alignEscalator?: (forward: number) => number;
   groundMotion?: (position: Vec3Like) => number;
   onStopAutoForward?: () => void;
   playFootstep?: (running: boolean) => void;
@@ -6927,7 +6947,8 @@ export function createCharacterController(opts: CharacterControllerOpts): Charac
         // the calibrated running speed.
         const effectiveMult = navRunMode && !keys.has("shift") ? 1 : Math.max(0.55, speedMultiplier);
         const targetSpeed = Math.min(1, mag) * (running && !aimLocked ? runSpeed : walkSpeed) * effectiveMult * stanceSpeedMult * proneAlignMult * aimWalkMult;
-        opts.body.move(dirX, dirZ, targetSpeed);
+        const guide = Math.abs(dirX) < .12 && !aimLocked ? opts.alignEscalator?.(dirZ) ?? 0 : 0;
+        opts.body.move(dirX + guide, dirZ, targetSpeed);
         // Gentle forward-only camera follow: never fight/drag the camera when strafing (A/D) or ADS aiming
         if (!assisted && !aimLocked && iy > 0.35) {
           opts.nudgeCameraYaw?.(facing + Math.PI, dt, stance === "prone" ? 1.15 : 0.62);

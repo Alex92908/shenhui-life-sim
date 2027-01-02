@@ -173,7 +173,7 @@ export interface World2Scene {
   addCameraShake?(trauma: number, pitchKick?: number): void;
   setAimZoom?(active: boolean, scopeZoom?: boolean | "sniper8x"): void;
   setFppEyeHeight?(eyeHeightM: number): void;
-  setTunnelRenderer(hook: TunnelRenderer | null): void;
+  setTunnelRenderer(hook: TunnelRenderer | null, openings?: (renderer:THREE.WebGLRenderer,camera:THREE.PerspectiveCamera)=>void): void;
   setBeforeRenderCameraHook?(hook: ((camera: THREE.PerspectiveCamera, dt: number) => void) | null): void;
   setRideCamera(pose: { view: THREE.Vector3; target: THREE.Vector3 } | null): void;
   setPassengerCamera(pose: { view: THREE.Vector3; target: THREE.Vector3; interior?: boolean } | null): void;
@@ -207,6 +207,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     // Standard hardware 24-bit depth buffer (near=0.55) enables full GPU Early-Z & Hi-Z culling
     // on Apple Silicon / Metal (logarithmicDepthBuffer writes gl_FragDepth and kills Early-Z!).
     antialias: true,
+    stencil: true,
     powerPreference: "high-performance",
     logarithmicDepthBuffer: false,
   });
@@ -289,6 +290,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
         type: THREE.HalfFloatType,
         ...(packedHDR ? { format: THREE.RGBFormat, internalFormat: "R11F_G11F_B10F" } : {}),
         // The main pass stays at the chosen pixel ratio. Skip an extra MSAA resolve.
+        stencilBuffer: true,
         samples: 0,
       },
     );
@@ -297,6 +299,7 @@ export function createWorld2Scene(container: HTMLElement, city: SliceCity, coast
     const origRender = mainRenderPass.render.bind(mainRenderPass);
     mainRenderPass.render = (r, writeBuffer, readBuffer, deltaTime, maskActive) => {
       origRender(r, writeBuffer, readBuffer, deltaTime, maskActive);
+      streetOpenings?.(r,camera);
       lastBloomSceneCalls = r.info.render.calls;
       lastBloomSceneTris = r.info.render.triangles;
     };
@@ -941,6 +944,7 @@ float plazaHash(vec2 p) {
   let targetFppEyeHeight = 1.62;
   let smoothFppEyeHeight = 1.62;
   let tunnelRenderer: TunnelRenderer | null = null;
+  let streetOpenings: Parameters<World2Scene["setTunnelRenderer"]>[1];
   let beforeRenderCameraHook: ((camera: THREE.PerspectiveCamera, dt: number) => void) | null = null;
   let smoothAimBlend = 0;
   let smoothShoulderOffset = 0.32;
@@ -1797,6 +1801,9 @@ float plazaHash(vec2 p) {
           Math.max(fy + STREET_CAM_HEIGHT_FLOOR, eyeAnchorY + Math.sin(pitch) * distance),
           focus.z + camRightZ + Math.cos(yaw) * cameraHorizontal,
         );
+        // Floor changes and station portals can move the eye by a storey
+        // or between coordinate spaces. Never ease through the ceiling.
+        if (smoothLookReady && Math.abs(smoothLookTarget.y-lookTarget.y)>1.5) snapStreetCamera = true;
         if (!smoothLookReady || snapStreetCamera) {
           smoothLookTarget.copy(lookTarget);
           smoothLookReady = true;
@@ -1986,7 +1993,7 @@ float plazaHash(vec2 p) {
       try {
         if (!tunnelRenderer?.(renderer, camera)) {
           if (runBloomNow) ensureComposer().render();
-          else renderer.render(scene, camera);
+          else { renderer.render(scene, camera); streetOpenings?.(renderer,camera); }
         }
       } finally {
         if (profileRendering) {
@@ -2357,7 +2364,7 @@ float plazaHash(vec2 p) {
     setFppEyeHeight(eyeHeightM: number): void {
       targetFppEyeHeight = THREE.MathUtils.clamp(eyeHeightM, 0.26, 1.85);
     },
-    setTunnelRenderer(hook) { tunnelRenderer = hook; },
+    setTunnelRenderer(hook,openings) { tunnelRenderer = hook; streetOpenings = openings; },
     setBeforeRenderCameraHook(hook): void {
       beforeRenderCameraHook = hook;
     },

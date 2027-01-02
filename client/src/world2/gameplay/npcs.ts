@@ -1017,6 +1017,20 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
     for (const { point } of localNodes.values()) consider(point);
     return nearest;
   };
+  // Reservation reads the current simulation positions, including rigs
+  // still warming up. A recovery earlier this tick has already claimed its node.
+  const vacantSidewalk = (n: LiveNpc, point: Vec3Like, focus?: Vec3Like) => {
+    if (lanes.overlaps(point.x,point.z,0.35) ||
+        (focus && (point.x-focus.x)**2 + (point.z-focus.z)**2 < 2.25) ||
+        opts.isObstaclePoint?.(point.x,point.z,0.65)) return false;
+    for (const other of live) {
+      if (other === n) continue;
+      const gap = n.courierScooter || other.courierScooter ? 2.8 : 1.65;
+      if ((point.x-other.pos.x)**2+(point.z-other.pos.z)**2 < gap*gap) return false;
+    }
+    return true;
+  };
+  const placed: LiveNpc[] = [];
   const nearestRoadNode = (pos: Vec3Like): string | null => {
     const point = nearestSidewalkPoint(pos);
     return point ? roadNodeKey(point.x, point.z) : null;
@@ -1416,6 +1430,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         }
         return;
       }
+      placed.length = 0;
       if (!localNetworkMode) opts.crowd?.update(dt);
       const nowMs = performance.now();
       if (focus && localNetworkMode && nowMs >= nextPedestrianPlacementAt) {
@@ -1503,7 +1518,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
                     }
                   }
                 }
-                if (tooClose || opts.isObstaclePoint?.(point.x, point.z, 0.65)) continue;
+                if (tooClose || lanes.overlaps(point.x,point.z,.35) || opts.isObstaclePoint?.(point.x, point.z, 0.65)) continue;
                 best = point;
                 bestScore = score;
               }
@@ -1907,7 +1922,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
         if (opts.isObstaclePoint && localNodes.size > 0 && nowMs - (n.lastRelocateMs ?? 0) > 1500) {
           n.lastRelocateMs = nowMs;
           const bestPt = opts.isObstaclePoint(n.pos.x, n.pos.z, 0.45)
-            ? nearestSidewalkPoint(n.pos, (point) => !opts.isObstaclePoint?.(point.x, point.z, 0.65))
+            ? nearestSidewalkPoint(n.pos, point => vacantSidewalk(n,point,focus))
             : null;
           if (bestPt) {
             n.pos.x = bestPt.x;
@@ -2042,8 +2057,43 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           finishDelivery(delivery, deliveryTime >= DELIVERY_DURATION);
           if (n.fleeUntil <= nowMs) n.actor.group.rotation.y = 0;
         }
-        const inViewRange = (!opts.warmObject || readyPedestrians.has(n)) && !barredCourier &&
+        let inViewRange = (!opts.warmObject || readyPedestrians.has(n)) && !barredCourier &&
           (!n.courierScooter || Boolean(n.courierBindings)) && (!focus || npcVisibleSet.has(n));
+        // Crowd projection and asynchronously loaded meshes can collapse
+        // several positions in the same frame, before velocity separation.
+        if (inViewRange && !n.delivery?.start && !n.rival && !n.fall) {
+          for (const other of placed) {
+            const gap = n.courierScooter || other.courierScooter ? 1.35 : 0.87;
+            if ((n.pos.x-other.pos.x)**2 + (n.pos.z-other.pos.z)**2 >= gap*gap) continue;
+            // For walkers already in view, slide out of a closing gap
+            // instead of snapping to the next pavement node on every encounter.
+            if (actorGroup.visible) {
+              const dx=beforeX-other.pos.x, dz=beforeZ-other.pos.z;
+              const distance=Math.hypot(dx,dz);
+              if (distance>gap-.22) {
+                const shift=Math.max(0,(gap+.005-distance)/distance);
+                const x=beforeX+dx*shift, z=beforeZ+dz*shift;
+                if (!lanes.overlaps(x,z,.3) && !opts.isObstaclePoint?.(x,z,.45) &&
+                    placed.every(p => (x-p.pos.x)**2+(z-p.pos.z)**2 >=
+                      (n.courierScooter || p.courierScooter ? 1.35 : .87)**2)) {
+                  n.pos.x=x;
+                  n.pos.z=z;
+                  n.lastSpeed=0;
+                  n.target=null;
+                  break;
+                }
+              }
+            }
+            const free = localNetworkMode ? nearestSidewalkPoint(n.pos, p => vacantSidewalk(n,p,focus)) : null;
+            if (!free) { inViewRange = false; break; }
+            n.pos = {...free};
+            n.target = null;
+            n.previousRoadNode = null;
+            n.lastSpeed = 0;
+            break;
+          }
+        }
+        if (inViewRange) placed.push(n);
         if (n.courierScooter && n.courierScooter.visible !== inViewRange) n.courierScooter.visible = inViewRange;
         if (n.actor.group.visible !== inViewRange) {
           n.actor.group.visible = inViewRange;
@@ -2406,7 +2456,7 @@ export function createNpcGroup(opts: NpcGroupOpts): NpcGroup {
           const candidatePool: Vec3Like[] = [];
           for (const { point } of nodes.values()) {
             const d2 = (point.x - focus.x) ** 2 + (point.z - focus.z) ** 2;
-            if (d2 >= 20 ** 2 && d2 <= 115 ** 2 && !opts.isObstaclePoint?.(point.x, point.z, 0.65)) {
+            if (d2 >= 20 ** 2 && d2 <= 115 ** 2 && !lanes.overlaps(point.x,point.z,.35) && !opts.isObstaclePoint?.(point.x, point.z, 0.65)) {
               candidatePool.push(point);
             }
           }

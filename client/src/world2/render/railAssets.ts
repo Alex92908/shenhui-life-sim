@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { createGLTFLoader } from "../gameplay/modelLoader";
 
-type RailAsset = "metro" | "hsr" | "entrance" | "concourse" | "cab";
+type RailAsset = "metro" | "hsr" | "entrance" | "concourse" | "cab" | "plaza" | "down" | "up" | "garage" | "bays";
 const templates = new Map<RailAsset, Promise<THREE.Object3D | null>>();
 
 export function loadRailAsset(kind: RailAsset): Promise<THREE.Object3D | null> {

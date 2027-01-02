@@ -70,7 +70,9 @@ export function roadTunnel(feature: SliceUndergroundFeature, sharedWidth?: numbe
     }
   }
   const total = distances.at(-1)!;
-  if (total < 40) return null;
+  // Two 8 m level landings plus at least 16 m for the transition.
+  // The mapped Jinshan Bridge underpass is 32.7 m from portal to portal.
+  if (total < (mappedLanes ? 32 : 40)) return null;
   const ramp = Math.min(185,total/2-8);
   const depth = Math.min(feature.depthM ?? 7,ramp * 0.048);
   const heights = distances.map(s => {

@@ -2,7 +2,7 @@
 // physics. Simulated time runs independently of the display refresh rate.
 import * as T from 'three';
 import { sample, approach } from './tunnel-route';
-import { createPhysicsWorld, createVehicle, addBuildingColliders, addStreetLineColliders, DEFAULT_VEHICLE_SPEC as spec } from './src/world2/physics';
+import { BORE_GROUPS, createPhysicsWorld, createVehicle, addBuildingColliders, addStreetLineColliders, DEFAULT_VEHICLE_SPEC as spec } from './src/world2/physics';
 import { prepareStreetSurface } from './src/world2/cityData';
 import { tunnelChains, applyTunnelUpdate } from './src/world2/data/tunnelInventory';
 import { mappedPath } from './src/world2/render/mappedBores';
@@ -13,7 +13,7 @@ import { buildRoads, disposeRoads, prewarmRoadSurfaces } from './src/world2/rend
 import { buildBuildings, createBuildingMaterials, disposeBuildings } from './src/world2/render/buildings';
 
 const W=432,H=243, clock=document.querySelector('#state');
-const renderer=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+const renderer=new T.WebGLRenderer({antialias:true,stencil:true,preserveDrawingBuffer:true});
 renderer.setSize(W,H);
 document.body.append(renderer.domElement);
 const film=document.createElement('canvas');
@@ -111,7 +111,7 @@ window.driveRoute=async ({id,region,look,leaveLook,speed,turn})=>{
       ground.position.set(p.x,-.025,p.z);
       camera.position.set(p.x-6*dx,p.y+2,p.z-6*dz);
       camera.lookAt(p.x+dx*8,p.y+.6,p.z+dz*8);
-      if(!tunnels.render(renderer,camera))renderer.render(street,camera);
+      if(!tunnels.render(renderer,camera)){renderer.render(street,camera);tunnels.streetOpenings(renderer,camera);}
       frames++;
       if(save){
         ctx.drawImage(renderer.domElement,W*shots,0);
@@ -165,3 +165,80 @@ window.driveRoute=async ({id,region,look,leaveLook,speed,turn})=>{
   }
 };
 clock.textContent='就绪';
+
+// Observe the ordinary traffic controller, with no player driving it. Limit
+// the graph to an actual incoming way, bore and outgoing way to make the
+// selected route deterministic. Only the bridge approach datum is isolated.
+window.driveNpc=async ({id,region,approachId,exitId})=>{
+  const {createTraffic}=await import('./src/world2/gameplay/traffic');
+  const chain=routes.get(id), path=mappedPath(chain);
+  const start=path.points[0], end=path.points.at(-1);
+  const a=await load(key(...start)), b=await load(key(...end));
+  const roads=[a.roads.find(r=>r.osmId===approachId),b.roads.find(r=>r.osmId===exitId)];
+  const features=[a,b].flatMap(t=>t.underground).filter(f=>chain.ids.includes(f.osmId));
+  if(!features.length||roads.includes(undefined))throw Error('missing portal ways '+id);
+  const w=await createPhysicsWorld();
+  const traffic=createTraffic(street,roads,[],{physics:w,underground:features,
+    rightHandDrive:region==='hk'||region==='mo',deckHeightAt:()=>0});
+  const tunnels=createDriveTunnels(w,street,traffic);
+  const focus={x:start[0],z:start[1]}, controller={driving:false};
+  const sedan=street.getObjectByName('traffic-sedan-0');
+  const trace=[];
+  let result='timeout',entered=false,exited=false,frames=0,shots=0;
+  const first=sample(path,-14,0);
+  carGroup.visible=false;
+  try {
+    traffic.update(0);
+    for(let n=0;n<250;n++){
+      tunnels.update(features,controller,focus);
+      await wait(30);
+      traffic.update(0);
+      if(sedan.visible && street.getObjectByName('road-tunnel-'+id))break;
+    }
+    if(!sedan.visible)throw Error('no sedan '+id);
+    const shell=w.world.createCollider(w.rapier.ColliderDesc.trimesh(path.positions,path.indices,
+      w.rapier.TriMeshFlags.FIX_INTERNAL_EDGES).setCollisionGroups(BORE_GROUPS));
+    w.markWalkableSlope(shell);
+    ctx.clearRect(0,0,W*3,H);
+    function capture(endView){
+      const eye=endView?sample(path,path.total+14,path.points.length-2):first;
+      const target=endView?end:start;
+      ground.position.set(target[0],-.025,target[1]);
+      camera.position.set(eye[0],2.2,eye[1]);
+      camera.lookAt(target[0],1.95,target[1]);
+      focus.x=target[0];focus.z=target[1];
+      tunnels.update(features,controller,focus);
+      renderer.render(street,camera);
+      tunnels.streetOpenings(renderer,camera);
+      ctx.drawImage(renderer.domElement,W*shots++,0);
+      frames++;
+    }
+    for(let i=0;i<60*260;i++){
+      traffic.update(1/60);
+      w.step(1/60);
+      const p=sedan.position;
+      const q=boreContact(path,p.x,p.z);
+      const inside=sedan.parent===traffic.tunnelGroup(id);
+      if(i%30===0||inside!==Boolean(trace.at(-1)?.[4]))trace.push([i,+p.x.toFixed(2),+p.y.toFixed(2),+p.z.toFixed(2),+inside,+q.station.toFixed(2)]);
+      if(!sedan.visible){result='hidden';break;}
+      if(!shots && q.station>=-5)capture(false);
+      if(inside){
+        if(!entered && q.station>5){result='late-entry';break;}
+        entered=true;
+        if(shots===1 && q.station>10)capture(false);
+        if(Math.abs(p.y-.054-q.height)>.09){result='floor';break;}
+      }else if(entered){
+        if(q.station<path.total-3){result='early-exit';break;}
+        exited=true;
+        if(q.station>=path.total+5){
+          capture(true);
+          trace.push([i,p.x,p.y,p.z,0,q.station]);
+          result=frames===3?'pass':'missed-view';
+          break;
+        }
+      }
+    }
+    if(renderer.getContext().getError())throw Error('WebGL failed');
+    return {id,region,result,entered,exited,frames,trace,jpeg:film.toDataURL('image/jpeg',.84).split(',')[1]};
+  }finally{tunnels.dispose();traffic.dispose();w.dispose();carGroup.visible=true;}
+};

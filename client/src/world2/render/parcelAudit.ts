@@ -13,6 +13,9 @@ export function auditParcels(scene: THREE.Scene, buildings: readonly SliceBuildi
   scene.traverseVisible(node => {
     if (!(node instanceof THREE.Mesh)) return;
     if (node instanceof THREE.InstancedMesh && /^(world-veg-inst-[0-4]-0|hd-street-(palm|banyan|terminalia)-0)$/.test(node.name)) trees.push(node);
+    // Cell batching hides the individual meshes. Probe the visible merged
+    // triangles as well, otherwise entire infill blocks read as empty.
+    if (node.name === "fallback-cell") { models.push(node); return; }
     if (/^gba-kit-(ground|shop|building-names)/.test(node.name)) return;
     for (let p: THREE.Object3D | null = node; p; p = p.parent) {
       if (p.userData.kind === "world2-buildings" || p.name === "world2-gba-pro-blocks" ||

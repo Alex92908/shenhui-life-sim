@@ -16,6 +16,18 @@ GLTFLoader.prototype.loadAsync = async function () {
 let traffic: ReturnType<typeof createTraffic> | undefined;
 try {
   const scene = new THREE.Scene();
+  // A one-way tunnel approach leading only to a construction stub cannot
+  // accept ambient vehicles. Preserve the other branch at its upstream fork.
+  const link = (id: number, from: number, to: number, kind = "primary"): SliceCity["roads"][number] => ({
+    id: "r" + id, osmId: id, name: null, kind, oneway: 1, points: [[0,from], [0,to]],
+  });
+  const links = [link(1,0,50), link(2,50,100), link(3,100,150), link(4,150,200,"construction")];
+  traffic = createTraffic(scene, links);
+  assert.equal(traffic.stats.routeDirections, 0);
+  traffic.dispose();
+  traffic = createTraffic(scene, [...links, {...link(5,50,120), points: [[0,50],[60,120]]}]);
+  assert.equal(traffic.stats.routeDirections, 2);
+  traffic.dispose();
   traffic = createTraffic(scene, city.roads);
   assert.equal(modelRequests, 0, "creating traffic does not download the vehicle roster");
   traffic.update(0, { x: 1e7, z: 1e7 });

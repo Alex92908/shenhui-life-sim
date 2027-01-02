@@ -21,7 +21,7 @@ const GATE = -3.24;
 
 export function buildMetroStationInterior(
   group: THREE.Group, physics: PhysicsWorld, origin: Vec3Like, station: string, grade: MetroGrade, colliders: Collider[], rig?: CharacterRig,
-  streetPlatform = false, service: RailService = "metro", metroLine?: string,
+  streetPlatform = false, service: RailService = "metro", metroLine?: string, plaza = false,
 ) {
   const copy = railServiceCopy(service);
   const direction = grade === "underground" ? -1 : grade === "elevated" ? 1 : 0;
@@ -130,6 +130,16 @@ export function buildMetroStationInterior(
   }
 
   const hasConcourse = grade === "underground" && !streetPlatform;
+  // One continuous camera surface below the lights. The stepped visual
+  // ceiling would otherwise let the chase camera clip through on ascent.
+  function cameraCeiling(y: number, z: number, width: number, length: number, tilt = 0) {
+    const sensor = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(width / 2, .14, length / 2)
+      .setTranslation(origin.x, origin.y + y, origin.z + z)
+      .setRotation({ x: Math.sin(tilt / 2), y: 0, z: 0, w: Math.cos(tilt / 2) })
+      .setSensor(true));
+    physics.markCameraOccluder(sensor);
+    colliders.push(sensor);
+  }
   function floor(w: number, back: number, front: number, y: number, concourse = false) {
     const mid = (front + back) / 2, d = front - back;
     panel(0, y - 0.12, mid, w, 0.24, d, stone, true);
@@ -149,6 +159,7 @@ export function buildMetroStationInterior(
         panel(side * (w / 2 + 0.05), y + 1.6, z, 0.13, 3.2, 0.095, titanium);
       }
     }
+    cameraCeiling(y + 3.18, mid, w + .3, d);
     panel(0, y + 3.31, mid, w + 0.3, 0.14, d, painted, true);
     // Dual recessed architectural LED light coves + suspended linear acoustic ceiling baffles
     for (const lx of [-w * 0.26, w * 0.26]) {
@@ -161,6 +172,7 @@ export function buildMetroStationInterior(
 
   function flight(front: number, back: number, top: number, bottom: number, width: number) {
     const span = front - back;
+    const offset = (width - 6) / 2;
     if (Math.abs(top - bottom) < 0.1) {
       floor(width, back, front, bottom);
       return;
@@ -184,25 +196,26 @@ export function buildMetroStationInterior(
       const z = front - span * ratio;
       panel(1.03, actual - rise / 2 - 0.065, z, width - 2.06, rise + 0.13, span / count + 0.002, stone);
       panel(1.03, actual - rise / 2 - 0.001, z + span / count * (top > bottom ? -0.43 : 0.43), width - 2.07, 0.014, 0.037, safety);
-      panel(0, actual + 3.34, z, width + 0.3, 0.14 + rise, span / count + 0.002);
-      panel(0, actual + 3.22, z, 0.46, 0.05 + rise, span / count + 0.002, lamp);
+      if (!offset) panel(0, actual + 3.34, z, width + 0.3, 0.14 + rise, span / count + 0.002);
+      if (!offset) panel(0, actual + 3.22, z, 0.46, 0.05 + rise, span / count + 0.002, lamp);
       for (const side of [-1, 1]) {
-        panel(side * (width / 2 + 0.09), actual + 1.5, z, 0.19, 3.4, span / count + 0.002, painted, true);
+        panel(side * (width / 2 + 0.09), offset ? (actual + 1.15)/2 : actual + 1.5, z, 0.19, offset ? 1.5 - actual : 3.4, span / count + 0.002, painted, true);
       }
     }
     const tilt = Math.atan2(bottom - top, span);
     const railLength = Math.hypot(span, top - bottom);
-    for (const x of [-width / 2 + 0.15, -1.97, -0.94, width / 2 - 0.25]) {
+    if (!offset) cameraCeiling((top + bottom) / 2 + 3.13, (front + back) / 2, width + .3, railLength, tilt);
+    for (const x of [-width / 2 + 0.15, -1.97-offset, -0.94-offset, width / 2 - 0.25]) {
       for (const y of [0.70, 1.06]) {
         panel(x, (top + bottom) / 2 + y, (front + back) / 2, 0.075, 0.075, railLength, trim, false, tilt);
         panel(x, top + y, front + 0.18, 0.075, 0.075, 0.36, trim);
         panel(x, bottom + y, back - 0.18, 0.075, 0.075, 0.36, trim);
       }
       for (const t of [0.05, 0.22, 0.39, 0.56, 0.73, 0.90, 0.99]) {
-        panel(x, THREE.MathUtils.lerp(top, bottom, t) + 0.52, front - span * t, 0.06, 1.04, 0.06, titanium, x === -0.94 || x === -1.97);
+        panel(x, THREE.MathUtils.lerp(top, bottom, t) + 0.52, front - span * t, 0.06, 1.04, 0.06, titanium, x === -0.94-offset || x === -1.97-offset);
       }
     }
-    for (const [x, direction] of [[-2.39, -1], [-1.45, 1]] as const) {
+    for (const [x, direction] of [[-2.39-offset, -1], [-1.45-offset, 1]] as const) {
       const treads = new THREE.InstancedMesh(cube, tread, count);
       treads.name = direction < 0 ? "进站自动扶梯" : "出站自动扶梯";
       treads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -240,21 +253,36 @@ export function buildMetroStationInterior(
     group.add(mesh);
   }
 
-  floor(6, 12, 17.2, 0);
-  flight(12, 4.5, 0, hallY, 6);
+  const entryWidth = plaza ? 10 : 6;
+  if (plaza) {
+    panel(0,-.12,14.6,entryWidth,.24,5.2,stone,true);
+    for (const side of [-1,1]) {
+      panel(side*5.09,.6,14.6,.18,1.2,5.2,glass,true);
+      panel(side*5.09,1.22,14.6,.2,.08,5.2,titanium);
+    }
+    panel(0,.58,4.52,10,1.36,.20,painted,true);
+    panel(0,.06,4.65,10,.12,.12,lamp);
+    sign("B1  坪洲站 A口   ·   宝安大仟里 →",0,.56,4.65,6.1);
+  } else floor(6, 12, 17.2, 0);
+  flight(12, 4.5, 0, hallY, entryWidth);
   floor(14, -4, 4.5, hallY, hasConcourse);
   flight(-4, -11.5, hallY, platformY, 6);
   floor(14, -20, -11.5, platformY);
-  // Keep the street-facing entrance open to the entry landing.
-  for (const side of [-1, 1]) panel(side * 2.32, 1.5, 17.2, 1.56, 3, 0.13, painted, true);
+  // The street landing is finite. If the destination tile is still
+  // loading or blocked, stop safely before walking off the last slab.
+  const stop = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(entryWidth/2+.25,2,.12)
+    .setTranslation(origin.x, origin.y+1.7, origin.z+17.16));
+  colliders.push(stop);
+  for (const side of [-1, 1]) panel(side * (entryWidth/2-.68), 1.5, 17.2, 1.56, 3, 0.13, painted, true);
   for (const side of [-1, 1]) {
-    panel(side * 4.98, hallY + 1.58, 4.52, 4, 3.25, 0.17, painted, true);
+    panel(side * (3.5+entryWidth/4), hallY + 1.58, 4.52, 7-entryWidth/2, 3.25, 0.17, painted, true);
     panel(side * 4.98, hallY + 1.58, -4, 4, 3.25, 0.17, painted, true);
     panel(side * 4.98, platformY + 1.58, -11.5, 4, 3.25, 0.17, painted, true);
     panel(side * 5.04, hallY + 0.54, GATE, 4.0, 1.08, 0.25, glass, true);
   }
-  sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "上楼" : grade === "underground" ? "下楼" : ""}进站 ↓`, 0, 2.65, 12.5, 4.9);
+  if (!plaza) sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "上楼" : grade === "underground" ? "下楼" : ""}进站 ↓`, 0, 2.65, 12.5, 4.9);
   sign(streetPlatform ? "沿标线前往候车区 ↓" : copy.hallSign, 0, hallY + 2.56, -2.5, 5.6);
+  panel(0, 2.58, 17.05, entryWidth, .53, .1, trim);
   sign("出站 ↑", 0, 2.54, 16.94, 2.94, true);
   sign(`${metroStationLabel(station)}  ${grade === "elevated" ? "高架站台" : grade === "surface" ? "地面站台" : "地下站台"}`, 0, platformY + 2.63, -19.045, 5.8);
   if (hasConcourse) {
@@ -289,8 +317,16 @@ export function buildMetroStationInterior(
         panel(x, hallY + 0.47, back - side * 0.42, 2.2, 0.94, 0.65, titanium, true);
       }
     }
-    sign("地下商业通道  ·  SHOPPING", 6.90, hallY + 2.83, 0.5, 3.0, false, -Math.PI / 2);
     buildingConcourse = false;
+    if (plaza) {
+      panel(19.82,hallY+1.17,.5,.10,2.34,3.64,trim);
+      for (const side of [-1,1]) {
+        panel(19.73,hallY+1.15,.5+side*.87,.06,2.24,1.68,glass);
+        panel(19.62,hallY+1.08,.5+side*.18,.08,.72,.05,titanium);
+      }
+      sign("E   宝安大仟里  B1",19.78,hallY+2.63,.5,3.6,false,-Math.PI/2);
+    }
+    sign(plaza ? "宝安大仟里  B1 →" : "地下商业通道  ·  SHOPPING", 6.90, hallY + 2.83, 0.5, 3.0, false, -Math.PI / 2);
   }
   panel(0, platformY + 0.014, -18.85, 13.8, 0.028, 0.34, safety);
   panel(0, platformY + 2.77, -19.16, 14.1, 0.95, 0.16, painted, true);
@@ -313,7 +349,7 @@ export function buildMetroStationInterior(
   }
   const boarding = createMetroBoarding(group, physics, origin, platformY, colliders, rig, !streetPlatform, metroLine, station);
   const lifts: Partial<Record<MetroLiftFloor, Vec3Like>> = streetPlatform ? {} : {
-    street: { x: 2.06, y: 0, z: 14.2 },
+    street: { x: plaza ? 4.1 : 2.06, y: 0, z: 14.2 },
     hall: { x: 5.65, y: hallY, z: 2.8 },
     platform: { x: 5.58, y: platformY, z: -13.0 },
   };
@@ -337,7 +373,7 @@ export function buildMetroStationInterior(
     }
     panel(cabinX, 2.56, 0, 1.46, 0.06, 0.9, lamp);
     sign("站内无障碍电梯", cabinX, 2.22, -1.08, 1.67);
-    for (const x of [-5.3, -4.16, -3.02]) {
+    for (const x of plaza ? [-6.38,-5.34] : [-5.3, -4.16, -3.02]) {
       panel(x, hallY + 0.87, 1.3, 0.78, 1.78, 0.56, titanium, true);
       panel(x, hallY + 1.66, 1.3, 0.80, 0.14, 0.58, trim);
       if (tvmScreenMap) {
@@ -403,7 +439,7 @@ export function buildMetroStationInterior(
   platLight.position.set(0, platformY + 2.8, -15.5);
   group.add(hallLight, platLight);
   const staff = rig ? ([
-    ["security", 3.45, hallY, -1.25], ["cashier", -4.18, hallY, 0.56], ["cleaner", 4.66, platformY, -16.92],
+    ["security", 3.45, hallY, -1.25], ["cashier", plaza ? -5.8 : -4.18, hallY, 0.56], ["cleaner", 4.66, platformY, -16.92],
   ] as const).filter(([id]) => !streetPlatform || id === "cleaner").map(([id, x, y, z]) => {
     const actor = rig.createActor({
       streetPedestrian: true,
@@ -460,6 +496,7 @@ export function buildMetroStationInterior(
   return {
     entry: at(ENTRY, 0),
     arrival: at(-15.2, platformY),
+    mallDoor: plaza ? { x: origin.x + 18.55, y: origin.y + hallY, z: origin.z + .5 } : null,
     boarding,
     animateTreads,
     staffAt(position: Vec3Like) {
@@ -483,6 +520,14 @@ export function buildMetroStationInterior(
       const local = lifts[floor];
       if (!local) return null;
       return { x: origin.x + local.x - 0.1, y: origin.y + local.y, z: origin.z + local.z - 0.68 };
+    },
+    alignEscalator(position: Vec3Like, forward: number) {
+      const x = position.x - origin.x, z = position.z - origin.z;
+      // Guide a straight approach between the balustrades before the
+      // capsule touches a post. Never pull someone across a divider.
+      const lane = escalators.find(item => item.direction * forward > .95 &&
+        Math.abs(x - item.x) < .41 && z <= item.front + 1.15 && z >= item.back - 1.15);
+      return lane ? THREE.MathUtils.clamp((lane.x - x) * 2.6, -.45, .45) : 0;
     },
     groundMotion(position: Vec3Like) {
       const x = position.x - origin.x, z = position.z - origin.z;

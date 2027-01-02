@@ -7,6 +7,7 @@ import osmium
 import shapely as shp
 import numpy as np
 from shapely.ops import substring
+from rail_cover_evidence import apply_evidence
 from audit_tunnel_terrain import CITIES, REPORT, DATA, read, terrain_index
 
 
@@ -107,7 +108,9 @@ def main(source):
                 rows.append([region,name,service,round(line.length),*[round(v) for v in length.values()],
                              min(heights),max(heights),wet,len(samples),''.join(codes),'|'.join(dict.fromkeys(ids))])
         if '--write' in sys.argv:
+            # Keep the raw OSM audit independent of supplemental sources.
             pack['trackCover']=records
+            apply_evidence(region, pack)
             raw=json.dumps(pack,ensure_ascii=False,separators=(',',':')).encode()
             file.write_bytes(gzip.compress(raw,mtime=0))
         group=[r for r in rows if r[0]==region]

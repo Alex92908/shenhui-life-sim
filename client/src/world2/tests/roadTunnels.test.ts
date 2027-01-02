@@ -1,3 +1,5 @@
+import { planElevatedRoads } from "../render/elevatedRoads";
+import { canSeeExit, clipAtExit } from "../render/boreSight";
 import { tunnelConnectorWidth } from "../render/roads";
 import { prepareStreetSurface, type SliceCity, type SliceRoad } from "../cityData";
 import { BORE_GROUPS, STREET_GROUPS, createPhysicsWorld, createVehicle, DEFAULT_VEHICLE_SPEC } from "../physics";
@@ -6,7 +8,7 @@ import { createRailSchedule } from "../gameplay/railSchedule";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { tunnelChains as records } from "../data/tunnelInventory";
-import { mappedPath } from "../render/mappedBores";
+import { buildMappedBore, mappedPath } from "../render/mappedBores";
 import { portalContact } from "../render/roadTunnel";
 import { createRailBore } from "../render/railBore";
 
@@ -192,5 +194,85 @@ for(const [id,extreme] of [[160554419,14.6],[288198074,7.8]] as const) {
   for(let i=0;i<bore.widths.length;i++) {
     const j=i*12,v=bore.positions;
     assert.ok(Math.abs(Math.hypot(v[j]!-v[j+3]!,v[j+2]!-v[j+5]!)-bore.widths[i]!)<.01);
+  }
+}
+
+// Cheung Tung Road has a clear line of sight beyond the former 45 m cut-off.
+// Keep the city on the far side of each portal, even with an oblique view.
+for (const end of [true,false]) {
+  const path=mappedPath(records.find(r=>r.ids[0]===854485546)!)!;
+  const last=path.points.length-1;
+  const near=end ? 0 : last, far=end ? last : 0;
+  const [x,z]=path.points[near]!, [a,b]=path.points[far]!;
+  const direction=new THREE.Vector3(a-x,0,b-z).normalize();
+  const cam=new THREE.PerspectiveCamera(60,1.6,.06,2000);
+  cam.position.set(x,2.5,z).addScaledVector(direction,10);
+  const exit=new THREE.Vector3(a,2.5,b);
+  assert.ok(cam.position.distanceTo(exit)>45);
+  cam.lookAt(exit.clone().add(new THREE.Vector3(5,0,0)));
+  cam.updateMatrixWorld();
+  assert.ok(canSeeExit(path,cam.position,near,end));
+  const clipped=new THREE.PerspectiveCamera();
+  clipAtExit(clipped,cam,path,end);
+  assert.ok(exit.clone().addScaledVector(direction,-5).project(clipped).z < -1);
+  assert.ok(Math.abs(exit.clone().addScaledVector(direction,5).project(clipped).z) < 1);
+}
+
+// The curve in Macau must still block the distant city.
+const kaHo=mappedPath(records.find(r=>r.ids[0]===679365019)!)!;
+const [kx,kz]=kaHo.points[0]!;
+assert.equal(canSeeExit(kaHo,new THREE.Vector3(kx,2.5,kz),0,true),false);
+
+// These short links are between real bridge ends. Both portals must
+// meet the road datum and keep the lane count in the source survey.
+for (const [id, lanes] of [[429447771,3],[429447772,3],[662187528,3],[1341278815,2]] as const) {
+  const record = records.find(r => r.ids[0] === id);
+  assert.ok(record);
+  const bore = mappedPath(record)!;
+  assert.equal(bore.spec.lanes, lanes);
+  assert.ok(bore.width >= lanes * 3.4);
+  for (const [x,z] of [bore.points[0]!, bore.points.at(-1)!]) {
+    assert.ok(boreContact(bore,x,z));
+  }
+}
+
+// Shells wrap covered roads only. The street and tunnel share the asphalt
+// grid at both openings, regardless of their orientations or lengths.
+for (const id of [429447771,662187528]) {
+  const path=mappedPath(records.find(r=>r.ids[0]===id)!)!;
+  const model=buildMappedBore(path,new THREE.Group());
+  const parts=model.children.filter((m):m is THREE.Mesh=>m instanceof THREE.Mesh);
+  assert.equal(parts.some(m=>!Array.isArray(m.material) && m.material.name==="Portal precast"),id===429447771);
+  const geo=parts.find(m=>!Array.isArray(m.material) && m.material.name==="Porous asphalt")!.geometry;
+  const p=geo.getAttribute("position"), uv=geo.getAttribute("uv");
+  assert.equal(geo.getAttribute("color").count,p.count);
+  const [x,z]=path.points[0]!;
+  for(const i of [0,1,p.count-2,p.count-1]) {
+    const du=(p.getX(i)+x)/3.2-uv.getX(i),dv=(p.getZ(i)+z)/3.2-uv.getY(i);
+    assert.ok(Math.hypot(du-Math.round(du),dv-Math.round(dv))<.0001);
+  }
+}
+
+// The same portal feeds two elevated ways. Neither may start a layer
+// above it or form a raised wedge across the other while they overlap.
+{
+  const [x,z] = mappedPath(records.find(r=>r.ids[0]===724737811)!)!.points.at(-1)!;
+  const roads = [
+    {id:"main",kind:"trunk",points:[[x,z],[x,z+320]]},
+    {id:"slip",kind:"primary_link",points:[[x,z],[x-4,z+23],[x-20,z+78]]},
+    {id:"next",kind:"primary_link",points:[[x-20,z+78],[x-60,z+210]]},
+  ].map(r=>({...r,bridge:"yes",layer:2} as SliceRoad));
+  const [main,slip,next] = planElevatedRoads(roads);
+  assert.equal(slip!.heights.at(-1),next!.heights[0]);
+  for(let i=1;i<slip!.heights.length;i++){
+    const [ax,az]=slip!.road.points[i-1]!,[bx,bz]=slip!.road.points[i]!;
+    assert.ok(Math.abs(slip!.heights[i]!-slip!.heights[i-1]!)<=.16*Math.hypot(ax-bx,az-bz)+1e-6);
+  }
+  assert.equal(main!.heights[0],0);
+  assert.equal(slip!.heights[0],0);
+  for (const [i,[,pz]] of slip!.road.points.entries()) {
+    if(pz-z>20)break;
+    const j=main!.road.points.findIndex(p=>p[1]>=pz);
+    assert.ok(j>=0 && Math.abs(main!.heights[j]!-slip!.heights[i]!)<.12);
   }
 }

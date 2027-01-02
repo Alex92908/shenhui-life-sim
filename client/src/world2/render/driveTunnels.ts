@@ -1,3 +1,5 @@
+import { canSeeExit, clipAtExit, createOpeningMask } from "./boreSight";
+import { createParkingAccess } from "./parkingAccess";
 import * as THREE from "three";
 import type { SliceCity } from "../cityData";
 import type { VehicleController } from "../gameplay/vehicle";
@@ -5,11 +7,15 @@ import { createGLTFLoader } from "../gameplay/modelLoader";
 import { BORE_GROUPS, STREET_GROUPS, type PhysicsWorld } from "../physics";
 import { boreContact, portalContact, roadTunnel, sharedSaiVan, type Bore } from "./roadTunnel";
 import { mappedChain, mappedPath, buildMappedBore } from "./mappedBores";
-import { dispose, prepareBore, portalDepth } from "./boreMaterials";
+import { dispose, prepareBore, portalCollar } from "./boreMaterials";
 
 type Tube = { path: Bore; model?: THREE.Group; loading?: boolean; outside?: {value:boolean} };
 
-export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
+export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene, traffic?: {
+  tunnelGroup(id:number): THREE.Group | undefined;
+  crossing: ReadonlyMap<THREE.Group,number>;
+}) {
+  const parking = createParkingAccess(w,street);
   // Share asphalt and concrete GPU uploads across all nearby portals.
   const textures: THREE.Texture[] = [];
   const tubes = new Map<number, Tube>();
@@ -17,24 +23,40 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
   let active: { tube: Tube; contact: ReturnType<typeof boreContact>; car: VehicleController;
     shell: ReturnType<PhysicsWorld["world"]["createCollider"]> } | undefined;
   const inside = new THREE.Scene();
-  inside.fog = new THREE.FogExp2(0x8798a8,0.0028);
+  inside.fog = new THREE.FogExp2(0x56616a,0.00145);
   const lamp = new THREE.PointLight(0xfff0ce, 40, 22);
   inside.add(lamp, new THREE.HemisphereLight(0xfffaf3,0xbecada,1.7));
   const camera = new THREE.PerspectiveCamera();
+  const exitCamera = new THREE.PerspectiveCamera();
+  const opening = createOpeningMask();
+  const nearby = new Set<Tube>();
   const direction = new THREE.Vector3();
   const loader = createGLTFLoader();
+  let headwall: Promise<THREE.Group | undefined> | undefined;
+  function roadEntrance() {
+    return headwall ??= loader.loadAsync("./models/world/tunnels/road-portal.glb").then(({scene}) => {
+      prepareBore(scene,textures);
+      scene.traverse(node => {
+        if (node instanceof THREE.Mesh) node.userData.sharedHeadwall = true;
+      });
+      return scene;
+    }).catch(error => {
+      console.warn("洞口构件加载失败，保留通行截面", error);
+      return undefined;
+    });
+  }
   const corner = new THREE.Vector3(), size = new THREE.Vector2();
   const originalScissor = new THREE.Vector4();
+  const savedColor = new THREE.Color();
   // Only the open ring can reveal the outdoor scene. Keep the original
   // camera and pixel density, limiting outdoor fragment work to its bounds.
   function renderExit(renderer: THREE.WebGLRenderer, t:Bore, end:boolean) {
-    if (renderer.getScissorTest()) { renderer.render(street,camera); return; }
-    camera.updateMatrixWorld();
+    clipAtExit(exitCamera,camera,t,end);
     const offset = end ? t.positions.length-12 : 0;
     let x0=1,y0=1,x1=-1,y1=-1;
     for (let j=0;j<4;j++) {
       corner.fromArray(t.positions,offset+3*j).project(camera);
-      if (corner.z>1 || corner.z< -1) { renderer.render(street,camera); return; }
+      if (corner.z>1 || corner.z< -1) { renderer.render(street,exitCamera); return; }
       x0=Math.min(x0,corner.x); x1=Math.max(x1,corner.x);
       y0=Math.min(y0,corner.y); y1=Math.max(y1,corner.y);
     }
@@ -44,20 +66,70 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
     const right=Math.min(size.x,Math.ceil((x1+1)*size.x/2)+4);
     const top=Math.min(size.y,Math.ceil((y1+1)*size.y/2)+4);
     if (right<=left || top<=bottom) return;
+    const scissorTest=renderer.getScissorTest();
     renderer.getScissor(originalScissor);
     renderer.setScissor(left,bottom,right-left,top-bottom);
     renderer.setScissorTest(true);
-    try { renderer.render(street,camera); }
+    try { renderer.render(street,exitCamera); }
     finally {
-      renderer.setScissorTest(false);
+      renderer.setScissorTest(scissorTest);
       renderer.setScissor(originalScissor);
+    }
+  }
+  function drawBore(renderer:THREE.WebGLRenderer,tube:Tube,end:boolean,index:number,resetDepth:()=>void) {
+    const t=tube.path, model=tube.model!;
+    const parent=model.parent;
+    const vehicles=traffic?.tunnelGroup(t.spec.osmId);
+    const background=street.background, clear=renderer.autoClear;
+    const outside=tube.outside!.value;
+    if (vehicles) inside.add(vehicles);
+    if (parent!==inside) inside.add(model);
+    tube.outside!.value=false;
+    try {
+      // A Color background forces a WebGL clear, which ignores stencil.
+      // Preserve the street depth everywhere except the aperture.
+      renderer.autoClear=false;
+      street.background=null;
+      if (canSeeExit(t,camera.position,index,end)) {
+        renderExit(renderer,t,end);
+        resetDepth();
+      }
+      if (traffic) for (const [car,id] of traffic.crossing) {
+        if (id===t.spec.osmId && car.visible) inside.add(car);
+      }
+      renderer.render(inside,camera);
+    } finally {
+      street.background=background;
+      renderer.autoClear=clear;
+      tube.outside!.value=outside;
+      if (parent && parent!==inside) parent.add(model);
+      vehicles?.removeFromParent();
+      if (traffic) for (const car of traffic.crossing.keys()) {
+        if (car.parent===inside) street.add(car);
+      }
+    }
+  }
+  function streetOpenings(renderer:THREE.WebGLRenderer,eye:THREE.PerspectiveCamera) {
+    if (active || parking.active || !nearby.size) return;
+    camera.copy(eye,false);
+    opening.prepare(camera);
+    for (const tube of nearby) {
+      const path=tube.path;
+      for (const end of [false,true]) {
+        if (!opening.visible(path,end,camera.position)) continue;
+        const i=end?path.points.length-1:0;
+        const [x,z]=path.points[i]!, [a,b]=path.points[end?i-1:1]!;
+        const scale=5/Math.hypot(a-x,b-z);
+        lamp.position.set(x+(a-x)*scale,3,z+(b-z)*scale);
+        opening.draw(renderer,camera,path,end,reset=>drawBore(renderer,tube,!end,i,reset));
+      }
     }
   }
   function load(t: Tube) {
     if (t.loading || t.model) return;
     t.loading = true;
     const id = t.path.spec.osmId;
-    const loaded = t.path.spec.access === "mapped" ? Promise.resolve({scene:buildMappedBore(t.path)})
+    const loaded = t.path.spec.access === "mapped" ? roadEntrance().then(entrance => ({scene:buildMappedBore(t.path,entrance)}))
       : loader.loadAsync("./models/world/tunnels/"+id+".glb?v=5");
     loaded.then(({scene:model})=>{
       if (tubes.get(id)!==t) { dispose(model); return; }
@@ -65,7 +137,7 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
       const [x,z] = t.path.points[0]!;
       model.position.set(x,0,z);
       model.name = "road-tunnel-"+id;
-      t.outside = portalDepth(model,t.path);
+      t.outside = portalCollar(model,t.path);
       t.model = model;
       street.add(model);
     }).catch(error=>{ console.warn("隧道加载失败", id, error); if (tubes.get(id)===t) tubes.delete(id); });
@@ -83,6 +155,10 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
     active = undefined;
   }
   function update(features: SliceCity["underground"], car: VehicleController, focus: {x:number;z:number}) {
+    if (!active) {
+      parking.update(features,car,focus);
+      if (parking.active) return;
+    }
     if (features !== previous) {
       previous = features;
       const needed = new Set<number>();
@@ -110,6 +186,7 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
           Math.abs(y-car.vehicleSpec.height/2-p.height)>1.8) leave();
       else { active.contact = p; return; }
     }
+    nearby.clear();
     let candidate: {tube:Tube; contact:ReturnType<typeof boreContact>} | undefined;
     let nextLoad: Tube | undefined;
     let closest = 185**2;
@@ -125,6 +202,7 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
         if (!tube.loading && d2<closest) { closest=d2; nextLoad=tube; }
         continue;
       }
+      nearby.add(tube);
       if (!car.driving || car.isWatercraft || !car.body.setCollisionGroups) continue;
       const {x,y,z} = car.body.position();
       const contact = portalContact(t,x,z,y-car.vehicleSpec.height/2,car.body.heading(),car.vehicleSpec.width);
@@ -142,13 +220,13 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
     active = {...candidate,car,shell};
   }
   return {
-    update,
-    get active() { return active?.tube.path.spec.osmId; },
+    update, streetOpenings,
+    get active() { return active?.tube.path.spec.osmId ?? parking.active; },
     heightAt(x:number,z:number) {
-      return active ? boreContact(active.tube.path,x,z,active.contact.index).height : null;
+      return active ? boreContact(active.tube.path,x,z,active.contact.index).height : parking.heightAt(x,z);
     },
     render(renderer: THREE.WebGLRenderer, outdoorCamera: THREE.PerspectiveCamera) {
-      if (!active) return false;
+      if (!active) return parking.render(renderer,outdoorCamera);
       const {car,contact,tube} = active;
       const group = car.carGroup;
       const parent = group.parent;
@@ -168,33 +246,47 @@ export function createDriveTunnels(w: PhysicsWorld, street: THREE.Scene) {
       camera.lookAt(p.x+direction.x*7,p.y+1.1,p.z+direction.z*7);
       lamp.position.copy(p).addScaledVector(direction,4);
       lamp.position.y += 2.9;
-      // Only the open ends see the outside world. Draw the bore over it so the
-      // above-ground water, terrain and building layers cannot cut through it.
-      const autoClear = renderer.autoClear;
-      inside.add(group);
-      try {
-        const towardEnd = Math.cos(yaw-contact.heading) > 0;
-        const remaining = towardEnd ? tube.path.total-contact.station : contact.station;
-        const seeStreet = remaining < 45 || contact.inset < 6;
-        inside.background = seeStreet ? null : street.background;
-        if (seeStreet) {
-          if (contact.inset < 6) renderer.render(street,camera);
-          else renderExit(renderer,tube.path,towardEnd);
-          renderer.autoClear = false;
-          renderer.clearDepth();
+      const towardEnd = Math.cos(yaw-contact.heading) > 0;
+      camera.updateMatrixWorld();
+      if (rear.inset < 0) {
+        // The chase camera is still outside after the front axle enters.
+        // Render the approach and the portion of the car outside first.
+        street.add(tube.model!);
+        tube.outside!.value=true;
+        try {
+          renderer.render(street,camera);
+          inside.add(group);
+          opening.draw(renderer,camera,tube.path,!towardEnd,reset=>
+            drawBore(renderer,tube,towardEnd,contact.index,reset));
+        } finally {
+          tube.outside!.value=false;
+          inside.add(tube.model!);
+          parent.add(group);
         }
-        renderer.render(inside,camera);
-      } finally {
-        renderer.autoClear = autoClear;
-        parent.add(group);
+      } else {
+        inside.add(group);
+        try {
+          const saved = renderer.getClearColor(savedColor);
+          const opacity = renderer.getClearAlpha();
+          if (street.background instanceof THREE.Color) renderer.setClearColor(street.background);
+          renderer.clear();
+          renderer.setClearColor(saved,opacity);
+          drawBore(renderer,tube,towardEnd,rear.index,()=>renderer.clearDepth());
+        } finally { parent.add(group); }
       }
       return true;
     },
     dispose() {
+      opening.dispose();
+      parking.dispose();
       leave();
       for (const tube of tubes.values()) release(tube);
       tubes.clear();
-      for (const texture of textures) texture.dispose();
+      void headwall?.then(model => {
+        if (model) dispose(model,true);
+        for (const texture of textures) texture.dispose();
+      });
+      if (!headwall) for (const texture of textures) texture.dispose();
     },
   };
 }

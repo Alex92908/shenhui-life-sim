@@ -3666,7 +3666,7 @@ export function World2App() {
     let lastStreetEntryPos: { x: number; y: number; z: number } | null = null;
     let lastOutdoorBridgeFootY = Number.NaN;
     let lastIndoorGateState = false;
-    let findOutdoorExit: ((position: { x: number; z: number }, door: EnterableDef) => Vec3Like | null) | undefined;
+    let findOutdoorExit: ((position: { x: number; z: number }, door: EnterableDef) => (Vec3Like & { yaw?: number }) | null) | undefined;
     // E / interact priority: vehicle exit > interior exit > shop panel >
     // vehicle enter > NPC talk > task pickup/dropoff > building door.
     // Body moves (enter/exit interior, step out of the car) go through
@@ -3726,19 +3726,21 @@ export function World2App() {
       const position = interiors.streetExit();
       const door = interiors.current;
       if (!position || !door) return false;
-      let out: Vec3Like | null = null;
       const isPack = door.id.startsWith("commercial:pack:");
       const ref = lastStreetEntryPos;
-      const nearEntry = ref && Math.hypot(ref.x - door.door.x, ref.z - door.door.z) < (isPack ? 5 : 12);
+      const nearEntry = !door.station && !door.metroPlaza && ref && Math.hypot(ref.x - door.door.x, ref.z - door.door.z) < (isPack ? 5 : 12);
       const normal = door.normal ?? { x: 0, z: 1 };
       const target = nearEntry ? { x: ref.x + normal.x * 1.4, z: ref.z + normal.z * 1.4 }
         : isPack ? { x: door.door.x + normal.x * 2, z: door.door.z + normal.z * 2 } : position;
-      out = findOutdoorExit?.(target, door) ?? null;
+      const out = findOutdoorExit?.(target, door);
       if (!out) return false;
       interiors.exit();
       lastStreetEntryPos = null;
       saveLastSpawnMode("outdoor");
-      w2scene?.setYaw(outdoorCameraYaw ?? 0, true);
+      const metro = door.station || door.metroPlaza;
+      const exitYaw = metro ? out.yaw ?? Math.atan2(-normal.x, -normal.z) : outdoorCameraYaw ?? 0;
+      w2scene?.setYaw(exitYaw, true);
+      if (metro) actor?.setFacing(exitYaw+Math.PI);
       respawnPlayer(out.x, out.z, out.y);
       return true;
     };
@@ -3762,6 +3764,20 @@ export function World2App() {
         return;
       }
       if (game.interiors.inside) {
+        const link = game.interiors.metroMallLink(playerPos);
+        if (link) {
+          const spawn = game.interiors.transferMetroMall(playerPos);
+          if (spawn) {
+            moveIntoInterior(spawn);
+            if (game.interiors.current?.station) {
+              w2scene?.setYaw(Math.PI / 2, true);
+              actor?.setFacing(-Math.PI / 2);
+            }
+          }
+          setHud(h => ({ ...h, toast: !spawn ? "通道暂未开放" :
+            game.interiors?.current?.station ? "坪洲站 · B1 站厅" : "宝安大仟里 · B1" }));
+          return;
+        }
         if (game.interiors.nearExit(playerPos)) {
           if (!exitToStreet(game.interiors)) {
             setHud((h) => ({ ...h, toast: "门外暂时被挡住了，稍等再出门" }));
@@ -4522,6 +4538,10 @@ export function World2App() {
         stick: stickRef.current,
         autoForward: () => continuousForwardRef.current,
         walkTarget: () => streetPickupTarget,
+        alignEscalator: (forward) => {
+          const interiors = gameRef.current?.interiors;
+          return interiors?.inside ? interiors.alignEscalator(b.position(), forward) : 0;
+        },
         groundMotion: (position) => gameRef.current?.interiors?.metroGroundMotion(position) ?? 0,
         onStopAutoForward: () => changeContinuousForward(false),
         playFootstep: playPlayerFootstep,
@@ -4540,10 +4560,13 @@ export function World2App() {
           !talkOpenRef.current && !shopOpenRef.current && !homeOpenRef.current && !airportServiceOpenRef.current && !placeOpenRef.current,
       });
     };
+    let relocation = 0;
     const respawnPlayer = (x: number, z: number, groundY?: number) => {
       if (!physicsWorld || !actor) return;
       changeContinuousForward(false);
       const gy = groundY ?? w2scene?.groundHeightAt(x, z) ?? 0;
+      relocation++;
+      if (!actor.group.parent || actor.group.parent === w2scene?.scene) actor.group.position.set(x,gy,z);
       if (body?.setPosition) {
         // Move existing Rapier capsule in-place (avoids destroying/recreating WASM RigidBody & prevents aliasing panics!)
         body.setMounted?.(false);
@@ -5123,7 +5146,7 @@ export function World2App() {
       const scene = scene2.scene;
       let airport: ReturnType<typeof createBaoanAirport> | null = null;
       const metroEntrances = createMetroEntrances(scene, railStations, metroAccess, scene2.groundHeightAt,
-        (x, z) => isCoastalWater(coastData, x, z));
+        (x, z) => isCoastalWater(coastData, x, z), w);
       const baseMetroCity = metroEntrances.prepareCity(city);
       city = renderCity = clearGroundRoadGuardRails(baseMetroCity.city);
       liveRoadsRef.current = baseMetroCity.city.roads;
@@ -5548,7 +5571,7 @@ export function World2App() {
           ),
         );
       }
-      const streetscape = createStreetscape(scene, { ...city, streetLines: [] }, scene2.warmObject, w);
+      const streetscape = createStreetscape(scene, { ...city, streetLines: [] }, scene2.warmObject, w, true);
       streamedStreetBarriers = createStreamedStreetBarriers(scene, city.streetLines ?? [], undefined, true);
       const mappedSigns = createMappedStreetSigns(scene, w, city, materials.nameLabels,
         worldFrameQueue.forTask("mapped sign index"), (object, ready) => scene2.warmObject(object, ready, "street"), hasBuildingFacade, () => regionIdRef.current);
@@ -5581,6 +5604,8 @@ export function World2App() {
       const worldBus = createWorldEventBus();
       const traffic = createTraffic(scene, city.roads, streetscape.signals, {
         frameCallbacks: worldFrameQueue.forTask("traffic routes"),
+        underground: city.underground,
+        activeBore: () => driveTunnels.active,
         rightHandDrive,
         warmObject: scene2.warmObject,
         physics: w,
@@ -5779,7 +5804,7 @@ export function World2App() {
                 const clearRoads = snapshot.city.roads.filter((road) =>
                   !road.points.some(([rx, rz]) => isInsideTicketBoothFn(rx, rz, 3.0)),
                 );
-                traffic.setRoads(clearRoads, focus, snapshot.city.fixtures);
+                traffic.setRoads(clearRoads, focus, snapshot.city.fixtures, snapshot.city.underground);
               }],
               ["commercialDoors", () => regionalInteriors?.setCommercialBuildings(commercialEntrances(snapshot.city, focus))],
               ["roadNav", () => roadNav?.setRoadsProgressive(snapshot.city.roads, { ...focus, y: 0 }, snapshot.city.buildings, snapshot.city.fixtures)],
@@ -7055,7 +7080,7 @@ export function World2App() {
       const livingDiorama = createLivingDiorama(scene, city, regionId, scene2.groundHeightAt);
       g.livingDiorama = livingDiorama;
       const metroDefinition = (entrance: NonNullable<ReturnType<typeof metroEntrances.nearest>>): EnterableDef => ({
-        id: "active-metro-station", name: metroStationLabel(entrance.station),
+        id: "active-metro-station", metroDoorId: entrance.id, name: metroStationLabel(entrance.station), metroPlaza: entrance.flight === "plaza",
         role: "lobby", transit: "metro", station: entrance.station, metroGrade: metroAccess ? entrance.grade : undefined, metroLine: entrance.line,
         railService: railService(regionId),
         door: { x: entrance.x, y: 0, z: entrance.z },
@@ -7299,7 +7324,7 @@ export function World2App() {
       const BLD_GRID_CELL = 48;
       const streetBuildings = () => (initialParkingCity?.buildings ?? renderCity.buildings)
         .filter(hasActiveBuildingCollision).map(activeParcel);
-      const streetBuildingAt = (position: Vec3Like, clearance = 0) => {
+      const streetBuildingAt = (position: Vec3Like, clearance = 0, includePending = false) => {
         if (clearance > 4) return buildingAt(streetBuildings(), position, clearance);
         const raw = initialParkingCity?.buildings ?? renderCity.buildings;
         if (raw !== cachedRawStreetBuildings) {
@@ -7342,6 +7367,8 @@ export function World2App() {
         const key = `${Math.floor(position.x / BLD_GRID_CELL)},${Math.floor(position.z / BLD_GRID_CELL)}`;
         const bucket = cachedBuildingGrid.get(key);
         if (!bucket) return undefined;
+        // A facade still streaming in can obstruct an exit a frame later.
+        if (includePending) return buildingAt(bucket, position, clearance);
         let cell = liveBuildingCells.get(key);
         if (!cell) {
           cell = bucket.filter(hasActiveBuildingCollision).map(activeParcel);
@@ -7431,7 +7458,7 @@ export function World2App() {
           isCoastalWater(coastData, x, z),
       });
       g.outdoorPublicSpaces = outdoorPublicSpaces;
-      const driveTunnels = createDriveTunnels(w, scene);
+      const driveTunnels = createDriveTunnels(w, scene, traffic);
       // The promenade is a separate streamed mesh above the terrain.
       // Use its pavement triangles, never rail caps or landmark rooftops.
       const vehicleGround = (x: number, z: number) => {
@@ -7490,15 +7517,46 @@ export function World2App() {
         respawnPlayer(landing.x, landing.z, scene2.groundHeightAt(landing.x, landing.z));
       };
       findOutdoorExit = (position, door) => {
-        const { x: nx, z: nz } = door.normal ?? { x: 0, z: 1 };
-        for (const forward of [0, 1.2, 2.4, 4.5]) for (const across of [0, 0.95, -0.95]) {
+        const stationExit = door.station || door.metroPlaza;
+        const current = door.station && door.metroDoorId
+          ? metroEntrances.streetExit(door.station, door.metroDoorId, door.door.x, door.door.z) : null;
+        const { x: nx, z: nz } = current
+          ? { x: Math.sin(current.yaw), z: Math.cos(current.yaw) } : door.normal ?? { x: 0, z: 1 };
+        if (current) position = { x: current.x + nx * 1.5, z: current.z + nz * 1.5 };
+        if (stationExit) groundTiles.update(position, vehicle.body.position());
+        for (const forward of stationExit ? [2.4, 1.2, 0] : [0, 1.2, 2.4, 4.5]) for (const across of [0, 0.95, -0.95]) {
           const x = position.x + nx * forward + nz * across;
           const z = position.z + nz * forward - nx * across;
-          if (insideMallShell(x, z)) continue;
+          if (insideMallShell(x, z) || (stationExit && !metroEntrances.clearLanding(x, z))) continue;
           const y = outdoorExitFloor(x, z, 0, true);
-          if (y !== null) return { x, y, z };
+          if (y === null) continue;
+          if (!stationExit) return {x,y,z};
+          // Do not choose the viaduct over an exit, or a terrain height
+          // without a loaded supporting surface.
+          const hit = w.world.castRayAndGetNormal(new w.rapier.Ray({x,y:y+.38,z},{x:0,y:-1,z:0}),
+            .78,false,undefined,undefined,undefined,undefined,
+            c=>!c.isSensor() && !w.isBuildingCollider(c) && !w.isVehicleCollider(c));
+          if (!hit || hit.normal.y<.70) continue;
+          const floor=y+.38-hit.timeOfImpact;
+          if (!body?.isExitClear?.(x, z, floor)) continue;
+          // Some compact entrances face a nearby facade. Follow the
+          // sidewalk when walking straight out leads immediately to a wall.
+          let yaw = Math.atan2(-nx, -nz);
+          const clearAhead = (dx: number, dz: number) => {
+            for (const d of [1.5, 3, 5]) {
+              const px = x + dx * d, pz = z + dz * d;
+              if (!metroEntrances.clearLanding(px, pz) || isCoastalWater(coastData, px, pz) ||
+                  streetBuildingAt({ x: px, y: floor + .07, z: pz }, .45, true)) return false;
+            }
+            return true;
+          };
+          if (!current?.flight && !clearAhead(nx, nz)) {
+            if (clearAhead(nz, -nx)) yaw = Math.atan2(-nz, nx);
+            else if (clearAhead(-nz, nx)) yaw = Math.atan2(nz, -nx);
+          }
+          return { x, y: floor, z, yaw };
         }
-        return streetLanding(position);
+        return stationExit ? null : streetLanding(position);
       };
       // Both the frame guard and the delayed shoreline check use the same
       // mapped support, including holes in piers and coastal parks.
@@ -7565,7 +7623,10 @@ export function World2App() {
             const door = doorPositionFor(building);
             return Math.hypot(door.x - position.x, door.z - position.z) < 20 ? [door] : [];
           });
+          const coversStation = metroEntrances.parkingExclusion(position.x, position.z);
+          const carRadius = Math.hypot(spec.length, spec.width) / 2;
           const parkingSpot = (candidate: { x: number; z: number; heading: number }) => {
+            if (coversStation(candidate.x, candidate.z, carRadius)) return null;
             if (isCoastalWater(coastData, candidate.x, candidate.z)) return null;
             if (isInsideTicketBooth(candidate.x, candidate.z, Math.max(spec.length, spec.width) * 0.65)) return null;
             const dx = position.x - candidate.x, dz = position.z - candidate.z;
@@ -7609,6 +7670,7 @@ export function World2App() {
           // Relaxed tight-street curb fallback (HK / Macau / narrow alleys): stay within KeyF boarding range (3.1–4.2m)
           // while strictly avoiding coastal water, building footprints, and player overlap.
           const relaxedSpot = (candidate: { x: number; z: number; heading: number }) => {
+            if (coversStation(candidate.x, candidate.z, carRadius)) return null;
             if (isCoastalWater(coastData, candidate.x, candidate.z)) return null;
             if (isInsideTicketBooth(candidate.x, candidate.z, Math.max(spec.length, spec.width) * 0.55)) return null;
             const dx = position.x - candidate.x, dz = position.z - candidate.z;
@@ -7637,6 +7699,21 @@ export function World2App() {
             const side = vehicleSpawnNear(approaches.length ? approaches : parkingCity.roads, origin, spec.width);
             const site = side && parkingSpot(side);
             if (site) return site;
+          }
+          // A full stairwell can occupy every close option in a plaza.
+          // Search beyond the landing before falling back to the city anchor.
+          if (coversStation(position.x, position.z, carRadius + 4)) {
+            for (const distance of [7, 11, 15, 19, 23]) {
+              for (let step = 0; step < 12; step++) {
+                const heading = yaw + step * Math.PI / 6;
+                const candidate = parkingSpot({
+                  x: position.x + distance * Math.cos(heading),
+                  z: position.z + distance * Math.sin(heading),
+                  heading,
+                });
+                if (candidate) return candidate;
+              }
+            }
           }
           return null;
         },
@@ -7852,7 +7929,7 @@ export function World2App() {
       let passengerCabinActive = false;
       let passengerStopActive = false;
       scene2.setTunnelRenderer((renderer,camera) =>
-        passenger?.ride.renderRail?.(renderer,camera) || driveTunnels.render(renderer,camera));
+        passenger?.ride.renderRail?.(renderer,camera) || driveTunnels.render(renderer,camera), driveTunnels.streetOpenings);
       const finishPassenger = () => {
         if (!passenger) return;
         const { ride, destination, kind, metroArrival, landing, arrivalCity, arrive, streetExit } = passenger;
@@ -7873,7 +7950,18 @@ export function World2App() {
         if (metroArrival) {
           const spawn = interiors.enterDefinition(metroDefinition(metroArrival), true);
           if (spawn) {
+            // The exit is along +Z. Stream the destination street while the
+            // passenger walks through the station, even after a skipped ride.
+            // Indoor physics pins the street grid to fullDetailFocus.
+            // Leaving it at the previous station evicts the exit floor
+            // again before the next physics step can index it for queries.
+            fullDetailFocus = { x: metroArrival.x, y: 0, z: metroArrival.z };
+            groundTiles.update(fullDetailFocus, vehicle.body.position());
+            fullCityTiles?.update(fullDetailFocus);
+            scene2.updateStreetGround(fullDetailFocus, arrivalCity ?? renderCity);
             moveIntoInterior(spawn);
+            scene2.setYaw(Math.PI, true);
+            actor?.setFacing(0);
             character?.setActorVisible(true);
             arrive?.();
             const instruction = metroArrival.grade === "surface" ? "从站厅出口离站" : "可走楼梯或乘扶梯、直梯出站";
@@ -9953,6 +10041,7 @@ export function World2App() {
               return { x: wp.x, y: wp.y + 0.9, z: wp.z };
             })()
           : null;
+        const focusAtRelocation = relocation;
         const focus = rider?.position ?? scenicSocketPos ?? (driving
           ? (vehicle.cameraFocus?.() ?? vehicle.body.renderPosition?.() ?? vehicle.body.position())
           : (frameBody.renderPosition?.() ?? frameBody.position()));
@@ -11329,7 +11418,11 @@ export function World2App() {
           }
         });
         timed("metroApproach", () => {
-          if (!driving || backgroundFrame % 4 === 0) {
+          const station = interiors.current;
+          if (station?.metroDoorId) {
+            // Index the exit canopy for camera casts before the first street frame.
+            metroEntrances.update(station.door.x, station.door.z, false, true);
+          } else if (!driving || backgroundFrame % 4 === 0) {
             metroEntrances.update(focus.x, focus.z, cameraMode === "street" && !interiors.inside);
           }
         });
@@ -11347,9 +11440,13 @@ export function World2App() {
         updateTurret(dt);
         if (turretShot && isFireHeldLocal) triggerPlayerAttack();
         // Seamlessly return to the real open-world street if the player walks out past a 1:1 showcase's front door/patio!
+        if (!interiors.inside && !driving && !passenger && body && cameraMode === "street" &&
+            !scenicMountState && metroEntrances.crossing(body.position())) {
+          g.enterMetroStation?.();
+        }
         if (interiors.inside && body && interiors.shouldAutoExit(body.position())) {
           if (exitToStreet(interiors)) {
-            setHud((h) => ({ ...h, toast: "🚪 已走出室外回到真实街道" }));
+            setHud((h) => ({ ...h, toast: "🚪 已返回街面" }));
           }
         }
         // Interactive 3D mall escalators: stepping onto the left (↑) or right (↓) escalator rides smoothly to the next floor!
@@ -11467,6 +11564,12 @@ export function World2App() {
             effectiveCamDistance = Math.max(scene2.getStreetCameraDistance(), 8.8);
             effectiveCamFocus = { x: effectiveCamFocus.x, y: (effectiveCamFocus.y ?? 0) + 1.4, z: effectiveCamFocus.z };
           }
+        }
+        // A stair, lift or door can relocate the capsule after the frame's
+        // focus was captured. Never render the old floor in the new scene.
+        if (relocation !== focusAtRelocation && !driving && !passenger && !scenicMountState && body) {
+          effectiveCamFocus = body.position();
+          scene2.setYaw(scene2.getCameraYaw(), true);
         }
         markFrameSpan("pre-render-state+camera");
         timed("render", () => scene2.update(dt, effectiveCamFocus, frameIntervalMs, isIndoorsCam, driving || !!passenger || !!escortPoseRef.current || !!flight.flightPosition || frameCharacter.moving, effectiveCamDistance, builtChunks === 0 && !ranWorldWork,
@@ -11665,8 +11768,10 @@ export function World2App() {
           workAtWorstGapInHudWindowMs = 0;
           perfBaseline.recordFrame(0, undefined, frameStats.heapMB);
           const baseSnap = perfBaseline.summary();
-          if (streetFpsRef.current) streetFpsRef.current.value = Math.round(frameStats.fps) + " FPS";
-          if (atlasFpsRef.current) atlasFpsRef.current.value = Math.round(frameStats.fps) + " FPS";
+          // Include streaming stalls in the player-facing number, just like the diagnostics.
+          const fpsText = Math.round(frameStats.observedFps ?? frameStats.fps) + " FPS";
+          if (streetFpsRef.current && streetFpsRef.current.value !== fpsText) streetFpsRef.current.value = fpsText;
+          if (atlasFpsRef.current && atlasFpsRef.current.value !== fpsText) atlasFpsRef.current.value = fpsText;
           perfHud.sample({
             ...frameStats,
             latestGap: perfHud.visible ? frameGaps.at(-1) : undefined,
@@ -11794,6 +11899,12 @@ export function World2App() {
       // Dev handle, same spirit as 1.0's window.__chunks.
       (window as unknown as { __world2?: unknown }).__world2 = {
         ...(import.meta.env.DEV ? {
+          auditStreetSpacing: () => {
+            const poles: number[][] = [];
+            amenities.forEachActivePole((x,z,r) => poles.push([x,z,r]));
+            const walkers = npcs.pedestrianPositions().map(p => [p.x,p.z]);
+            return { poles, walkers };
+          },
           auditParcels: () => auditParcels(scene, sourceBuildings, fullDetailFocus, canopy,
             activeParcel, b => Boolean(gbaProBlocks?.overlapsGroundRoad(b.footprint))),
         } : {}),
@@ -11875,7 +11986,7 @@ export function World2App() {
           }
           return { checked, missing, roofMisses, unmapped, roadConflicts, awaitingMesh: [...waitingForStreetMesh], pending: pendingDynamicBuildings.length, fallback: fallbackShells.size, distant: [...distantShells].filter(id => fallbackShells.has(id)).length };
         },
-        ...(import.meta.env.DEV ? { debugTunnel: () => driveTunnels.active, debugDeck: elevatedRoads.roadDeckHeightAt, debugScene: scene, debugCamera: scene2.camera, debugScene2: scene2, debugActor: () => actor, debugVehicle: vehicle, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), startRailTest: (stops: TripStop[]) => g.startTransitRide?.("metro", stops, 0), railAction: (action: RailCabinAction) => g.railCabinAction?.(action), endRailTest: () => g.skipPassenger?.(),
+        ...(import.meta.env.DEV ? { debugTunnel: () => driveTunnels.active, debugTunnelTraffic: traffic.tunnelGroup, debugDeck: elevatedRoads.roadDeckHeightAt, debugScene: scene, debugCamera: scene2.camera, debugScene2: scene2, debugActor: () => actor, debugVehicle: vehicle, cameraYaw: scene2.getCameraYaw, setYaw: (y: number) => scene2.setYaw(y, true), startRailTest: (stops: TripStop[]) => g.startTransitRide?.("metro", stops, 0), railAction: (action: RailCabinAction) => g.railCabinAction?.(action), endRailTest: () => g.skipPassenger?.(),
           stationNames: () => [...railStations.keys()],
           startStationTest: (name: string) => {
             const entrance = metroEntrances.forStation(name, 0, 0);
@@ -23785,7 +23896,10 @@ function computeCard(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, office
     return null;
   }
   if (g.interiors.inside) {
+    const link = g.interiors.metroMallLink(playerPos);
+    if (link) return oneCard("🚇", "坪洲站 A口 · 宝安大仟里", "B1 连通道", link === "mall" ? "进入商场" : "返回站厅");
     if (g.interiors.nearExit(playerPos)) {
+      if (g.interiors.current?.station) return oneCard("🚇", g.interiors.current.name, "出站口", "返回街面");
       const home = g.interiors.current?.role === "home";
       return oneCard(home ? "🏠" : "🏢", g.interiors.current?.name ?? "室内", "你在里面", home ? "走出家门" : "走出大楼");
     }
@@ -23898,6 +24012,8 @@ function computePrompt(g: GameRef, playerPos: Vec3Like, shopDoor: Vec3Like, offi
   if (g.vehicle.driving) return "E · 下车";
   if (!g.interiors.inside && besideOwnVehicle(g.vehicle, playerPos)) return "E · 开自己的车";
   if (g.interiors.inside) {
+    const link = g.interiors.metroMallLink(playerPos);
+    if (link) return link === "mall" ? "E · 进入宝安大仟里 B1" : "E · 返回坪洲站站厅";
     if (g.interiors.current?.station) {
       if (g.interiors.nearExit(playerPos)) return "E · 出站";
       if (g.interiors.metroLiftAt(playerPos)) return "E · 乘坐直梯";

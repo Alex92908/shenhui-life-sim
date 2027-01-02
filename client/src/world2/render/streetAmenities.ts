@@ -98,8 +98,8 @@ export function createStreetAmenities(
     root.add(mesh);
   }
 
-  const baseRoads = new Set(baseCity.roads.map((r) => r.id));
-  const baseLamps = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "street_lamp").map((f) => f.id));
+  // One owner for base and streamed poles. Both carriageways and the
+  // cross streets must be indexed before either type of lamp is accepted.
   const baseStops = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "bus_stop").map((f) => f.id));
   const baseFurniture = new Set((baseCity.fixtures ?? []).filter((f) => f.kind === "bench" || f.kind === "waste_basket").map((f) => f.id));
   let lamps = new Map<string, Lamp[]>();
@@ -204,7 +204,7 @@ export function createStreetAmenities(
             const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
             addToGrid(elevatedGrid, { ax, az, bx, bz, halfW: Math.max(2.0, halfW) }, 3.0);
           }
-        } else if ((road.layer ?? 0) === 0 && !/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(road.kind)) {
+        } else if ((!road.tunnel || road.tunnel === "no") && !/footway|steps|path|pedestrian|cycleway|bridleway|track|corridor/i.test(road.kind)) {
           for (let i = 1; i < road.points.length; i++) {
             const [ax, az] = road.points[i - 1]!, [bx, bz] = road.points[i]!;
             addToGrid(motorGrid, { ax, az, bx, bz, halfW }, 2.0);
@@ -262,7 +262,7 @@ export function createStreetAmenities(
           const point = { ...placement.pose(fixture), height: 7 };
           if (!isClearOfAllMotorRoads(point.x, point.z, 1.15) || !isClearOfElevatedBridges(point.x, point.z, 2.6)) { yield; continue; }
           append(occupancy, point);
-          if (!baseLamps.has(fixture.id)) append(nextLamps, point);
+          append(nextLamps, point);
         } else if (fixture.kind === "barrier" && (fixture.subkind === "gate" || fixture.subkind === "lift_gate")) {
           const lift = fixture.subkind === "lift_gate";
           const pose = placement.pose(fixture);
@@ -299,7 +299,6 @@ export function createStreetAmenities(
         yield;
       }
       for (const road of city.roads) {
-        if (baseRoads.has(road.id)) { yield; continue; }
         for (const point of roadsideLampPoints(road)) {
           if (!isClearOfAllMotorRoads(point.x, point.z, 1.45)) continue;
           if (!isClearOfElevatedBridges(point.x, point.z, 2.8)) continue;

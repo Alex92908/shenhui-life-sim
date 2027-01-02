@@ -7,7 +7,7 @@ import * as THREE from "three";
 import type { SliceRoad } from "../cityData";
 import bridgeClearanceProfiles from "../data/bridgeClearanceProfiles.json";
 import type { PhysicsWorld } from "../physics";
-import { isElevatedRoad, ROAD_Y, carriagewayWidth, sidewalkWidth } from "./roads";
+import { isElevatedRoad, isMotorTunnelMouth, ROAD_Y, carriagewayWidth, sidewalkWidth } from "./roads";
 import { registerWetPavement } from "./wetPavement";
 
 type Point = [number, number];
@@ -158,7 +158,6 @@ function easeShortMotorApproaches(profiles: Profile[], sources: ReadonlyMap<stri
       }
     }
   }
-  if (!queue.size) return;
   // Include a branch meeting an interior mapped vertex, but never a coincident
   // interpolation sample from an unrelated flyover.
   const interior = new Map<Profile, number[]>();
@@ -177,6 +176,68 @@ function easeShortMotorApproaches(profiles: Profile[], sources: ReadonlyMap<stri
       indices.push(index);
       interior.set(profile,indices);
     }
+  }
+  // Decks at the same mapped fork must share a grade while the two
+  // carriageways still overlap. Never join an interpolated crossing.
+  type Arm = { profile: Profile; index: number; step: number };
+  const align = (a: Arm, b: Arm) => {
+    const p = a.profile, q = b.profile;
+    if (p === q || Math.abs(p.heights[a.index]! - q.heights[b.index]!) > 0.1) return;
+    const [x, z] = p.road.points[a.index]!;
+    const [bx0, bz0] = q.road.points[b.index]!;
+    if (x !== bx0 || z !== bz0) return;
+    const [ax, az] = p.road.points[a.index + a.step]!;
+    const [bx, bz] = q.road.points[b.index + b.step]!;
+    const dot = (ax - x) * (bx - x) + (az - z) * (bz - z);
+    if (dot <= 0.8 * Math.hypot(ax - x, az - z) * Math.hypot(bx - x, bz - z)) return;
+
+    let i = a.index, j = b.index, u = 0, v = 0;
+    // Walk both independently sampled centre lines in distance order.
+    while (Math.max(u, v) < 150) {
+      const m = i + a.step, n = j + b.step;
+      const c = p.road.points[i]!, d = q.road.points[j]!;
+      const e = p.road.points[m], f = q.road.points[n];
+      if (!e || !f) break;
+      const nextU = u + Math.hypot(e[0] - c[0], e[1] - c[1]);
+      const nextV = v + Math.hypot(f[0] - d[0], f[1] - d[1]);
+      if (nextU <= nextV) { i = m; u = nextU; }
+      else { j = n; v = nextV; }
+      if (i === a.index || j === b.index) continue;
+      if (!i || !j || i === p.heights.length - 1 || j === q.heights.length - 1) break;
+      const [px, pz] = p.road.points[i]!, [qx, qz] = q.road.points[j]!;
+      if (Math.hypot(px - qx, pz - qz) > (p.widths[i]! + q.widths[j]!) / 2) break;
+      // Allow the normal rise along the sampling offset and a 3 cm seam.
+      const delta = limit * Math.abs(u - v) + 0.03;
+      if (p.heights[i]! > q.heights[j]! + delta) {
+        p.heights[i] = q.heights[j]! + delta;
+        queue.add(p);
+      } else if (q.heights[j]! > p.heights[i]! + delta) {
+        q.heights[j] = p.heights[i]! + delta;
+        queue.add(q);
+      }
+    }
+  };
+  const forks: Arm[][] = [];
+  for (const group of endpoints.values()) {
+    if (group.length < 2) continue;
+    const arms: Arm[] = [];
+    for (const { profile, index } of group) {
+      if (index > 0) arms.push({ profile, index, step: -1 });
+      if (index < profile.heights.length - 1) arms.push({ profile, index, step: 1 });
+    }
+    forks.push(arms);
+  }
+  // A short connector can share pavement with forks at both ends.
+  // Sweep back to propagate the far merge to the first set of lanes.
+  const alignFork = (arms: Arm[]) => {
+    for (let i = 1; i < arms.length; i++) {
+      for (let j = 0; j < i; j++) align(arms[i]!, arms[j]!);
+    }
+  };
+  for (const arms of forks) alignFork(arms);
+  for (let i = forks.length - 1; i >= 0; i--) {
+    const arms = forks[i]!;
+    if (arms.some(arm => queue.has(arm.profile))) alignFork(arms);
   }
   for (const profile of queue) {
     queue.delete(profile);
@@ -797,11 +858,26 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     return { points, heights, widths, origHeights };
   };
 
+  // Layer describes a way, not the elevation of its individual vertices.
+  // For a large layer change require the exact mapped vertex and an
+  // approach parallel to the main carriageway, not just a nearby node.
+  const mergesAtVertex = (road: SliceRoad, point: Point, peer: SliceRoad, at: number) => {
+    const [x, z] = point;
+    const vertex = peer.points[at]!;
+    if (vertex[0] !== x || vertex[1] !== z) return false;
+    const [a, b] = road.points.at(point === road.points[0] ? 1 : -2)!;
+    const aligned = ([c, d]: Point) => {
+      const scale = Math.hypot(a - x, b - z) * Math.hypot(c - x, d - z);
+      return scale > 0 && (a - x) * (c - x) + (b - z) * (d - z) > 0.9 * scale;
+    };
+    return aligned(peer.points[at - 1]!) || aligned(peer.points[at + 1]!);
+  };
   const connectedPeersAt = (road: SliceRoad, foot: boolean, point: Point) => {
     const k = nodeKey(point);
     return (byNode.get(k) ?? []).filter(({ road: peer, at }) => peer !== road &&
       (foot ? pedestrian(peer) : !pedestrian(peer) &&
-        (Math.abs(layer(peer) - layer(road)) <= 1 || at === 0 || at === peer.points.length - 1)));
+        (Math.abs(layer(peer) - layer(road)) <= 1 || at === 0 || at === peer.points.length - 1 ||
+          mergesAtVertex(road, point, peer, at))));
   };
 
   for (const road of decks) {
@@ -815,7 +891,7 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
       nodeKey(road.points[0]!) === nodeKey(road.points.at(-1)!);
     const endHeight = (point: Point) => {
       if (closedFootDeck) return tall;
-      if (!foot && groundMotorByNode.has(nodeKey(point))) return 0;
+      if (!foot && (groundMotorByNode.has(nodeKey(point)) || isMotorTunnelMouth(point))) return 0;
       const peers = connectedPeersAt(road, foot, point);
       if (!peers.length) return 0;
       return foot ? tall : Math.max(tall, ...peers.map(({ road: peer }) => deckHeight(peer)));
@@ -875,7 +951,7 @@ export function planElevatedRoads(roads: readonly SliceRoad[]): Profile[] {
     let anyChanged = false;
     for (const meta of deckMetas) {
       const resolveEnd = (point: Point, fallback: number): number => {
-        if (!meta.foot && groundMotorByNode.has(nodeKey(point))) return 0;
+        if (!meta.foot && (groundMotorByNode.has(nodeKey(point)) || isMotorTunnelMouth(point))) return 0;
         const peers = connectedPeersAt(meta.road, meta.foot, point);
         // A crossing in plan view does not give a ramp an upper landing.
         // Only a shared road node can join decks at a raised height.
@@ -2360,7 +2436,7 @@ float elevAsphaltHash(vec2 p) {
           physics.rapier.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED).setFriction(floor ? 0.12 : 0.8),
       );
       bodies.push(body);
-      if (floor) physics.markWalkableSlope(body);
+      if (floor) physics.markWalkableSlope(body, road.id);
     };
     addSurface(floorShape, true);
     addSurface(floorBackingShape, true);

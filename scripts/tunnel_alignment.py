@@ -56,7 +56,12 @@ def include_crossings(chains, lines, tags, endpoints):
 def include_mainlines(chains, lines, tags, endpoints):
     """Only through carriageways, never attach or invent a ramp at a fork."""
     from shapely import LineString, STRtree
-    routes = [
+    # Short enclosed links at surveyed bridge ends. Keep the original
+    # direction, lane count and both shared street nodes. These ways were
+    # omitted by the general 60 m import threshold.
+    short_links = {429447771:'motorway', 429447772:'motorway',
+                   1341278815:'motorway_link', 662187528:'primary'}
+    routes = [[i] for i in short_links] + [
         [1505805202,915803934], [915803931,1220279342], [1220279341,915803928],
         [173087285,277041480], [245048427,277041483], [227759791,1467919582],
         [593103673,1234861220], [1234861221,593103674],
@@ -73,7 +78,12 @@ def include_mainlines(chains, lines, tags, endpoints):
         sections=[]
         for i in ids:
             t=tags[i]
-            assert t['tunnel']=='yes' and t['highway'] in ('trunk','motorway')
+            assert t['tunnel']=='yes'
+            if i in short_links:
+                assert t['highway']==short_links[i] and t['oneway']=='yes'
+                assert t['lanes'].isdigit() and len(ids)==1
+            else:
+                assert t['highway'] in ('trunk','motorway')
             assert not any(t.get(k) in ('private','no','permit') for k in ('vehicle','access','motorcar','motor_vehicle'))
             segment=lines[i]['points']
             if t.get('oneway')=='-1': segment=segment[::-1]

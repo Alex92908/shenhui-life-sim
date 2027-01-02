@@ -591,6 +591,7 @@ export function createStreetscape(
   city: SliceCity,
   warmObject?: (object: THREE.Object3D, onReady: () => void) => void,
   physics?: PhysicsWorld,
+  streamLamps = false,
 ) {
   const junctions = findIntersections(city.roads);
   const ownedColliders: ReturnType<PhysicsWorld["world"]["createCollider"]>[] = [];
@@ -1021,7 +1022,7 @@ export function createStreetscape(
   lampPoolGeo.rotateX(-Math.PI / 2);
   ownedGeometries.add(lampPoolGeo);
   // Street lights follow the real OSM road lines and stay on mapped sidewalks.
-  const roadsideLamps = mappedRoadLampPoints(city, junctions);
+  const roadsideLamps = streamLamps ? [] : mappedRoadLampPoints(city, junctions);
   for (const [lampIndex, position] of roadsideLamps.entries()) {
     const g = new THREE.Group();
     g.name = "mapped-roadside-street-lamp";
@@ -1116,6 +1117,7 @@ export function createStreetscape(
   // OSM crossing nodes supplement the existing intersection zebra crossings.
   for (const fixture of city.fixtures ?? []) {
     if (fixture.kind === "street_lamp") {
+      if (streamLamps) continue;
       const [x, z] = fixture.position;
       if (nearElevatedOrStair(x, z, 2.5)) continue;
       const yaw = nearestRoadYaw(fixture, city);

@@ -593,6 +593,8 @@ float demNoise(vec2 p) {
   const nextPositions = new Float32Array(horizonPositions.length);
   const nextColors = new Float32Array(horizonColors.length);
   let requestedCell = "";
+  let publishedX = Infinity, publishedZ = Infinity;
+  const reliefStart = 780;
   function* prepareHorizon(x: number, z: number, cx: number, cz: number, mapped: boolean): Generator<void, THREE.BufferGeometry | null> {
     const west = cx * HORIZON_STEP * 4 - HORIZON_CELLS * HORIZON_STEP / 2;
     const north = cz * HORIZON_STEP * 4 - HORIZON_CELLS * HORIZON_STEP / 2;
@@ -609,7 +611,7 @@ float demNoise(vec2 p) {
         nextPositions[i] = px;
         // Distant silhouettes stay behind the separately simulated street
         // relief and high-res SRTM mountains, and low land stays below the city datum.
-        const visibleRelief = THREE.MathUtils.smoothstep(distance, 780, 1_350);
+        const visibleRelief = THREE.MathUtils.smoothstep(distance, reliefStart, 1_350);
         const lowlandRelief = THREE.MathUtils.smoothstep(distance, 920, 1_650);
         const upland = THREE.MathUtils.smoothstep(y, 48, 160);
         // Suppress coarse 100m horizon mesh inside high-res SRTM mountain footprints (莲花山 / 梧桐山)
@@ -735,6 +737,12 @@ float demNoise(vec2 p) {
     const cx = Math.round(x / (HORIZON_STEP * 4));
     const cz = Math.round(z / (HORIZON_STEP * 4));
     const key = `${cx},${cz},${mapped}`;
+    // A long trip can put the destination inside the old horizon's hills.
+    // Keep the near terrain, but retire the stale distant grid before it
+    // reaches street level. Account for a full diagonal cell at its edge.
+    if (horizon.visible && Math.hypot(x - publishedX, z - publishedZ) > reliefStart - HORIZON_STEP * Math.SQRT2) {
+      horizon.visible = false;
+    }
     if (key === requestedCell) return;
     if (horizonFrame) frameCallbacks.cancel(horizonFrame);
     requestedCell = key;
@@ -753,6 +761,8 @@ float demNoise(vec2 p) {
       horizonColors.set(nextColors);
       horizonPosition.needsUpdate = horizonColor.needsUpdate = true;
       horizon.visible = !overviewRequested;
+      publishedX = x;
+      publishedZ = z;
       lastCellX = cx;
       lastCellZ = cz;
       wasMapped = mapped;

@@ -1,3 +1,5 @@
+import { entranceLocal, flightStyle, streetFlight, type StreetFlight } from "./stationStairs";
+import type { PhysicsWorld } from "../physics";
 import * as THREE from "three";
 import { loadRailAsset, instantiateRailAsset } from "./railAssets";
 import { getRailLineStyle } from "../data/gbaTransitLivery";
@@ -9,11 +11,11 @@ import { createCurbPlacement } from "./curbPlacement";
 import { isElevatedRoad, roadWidth } from "./roads";
 import { ringContains, ringDistance } from "./shoreGeometry";
 
-type Entrance = StationAccess & { name: string };
+type Entrance = StationAccess & { name: string; flight?: StreetFlight };
 const MAPPED_SEARCH_RADIUS = 24;
 const MAPPED_OBSTRUCTED_FALLBACK_RADIUS = 56;
 const SIMULATED_SEARCH_RADIUS = 144;
-const entranceLabel = (entry: StationAccess): Entrance => {
+const entranceLabel = (entry: StationAccess & { flight?: StreetFlight }): Entrance => {
   const service = entry.line && !/^\d/.test(entry.line) ? ` · ${entry.line}` : "";
   const door = entry.ref ? ` · ${entry.ref}口` : entry.mapped ? "" : " · 模拟入口";
   return { ...entry, name: `${metroStationLabel(entry.station)}${service}${door}` };
@@ -69,6 +71,7 @@ export function locateMetroEntrance(city: SliceCity, curb: ReturnType<typeof cre
     }
     return bestYaw;
   };
+  const style = flightStyle(entry);
   const radii = [0, 2, 4, 6, 8, 12, 16, 20, MAPPED_SEARCH_RADIUS];
   if (entry.mapped) radii.push(30, 38, 46, MAPPED_OBSTRUCTED_FALLBACK_RADIUS);
   else radii.push(32, 42, 56, 72, 90, 116, SIMULATED_SEARCH_RADIUS);
@@ -85,7 +88,26 @@ export function locateMetroEntrance(city: SliceCity, curb: ReturnType<typeof cre
           (ringContains(area.footprint, x, z) && !area.holes?.some((ring) => ringContains(ring, x, z) && ringDistance(ring, x, z) > 2.4))) ||
         barriers.some((line) => ringDistance(line, x, z, false) < 2.15)) continue;
       const yaw = radius > 0 ? alignYawToCurb(x, z, entry.yaw) : entry.yaw;
-      return { ...entry, x, z, yaw };
+      // Keep the mapped threshold. Only use a full flight if the entire
+      // stairwell fits on land without covering traffic or an adjacent facade.
+      if (style) {
+        const yaw0 = style === "plaza" ? -0.595 : yaw;
+        const half = style === "plaza" ? 5.3 : 3.3;
+        for (const heading of [yaw0, yaw0 + Math.PI, yaw0 - Math.PI/2, yaw0 + Math.PI/2]) {
+          const sin = Math.sin(heading), cos = Math.cos(heading);
+          const fits = [0, 2.5, 5, 7.5, 9.5].every(depth => {
+            const cx = x - depth*sin, cz = z - depth*cos;
+            if (!curb.roadClear(cx,cz,half) ||
+              solids.some(r => ringContains(r,cx,cz) || ringDistance(r,cx,cz)<half) ||
+              barriers.some(r => ringDistance(r,cx,cz,false)<half) ||
+              overheadOrSteps.some(r => ringDistance(r.points,cx,cz,false)<r.clearance+half-3)) return false;
+            return [-half,0,half].every(offset => !atSea(cx+cos*offset,cz-sin*offset) &&
+              !water.some(a=>ringContains(a.footprint,cx+cos*offset,cz-sin*offset)));
+          });
+          if (fits) return { ...entry, x, z, yaw: heading, flight: style };
+        }
+      }
+      return { ...entry, x, z, yaw, flight: undefined };
     }
   }
   return null;
@@ -94,7 +116,7 @@ export function locateMetroEntrance(city: SliceCity, curb: ReturnType<typeof cre
 export function createMetroEntrances(
   scene: THREE.Scene, stations: ReadonlyMap<string, CityMapLabel>, accessData: MetroAccessData | null,
   groundHeight: (x: number, z: number) => number,
-  atSea?: (x: number, z: number) => boolean,
+  atSea?: (x: number, z: number) => boolean, physics?: PhysicsWorld,
 ) {
   const root = new THREE.Group();
   root.name = "world2-metro-entrances";
@@ -106,6 +128,11 @@ export function createMetroEntrances(
   const base = new THREE.MeshStandardMaterial({ color: 0x5f6873, roughness: 0.84 });
   const signs = new Map<string, THREE.MeshBasicMaterial>();
   const entranceAssets = new Map<THREE.Group, ReturnType<typeof instantiateRailAsset>>();
+  const guards = new Map<THREE.Group, ReturnType<PhysicsWorld["world"]["createCollider"]>[]>();
+  function removeGuards(group: THREE.Group) {
+    for (const collider of guards.get(group) ?? []) physics?.world.removeCollider(collider,true);
+    guards.delete(group);
+  }
   let destroyed = false;
   const entranceMeshes = new Map<string, THREE.Group>();
   const mapped = accessData ? [...stations].flatMap(([name, station]) => {
@@ -169,6 +196,45 @@ export function createMetroEntrances(
     group.position.set(entry.x, groundHeight(entry.x, entry.z), entry.z);
     group.rotation.y = entry.yaw;
     group.name = entry.name;
+    // The sign and canopy can sit directly between a street landing
+    // and the third-person camera. They should not block pedestrians.
+    if (physics) {
+      const half = entry.flight === "plaza" ? 2.7 : entry.flight ? 2.35 : 1.6;
+      const canopy = physics.world.createCollider(physics.rapier.ColliderDesc
+        .cuboid(half, .38, entry.flight ? .5 : 1.1)
+        .setTranslation(group.position.x, group.position.y + 2.81, group.position.z)
+        .setRotation(group.quaternion).setSensor(true));
+      physics.markCameraOccluder(canopy);
+      guards.set(group, [canopy]);
+    }
+    if (entry.flight) {
+      const plaza = entry.flight === "plaza";
+      const label = new THREE.Mesh(new THREE.PlaneGeometry(plaza ? 5.12 : 4.38, plaza ? .61 : .49),aSign(entry));
+      label.name = "metro-entrance-label";
+      label.position.set(0,plaza ? 2.95 : 2.73,plaza ? .039 : .36);
+      group.add(label);
+      const color = getRailLineStyle(entry.line && /荃灣|港島|觀塘|東涌|東鐵/.test(entry.line) ? "hk" : "sz",entry.line ?? "").color;
+      void streetFlight(entry.flight,group,color).then(asset=>{
+        if (!asset) return;
+        if (destroyed || !group.parent) { asset.dispose(); return; }
+        entranceAssets.set(group,asset);
+        if (!physics) return;
+        const half = plaza ? 5 : 3;
+        const guard = (x:number,z:number,w:number,d:number)=>{
+          const p = new THREE.Vector3(x,.64,z).applyQuaternion(group.quaternion).add(group.position);
+          const collider = physics.world.createCollider(physics.rapier.ColliderDesc.cuboid(w/2,.64,d/2)
+            .setTranslation(p.x,p.y,p.z).setRotation(group.quaternion));
+          physics.markBuildingCollider(collider);
+          return collider;
+        };
+        // Walkers change scenes at the lip. Vehicles stay on the street.
+        guards.get(group)?.push(
+          guard(-half, -4.75, .2, 9.5), guard(half, -4.75, .2, 9.5),
+          guard(0, -.85, half * 2, .18), guard(0, -9.5, half * 2, .2),
+        );
+      });
+      return group;
+    }
     for (const x of [-1.33, 1.33]) {
       for (const z of [-0.86, 0.86]) box(group, canopy, 1.42, x, z, 0.14, 2.84, 0.14);
       box(group, trim, 0.46, x, 0, 0.12, 0.92, 1.9);
@@ -242,7 +308,38 @@ export function createMetroEntrances(
     }
     return best;
   }
+  let approach: {id:string;front:number} | null = null;
   return {
+    parkingExclusion(x: number, z: number) {
+      // Initial parking may run before the streamed entrance has a mesh.
+      const nearby = entries.filter(e => e.mapped && Math.hypot(x-e.x, z-e.z) < 48);
+      return (px: number, pz: number, radius: number) => {
+        for (const e of nearby) {
+          const entry = positioned.get(e.id);
+          if (entry?.flight) {
+            const { across, front } = entranceLocal(entry, px, pz);
+            const width = entry.flight === "plaza" ? 5.3 : 3.3;
+            if (Math.abs(across) < width + radius && front > -9.6 - radius && front < 4 + radius) return true;
+          } else if (Math.hypot(px - (entry ?? e).x, pz - (entry ?? e).z) < radius + (entry ? 2.5 : 11)) return true;
+        }
+        return false;
+      };
+    },
+    crossing({ x, y, z }: { x: number; y: number; z: number }) {
+      for (const entry of visibleEntries) {
+        if (!entry.flight || Math.abs(x-entry.x)>7 || Math.abs(z-entry.z)>7) continue;
+        const mesh = entranceMeshes.get(entry.id);
+        if (!mesh || !entranceAssets.has(mesh) || Math.abs(y - .9 - mesh.position.y) > .45) continue;
+        const {across,front}=entranceLocal(entry,x,z);
+        if (Math.abs(across)>(entry.flight==="plaza"?4.6:2.6) || front>2 || front< -1) continue;
+        const crossed=approach?.id===entry.id && approach.front>0 && front<=0;
+        approach={id:entry.id,front};
+        if (crossed) approach=null;
+        return crossed;
+      }
+      approach=null;
+      return false;
+    },
     prepareCity(city: SliceCity) {
       const cached = preparedCities.get(city);
       if (cached) return cached;
@@ -272,9 +369,9 @@ export function createMetroEntrances(
       });
       lastX = lastZ = Infinity;
     },
-    update(x: number, z: number, visible: boolean) {
+    update(x: number, z: number, visible: boolean, preload = false) {
       root.visible = visible;
-      if (!visible || Math.hypot(x - lastX, z - lastZ) < 20) return;
+      if ((!visible && !preload) || Math.hypot(x - lastX, z - lastZ) < 20) return;
       lastX = x; lastZ = z;
       const nearby = entries.filter((s) => Math.hypot(s.x - x, s.z - z) < 179)
         .flatMap((s) => position(s) ?? [])
@@ -286,7 +383,10 @@ export function createMetroEntrances(
       }
       const wanted = new Set(visibleEntries.map((s) => s.id));
       for (const [id, group] of entranceMeshes) {
-        if (wanted.has(id)) continue;
+        const next = visibleEntries.find(e=>e.id===id);
+        if (wanted.has(id) && next && next.flight===group.userData.flight && next.yaw===group.rotation.y &&
+          next.x===group.position.x && next.z===group.position.z) continue;
+        removeGuards(group);
         entranceAssets.get(group)?.dispose();
         entranceAssets.delete(group);
         const label = group.getObjectByName("metro-entrance-label") as THREE.Mesh | undefined;
@@ -301,6 +401,7 @@ export function createMetroEntrances(
           continue;
         }
         const group = createEntrance(entry);
+        group.userData.flight=entry.flight;
         entranceMeshes.set(entry.id, group);
         root.add(group);
       }
@@ -323,6 +424,16 @@ export function createMetroEntrances(
         stationMeshes.set(site.id, group);
         root.add(group);
       }
+    },
+    // Route planning uses a single destination tile. The final street
+    // uses filtered geometry and the primary line's entrance orientation.
+    streetExit(station: string, id: string, x: number, z: number) {
+      const choices = entries.filter(e => e.station === station);
+      const same = choices.find(e => e.id === id);
+      return (same && position(same)) ?? nearest(choices, x, z, 180);
+    },
+    clearLanding(x: number, z: number) {
+      return curb?.roadClear(x, z, .55) ?? true;
     },
     nearest(x: number, z: number) {
       return nearest(visibleEntries, x, z, 6);
@@ -347,6 +458,7 @@ export function createMetroEntrances(
     },
     dispose() {
       destroyed = true;
+      for (const group of guards.keys()) removeGuards(group);
       entranceAssets.forEach((asset) => asset.dispose());
       entranceAssets.clear();
       for (const group of entranceMeshes.values()) (group.getObjectByName("metro-entrance-label") as THREE.Mesh | undefined)?.geometry.dispose();

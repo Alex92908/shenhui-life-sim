@@ -1268,6 +1268,9 @@ export const GBA_LANDMARK_SITES: GbaLandmarkSite[] = [
     highlights: ["明万历十年西江名塔", "57.5米八角九级楼阁砖塔", "西江千里水道画卷", "星湖喀斯特山水背景"],
   },
   ...GBA_ICONIC_PACK70_SITES.filter((site) => {
+    // The mapped station entrance now owns this site. The old pavilion
+    // was over 500 m from the actual A exit.
+    if (site.id === "gba-pack-sz-pingzhou-metro") return false;
     // Strip remaining un-upgraded low-poly placeholders while enabling all 13 newly
     // Blender-upgraded realistic models (tulip, stmark, uffington, maze, brasilia, olmec,
     // pueblo, maori, mapfountain, islamst, asiast, eurochurch, glassarch)!

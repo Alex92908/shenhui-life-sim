@@ -1,0 +1,319 @@
+{"roads":"r27082918:1 r741845371:1 r1054968776:1","into":false,"x":30680.33,"z":-2961.29,"id":114959236,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r53499006:1","into":true,"x":-89399.65,"z":36857.63,"id":190668168,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r114959243:1","into":true,"x":23835.77,"z":-965.32,"id":114959252,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.046}
+{"roads":"r114959256:1","into":false,"x":23869.53,"z":-986.27,"id":260761335,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.093}
+{"roads":"r118614786:1 r118614791:1","into":true,"x":-79704.15,"z":38112.22,"id":118614787,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r662187512:1 r129483124:1","into":true,"x":49791.76,"z":-58625.71,"id":662187528,"result":"pass","step":0,"switched":true,"station":31.5,"error":0.049}
+{"roads":"r129488370:1 r129488407:1","into":false,"x":-79713.48,"z":38152.41,"id":129488366,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.27}
+{"roads":"r166211928:1","into":false,"x":25720.35,"z":-15552.92,"id":166211923,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.148}
+{"roads":"r166211935:1","into":false,"x":25385.59,"z":-17558.9,"id":166211924,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.13}
+{"roads":"r169508431:1","into":false,"x":-157903.65,"z":-110517.94,"id":169508468,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.186}
+{"roads":"r169508450:1 r169508422:1 r169508464:1","into":false,"x":-147728.72,"z":-99792.25,"id":169508421,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r772886262:1 r772886267:1 r1032490763:1 r169734150:1 r169734147:1","into":true,"x":-147721.63,"z":-99822.37,"id":169734143,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r171486436:1","into":true,"x":25764.95,"z":-15601.35,"id":166211922,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r190667616:1","into":false,"x":-89392.95,"z":36870.19,"id":190668169,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.275}
+{"roads":"r198667066:1","into":false,"x":-74672.31,"z":41222.48,"id":281858795,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.095}
+{"roads":"r198667639:1","into":true,"x":-63768.26,"z":57931.35,"id":198667640,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r198667639:1","into":false,"x":-63658.49,"z":56915.31,"id":281865190,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.148}
+{"roads":"r200358891:1","into":false,"x":-208353.67,"z":-48655.13,"id":200358869,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.354}
+{"roads":"r203503352:1","into":true,"x":-157890.8,"z":-110585.67,"id":169734153,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r221892578:1","into":false,"x":11719.31,"z":-6454.87,"id":221892582,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.142}
+{"roads":"r222998211:1 r521107801:1","into":false,"x":-30236.16,"z":-27241.76,"id":222998205,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.088}
+{"roads":"r223114712:1","into":true,"x":26808.55,"z":-1765.45,"id":223114709,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r223114712:1","into":false,"x":26649.93,"z":-1722.09,"id":260761357,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.166}
+{"roads":"r223114720:1","into":true,"x":26625.46,"z":-1771.76,"id":51191107,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.079}
+{"roads":"r223114720:1","into":false,"x":26775.72,"z":-1812.48,"id":114959249,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.117}
+{"roads":"r227786925:1","into":false,"x":-2677.25,"z":-4768.61,"id":25516495,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.134}
+{"roads":"r232637799:1 r521107807:1","into":false,"x":-26811.26,"z":-25656.52,"id":222998204,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.146}
+{"roads":"r237886084:1","into":true,"x":-6476.02,"z":6645.16,"id":237886083,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r260761341:1","into":true,"x":25685.2,"z":-1380.98,"id":260761357,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r260761341:1","into":false,"x":25465.8,"z":-1314.2,"id":260761338,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.092}
+{"roads":"r260761342:1","into":true,"x":25433.7,"z":-1354,"id":260761334,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r260761342:1","into":false,"x":25754.08,"z":-1452.71,"id":51191107,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.08}
+{"roads":"r269610388:1","into":true,"x":2518.45,"z":-15340.37,"id":591288082,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.047}
+{"roads":"r271702545:1","into":true,"x":20495.84,"z":-5962.19,"id":183984052,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r281858797:1","into":true,"x":-75226.35,"z":37684.55,"id":198667063,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.046}
+{"roads":"r281858798:1","into":false,"x":-75199.06,"z":37698.91,"id":281865177,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.074}
+{"roads":"r281858799:1","into":true,"x":-74705.68,"z":40995.2,"id":281858795,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r281858799:1","into":false,"x":-74631.9,"z":40369.83,"id":198667063,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.112}
+{"roads":"r281865182:1 r780726525:1 r1537613510:1","into":false,"x":-63726.86,"z":56493.32,"id":281865193,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r281865185:1","into":true,"x":-63635.4,"z":56914.47,"id":281865193,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r281865185:1","into":false,"x":-63728.17,"z":57933.24,"id":281865187,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.145}
+{"roads":"r281874666:1","into":true,"x":-74651.36,"z":41215.56,"id":281874665,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r281874667:1","into":true,"x":-74610.17,"z":40380.92,"id":281865177,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r281874667:1","into":false,"x":-74682.24,"z":40999.07,"id":281874665,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.139}
+{"roads":"r293133460:1","into":false,"x":-44393.9,"z":38115.73,"id":293133454,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.048}
+{"roads":"r306304916:1","into":true,"x":11730.34,"z":-6535.23,"id":221892576,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r310207004:1","into":true,"x":25354.7,"z":-17563.41,"id":166211926,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r324173209:1","into":false,"x":25068.89,"z":-17698.18,"id":324173208,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.099}
+{"roads":"r331723091:1","into":true,"x":-196372.4,"z":-47209.62,"id":331723084,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r331723103:1","into":false,"x":-196396.25,"z":-47196.02,"id":331723097,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.112}
+{"roads":"r336624653:1","into":false,"x":-92993.1,"z":-11518.7,"id":315117969,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.077}
+{"roads":"r360586233:1","into":false,"x":-10574.51,"z":-27071.79,"id":360586216,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.147}
+{"roads":"r361108214:1","into":false,"x":-229627.42,"z":-49897.93,"id":361108215,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.043}
+{"roads":"r361108223:1","into":true,"x":-229624.24,"z":-49886.25,"id":361108222,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r362099140:1","into":true,"x":25447.45,"z":-45300.56,"id":362099136,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r362099141:1","into":false,"x":25440.47,"z":-45331.86,"id":362099137,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.118}
+{"roads":"r372981715:1","into":true,"x":-93021.74,"z":-11516.25,"id":315117968,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.046}
+{"roads":"r377693667:1","into":false,"x":6052.33,"z":-5074.17,"id":377693669,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.135}
+{"roads":"r377694231:1","into":false,"x":6052.33,"z":-5074.17,"id":377693669,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.125}
+{"roads":"r384707138:1","into":false,"x":-38623.62,"z":45709.12,"id":679365019,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.067}
+{"roads":"r396524968:1 r396524967:1 r520017157:1 r396524920:1","into":false,"x":-46234.77,"z":41238.91,"id":293133455,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.053}
+{"roads":"r396524969:1","into":true,"x":-46206.25,"z":41253.48,"id":293133454,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.045}
+{"roads":"r422162056:1","into":false,"x":61180.96,"z":-210563.64,"id":422162059,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.053}
+{"roads":"r422162057:1","into":true,"x":61150.85,"z":-210600.27,"id":422162058,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r428469591:1","into":true,"x":-20821.68,"z":-133719.52,"id":428473256,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r428524250:1","into":false,"x":-20858.73,"z":-133735.62,"id":428524248,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.267}
+{"roads":"r429447769:1","into":true,"x":-55452.65,"z":-77288.83,"id":429447772,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r429447770:1","into":false,"x":-55466.1,"z":-77301.01,"id":429447771,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.29}
+{"roads":"r429447773:1","into":false,"x":-55419.04,"z":-77314.59,"id":429447772,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.207}
+{"roads":"r429447775:1","into":true,"x":-55427.34,"z":-77326.2,"id":429447771,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r452471652:1","into":true,"x":-83960.43,"z":-4682.15,"id":520292245,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r473946303:1","into":false,"x":-55899.4,"z":-73648.9,"id":473948943,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.134}
+{"roads":"r476492853:1","into":false,"x":11198.41,"z":-43710.12,"id":476493498,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.139}
+{"roads":"r476492854:1","into":true,"x":11180.21,"z":-43749.72,"id":476492851,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r477065420:1","into":false,"x":18007.67,"z":-35423,"id":477066978,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.144}
+{"roads":"r477066241:1","into":true,"x":18005.24,"z":-35407.41,"id":477066979,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r479234102:1","into":false,"x":-56614.05,"z":-63359.06,"id":479234107,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.073}
+{"roads":"r493856095:1 r1110954264:1","into":false,"x":-154283.81,"z":-65342.18,"id":493856114,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.064}
+{"roads":"r493856128:1 r512970376:1","into":false,"x":-150475.92,"z":-63417.33,"id":493856150,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.045}
+{"roads":"r501940860:1","into":true,"x":-95637.97,"z":-134067.28,"id":787088807,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r512970378:1 r512970379:1","into":true,"x":-150470.9,"z":-63458.31,"id":493856114,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r516917804:1","into":true,"x":-236888.82,"z":-82262.24,"id":516917807,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r516917808:1","into":false,"x":-236908.95,"z":-82241.39,"id":516917806,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.539}
+{"roads":"r516917863:1 r516917869:1","into":false,"x":-251289.44,"z":-102950.41,"id":516917862,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.195}
+{"roads":"r516917864:1 r516917837:1","into":false,"x":-250377.52,"z":-101512.5,"id":516917854,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.235}
+{"roads":"r516917868:1 r516917865:1","into":true,"x":-251311.23,"z":-102935.62,"id":516917861,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r516917836:1 r516917871:1","into":true,"x":-250359.03,"z":-101525.64,"id":516917853,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r520292164:1 r520292199:1 r520292251:1 r688946182:1","into":false,"x":-84105.85,"z":-4987.29,"id":520292245,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.175}
+{"roads":"r688946183:1 r520292234:1 r520292207:1 r462537975:1 r520292169:1 r520292188:1","into":true,"x":-84128.16,"z":-4982.62,"id":520292228,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r520292194:1 r689217916:1","into":false,"x":-83979.57,"z":-4673.81,"id":520292228,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.057}
+{"roads":"r222998211:1 r521107801:1","into":true,"x":-26824.88,"z":-25619.52,"id":232637797,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r232637799:1 r521107807:1","into":true,"x":-30206.97,"z":-27264.92,"id":222998207,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r524320445:1","into":true,"x":-154310.45,"z":-65317.43,"id":493856150,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r555628040:1","into":false,"x":-158199.51,"z":-163292.25,"id":555628037,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r555628078:1","into":true,"x":-158200.76,"z":-163281.82,"id":555628077,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r555645319:1","into":true,"x":-134490.91,"z":-172845.35,"id":555645322,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r555645326:1","into":false,"x":-134492.2,"z":-172808.07,"id":555645329,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.043}
+{"roads":"r555810718:1","into":false,"x":-116468.47,"z":-125049.98,"id":555810723,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.231}
+{"roads":"r555810796:1","into":true,"x":-116474.17,"z":-125058.88,"id":555810793,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r555810840:1","into":false,"x":-95651.89,"z":-134030.69,"id":787088808,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.262}
+{"roads":"r555810913:1","into":true,"x":-96813.79,"z":-134177.76,"id":555810833,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r555810913:1","into":false,"x":-96652.19,"z":-134194.68,"id":787088807,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.395}
+{"roads":"r555810918:1","into":true,"x":-96647.61,"z":-134155.45,"id":787088808,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r555810918:1","into":false,"x":-96810.23,"z":-134141.99,"id":555810837,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.412}
+{"roads":"r571778494:1","into":false,"x":-197158.18,"z":-25914.24,"id":571778417,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r572686438:1","into":true,"x":-62056.4,"z":16147.16,"id":572686436,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r572686438:1","into":false,"x":-62004.74,"z":16331.55,"id":572686440,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.092}
+{"roads":"r572686439:1","into":true,"x":-62042.51,"z":16381.02,"id":572686441,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r572686439:1","into":false,"x":-62101.51,"z":16162.42,"id":572686437,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.095}
+{"roads":"r572686443:1","into":false,"x":-61876.86,"z":17042.64,"id":572686441,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.114}
+{"roads":"r582208384:1","into":true,"x":39426.6,"z":-11908.94,"id":582208389,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r582208384:1","into":false,"x":39206.97,"z":-11950.14,"id":582208382,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.099}
+{"roads":"r582208386:1","into":false,"x":39636.64,"z":-11925.31,"id":582208389,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.112}
+{"roads":"r582208388:1","into":false,"x":40409.26,"z":-12529.09,"id":582208392,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.128}
+{"roads":"r582865042:1","into":true,"x":-197160.65,"z":-25875.42,"id":571778449,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r585934302:1","into":true,"x":26413.37,"z":-22941.91,"id":774629904,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r591288081:1","into":false,"x":2534.7,"z":-15349.85,"id":848300858,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.104}
+{"roads":"r593103658:1","into":true,"x":22061.78,"z":-3802.78,"id":593103671,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r593103658:1","into":false,"x":22114.85,"z":-4160.83,"id":593103666,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.121}
+{"roads":"r593103669:1","into":false,"x":22085.07,"z":-3710.69,"id":593103671,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.117}
+{"roads":"r593103670:1","into":true,"x":22170.98,"z":-4132.31,"id":593103659,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r593103670:1","into":false,"x":22125.52,"z":-3889.26,"id":593103668,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.128}
+{"roads":"r614184053:1","into":true,"x":6109.76,"z":-5091.58,"id":377693668,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r618529413:1","into":true,"x":-63080.56,"z":59190.65,"id":281865187,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r618529417:1","into":false,"x":-63122.22,"z":59210.3,"id":198667640,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r629667503:1","into":false,"x":-189296.96,"z":-12853.85,"id":1485856378,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.167}
+{"roads":"r629667506:1","into":true,"x":-189324.79,"z":-12852.42,"id":1485856376,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r644590587:1","into":true,"x":-10574.93,"z":-27097.56,"id":360586217,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r665381567:1 r665381571:1","into":true,"x":26333.66,"z":-160531.28,"id":665381561,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.046}
+{"roads":"r665381572:1 r665381570:1","into":false,"x":26373.36,"z":-160493.08,"id":665381560,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.043}
+{"roads":"r670788160:1","into":true,"x":-232619.63,"z":-51976.89,"id":361108221,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r670788161:1","into":false,"x":-232592.46,"z":-52000.71,"id":361108218,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.051}
+{"roads":"r676191653:1","into":true,"x":-70526.52,"z":-31355.65,"id":652997480,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r676191654:1","into":false,"x":-70526.96,"z":-31366.34,"id":676191647,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.044}
+{"roads":"r679363557:1","into":true,"x":-38601.13,"z":45720.92,"id":384707135,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r683476136:1","into":true,"x":39628.79,"z":-11980.47,"id":582208390,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r684940086:1","into":true,"x":22148.19,"z":-3722.17,"id":593103668,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r685453651:1","into":false,"x":26220.13,"z":-73876.22,"id":685453497,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.045}
+{"roads":"r685453696:1","into":true,"x":26189.71,"z":-73873.05,"id":685453500,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r701985161:1","into":true,"x":-84948.88,"z":-4691.87,"id":701985160,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r701985161:1","into":false,"x":-85197.68,"z":-4974.18,"id":701985162,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.207}
+{"roads":"r718280178:1","into":true,"x":-92786.14,"z":-10821.75,"id":315117969,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r718280179:1","into":false,"x":-92813.18,"z":-10820.82,"id":315117968,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.135}
+{"roads":"r1054968777:1 r27082919:1 r741845372:1","into":true,"x":30678.54,"z":-2999.67,"id":114959238,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.045}
+{"roads":"r764348166:1","into":true,"x":-85182.71,"z":-5003.22,"id":764348165,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r764348166:1","into":false,"x":-84935.23,"z":-4709.72,"id":764348167,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.225}
+{"roads":"r772886262:1 r772886267:1 r1032490763:1 r169734150:1 r169734147:1","into":false,"x":-143926.16,"z":-96838.63,"id":772886264,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.042}
+{"roads":"r772886266:1","into":true,"x":-143934.12,"z":-96818.64,"id":772886263,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r774532153:1","into":true,"x":4499.19,"z":-22861.48,"id":774532155,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r774532153:1","into":false,"x":3705.38,"z":-22477.55,"id":774532150,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.109}
+{"roads":"r774532158:1","into":true,"x":3654.94,"z":-22470.53,"id":774532152,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r774629905:1","into":false,"x":26567.58,"z":-22963.46,"id":774629906,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.101}
+{"roads":"r776544477:1","into":false,"x":-69311.65,"z":-51737.06,"id":908007127,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.078}
+{"roads":"r777423779:1","into":false,"x":55706.05,"z":-10155.23,"id":777423780,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.117}
+{"roads":"r1537613509:1 r780726528:1 r780726526:1","into":true,"x":-63743.2,"z":56500.44,"id":281865190,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r794203383:1","into":true,"x":-3961.15,"z":-126375.99,"id":794203385,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r794203383:1","into":false,"x":-4616.38,"z":-126950.79,"id":794203381,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.057}
+{"roads":"r794203384:1","into":true,"x":-4577.67,"z":-126986.71,"id":794203382,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r794203384:1","into":false,"x":-3942.05,"z":-126403.78,"id":794203396,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.063}
+{"roads":"r794203386:1","into":true,"x":-3229.8,"z":-125684,"id":794203387,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r794203386:1","into":false,"x":-3802.05,"z":-126212.68,"id":794203385,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.118}
+{"roads":"r794203393:1","into":false,"x":-1027.63,"z":-124450.64,"id":794203392,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.119}
+{"roads":"r794203395:1","into":true,"x":-3787.88,"z":-126247.78,"id":794203396,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r794203395:1","into":false,"x":-3149.65,"z":-125660.72,"id":794203394,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.232}
+{"roads":"r794932554:1","into":false,"x":-28935.91,"z":-131127.53,"id":1052160824,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.095}
+{"roads":"r803337048:1","into":false,"x":-158743.37,"z":-84373.91,"id":803337051,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.265}
+{"roads":"r803337053:1","into":true,"x":-158713.97,"z":-84348.91,"id":803337049,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r803739153:1 r1012958876:1","into":false,"x":-151744.22,"z":-87386.67,"id":1012958880,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.186}
+{"roads":"r861044828:1","into":true,"x":-16062.7,"z":-127197.47,"id":861044834,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r861044828:1","into":false,"x":-17606.95,"z":-126613.44,"id":861044830,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.124}
+{"roads":"r861044829:1","into":true,"x":-18810.16,"z":-126726.74,"id":861044831,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r861044829:1","into":false,"x":-18609.41,"z":-126736.58,"id":861044827,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.143}
+{"roads":"r861044832:1","into":true,"x":-18565.21,"z":-126694.93,"id":861044830,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r861044832:1","into":false,"x":-18804.64,"z":-126687.61,"id":861044843,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.135}
+{"roads":"r861044833:1","into":true,"x":-17614.99,"z":-126643.09,"id":861044827,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r861044833:1","into":false,"x":-16146.01,"z":-127211.41,"id":861044835,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.138}
+{"roads":"r861044836:1 r861044838:1","into":false,"x":-14554.99,"z":-127383.22,"id":861044834,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.14}
+{"roads":"r861044839:1 r861044837:1","into":true,"x":-14463.71,"z":-127417.55,"id":861044835,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r861044842:1","into":true,"x":-20894.21,"z":-127152.75,"id":861044841,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r861044842:1","into":false,"x":-21655.62,"z":-128123.56,"id":1029242454,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.235}
+{"roads":"r861044844:1","into":true,"x":-19275.41,"z":-126673.24,"id":861044843,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r861044844:1","into":false,"x":-20741.53,"z":-127005.96,"id":861044841,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.183}
+{"roads":"r861044845:1","into":true,"x":-28927.37,"z":-131168.12,"id":1052160825,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r893896374:1","into":false,"x":38800.12,"z":-191004.17,"id":660625863,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r893896375:1","into":true,"x":38760.41,"z":-190982.4,"id":660625869,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r905310601:1","into":true,"x":-1050.54,"z":-124419.26,"id":794203389,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r909831156:1","into":true,"x":-181067.74,"z":20648.21,"id":671575781,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r909831158:1","into":false,"x":-181083.41,"z":20694.74,"id":671575779,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r909138639:1 r847013472:1 r914157682:1","into":true,"x":-42109.48,"z":45372.94,"id":835006392,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.065}
+{"roads":"r915803932:-1","into":false,"x":-41394.34,"z":28851.16,"id":915803930,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.065}
+{"roads":"r915814859:-1","into":false,"x":-40710.92,"z":26405.94,"id":1505805202,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.202}
+{"roads":"r915814859:-1","into":true,"x":-40656.88,"z":26618.77,"id":915803931,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r915845232:1","into":true,"x":-41428.26,"z":28823.53,"id":915803935,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r919134159:1","into":true,"x":-245483.97,"z":-6793.53,"id":953684307,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r919134160:1","into":false,"x":-245500.79,"z":-6820.61,"id":953684308,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.07}
+{"roads":"r919134229:1","into":true,"x":-262171.16,"z":2890.36,"id":919134230,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.048}
+{"roads":"r919134232:1","into":false,"x":-262154.25,"z":2923.27,"id":919134231,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.115}
+{"roads":"r940329434:1","into":true,"x":33948.88,"z":-4613.82,"id":1341278815,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r951506627:1","into":false,"x":-8790.32,"z":-194798.24,"id":951506628,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.269}
+{"roads":"r951506630:1","into":true,"x":-8767.56,"z":-194826.52,"id":951506629,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r951512050:1","into":true,"x":6217.12,"z":-179594.16,"id":951506529,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r951512051:1","into":false,"x":6186.23,"z":-179550.57,"id":951506530,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.383}
+{"roads":"r959661490:1","into":false,"x":47060.02,"z":-8983.51,"id":959661487,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.086}
+{"roads":"r959661491:1","into":true,"x":47071.32,"z":-8988.89,"id":959661486,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r963363675:1","into":false,"x":-39633.1,"z":-22697.16,"id":963363676,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.053}
+{"roads":"r967415786:1","into":false,"x":-55781.98,"z":-68490.65,"id":967440379,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r967415787:1","into":true,"x":-55796.58,"z":-68487.06,"id":967440380,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967415824:1","into":true,"x":-58806.07,"z":-77989.47,"id":967415826,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967415824:1","into":false,"x":-58583.63,"z":-77616.65,"id":967415822,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.157}
+{"roads":"r967415825:1","into":true,"x":-58597.67,"z":-77525.13,"id":967415823,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967415825:1","into":false,"x":-58873.61,"z":-77991.84,"id":967415827,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.059}
+{"roads":"r967440375:1","into":false,"x":-202200.29,"z":27177.65,"id":967440378,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.051}
+{"roads":"r967440376:1","into":true,"x":-202185.91,"z":27217.68,"id":967440377,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967440381:1","into":true,"x":-201046.34,"z":25888.3,"id":967440378,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967440381:1","into":false,"x":-200450.26,"z":24994.89,"id":967440383,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.192}
+{"roads":"r967440382:1","into":true,"x":-200428.33,"z":25034.41,"id":967440384,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967440382:1","into":false,"x":-201018.61,"z":25909.91,"id":967440377,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.056}
+{"roads":"r967478215:1","into":true,"x":-195993.05,"z":22285.11,"id":967478214,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r967478216:1","into":false,"x":-195998.18,"z":22327.75,"id":967478213,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.061}
+{"roads":"r967478219:1","into":false,"x":-194431.48,"z":21511.05,"id":967478221,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.247}
+{"roads":"r967478220:1","into":true,"x":-194394.62,"z":21530.38,"id":967478222,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r967478259:1","into":true,"x":-183651.65,"z":19484.15,"id":671575779,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r967478259:1","into":false,"x":-184591.57,"z":19090.88,"id":967478258,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r967478260:1","into":true,"x":-184567.59,"z":19039.27,"id":967478257,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r967478260:1","into":false,"x":-183637.29,"z":19437.22,"id":671575781,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r976528889:1","into":false,"x":-42837.52,"z":-71176.57,"id":129374855,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.136}
+{"roads":"r992206671:1","into":false,"x":3631.49,"z":-12573.38,"id":1156994581,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.122}
+{"roads":"r1005456720:1","into":false,"x":-602.01,"z":-123812.98,"id":794203389,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.153}
+{"roads":"r1005456721:1","into":true,"x":-581.74,"z":-123838.75,"id":794203392,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1012958875:1 r1012958877:1","into":false,"x":-145954.38,"z":-93405.82,"id":1012958873,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.337}
+{"roads":"r803739153:1 r1012958876:1","into":true,"x":-145947.52,"z":-93359.24,"id":1012958874,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r1012958875:1 r1012958877:1","into":true,"x":-151773.9,"z":-87406.48,"id":1012958879,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r1018885487:1","into":true,"x":77574.43,"z":-81082.88,"id":685459574,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1018885488:1","into":false,"x":77515.15,"z":-81075.12,"id":685459559,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r1018885505:1","into":true,"x":81116.98,"z":-86110.55,"id":685459572,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1018885506:1","into":false,"x":81068.86,"z":-86090.37,"id":685459560,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r1028591904:1","into":false,"x":-39619.85,"z":-22691.35,"id":1029012517,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.099}
+{"roads":"r1029242455:1","into":true,"x":-20709.99,"z":-127040.41,"id":1029242458,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r1029242455:1","into":false,"x":-19279.93,"z":-126700.25,"id":861044831,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.14}
+{"roads":"r1029242457:1","into":true,"x":-21622.98,"z":-128153.65,"id":1029242456,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1029242457:1","into":false,"x":-20861.84,"z":-127185.05,"id":1029242458,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.163}
+{"roads":"r1029242459:1","into":true,"x":-24269.16,"z":-129572.65,"id":1029242461,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1029242459:1","into":false,"x":-22777.66,"z":-129535.18,"id":1029242456,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.123}
+{"roads":"r1029242460:1","into":true,"x":-22765.11,"z":-129492.49,"id":1029242454,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1029242460:1","into":false,"x":-24310.7,"z":-129553.31,"id":1052160838,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.183}
+{"roads":"r796891098:1 r1049508296:1 r1049508295:1 r1049508294:1","into":true,"x":13395.33,"z":-2765.29,"id":724737814,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.074}
+{"roads":"r1049621112:1 r794405932:1 r1049621113:1 r794405938:1","into":false,"x":13375.41,"z":-2767.95,"id":724737811,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.241}
+{"roads":"r1057946809:1 r1099499097:1","into":false,"x":-48352.48,"z":-75576.11,"id":1219518823,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.357}
+{"roads":"r1099499099:1 r1057946810:1","into":true,"x":-48320.49,"z":-75566.19,"id":1219518822,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1087320227:1","into":true,"x":-244103.74,"z":-87765.03,"id":1087320225,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r1087320228:1","into":false,"x":-244139.32,"z":-87761.46,"id":1087320226,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.171}
+{"roads":"r1087320262:1","into":true,"x":-208217.05,"z":-152907.91,"id":1087320260,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1124660694:1","into":false,"x":-57708.6,"z":-108710.67,"id":1124660693,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.271}
+{"roads":"r1124660695:1","into":true,"x":-57859.5,"z":-108624.79,"id":1124660692,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r1165101976:1","into":true,"x":-105936.89,"z":59933.19,"id":1165101974,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.051}
+{"roads":"r1165101977:1","into":false,"x":-105889.77,"z":59881.44,"id":1165101975,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.045}
+{"roads":"r1165130798:1","into":true,"x":123003.33,"z":-32836.45,"id":1165130801,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1165130799:1","into":false,"x":122969.17,"z":-32772.45,"id":1165130800,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r1165130811:1","into":true,"x":121423.75,"z":-32803.53,"id":1165130814,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r1165130811:1","into":false,"x":122062.98,"z":-32838.33,"id":1165130801,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.043}
+{"roads":"r1165130812:1","into":true,"x":122035.87,"z":-32768.65,"id":1165130800,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1165130812:1","into":false,"x":121420.39,"z":-32740.24,"id":1165130813,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.045}
+{"roads":"r1165130815:1","into":true,"x":120429.86,"z":-32497.38,"id":1165130813,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1165130815:1","into":false,"x":119643.3,"z":-32292.89,"id":1117921624,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.366}
+{"roads":"r1165130816:1","into":true,"x":119608.77,"z":-32362.39,"id":1117921625,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1165130816:1","into":false,"x":120422.28,"z":-32577.29,"id":1165130814,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.36}
+{"roads":"r1165130823:1","into":true,"x":117508.41,"z":-30810.55,"id":1165130819,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1165130823:1","into":false,"x":117743.81,"z":-31092.32,"id":1117921625,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.224}
+{"roads":"r1165130824:1","into":true,"x":117811.75,"z":-31069.76,"id":1117921624,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1165130824:1","into":false,"x":117536.78,"z":-30791.88,"id":1165130817,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.171}
+{"roads":"r1321658654:1 r1299456286:1 r1165136574:1","into":true,"x":-46254.86,"z":488.73,"id":1165136585,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.046}
+{"roads":"r886197013:1 r773888410:1 r1197030557:1","into":true,"x":-72671.23,"z":55820.96,"id":1197030559,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1197030558:1","into":false,"x":-72699.32,"z":55859.69,"id":1197030560,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r1205104169:1","into":false,"x":-4563.77,"z":4506.98,"id":245048424,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.116}
+{"roads":"r1205104170:1","into":true,"x":-4563.41,"z":4522.48,"id":101316381,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1227774013:1","into":true,"x":-91604.74,"z":38225.73,"id":1270933066,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r575168582:1 r362738157:1 r1228214071:1 r1228214070:1","into":true,"x":-2658.31,"z":-4768.13,"id":183920372,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1229078024:1","into":false,"x":-75263.16,"z":55608.37,"id":1197030563,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.045}
+{"roads":"r1229078025:1","into":true,"x":-75266.19,"z":55645.05,"id":1197030564,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r1232635610:1 r169734140:1 r203503365:1 r203503354:1 r203503360:1","into":false,"x":-147959.1,"z":-99966.52,"id":169734143,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.064}
+{"roads":"r203503359:1 r203503357:1 r203503366:1 r203503358:1 r1232635611:1","into":true,"x":-147972.43,"z":-99938.73,"id":169508421,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r1247456512:1 r1087320261:1","into":false,"x":-208233.05,"z":-152940.86,"id":1087320259,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.05}
+{"roads":"r1304620199:1","into":false,"x":-11539.34,"z":-128668.78,"id":861044840,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.231}
+{"roads":"r1304620200:1","into":true,"x":-11594.64,"z":-128670.76,"id":794932553,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1304620205:1","into":false,"x":-8482.24,"z":-128438.24,"id":794203382,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.107}
+{"roads":"r1304620206:1","into":true,"x":-8529.98,"z":-128413.39,"id":794203381,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1305359691:1","into":false,"x":110925.53,"z":-29243.25,"id":1120511725,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.346}
+{"roads":"r1307773278:1","into":true,"x":112106.34,"z":-28910.35,"id":1117921638,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1321562825:1","into":false,"x":-173908.26,"z":-124636.11,"id":253935032,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.106}
+{"roads":"r1321562826:1","into":true,"x":-173884.48,"z":-124639.12,"id":253935031,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1334475045:1","into":true,"x":-238832.22,"z":-57350.69,"id":151200980,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.049}
+{"roads":"r1334475046:1","into":false,"x":-238830.56,"z":-57367.84,"id":151200964,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.043}
+{"roads":"r1390778051:1","into":false,"x":46227.8,"z":-56968.21,"id":1390778050,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.113}
+{"roads":"r1390778052:1","into":true,"x":46359.91,"z":-56337.78,"id":1390778053,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.059}
+{"roads":"r1390778054:1","into":true,"x":46204.97,"z":-56954.07,"id":1390778079,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r1390778056:1","into":false,"x":46392.14,"z":-56347.85,"id":1390778045,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.142}
+{"roads":"r572686442:1 r1425053549:1","into":true,"x":-61841.86,"z":16995.02,"id":572686440,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1462569087:1","into":false,"x":-160488.42,"z":-81187.48,"id":1396706880,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.265}
+{"roads":"r1462569088:1","into":true,"x":-160524.3,"z":-81149.15,"id":1396706881,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1462569091:1","into":false,"x":-159921.88,"z":-77031.65,"id":1396706883,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.372}
+{"roads":"r1462569092:1","into":true,"x":-159888.63,"z":-77031.32,"id":1396706884,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1463048766:1","into":false,"x":-46087.35,"z":-77383.35,"id":1460148837,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.137}
+{"roads":"r1463048767:1","into":true,"x":-46082.25,"z":-77454.53,"id":1460148836,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r1463054388:1","into":false,"x":-91843.53,"z":35050.78,"id":1270933066,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.147}
+{"roads":"r1463054389:1","into":true,"x":-91868.32,"z":35071.39,"id":1270933065,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1546760070:1 r1433575872:1 r1433575865:1 r730261297:1 r1469010702:1","into":true,"x":-54438.44,"z":5590.31,"id":1321658652,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.046}
+{"roads":"r1469010703:1 r730261296:1 r1433575887:1 r1546760065:1 r1546760066:1","into":false,"x":-54442.08,"z":5573.37,"id":1321658653,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.081}
+{"roads":"r1479102637:1","into":false,"x":-48447.06,"z":37408.32,"id":915935833,"result":"pass","step":0,"switched":true,"station":31.8,"error":0.143}
+{"roads":"r1480656332:1","into":true,"x":-55830.96,"z":-73617.49,"id":1480656331,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.057}
+{"roads":"r1480656332:1","into":false,"x":-55872.16,"z":-73797.36,"id":967415788,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.619}
+{"roads":"r1480656334:1","into":true,"x":-55814.95,"z":-73747.42,"id":967415785,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.058}
+{"roads":"r1480656334:1","into":false,"x":-55781.12,"z":-73596.22,"id":1480656333,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.771}
+{"roads":"r1485856379:1","into":true,"x":-189391.25,"z":-12485.99,"id":1485856378,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r473944908:1 r1486425106:1","into":true,"x":-55945.22,"z":-73678.24,"id":473946302,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}
+{"roads":"r1496650371:1","into":false,"x":12861.87,"z":-163086.15,"id":951512025,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.291}
+{"roads":"r1496650387:1","into":true,"x":7238.37,"z":-176086.28,"id":951512061,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.048}
+{"roads":"r1496650388:1","into":false,"x":7275.42,"z":-176098.27,"id":951512062,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.044}
+{"roads":"r1548804068:1","into":false,"x":-179602.29,"z":-58170.5,"id":1012958855,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.072}
+{"roads":"r1548804069:1","into":true,"x":-179574.88,"z":-58146.6,"id":1012958857,"result":"pass","step":0,"switched":true,"station":31.7,"error":0.049}

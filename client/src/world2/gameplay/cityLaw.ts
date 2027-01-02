@@ -707,24 +707,35 @@ function getOfficerAccessoryTemplates(jurisdiction: PoliceJurisdiction = "mainla
     const vestRaw = new THREE.Group();
     const vestMat = new THREE.MeshStandardMaterial({ color: 0x0d1f3c, roughness: 0.48, metalness: 0.22 });
     const hiVisMat = new THREE.MeshBasicMaterial({ color: jurisdiction === "hk" ? 0xfef08a : 0xd9f99d });
-    const vestBody = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.30, 0.21), vestMat);
-    vestBody.position.set(0, 0.04, 0.01);
-    const stripFront = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
-    stripFront.position.set(0, -0.04, 0.112);
-    const stripBack = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.028, 0.018), hiVisMat);
-    stripBack.position.set(0, -0.04, -0.095);
-    const shieldBadge = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.020, 0.012, 6), gold);
+    // Slim contoured SAPI ballistic plate carrier (front & rear plates + cummerbund + shoulder straps — never a bulky backpack box!)
+    const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.23, 0.024), vestMat);
+    frontPlate.position.set(0, 0.03, 0.095);
+    const backPlate = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.23, 0.022), vestMat);
+    backPlate.position.set(0, 0.03, -0.082);
+    const sideBandL = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.10, 0.165), vestMat);
+    sideBandL.position.set(0.122, -0.01, 0.006);
+    const sideBandR = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.10, 0.165), vestMat);
+    sideBandR.position.set(-0.122, -0.01, 0.006);
+    const strapL = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.022, 0.155), vestMat);
+    strapL.position.set(0.082, 0.145, 0.008);
+    const strapR = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.022, 0.155), vestMat);
+    strapR.position.set(-0.082, 0.145, 0.008);
+    const stripFront = new THREE.Mesh(new THREE.BoxGeometry(0.244, 0.024, 0.012), hiVisMat);
+    stripFront.position.set(0, -0.035, 0.109);
+    const stripBack = new THREE.Mesh(new THREE.BoxGeometry(0.238, 0.024, 0.012), hiVisMat);
+    stripBack.position.set(0, -0.035, -0.095);
+    const shieldBadge = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.018, 0.010, 6), gold);
     shieldBadge.rotation.x = Math.PI / 2;
-    shieldBadge.position.set(0.09, 0.10, 0.133);
-    const epL = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.014, 0.045), gold);
-    epL.position.set(0.17, 0.21, 0.01);
-    const epR = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.014, 0.045), gold);
-    epR.position.set(-0.17, 0.21, 0.01);
-    const radio = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.08, 0.03), darkVisor);
-    radio.position.set(0.14, 0.16, 0.11);
-    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.14, 6), darkVisor);
-    antenna.position.set(0.15, 0.25, 0.11);
-    vestRaw.add(vestBody, stripFront, stripBack, shieldBadge, epL, epR, radio, antenna);
+    shieldBadge.position.set(0.075, 0.085, 0.112);
+    const epL = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.012, 0.042), gold);
+    epL.position.set(0.085, 0.158, 0.01);
+    const epR = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.012, 0.042), gold);
+    epR.position.set(-0.085, 0.158, 0.01);
+    const radio = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.072, 0.026), darkVisor);
+    radio.position.set(0.102, 0.135, 0.098);
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 0.13, 6), darkVisor);
+    antenna.position.set(0.110, 0.22, 0.098);
+    vestRaw.add(frontPlate, backPlate, sideBandL, sideBandR, strapL, strapR, stripFront, stripBack, shieldBadge, epL, epR, radio, antenna);
     const vestBatched = batchStaticVehicleGroup(vestRaw, false);
 
     let badgeTex: THREE.CanvasTexture | null = null;
@@ -749,11 +760,11 @@ function getOfficerAccessoryTemplates(jurisdiction: PoliceJurisdiction = "mainla
       }
     }
     const placardMat = new THREE.MeshBasicMaterial({ ...(badgeTex ? { map: badgeTex } : { color: 0xffffff }) });
-    const backGeo = new THREE.PlaneGeometry(0.26, 0.10);
+    const backGeo = new THREE.PlaneGeometry(0.20, 0.078);
     backGeo.rotateY(Math.PI);
-    backGeo.translate(0, 0.08, -0.115);
-    const chestGeo = new THREE.PlaneGeometry(0.16, 0.062);
-    chestGeo.translate(-0.07, 0.09, 0.133);
+    backGeo.translate(0, 0.055, -0.096);
+    const chestGeo = new THREE.PlaneGeometry(0.13, 0.052);
+    chestGeo.translate(-0.048, 0.075, 0.110);
     const mergedPlacard = mergeGeometries([backGeo, chestGeo], false);
     backGeo.dispose();
     chestGeo.dispose();
@@ -1023,16 +1034,16 @@ function buildPoliceOfficer(opts?: {
           applyHandGrip(g, "Right", "trigger");
           applyHandGrip(g, "Left", "wrap");
         } else if (pose === "cqc_grapple") {
-          // Visceral 3D CQC Shoulder-Pin & Wrist-Lock Takedown IK (擒拿)
+          // Visceral 3D CQC Shoulder-Pin & Wrist-Lock Takedown IK (擒拿: zero air gap to suspect's shoulder & locked wrists!)
           officerRoot.updateMatrixWorld(true);
-          officerRoot.position.y = baseRootY - 0.09;
+          officerRoot.position.y = baseRootY - 0.10;
           const spine = mixamoBone(officerRoot, "Spine");
           const lUp = mixamoBone(officerRoot, "LeftUpLeg");
           const lLeg = mixamoBone(officerRoot, "LeftLeg");
-          if (spine) spine.rotation.x += 0.26;
-          if (lUp) lUp.rotation.x -= 0.34;
-          if (lLeg) lLeg.rotation.x += 0.44;
-          const struggleOsc = Math.sin(performance.now() * 0.024) * 0.03;
+          if (spine) spine.rotation.x += 0.30;
+          if (lUp) lUp.rotation.x -= 0.36;
+          if (lLeg) lLeg.rotation.x += 0.46;
+          const struggleOsc = Math.sin(performance.now() * 0.024) * 0.025;
           applyCyclingLimbIK(
             g,
             "Left",
@@ -1040,8 +1051,8 @@ function buildPoliceOfficer(opts?: {
             "ForeArm",
             "Hand",
             1,
-            new THREE.Vector3(0.11, 1.16 + struggleOsc, 0.52),
-            new THREE.Vector3(0.38, 1.05, 0.08),
+            new THREE.Vector3(0.13, 1.24 + struggleOsc, 0.57),
+            new THREE.Vector3(0.36, 1.08, 0.12),
           );
           applyCyclingLimbIK(
             g,
@@ -1050,8 +1061,8 @@ function buildPoliceOfficer(opts?: {
             "ForeArm",
             "Hand",
             -1,
-            new THREE.Vector3(-0.05, 0.96 - struggleOsc, 0.48),
-            new THREE.Vector3(-0.38, 0.96, 0.06),
+            new THREE.Vector3(-0.02, 0.89 - struggleOsc, 0.52),
+            new THREE.Vector3(-0.34, 0.94, 0.10),
           );
           applyHandGrip(g, "Left", "wrap");
           applyHandGrip(g, "Right", "wrap");
@@ -2308,7 +2319,6 @@ export function createCityLawSystem(
         const dx = target.x - cuffing.ox;
         const dz = target.z - cuffing.oz;
         const dist = Math.hypot(dx, dz);
-        const withinReach = dist <= 1.38 && Math.abs(groundAt(cuffing.ox, cuffing.oz) - (target.y ?? groundAt(target.x, target.z))) < 1.6;
         // A blocked door or an inaccessible approach must not leave the
         // encounter active forever. Keep the wanted state for a later retry.
         if (!cuffing.cuffsSnapped) {
@@ -2337,8 +2347,8 @@ export function createCityLawSystem(
         let moved = false;
         let faceX = dx;
         let faceZ = dz;
-        if (!cuffing.cuffsSnapped && dist > 0.92 && (!driving || exit)) {
-          const step = Math.min(dist - 0.82, (dist > 3.2 ? 5.3 : 3.7) * stepDt);
+        if (!cuffing.cuffsSnapped && dist > 0.66 && (!driving || exit)) {
+          const step = Math.min(dist - 0.62, (dist > 3.2 ? 5.3 : 3.9) * stepDt);
           const tryStep = (mx: number, mz: number) => {
             const x = cuffing!.ox + mx * step;
             const z = cuffing!.oz + mz * step;
@@ -2361,44 +2371,6 @@ export function createCityLawSystem(
               moved = true;
               break;
             }
-          }
-        }
-        if (!cuffing.cuffsSnapped) {
-          if (driving) {
-            if (cuffing.grappleActive) {
-              cuffing.grappleActive = false;
-              callbacks.onGrappleState?.(false, 0);
-            }
-            cuffing.cuffTouchTimer = 0;
-            cuffing.doorWaitSec = exit && withinReach ? cuffing.doorWaitSec + stepDt : 0;
-            if (cuffing.doorWaitSec >= 0.4) {
-              cuffing.doorWaitSec = 0;
-              callbacks.onDriverAskedToExit?.();
-            }
-          } else if (withinReach) {
-            if (!cuffing.grappleActive) {
-              cuffing.grappleActive = true;
-              cuffing.breakoutProgress = 0;
-              callbacks.onGrappleState?.(true, 0, { x: cuffing.ox, z: cuffing.oz }, false);
-            }
-            cuffing.breakoutProgress = Math.max(0, cuffing.breakoutProgress - stepDt * 0.32);
-            cuffing.cuffTouchTimer += stepDt;
-            callbacks.onGrappleState?.(true, cuffing.breakoutProgress, { x: cuffing.ox, z: cuffing.oz }, false);
-            if (cuffing.cuffTouchTimer >= 1.08) {
-              cuffing.grappleActive = false;
-              cuffing.cuffsSnapped = true;
-              cuffing.remainingSec = 1.8;
-              cuffing.officer.cuffs.visible = false;
-              callbacks.onGrappleState?.(false, 0);
-              callbacks.onCuffsLocked?.();
-            }
-          } else {
-            if (cuffing.grappleActive) {
-              cuffing.grappleActive = false;
-              cuffing.breakoutProgress = 0;
-              callbacks.onGrappleState?.(false, 0);
-            }
-            cuffing.cuffTouchTimer = 0;
           }
         }
         // Keep on-foot police officer cleanly outside ALL police cruisers' OBBs using `u.yaw` (NOT undefined `u.heading`!)
@@ -2430,6 +2402,49 @@ export function createCityLawSystem(
         const playerCar = callbacks.playerVehicleBounds?.();
         if (playerCar) pushOutOfCruiser(playerCar);
         const oy = groundAt(cuffing.ox, cuffing.oz);
+        // Check the final position after vehicle separation. A driver at the
+        // door can hear the request before a pedestrian is close enough to grab.
+        const withinReach =
+          Math.hypot(target.x - cuffing.ox, target.z - cuffing.oz) <= (driving ? 1.38 : 0.75) &&
+          Math.abs(oy - (target.y ?? groundAt(target.x, target.z))) < 1.6 &&
+          (driving || !callbacks.isBlocked?.((target.x + cuffing.ox) / 2, (target.z + cuffing.oz) / 2, 0.12));
+        if (!cuffing.cuffsSnapped) {
+          if (driving) {
+            if (cuffing.grappleActive) {
+              cuffing.grappleActive = false;
+              callbacks.onGrappleState?.(false, 0);
+            }
+            cuffing.cuffTouchTimer = 0;
+            cuffing.doorWaitSec = exit && withinReach ? cuffing.doorWaitSec + stepDt : 0;
+            if (cuffing.doorWaitSec >= 0.4) {
+              cuffing.doorWaitSec = 0;
+              callbacks.onDriverAskedToExit?.();
+            }
+          } else if (withinReach) {
+            if (!cuffing.grappleActive) {
+              cuffing.grappleActive = true;
+              cuffing.breakoutProgress = 0;
+            }
+            cuffing.breakoutProgress = Math.max(0, cuffing.breakoutProgress - stepDt * 0.32);
+            cuffing.cuffTouchTimer += stepDt;
+            callbacks.onGrappleState?.(true, cuffing.breakoutProgress, { x: cuffing.ox, z: cuffing.oz }, false);
+            if (cuffing.cuffTouchTimer >= 1.08) {
+              cuffing.grappleActive = false;
+              cuffing.cuffsSnapped = true;
+              cuffing.remainingSec = 1.8;
+              cuffing.officer.cuffs.visible = false;
+              callbacks.onGrappleState?.(false, 0);
+              callbacks.onCuffsLocked?.();
+            }
+          } else {
+            if (cuffing.grappleActive) {
+              cuffing.grappleActive = false;
+              cuffing.breakoutProgress = 0;
+              callbacks.onGrappleState?.(false, 0);
+            }
+            cuffing.cuffTouchTimer = 0;
+          }
+        }
         cuffing.officer.group.position.set(cuffing.ox, oy, cuffing.oz);
         const officerGroup = cuffing.officer.group;
         const faceLength = Math.hypot(faceX, faceZ);

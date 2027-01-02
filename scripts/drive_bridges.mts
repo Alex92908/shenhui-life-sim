@@ -3,7 +3,9 @@
 // Optional final "portals" mode drives isolated tunnel profiles. Never merge
 // its results into the normal bridge audit until live terrain cutouts exist.
 import { gunzipSync } from "node:zlib";
-import { bridgePortals, roadTunnel } from "../client/src/world2/render/roadTunnel";
+import { mappedPath } from "../client/src/world2/render/mappedBores";
+import { tunnelChains } from "../client/src/world2/data/tunnelInventory";
+import { boreContact, portalContact, bridgePortals, roadTunnel } from "../client/src/world2/render/roadTunnel";
 import type { SliceCity } from "../client/src/world2/cityData";
 import { readFileSync } from "node:fs";
 import { Scene } from "three";
@@ -31,12 +33,37 @@ const {
   targets: string[];
   adj: Record<string, string[][]>;
 } = JSON.parse(readFileSync(process.argv[2]!, "utf8"));
+// JOINS=/tmp/ends.json extends the missing ends using the directed
+// matches from review_bridge_tunnels.py. Keep older baseline modes separate.
+type Match = {roads:string; into:boolean; x:number; z:number; id:number};
+const matches:Match[] = process.env.JOINS ? JSON.parse(readFileSync(process.env.JOINS,"utf8")) : [];
+function connectingBore(match?:Match) {
+  if (!match) return;
+  const path=mappedPath(tunnelChains.find(row=>row.ids[0]===match.id)!)!;
+  const first=distance(path.points[0]!,[match.x,match.z])<=.05;
+  if(!first && distance(path.points.at(-1)!,[match.x,match.z])>.05)throw Error("stale bore endpoint");
+  return {path,forward:first===match.into};
+}
 const slow = process.argv[7] === "slow";
 const shard = Number(process.argv[3]),
   total = Number(process.argv[4]);
 const distance = (a: P, b: P) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const ends = (r: SliceRoad, dir: number) =>
   dir === 1 ? r.points : r.points.slice().reverse();
+// A built deck may include part of the surveyed adjacent ground way.
+// Trim that duplicate length, retaining the full slope and any ground
+// remaining beyond its toe. Never bridge a gap by snapping to a nearby road.
+function trimOverlap(points: P[], toe: P): P[] {
+  if (distance(points[0]!, toe) < 0.01) return points;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!, b = points[i]!;
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const t = ((toe[0] - a[0]) * dx + (toe[1] - a[1]) * dz) / (dx * dx + dz * dz);
+    if (t >= 0 && t <= 1 && distance(toe, [a[0] + t * dx, a[1] + t * dz]) < 0.01)
+      return [toe, ...points.slice(i)];
+  }
+  return points;
+}
 const named = (id: string) => /大桥|大橋|Bridge/i.test(ways[id]!.name ?? "");
 const used = new Set<string>();
 function extend(
@@ -152,11 +179,17 @@ if (process.argv[8] === "portals") {
 for (const [index, chain] of jobs.entries()) {
   if (index % total !== shard) continue;
   if (only && !only.has(chain[0]!.id + ":" + chain[0]!.dir)) continue;
+  const key = chain.map(c=>c.id+":"+c.dir).join(" ");
+  const links = matches.filter(m=>m.roads===key);
+  if(process.env.JOINS_ONLY && !links.length)continue;
+  const before=connectingBore(links.find(m=>!m.into));
+  const after=connectingBore(links.find(m=>m.into));
   const first = chain[0]!,
     last = chain.at(-1)!;
   const ids = new Set(chain.map((c) => c.id));
   const entry = extend(first.id, -first.dir, ids, false, -1),
     exit = extend(last.id, last.dir, ids, false, 1);
+  if ((before && entry) || (after && exit)) throw Error("duplicate approach "+key);
   if (entry) entry.dir *= -1;
   const portal = [...profiles.entries()].find(([,t]) => t.spec.entry ? first.id === t.spec.bridge : last.id === t.spec.bridge);
   if (profiles.size && !portal) continue;
@@ -185,8 +218,16 @@ for (const [index, chain] of jobs.entries()) {
       tunnelStart = line.at(-1)!.s;
       tunnelEnd = tunnelStart + profile.total;
     }
-    const p = plans.find((o) => o.road.id === c.id),
-      points = ends(p?.road ?? ways[c.id]!, c.dir);
+    const p = plans.find((o) => o.road.id === c.id);
+    let points = ends(p?.road ?? ways[c.id]!, c.dir);
+    if (!p && (c === entry || c === exit) && c.join === undefined) {
+      const target = c === entry ? first : last;
+      const deck = plans.find(o => o.road.id === target.id);
+      if (deck) {
+        const toe = ends(deck.road, target.dir).at(c === entry ? 0 : -1)!;
+        points = c === entry ? trimOverlap([...points].reverse(), toe).reverse() : trimOverlap(points, toe);
+      }
+    }
     const join = c === entry ? entry.join : c === exit ? exit.join : undefined;
     const index =
       join === undefined
@@ -214,9 +255,32 @@ for (const [index, chain] of jobs.entries()) {
     if (c === entry) start = line.at(-1)!.s;
     if (c === last) finish = line.at(-1)!.s;
   }
+  // Use up to 32 m of the actual tunnel at either end. A short tunnel
+  // still needs space behind the starting point to stay in its shell.
+  function continuation(link:{path:Bore;forward:boolean},ahead:boolean) {
+    const {path,forward}=link;
+    const end=ahead?line.at(-1)!:line[0]!;
+    const points=[];
+    for(let j=0;j<path.points.length;j++){
+      const i=forward===ahead?j:path.points.length-1-j;
+      const [x,z]=path.points[i]!;
+      if(!j){
+        if(Math.hypot(x-end.x,z-end.z)>.05 || Math.abs(end.y)>.10) throw Error("broken joint "+key);
+        continue;
+      }
+      const d=forward===ahead?path.distances[i]!:path.total-path.distances[i]!;
+      if(d>path.total-2) break;
+      points.push({x,z,y:path.heights[i]!,s:end.s+(ahead?d:-d),w:path.widths?.[i]??path.width});
+      if(d>=32)break;
+    }
+    if((points.length===0)||Math.abs(points.at(-1)!.s-end.s)<10)throw Error("short approach "+key);
+    return points;
+  }
+  if(before)line.unshift(...continuation(before,false).reverse());
+  if(after)line.push(...continuation(after,true));
   const length = line.at(-1)!.s;
-  const from = portal?.[1].spec.entry ? Math.max(0,tunnelStart-15) : Math.max(0, start - 7),
-    to = portal && !portal[1].spec.entry ? Math.min(length,tunnelEnd+15) : Math.min(length, finish + 7);
+  const from = before ? Math.max(-32,line[0]!.s) : portal?.[1].spec.entry ? Math.max(0,tunnelStart-15) : Math.max(0, start - 7),
+    to = after ? Math.min(length,finish+32) : portal && !portal[1].spec.entry ? Math.min(length,tunnelEnd+15) : Math.min(length, finish + 7);
   let at = 1;
   function point(s: number) {
     while (at < line.length - 1 && line[at]!.s < s) at++;
@@ -236,8 +300,8 @@ for (const [index, chain] of jobs.entries()) {
     h = Math.atan2(b.z - a.z, b.x - a.x);
   const world = await createPhysicsWorld();
   const surfaceGroups = 0x00010001, undergroundGroups = 0x00020002;
-  if (portal) {
-    const t = portal[1];
+  for (const t of new Set([portal?.[1],before?.path,after?.path])) {
+    if(!t)continue;
     const floor = world.world.createCollider(world.rapier.ColliderDesc.trimesh(
       t.positions,t.indices,world.rapier.TriMeshFlags.FIX_INTERNAL_EDGES).setCollisionGroups(undergroundGroups).setFriction(0.9));
     world.markWalkableSlope(floor);
@@ -249,6 +313,8 @@ for (const [index, chain] of jobs.entries()) {
   for (let i = 0; i < Math.ceil(roads.length / 6) + 2; i++)
     runtime.update(a.x, a.z, true);
   car.place(a.x, a.z, h, a.y + 0.042);
+  let leftBore=!before, enteredBore=!after;
+  if(before)car.setCollisionGroups(undergroundGroups);
   // Keep a second parked car directly above the bore. Its ground must
   // remain solid while the test car descends and crosses underneath it.
   const surface = portal ? point((tunnelStart+tunnelEnd)/2) : null;
@@ -262,6 +328,15 @@ for (const [index, chain] of jobs.entries()) {
     maxError = 0;
   for (let f = 0; f < (to - from) * (slow ? 32 : 18) + 400; f++) {
     const pos = car.position();
+    if(before && !leftBore && boreContact(before.path,pos.x,pos.z).inset<.6){
+      car.setCollisionGroups(surfaceGroups);
+      leftBore=true;
+    }
+    if(after && !enteredBore && s>finish-10 && portalContact(after.path,pos.x,pos.z,
+       pos.y-DEFAULT_VEHICLE_SPEC.height/2,car.heading(),DEFAULT_VEHICLE_SPEC.width)){
+      car.setCollisionGroups(undergroundGroups);
+      enteredBore=true;
+    }
     if (portal) {
       car.setCollisionGroups(s > tunnelStart + 4 && s < tunnelEnd - 4 ? undergroundGroups : surfaceGroups);
       ground.update(pos,surface!);
@@ -304,7 +379,8 @@ for (const [index, chain] of jobs.entries()) {
     }
     if (s >= to - 0.3) {
       status = portal ? (portal[1].spec.entry ? exit : entry) ? "profile-only" : "open-end"
-        : entry && exit ? "passed" : "open-end";
+        : !leftBore || !enteredBore ? "no-switch"
+        : (entry || before) && (exit || after) ? "passed" : "open-end";
       break;
     }
     const q = point(s + 5);
@@ -320,6 +396,7 @@ for (const [index, chain] of jobs.entries()) {
     JSON.stringify({
       name: ways[first.id]!.name,
       portal: portal?.[1].spec,
+      joins: links.length ? {before:before?.path.spec.osmId, after:after?.path.spec.osmId, leftBore, enteredBore} : undefined,
       surfaceDrift: portal ? +surfaceDrift.toFixed(4) : undefined,
       chain,
       entry,

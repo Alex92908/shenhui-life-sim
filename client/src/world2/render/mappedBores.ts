@@ -23,7 +23,7 @@ export function mappedPath(chain:typeof records[number]) {
 
 /** Sweep the pavement, haunches, lining, curbs, markings and LED rows along
  * exactly the same section rings as the collider. One draw per finish. */
-export function buildMappedBore(path:Bore) {
+export function buildMappedBore(path:Bore, entrance?:THREE.Group) {
   const root = new THREE.Group();
   const [ox,oz] = path.points[0]!;
   const w=path.width/2;
@@ -59,7 +59,32 @@ export function buildMappedBore(path:Bore) {
     }
   }
   strip(deck,-w,0,w,0);
-  strip(ceiling,-w,5.2,w,5.2);
+  // Project into the same metre grid as the two outdoor carriageways.
+  // A local origin keeps the UVs precise even in a distant city's tiles.
+  const du=ox/3.2-Math.round(ox/3.2), dv=oz/3.2-Math.round(oz/3.2);
+  const tint:number[]=[];
+  for(let i=0;i<path.distances.length;i++){
+    const s=path.distances[i]!;
+    const core=THREE.MathUtils.smoothstep(Math.min(s,path.total-s),0,12);
+    for(let j=2*i;j<2*i+2;j++){
+      deck.uv[2*j]=deck.v[3*j]!/3.2+du;
+      deck.uv[2*j+1]=deck.v[3*j+2]!/3.2+dv;
+      tint.push(.39+.61*core,.47+.53*core,.59+.41*core);
+    }
+  }
+  // Only surface-covered ways have a visible outside shell. Extending
+  // this over ordinary buried tunnels would cut through surface roads.
+  if ((cover as Record<string,string>)[path.spec.osmId]==="covered") {
+    const precast=finish("Portal precast",0x8e9496,.86);
+    const rim=w+.12*path.width/2;
+    strip(precast,-rim,5.94,rim,5.94);
+    for(const sign of [-1,1]){
+      const edge=sign*rim;
+      strip(precast,edge,-.08,edge,5.94);
+      strip(precast,edge,-.08,sign*w,-.08);
+    }
+  }
+  strip(ceiling,-w+.6,5.2,w-.6,5.2);
   for(const a of [-1,1]) {
     const x=w*a;
     strip(wall,x,0,x,4.6);
@@ -75,44 +100,63 @@ export function buildMappedBore(path:Bore) {
     const x=(i-path.spec.lanes/2)*3.4;
     strip(enamel,x-.075,.016,x+.075,.016,9,i);
   }
-  // Frame each open ring without putting any face across the roadway.
-  // Both ends reuse the same finishes. Reflectors share the lamp batch.
-  const stone=finish("Portal concrete",0x909493,.82);
-  const dark=finish("Portal fascia",0x3e4950,.53);
-  for (const i of [0,path.points.length-1]) {
-    const [x,z]=path.points[i]!;
-    const [x1,z1]=path.points[i===0?1:i-1]!;
-    const len=Math.hypot(x1-x,z1-z);
-    const dx=(x1-x)/len, dz=(z1-z)/len;
-    const panel=(mat:typeof stone,left:number,right:number,y0:number,y1:number,s0:number,s1:number)=>{
-      // Flat normals per panel face, including returns visible from the sides.
-      const corners = [[left,y0,s0],[right,y0,s0],[right,y1,s0],[left,y1,s0],
-        [left,y0,s1],[right,y0,s1],[right,y1,s1],[left,y1,s1]];
-      for (const face of [[0,1,2,3],[4,7,6,5],[0,3,7,4],[1,5,6,2],[3,2,6,7],[0,4,5,1]]) {
-        const k=mat.v.length/3;
-        for (const j of face) {
-          const [u,v,d]=corners[j]! as [number,number,number];
-          mat.v.push(x-ox+dx*d-dz*u,v,z-oz+dz*d+dx*u);
+  // Local -Z enters the bore. The outside faces never occupy the running
+  // rectangle. Reuse the same GPU buffers across every opening.
+  if (entrance) {
+    for (const i of [0,path.points.length-1]) {
+      const [x,z] = path.points[i]!;
+      const [a,b] = path.points[i === 0 ? 1 : i-1]!;
+      const head = entrance.clone();
+      head.name = "road-headwall";
+      head.rotation.y = Math.atan2(x-a,z-b);
+      head.position.set(x-ox,path.heights[i]!,z-oz);
+      head.scale.x = (path.widths?.[i] ?? path.width)/7.8;
+      root.add(head);
+    }
+  } else {
+    // Frame each open ring without putting any face across the roadway.
+    // Both ends reuse the same finishes. Reflectors share the lamp batch.
+    const stone=finish("Portal concrete",0x909493,.82);
+    const dark=finish("Portal fascia",0x3e4950,.53);
+    for (const i of [0,path.points.length-1]) {
+      const [x,z]=path.points[i]!;
+      const [x1,z1]=path.points[i===0?1:i-1]!;
+      const len=Math.hypot(x1-x,z1-z);
+      const dx=(x1-x)/len, dz=(z1-z)/len;
+      const panel=(mat:typeof stone,left:number,right:number,y0:number,y1:number,s0:number,s1:number)=>{
+        // Flat normals per panel face, including returns visible from the sides.
+        const corners = [[left,y0,s0],[right,y0,s0],[right,y1,s0],[left,y1,s0],
+          [left,y0,s1],[right,y0,s1],[right,y1,s1],[left,y1,s1]];
+        for (const face of [[0,1,2,3],[4,7,6,5],[0,3,7,4],[1,5,6,2],[3,2,6,7],[0,4,5,1]]) {
+          const k=mat.v.length/3;
+          for (const j of face) {
+            const [u,v,d]=corners[j]! as [number,number,number];
+            mat.v.push(x-ox+dx*d-dz*u,v,z-oz+dz*d+dx*u);
+          }
+          mat.uv.push(0,0,1,0,1,1,0,1);
+          mat.idx.push(k,k+1,k+2,k,k+2,k+3);
         }
-        mat.uv.push(0,0,1,0,1,1,0,1);
-        mat.idx.push(k,k+1,k+2,k,k+2,k+3);
+      };
+      panel(stone,-w-.56,w+.56,5.22,5.94,-.25,3);
+      panel(dark,-w-.62,w+.62,5.94,6.09,-.31,3.04);
+      for (const sign of [-1,1]) {
+        const edge=sign*(w+.025);
+        panel(stone,Math.min(edge,edge+sign*.56),Math.max(edge,edge+sign*.56),-.1,5.2,-.25,3);
+        const centre=edge+sign*.29;
+        for (let h=.42;h<2.8;h+=.54) panel(light,centre-.065,centre+.065,h,h+.16,-.28,-.26);
+        const vent=sign*w*.43;
+        for (let h=5.39;h<5.82;h+=.105) panel(dark,vent-w*.28,vent+w*.28,h,h+.055,-.3,-.255);
       }
-    };
-    panel(stone,-w-.56,w+.56,5.2,5.94,-.25,3);
-    panel(dark,-w-.62,w+.62,5.94,6.09,-.31,3.04);
-    for (const sign of [-1,1]) {
-      const edge=sign*w;
-      panel(stone,Math.min(edge,edge+sign*.56),Math.max(edge,edge+sign*.56),-.1,5.2,-.25,3);
-      const centre=edge+sign*.29;
-      for (let h=.42;h<2.8;h+=.54) panel(light,centre-.065,centre+.065,h,h+.16,-.28,-.26);
-      const vent=sign*w*.43;
-      for (let h=5.39;h<5.82;h+=.105) panel(dark,vent-w*.28,vent+w*.28,h,h+.055,-.3,-.255);
     }
   }
   for(const b of batches.values()) {
     const geo=new THREE.BufferGeometry();
     geo.setAttribute("position",new THREE.Float32BufferAttribute(b.v,3));
     geo.setAttribute("uv",new THREE.Float32BufferAttribute(b.uv,2));
+    if (b===deck) {
+      b.mat.vertexColors=true;
+      geo.setAttribute("color",new THREE.Float32BufferAttribute(tint,3));
+    }
     geo.setIndex(b.idx);
     geo.computeVertexNormals();
     root.add(new THREE.Mesh(geo,b.mat));

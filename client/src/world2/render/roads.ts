@@ -29,6 +29,11 @@ for (const chain of tunnelChains) {
   mouths.set(chain.points[0]!.join(","),chain.lanes);
   mouths.set(chain.points.at(-1)!.join(","),chain.lanes);
 }
+// Bore profiles meet the street datum at the exact first and last
+// vertices only. A crossing above a bore must keep its own elevation.
+export function isMotorTunnelMouth(point: readonly [number,number]) {
+  return mouths.has(point.join(","));
+}
 export function tunnelConnectorWidth(road: SliceRoad) {
   if ((road.layer ?? 0)>=0 || road.bridge || (road.tunnel && road.tunnel!=="no") ||
       !/^(primary|secondary|tertiary|trunk|motorway|residential|unclassified|service)(_link)?$/.test(road.kind) ||
@@ -224,6 +229,12 @@ export const MARKING_Y = 0.056;
 // the interchange. Start and end the grades at adjoining street nodes.
 // Jordan Road uses the same continuous approach across its short mapped ways.
 const EXTENDED_BRIDGE_APPROACHES = new Set([
+  // 盐港东 A is an open ramp from 惠深沿海高速 to the A/F split.
+  // Its negative layer orders a crossing. It has no tunnel tag.
+  "r940329438",
+  // Keep the approach of the crossing motorway on the same grade as its
+  // upper deck. Starting the incline on the span blocks the A ramp below.
+  "r700447497",
   "r157931309", "r868844365",
   "r1387278571", "r1387278563", "r102640408",
   "r151706011", "r151706016", "r151706012", "r1489776284", "r151705900", "r151705902",

@@ -143,6 +143,8 @@ const clips = {
   assert.ok(rHandPinned.z < -0.02 && lHandPinned.z < -0.02, `CQC pinned pose must lock wrists behind back (rZ=${rHandPinned.z.toFixed(3)}, lZ=${lHandPinned.z.toFixed(3)})`);
   actor.setCqcGrapplePose?.("none", 0);
 
+  // Multiple hits can attach sibling meshes to the same bone.
+  for (let i = 0; i < 3; i++) actor.triggerHitFlinch?.("torso", 1);
   // Verify multi-joint crumple collapse (hips drop near floor, knees bend, group.rotation.z stays 0 — NOT stiff board tipping!)
   actor.setCollapsed?.(true, 1);
   for (let i = 0; i < 45; i++) actor.update(1 / 60);
@@ -152,6 +154,9 @@ const clips = {
   assert.equal(actor.group.rotation.z, 0, "Collapsed NPC must NOT tip actorGroup.rotation.z like a rigid cardboard cutout");
   assert.ok(hipsCollapsed.y < 0.35, `Collapsed pelvis must rest down on pavement (hips.y=${hipsCollapsed.y.toFixed(3)}m)`);
   assert.ok(Math.abs(lKneeRot) > 0.25, `Collapsed knee must flex organically instead of staying straight (knee=${lKneeRot.toFixed(3)} rad)`);
+  actor.setCollapsed?.(false);
+  assert.equal(actor.group.getObjectByName("actor-wound-stain"), undefined);
+  actor.update(1 / 60);
 }
 
 // 3. Rapier Building Wall Raycast Normal, Wall Crater & Expanding Blood Pool
@@ -279,7 +284,10 @@ const clips = {
       crossedTo = t;
     },
     onGrappleState: (active, _prog, _pos, broke) => {
-      if (active) grappleActiveSeen = true;
+      if (active) {
+        assert.ok(_pos && Math.hypot(_pos.x, _pos.z) <= 0.75, "Grappling requires arm’s reach after collision resolution");
+        grappleActiveSeen = true;
+      }
       if (broke) grappleBrokeFree = true;
     },
     onPoliceShoot: (_dmg, _from, _mil, ev) => {
@@ -326,7 +334,7 @@ const clips = {
     law.update(1 / 30, { x: 0, y: 0, z: 0 }, 0, false, false, false);
     if (law.snapshot().grappleActive) break;
   }
-  assert.ok(grappleActiveSeen && law.snapshot().grappleActive, "1★ arresting officer closing within 1.38m must enter 3D CQC wrist-lock grapple");
+  assert.ok(grappleActiveSeen && law.snapshot().grappleActive, "1★ arresting officer within arm’s reach must enter 3D CQC wrist-lock grapple");
   assert.equal(law.snapshot().cuffsLocked, false, "Player must NOT be forcibly handcuffed/disarmed during the CQC grapple breakout window");
   law.attemptGrappleBreakout?.();
   law.attemptGrappleBreakout?.();

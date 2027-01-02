@@ -1,11 +1,14 @@
+import { garageFloor } from "../render/parkingAccess";
+import { entranceLocal } from "../render/stationStairs";
 import { railInTunnel } from "../gameplay/railSchedule";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import type { SliceCity } from "../cityData";
+import { createCitySceneSnapshot } from "../citySceneSnapshot";
+import { createEmptySliceCity, prepareStreetSurface, type SliceCity } from "../cityData";
 import { isCoastalWater, type CoastData } from "../render/mappedCoast";
 import { ringContains, ringDistance } from "../render/shoreGeometry";
-import { metroTrackPlan, railService, railServiceCopy, regionalRailDestinations, stationAccess, type MetroAccessData } from "../data/metroAccess";
+import { elevatedStationBuilding, metroTrackPlan, railService, railServiceCopy, regionalRailDestinations, stationAccess, type MetroAccessData } from "../data/metroAccess";
 import { createCurbPlacement } from "../render/curbPlacement";
 import { locateMetroEntrance } from "../render/metroEntrances";
 
@@ -163,6 +166,13 @@ for (const region of ["dg","fs","gz","hk","hz","jm","mo","zh","zq","zs","sz"]) {
     }
   }
 }
+// Independently documented links fill only unknown edges. Keep the
+// mixed bridge and underground alignment at Barra under review.
+assert.match(load("mo").trackCover!["海洋|馬會"]!["氹仔線"]!, /^B+$/);
+assert.match(load("mo").trackCover!["運動場|馬會"]!["氹仔線"]!, /^B+$/);
+assert.match(load("hk").trackCover!["會展|金鐘"]!["東鐵綫"]!, /^U+$/);
+assert.match(load("gz").trackCover!["南村万博|磨碟沙"]!["广州地铁18号线"]!, /^U+$/);
+assert.match((readGzip("shenzhen-metro-access.json.gz") as MetroAccessData).trackCover!["大运|金源"]!["16"]!, /^U+$/);
 assert.match(load("mo").trackCover!["橫琴|蓮花"]!["橫琴線"]!,/^U+B+$/);
 assert.match(load("hk").trackCover!["海洋公園|金鐘"]!["南港島綫"]!,/^B+U+$/);
 assert.match(load("hk").trackCover!["利東|海怡半島"]!["南港島綫"]!,/^U+$/);
@@ -170,3 +180,31 @@ assert.equal(railInTunnel([30,100],"BU",.299,-5),false);
 assert.equal(railInTunnel([30,100],"BU",.30,0),true);
 assert.equal(railInTunnel([30,100],"U?",.70,-5),true);
 assert.equal(railInTunnel([30,100],"UB",1,-5),false);
+
+
+const szAccess = readGzip<MetroAccessData>("shenzhen-metro-access.json.gz");
+for (const [name, line, ref, flight] of [
+  ["坪洲", "1", "A", "plaza"],
+  ["塘尾", "11", "B", "up"],
+] as const) {
+  const access = stationAccess(szAccess, name, szAccess.stations[name]!, line).find(e => e.ref === ref);
+  assert.ok(access?.mapped);
+  const { key, tile } = cityTile(access.x, access.z);
+  assert.ok(tile);
+  const street = prepareStreetSurface(tile);
+  const buildings = street.buildings.filter(b => !elevatedStationBuilding(szAccess, b));
+  const { city } = createCitySceneSnapshot(createEmptySliceCity(), [{ ...street, buildings }], 1, key);
+  const door = locateMetroEntrance(city, curbFor(key + ":street", city), access, (x, z) => isCoastalWater(coast, x, z));
+  assert.equal(door?.flight, flight, name);
+  assert.ok(door && Math.hypot(door.x - access.x, door.z - access.z) < .01, JSON.stringify(door));
+  for (const offset of [-1, 0, 3.9]) {
+    const local = entranceLocal(door, door.x + Math.sin(door.yaw) * offset, door.z + Math.cos(door.yaw) * offset);
+    assert.ok(Math.abs(local.front - offset) < .001 && Math.abs(local.across) < .001);
+  }
+}
+assert.equal(garageFloor(1), 0);
+assert.equal(garageFloor(0), 0);
+assert.equal(garageFloor(-10), -1.675);
+assert.equal(garageFloor(-20), -3.35);
+assert.equal(garageFloor(-30), -3.35);
+console.log("PASS mapped sunken plaza, elevated landing, street return direction and garage ramp");

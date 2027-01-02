@@ -351,6 +351,45 @@ assert.ok(centerHeights[1]! - centerHeights[0]! >= 5.7 - 0.05, "the explicitly z
 assert.ok(centerHeights[2]! - centerHeights[1]! >= 5.7 - 0.05, "the top deck clears the corrected middle deck");
 console.log("PASS clearance through all three levels of a stacked junction");
 
+// A link may change layer tags at a shallow merge with an interior node.
+{
+  const road = way("through", "motorway", [[-260, 0], [0, 0], [260, 0]], "yes", 1);
+  const ramp = way("merging", "motorway_link", [[0, 0], [20, 2], [180, 46]], "yes", 3);
+  const across = way("separate", "motorway_link", [[0, 0], [0, 160]], "yes", 3);
+  const [mainline, slip] = planElevatedRoads([road, ramp]);
+  const join = mainline!.road.points.indexOf(road.points[1]!);
+  assert.ok(join > 0 && mainline!.heights[join]! > 5);
+  assert.ok(Math.abs(slip!.heights[0]! - mainline!.heights[join]!) < 1e-6, "connect to the mapped mainline grade");
+  const index = slip!.road.points.indexOf(ramp.points[1]!);
+  assert.ok(index > 0 && Math.abs(slip!.heights[index]! - mainline!.heights[join]!) < 0.3,
+    "do not raise the divergent branch through the shared lanes");
+  assert.equal(planElevatedRoads([road, across])[1]!.heights[0], 0,
+    "a perpendicular endpoint on a different layer is not a merge");
+}
+
+// In the live map the motorway crosses the A ramp. Testing the A ramp
+// alone misses the upper deck's guardrail running across the carriageway.
+{
+  const tile = new URL("../../../public/world2/cities/full/tiles/16_-3.json.gz", import.meta.url);
+  const roads: SliceRoad[] = JSON.parse(gunzipSync(readFileSync(tile)).toString()).roads;
+  const plans = planElevatedRoads(roads);
+  const get = (id: number) => plans.find(p => p.road.osmId === id)!;
+  const entry = get(940329438);
+  assert.equal(entry.heights[0], 0);
+  for (const id of [582211224, 1341282723]) {
+    assert.equal(entry.heights.at(-1), get(id).heights[0], "盐港东 A/F split must have a common level");
+  }
+  const upper = get(243658839);
+  assert.equal(get(700447497).heights.at(-1), upper.heights[0]);
+  const nearCrossing = (p: typeof upper) => p.heights.filter((_, i) => {
+    const [x, z] = p.road.points[i]!;
+    return Math.hypot(x - 33784, z + 4594) < 5;
+  });
+  const above = nearCrossing(upper), below = nearCrossing(get(582211224));
+  assert.ok(above.length && below.length && Math.min(...above) - Math.max(...below) >= 5.69,
+    "惠深沿海高速 must clear the full driving corridor on 盐港东 A");
+}
+
 const motorOverpass = way("motor overpass", "primary", [[0, -110], [0, 0], [0, 110]], "viaduct", 1);
 const walkingOverpass = way("walking above overpass", "footway", [[-72, 0], [0, 0], [72, 0]], "yes", 3);
 const layeredWalkway = planElevatedRoads([motorOverpass, walkingOverpass]);
